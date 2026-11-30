@@ -238,7 +238,7 @@ test('renewLeases: the own jobs only', async () => {
     expect((await readJob(tables.p, job.id))?.lease_in_ms).toBeGreaterThan(590_000);
 });
 
-test('completeJobs: completed until its retention, without payload and keys; a replay changes nothing', async () => {
+test('completeJobs: completed until its retention, with its payload, without keys; a replay changes nothing', async () => {
     const tables = await freshTables();
     const job = await claimedJob(tables, { retention: { completed: '10m' } });
 
@@ -247,7 +247,7 @@ test('completeJobs: completed until its retention, without payload and keys; a r
 
     const row = await readJob(tables.p, job.id);
 
-    expect(row).toMatchObject({ status: 'completed', lock_token: null, payload: null, lease_in_ms: null });
+    expect(row).toMatchObject({ status: 'completed', lock_token: null, payload: { orderId: 1 }, lease_in_ms: null });
     expect(row?.expires_in_ms).toBeGreaterThan(590_000);
     await expect(readHolds(tables.p)).resolves.toStrictEqual([]);
 });
@@ -292,31 +292,31 @@ test.runIf(inject('databaseDialect') === 'postgres')('completeJobs: PostgreSQL c
 
     const row = await readJob(tables.p, job.id);
 
-    expect(row).toMatchObject({ status: 'completed', lock_token: null, payload: null, lease_in_ms: null });
+    expect(row).toMatchObject({ status: 'completed', lock_token: null, payload: { orderId: 1 }, lease_in_ms: null });
     expect(row?.expires_in_ms).toBeGreaterThan(590_000);
     await expect(readHolds(tables.p)).resolves.toStrictEqual([]);
     expect(queryCount).toBe(1);
 });
 
-test.runIf(inject('databaseDialect') === 'postgres')('completeJobs: PostgreSQL rolls back when payload cleanup fails', async () => {
+test.runIf(inject('databaseDialect') === 'postgres')('completeJobs: PostgreSQL rolls back when the release of its slots fails', async () => {
     const tables = await freshTables();
     const job = await claimedJob(tables);
 
     await database.query(`
-        CREATE FUNCTION ${tables.p}reject_payload_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+        CREATE FUNCTION ${tables.p}reject_slot_delete() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
-            RAISE EXCEPTION 'completion payload delete refused';
+            RAISE EXCEPTION 'completion slot delete refused';
         END;
         $$
     `);
 
     try {
         await database.query(`
-            CREATE TRIGGER reject_payload_delete BEFORE DELETE ON ${tables.p}payloads
-            FOR EACH ROW EXECUTE FUNCTION ${tables.p}reject_payload_delete()
+            CREATE TRIGGER reject_slot_delete BEFORE DELETE ON ${tables.p}concurrency_slots
+            FOR EACH ROW EXECUTE FUNCTION ${tables.p}reject_slot_delete()
         `);
 
-        await expect(tables.store.completeJobs([job])).rejects.toThrow('completion payload delete refused');
+        await expect(tables.store.completeJobs([job])).rejects.toThrow('completion slot delete refused');
         await expect(readJob(tables.p, job.id)).resolves.toMatchObject({
             status: 'running',
             lock_token: job.lockToken,
@@ -324,11 +324,11 @@ test.runIf(inject('databaseDialect') === 'postgres')('completeJobs: PostgreSQL r
         });
         await expect(readHolds(tables.p)).resolves.toMatchObject([{ limit_key: 'order:1', job_id: job.id }]);
     } finally {
-        await database.query(`DROP FUNCTION ${tables.p}reject_payload_delete() CASCADE`);
+        await database.query(`DROP FUNCTION ${tables.p}reject_slot_delete() CASCADE`);
     }
 });
 
-test('completeJobs: one write for many jobs, the own ones only; the payload of a job not completed stays', async () => {
+test('completeJobs: one write for many jobs, the own ones only; the payloads stay', async () => {
     const tables = await freshTables();
     const job = await claimedJob(tables);
     const ids = (await tables.sqlane.enqueueMany(testAdapter.pool, testLane('plain'), [{ payload: { n: 1 } }, { payload: { n: 2 } }]))
@@ -343,8 +343,8 @@ test('completeJobs: one write for many jobs, the own ones only; the payload of a
     });
 
     await expect(tables.store.completeJobs([job, plain, { ...lost, lockToken: 'other' }])).resolves.toBe(2);
-    await expect(readJob(tables.p, job.id)).resolves.toMatchObject({ status: 'completed', payload: null });
-    await expect(readJob(tables.p, plain.id)).resolves.toMatchObject({ status: 'completed', payload: null });
+    await expect(readJob(tables.p, job.id)).resolves.toMatchObject({ status: 'completed', payload: { orderId: 1 } });
+    await expect(readJob(tables.p, plain.id)).resolves.toMatchObject({ status: 'completed', payload: { n: 1 } });
     await expect(readJob(tables.p, lost.id)).resolves.toMatchObject({ status: 'running', payload: { n: 2 } });
     await expect(readHolds(tables.p)).resolves.toStrictEqual([]);
 });
@@ -795,11 +795,13 @@ test('deleteExpiredJobs: the finished jobs after their retention, with their pay
     await sleep(5);
 
     await expect(tables.store.deleteExpiredJobs(100)).resolves.toBe(2);
+    await expect(readJob(tables.p, completed.id)).resolves.toBeUndefined();
     await expect(readJob(tables.p, failed.id)).resolves.toBeUndefined();
-    await expect(readJob(tables.p, kept.id)).resolves.toMatchObject({ status: 'completed' });
+    await expect(readJob(tables.p, kept.id)).resolves.toMatchObject({ status: 'completed', payload: { orderId: 1 } });
 
     const ids = new Set([completed.id, failed.id, kept.id]);
     const payloads = await database.query(`SELECT id FROM ${tables.p}payloads`);
 
-    expect(payloads.filter(row => ids.has(String(row.id)))).toStrictEqual([]);
+    expect(payloads.filter(row => ids.has(String(row.id))).map(row => ({ id: String(row.id) })))
+        .toStrictEqual([{ id: kept.id }]);
 });

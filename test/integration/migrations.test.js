@@ -44,6 +44,8 @@ const UP_TO_4X = inject('databaseDialect') === 'postgres'
 const ALL_MIGRATIONS = [...UP_TO_4X, ...SIX, ...RATE_LIMITS, ...JOB_LIST, ...LANES, ...PAUSE, ...FAIR_GROUPS];
 
 const isMysqlFamily = inject('databaseDialect') !== 'postgres';
+/** The index of the fair groups, without its prefix */
+const FAIR_GROUP_INDEX = isMysqlFamily ? 'jobs_status_lane_group' : 'jobs_pending_group';
 
 /** @type {Record<'mysql' | 'postgres', string>} The index of 0008 by the catalog: a row if it exists */
 const JOBS_LIST_SQL = {
@@ -387,7 +389,7 @@ const problemsOf9 = p => ({ ok: true, problems: [
     { table: `${p}jobs`, column: 'fair_group', issue: 'missing_column', required: false },
     {
         table: `${p}jobs`,
-        index: `${p}${isMysqlFamily ? 'jobs_status_lane_group' : 'jobs_pending_group'}`,
+        index: `${p}${FAIR_GROUP_INDEX}`,
         issue: 'missing_index',
         required: false,
     },
@@ -532,6 +534,25 @@ test('a database of 9.0: 0010 adds the paused lanes and the pause of the schedul
     await expect(database.query(`SELECT lane FROM ${tablePrefix}paused_lanes`)).resolves.toStrictEqual([]);
     await expect(sqlane.schema.getMigrationStatus()).resolves.toStrictEqual(STATUS_OK);
     await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual(NO_PROBLEM);
+});
+
+test('a database of 10.0 under 11.0: 0011 is required; the status and the problems are not ok', async () => {
+    const tablePrefix = nextPrefix();
+    const sqlane = sqlaneOf(tablePrefix, '11.0.0');
+
+    await sqlane.schema.migrate({ targetVersion: '10.0.0' });
+    await expect(sqlane.schema.getMigrationStatus()).resolves.toStrictEqual({
+        ok: false, missingRequired: FAIR_GROUPS, missingOptional: [], unknownApplied: [],
+    });
+    await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual({ ok: false, problems: [
+        { table: `${tablePrefix}jobs`, column: 'fair_group', issue: 'missing_column', required: true },
+        {
+            table: `${tablePrefix}jobs`,
+            index: `${tablePrefix}${FAIR_GROUP_INDEX}`,
+            issue: 'missing_index',
+            required: true,
+        },
+    ] });
 });
 
 test('rollback to 9.0.0: the paused lanes and the pause of the schedules are dropped; migrate() adds them again, '

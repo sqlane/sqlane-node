@@ -24,6 +24,8 @@ describe('checkBulk', () => {
 
     test('a filter: the definition or the name; the statuses that the operation accepts, its default without', () => {
         expect(checkBulk('retry', { lane: 'ping' }, {}).filter).toStrictEqual({ lane: 'ping', statuses: ['failed'] });
+        expect(checkBulk('rerun', { lane: 'ping' }, {}).filter)
+            .toStrictEqual({ lane: 'ping', statuses: ['completed'] });
         expect(checkBulk('cancel', { lane: { name: 'ping' } }, {}).filter)
             .toStrictEqual({ lane: 'ping', statuses: ['pending', 'blocked'] });
         expect(checkBulk('remove', { lane: 'ping' }, {}).filter)
@@ -64,10 +66,13 @@ describe('checkBulk', () => {
         ['running for cancel', 'cancel', { lane: 'ping', status: 'running' }, {}],
         ['completed for retry', 'retry', { lane: 'ping', status: 'completed' }, {}],
         ['pending for retry', 'retry', { lane: 'ping', status: ['failed', 'pending'] }, {}],
+        ['failed for rerun', 'rerun', { lane: 'ping', status: 'failed' }, {}],
+        ['pending for rerun', 'rerun', { lane: 'ping', status: ['completed', 'pending'] }, {}],
         ['running for remove', 'remove', { lane: 'ping', status: 'running' }, {}],
         ['options that are not an object', 'cancel', { jobIds: ['a'] }, 'atomic'],
         ['an unknown option', 'cancel', { jobIds: ['a'] }, { sort: undefined }],
         ['budget on cancel', 'cancel', { jobIds: ['a'] }, { budget: 'reset' }],
+        ['budget on rerun', 'rerun', { jobIds: ['a'] }, { budget: 'reset' }],
         ['a bad budget', 'retry', { jobIds: ['a'] }, { budget: 'all' }],
         ['a bad mode', 'cancel', { jobIds: ['a'] }, { mode: 'fast' }],
         ['a BigInt mode', 'cancel', { jobIds: ['a'] }, { mode: 1n }],
@@ -87,5 +92,7 @@ describe('checkBulk', () => {
     test('the messages name the method', () => {
         expect(() => checkBulk('retry', { lane: 'ping', status: 'pending' }, {})).toThrow(/^jobs\.retry: /);
         expect(() => checkBulk('remove', { jobIds: [] }, {})).toThrow(/^jobs\.remove: /);
+        expect(() => checkBulk('rerun', { lane: 'ping', status: 'failed' }, {})).toThrow(/^jobs\.rerun: /);
+        expect(() => checkBulk('rerun', { jobIds: ['a'] }, { budget: 'reset' })).toThrow(/^jobs\.rerun: /);
     });
 });

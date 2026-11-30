@@ -1,5 +1,5 @@
-// sqlane.jobs.retry(), cancel() and remove(): through the public API, on each database. The hooks of hook_adapter.js
-// run code between two statements of a call, for the races.
+// sqlane.jobs.retry(), rerun(), cancel() and remove(): through the public API, on each database. The hooks of
+// hook_adapter.js run code between two statements of a call, for the races.
 import { EventEmitter } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Pool } from 'pg';
@@ -12,6 +12,7 @@ import {
     IgnoredJobsError,
     InvalidOptionsError,
     JobCancelledError,
+    RetryJobError,
 } from '../../src/index.js';
 import { pgAdapter } from '../../src/adapters/pg.js';
 import { hookAdapter } from './helpers/hook_adapter.js';
@@ -160,6 +161,35 @@ async function failedJobs(p, name, payloads, options = {}) {
 
     runnerOf(sqlane).mount([handle(name, () => {
         throw new FatalJobError('boom');
+    })]);
+
+    const items = /** @type {any[]} */ (payloads.map(payload => ({ payload, options })));
+    const results = await sqlane.enqueueMany(testAdapter.pool, testLane(name), items);
+
+    await runnerOf(sqlane).drain();
+    await sqlane.close();
+
+    return results.map(({ id }) => id);
+}
+
+/**
+ * Completed jobs of a name: enqueued, then completed by a drain of an instance whose handler asks for a retry at once
+ * on the first run of each job. So each completes at its second attempt, with a last error.
+ * @param {string} p
+ * @param {string} name
+ * @param {unknown[]} payloads
+ * @param {import('../../src/types.js').EnqueueOptions} [options]
+ * @returns {Promise<string[]>} Their ids.
+ */
+async function completedJobs(p, name, payloads, options = {}) {
+    const { sqlane } = sqlaneOn(p);
+    const seen = new Set();
+
+    runnerOf(sqlane).mount([handle(name, ({ job }) => {
+        if (!seen.has(job.id)) {
+            seen.add(job.id);
+            throw new RetryJobError('again', { delay: 0 });
+        }
     })]);
 
     const items = /** @type {any[]} */ (payloads.map(payload => ({ payload, options })));
@@ -323,9 +353,11 @@ describe('jobs.retry()', () => {
 
         runnerOf(sqlane).mount([handle('ping', () => {})]);
 
-        const { id } = await sqlane.enqueue(testAdapter.pool, testLane('ping'), {});
+        const { id } = await sqlane.enqueue(testAdapter.pool, testLane('ping'), { n: 1 });
 
         await runnerOf(sqlane).drain();
+        // It keeps its payload: the status ignores it
+        await expect(sqlane.jobs.get(id)).resolves.toHaveProperty('payload', { n: 1 });
         await expect(sqlane.jobs.retry({ jobIds: [id] })).resolves.toStrictEqual({
             affectedCount: 0,
             ignoredJobs: [{ jobId: id, reason: 'status', status: 'completed' }],
@@ -386,6 +418,171 @@ describe('jobs.retry()', () => {
         await expect(raw(`SELECT job_id FROM ${p}concurrency_slots`)).resolves.toMatchObject([{ job_id: id }]);
         await admin.jobs.remove({ jobIds: [id] });
         await expect(raw(`SELECT job_id FROM ${p}concurrency_slots`)).resolves.toMatchObject([{ job_id: id }]);
+    });
+});
+
+describe('jobs.rerun()', () => {
+    test('a completed job: pending, due now; same id, enqueue time, last error, payload and dedupe key; attempts 0; '
+        + 'it runs again with its payload', async () => {
+        const { sqlane, p } = await fresh();
+        const [id] = await completedJobs(p, 'ping', [{ n: 1 }], { dedupeKey: 'k' });
+        const before = await sqlane.jobs.get(id);
+        /** @type {unknown[]} */
+        const payloads = [];
+
+        expect(before).toMatchObject({
+            status: 'completed',
+            attempts: 2,
+            lastError: { name: 'RetryJobError', message: 'again' },
+            payload: { n: 1 },
+        });
+
+        const result = await sqlane.jobs.rerun({ jobIds: [id] }, { includeAffectedJobIds: true });
+        const after = await sqlane.jobs.get(id);
+
+        expect(result).toStrictEqual({ affectedCount: 1, affectedJobIds: [id], ignoredJobs: [] });
+        expect(after).toMatchObject({
+            id,
+            status: 'pending',
+            attempts: 0,
+            stalls: 0,
+            maxAttempts: before?.maxAttempts,
+            finishedAt: null,
+            expiresAt: null,
+            blockedOn: null,
+            enqueuedAt: before?.enqueuedAt,
+            startedAt: before?.startedAt,
+            lastError: before?.lastError,
+            payload: { n: 1 },
+        });
+        expect(Math.abs(Number(after?.runAt) - Date.now())).toBeLessThan(5000);
+        await expect(sqlane.enqueue(testAdapter.pool, testLane('ping'), { n: 2 }, { dedupeKey: 'k' })).resolves
+            .toMatchObject({ id, created: false });
+
+        runnerOf(sqlane).mount([handle('ping', ({ payload }) => {
+            payloads.push(payload);
+        })]);
+
+        await expect(runnerOf(sqlane).drain()).resolves.toStrictEqual({ completed: 1, retried: 0, failed: 0 });
+        expect(payloads).toStrictEqual([{ n: 1 }]);
+        await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'completed', attempts: 1 });
+    });
+
+    test('ignored: unknown ids, other statuses, no payload, in the order of the ids; strict rejects, nothing changes',
+        async () => {
+            const { sqlane, p } = await fresh();
+            const [completed, noPayload] = await completedJobs(p, 'ping', [{}, {}]);
+            const [failed] = await failedJobs(p, 'ping', [{}]);
+            const { id: pending } = await sqlane.enqueue(testAdapter.pool, testLane('ping'), {}, { delay: '1h' });
+            const ids = [failed, 'ping:none', noPayload, pending, completed];
+            const ignoredJobs = [
+                { jobId: failed, reason: 'status', status: 'failed' },
+                { jobId: 'ping:none', reason: 'not_found' },
+                { jobId: noPayload, reason: 'no_payload', status: 'completed' },
+                { jobId: pending, reason: 'status', status: 'pending' },
+            ];
+
+            await raw(`DELETE FROM ${p}payloads WHERE id = ?`, [noPayload]);
+
+            const call = sqlane.jobs.rerun({ jobIds: ids }, { strict: true });
+
+            await expect(call).rejects.toBeInstanceOf(IgnoredJobsError);
+            await expect(call).rejects.toMatchObject({ ignoredJobs });
+            await expect(sqlane.jobs.get(completed)).resolves.toMatchObject({ status: 'completed' });
+            await expect(sqlane.jobs.rerun({ jobIds: ids })).resolves
+                .toStrictEqual({ affectedCount: 1, ignoredJobs });
+            await expect(sqlane.jobs.get(completed)).resolves.toMatchObject({ status: 'pending' });
+            await expect(sqlane.jobs.get(failed)).resolves.toMatchObject({ status: 'failed' });
+        });
+
+    test('a filter reruns the completed jobs of its lane only, and skips those without a payload; failed rejects',
+        async () => {
+            const { sqlane, p } = await fresh();
+            const [completed, noPayload] = await completedJobs(p, 'ping', [{}, {}]);
+            const [other] = await completedJobs(p, 'pong', [{}]);
+            const [failed] = await failedJobs(p, 'ping', [{}]);
+
+            await raw(`DELETE FROM ${p}payloads WHERE id = ?`, [noPayload]);
+
+            await expect(sqlane.jobs.rerun({ lane: 'ping' }, { includeAffectedJobIds: true })).resolves
+                .toStrictEqual({ affectedCount: 1, affectedJobIds: [completed], ignoredJobs: [] });
+            await expect(sqlane.jobs.get(noPayload)).resolves.toMatchObject({ status: 'completed' });
+            await expect(sqlane.jobs.get(other)).resolves.toMatchObject({ status: 'completed' });
+            await expect(sqlane.jobs.get(failed)).resolves.toMatchObject({ status: 'failed' });
+            await expect(sqlane.jobs.rerun({ lane: 'ping', status: 'failed' })).rejects
+                .toBeInstanceOf(InvalidOptionsError);
+        });
+
+    test('in a caller\'s transaction: rerun at its commit, unchanged at its rollback', async () => {
+        const { sqlane, p } = await fresh();
+        const [id] = await completedJobs(p, 'ping', [{}]);
+        const connection = await testAdapter.connect();
+
+        try {
+            await connection.begin();
+            await expect(sqlane.jobs.rerun({ jobIds: [id] }, { connection: connection.raw })).resolves
+                .toMatchObject({ affectedCount: 1 });
+            await connection.rollback();
+            await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'completed' });
+
+            await connection.begin();
+            await sqlane.jobs.rerun({ jobIds: [id] }, { connection: connection.raw });
+            await connection.commit();
+        } finally {
+            connection.release();
+        }
+
+        await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'pending', attempts: 0 });
+    });
+
+    test('the rerun jobs wake a started worker; the hint goes out from a process that cannot start them; no event',
+        async () => {
+            const p = nextPrefix();
+            const hint = memoryHint();
+            const { sqlane: worker } = sqlaneOn(p, { hint, pollInterval: '10s' });
+            const { sqlane: producer, events } = sqlaneOn(p, { hint });
+
+            await producer.schema.migrate();
+
+            const [id] = await completedJobs(p, 'ping', [{}]);
+            const ran = /** @type {string[]} */ ([]);
+
+            runnerOf(worker).mount([handle('ping', ({ job }) => {
+                ran.push(job.id);
+            })]);
+            await runnerOf(worker).start();
+            await sleep(100);
+            await producer.jobs.rerun({ jobIds: [id] });
+            await waitFor(() => ran.length === 1, 3000);
+
+            expect(hint.published).toContain('ping');
+            expect(events).toStrictEqual([]);
+        });
+
+    test('a rerun job does not start before a linger of an earlier run ends', async () => {
+        const p = nextPrefix();
+        const { sqlane } = sqlaneOn(p);
+        const order = defineConcurrencyLimit({ name: 'order', max: 2 });
+        const sync = defineLane({ name: 'sync', timeout: '1m', globalConcurrencyLimits: () => [order] });
+        const { promise: never } = Promise.withResolvers();
+
+        runnerOf(sqlane).mount([handle(sync, () => never)]);
+        await sqlane.schema.migrate();
+
+        const { id } = await sqlane.enqueue(testAdapter.pool, sync, {});
+
+        await runnerOf(sqlane).start();
+        await waitFor(async () => (await sqlane.jobs.get(id))?.status === 'running');
+        // Released on close: its slot lingers until the process exits (exitsBy)
+        await sqlane.close({ deadline: 0, mode: 'release', exitsBy: '20s' });
+        // As a later run of another lock token would leave it: completed, the linger of the released run still held
+        await raw(`UPDATE ${p}jobs SET status = 'completed' WHERE id = ?`, [id]);
+
+        const { sqlane: admin } = sqlaneOn(p);
+
+        await admin.jobs.rerun({ jobIds: [id] });
+
+        expect(Number((await admin.jobs.get(id))?.runAt) - Date.now()).toBeGreaterThan(10_000);
     });
 });
 
@@ -887,6 +1084,31 @@ describe('batches', () => {
         await expect(sqlane.jobs.retry({ lane: 'flaky' }, { mode: 'batches' })).resolves
             .toStrictEqual({ affectedCount: 1500, ignoredJobs: [] });
     });
+
+    test('a rerun in batches: every completed job of the lane once, except one without a payload', async () => {
+        const { sqlane, p } = await fresh();
+        /** @type {string[]} */
+        const ids = [];
+
+        for (let at = 0; at < 3; at++) {
+            // oxlint-disable-next-line no-await-in-loop -- 1500 jobs
+            const results = await sqlane.enqueueMany(testAdapter.pool, testLane('ping'), Array.from({ length: 500 },
+                () => ({ payload: {} })));
+
+            ids.push(...results.map(({ id }) => id));
+        }
+
+        // As drained: faster than 1500 runs
+        await raw(`UPDATE ${p}jobs SET status = 'completed' WHERE lane = 'ping'`);
+        // A batch reads no payload: the lock skips this one
+        await raw(`DELETE FROM ${p}payloads WHERE id = ?`, [ids[700]]);
+
+        await expect(sqlane.jobs.rerun({ lane: 'ping' }, { mode: 'batches' })).resolves
+            .toStrictEqual({ affectedCount: 1499, ignoredJobs: [] });
+        await expect(sqlane.jobs.get(ids[700])).resolves.toMatchObject({ status: 'completed' });
+        await expect(sqlane.jobs.rerun({ lane: 'ping' }, { mode: 'batches' })).resolves
+            .toStrictEqual({ affectedCount: 0, ignoredJobs: [] });
+    });
 });
 
 describe('schedules', () => {
@@ -977,6 +1199,26 @@ describe('wakes, hints and the work after the commit', () => {
         expect(Date.now() - retriedAt).toBeLessThan(2000);
     });
 
+    test('a rerun wakes this process at once, without a hint', async () => {
+        const { sqlane, p } = await fresh({ pollInterval: '10s' });
+        const [id] = await completedJobs(p, 'ping', [{}]);
+        /** @type {string[]} */
+        const ran = [];
+
+        runnerOf(sqlane).mount([handle('ping', ({ job }) => {
+            ran.push(job.id);
+        })]);
+        await runnerOf(sqlane).start();
+        await sleep(100);
+
+        const rerunAt = Date.now();
+
+        await sqlane.jobs.rerun({ jobIds: [id] });
+        await waitFor(() => ran.length === 1, 3000);
+
+        expect(Date.now() - rerunAt).toBeLessThan(2000);
+    });
+
     test('a retry in a caller\'s transaction wakes this process at once after its commit', async () => {
         const { sqlane, p } = await fresh({ pollInterval: '10s' });
         const [id] = await failedJobs(p, 'ping', [{}]);
@@ -1003,6 +1245,34 @@ describe('wakes, hints and the work after the commit', () => {
         await waitFor(() => ran.length === 1, 3000);
 
         expect(Date.now() - retriedAt).toBeLessThan(2000);
+    });
+
+    test('a rerun in a caller\'s transaction wakes this process at once after its commit', async () => {
+        const { sqlane, p } = await fresh({ pollInterval: '10s' });
+        const [id] = await completedJobs(p, 'ping', [{}]);
+        /** @type {string[]} */
+        const ran = [];
+
+        runnerOf(sqlane).mount([handle('ping', ({ job }) => {
+            ran.push(job.id);
+        })]);
+        await runnerOf(sqlane).start();
+        await sleep(100);
+
+        const connection = await testAdapter.connect();
+        const rerunAt = Date.now();
+
+        try {
+            await connection.begin();
+            await sqlane.jobs.rerun({ jobIds: [id] }, { connection: connection.raw });
+            await connection.commit();
+        } finally {
+            connection.release();
+        }
+
+        await waitFor(() => ran.length === 1, 3000);
+
+        expect(Date.now() - rerunAt).toBeLessThan(2000);
     });
 
     test('a cancel in a caller\'s transaction unblocks the key of the pending job it cancelled', async () => {
@@ -1250,6 +1520,8 @@ describe('lifecycle', () => {
             () => sqlane.jobs.cancel({ jobIds: ['a'] }, /** @type {any} */ ({ mode: 'batches' })),
             () => sqlane.jobs.cancel({ lane: 'ping' }, { strict: true }),
             () => sqlane.jobs.cancel({ lane: 'ping' }, /** @type {any} */ ({ budget: 'reset' })),
+            () => sqlane.jobs.rerun({ lane: 'ping' }, /** @type {any} */ ({ budget: 'reset' })),
+            () => sqlane.jobs.rerun({ lane: 'ping', status: 'failed' }),
             () => sqlane.jobs.remove({ lane: 'ping', status: /** @type {any} */ ('running') }),
         ]) {
             // oxlint-disable-next-line no-await-in-loop -- one call after the other

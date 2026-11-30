@@ -85,8 +85,8 @@ reasons behind the shape of the API.
 - **No enqueue by name.** `enqueue` takes a definition only. An enqueue by name took the options of whatever
   definition the process knew, else the defaults: a producer without the definition silently enqueued jobs with other
   options (attempts, limits, retention) than the lane's. A producer imports the module of the lanes, which holds no
-  handler code, so the definition costs it nothing. The reads and the admin methods (`jobs.list`, `retry`, `cancel`,
-  `remove`, `runner.pauseLocally`, `getStatus`) keep a name: they change no option of a job.
+  handler code, so the definition costs it nothing. The reads and the admin methods (`jobs.list`, `retry`, `rerun`,
+  `cancel`, `remove`, `runner.pauseLocally`, `getStatus`) keep a name: they change no option of a job.
 - **One adapter, raw connections.** The adapter gives the dialect and the queue's pool. `enqueue` takes the driver's
   own connection, so the job joins the app's transaction. A connection must be in a transaction, because MySQL cannot
   detect one safely.
@@ -177,8 +177,11 @@ never change after the insert, so the index costs one entry per insert, and an u
 
 ### `sqlane_payloads`
 
-`id` (PK), `payload` (json). Apart from the hot table: the claim and the probe do not read it. Deleted when the job
-completes; kept for a failed job.
+`id` (PK), `payload` (json). Apart from the hot table: the claim and the probe do not read it. It lives as long as its
+job, in every status: cleanup ([Cleanup](#cleanup)) and `jobs.remove` delete the job and its payload together. A
+completion leaves it, so `jobs.get` and `jobs.list` with `includePayload` show the payload of a completed job until it
+is deleted. The cost is the payload rows of the completed jobs within their retention; in return, the completion on
+MySQL and MariaDB runs one statement fewer.
 
 The keys are columns of the job row: they commit with the job even in autocommit, and a duplicate cannot add keys to
 an existing job.
@@ -365,7 +368,8 @@ groups. PostgreSQL runs both in the transaction of the migration: the build of t
 so on a large table build it `CONCURRENTLY` beforehand, under its name. MySQL runs two steps, each only while the
 catalog lacks its part (a new kind of step, `unlessIndexExists`): the column first (a nullable column at the end:
 INSTANT), then the index (in place: the table stays writable); one `ALTER` with both would rebuild the table. MariaDB
-has `IF NOT EXISTS`. The down drops the index, then the column, and the groups with it. It is optional in 10.x: a
+has `IF NOT EXISTS`. The down drops the index, then the column, and the groups with it. It is optional in 10.x. From
+11.0 the status reads (`getMigrationStatus`, `findSchemaProblems`) require it, but the runner does not: a
 runner reads its record with the check of `0010_pause`, and without it claims its lanes with `fairGroup` FIFO, adds
 its own jobs (failure jobs, slots) without a group and reads no group in its claims. While it lacks it and has a lane, a
 schedule or a failure lane with `fairGroup`, it reads the records again at `start()`, `drain()` and each poll interval,
@@ -382,7 +386,9 @@ sqlane follows semantic versioning, and its schema follows these rules.
 - To upgrade within a major, run `schema.migrate()` before or after the deploy.
 - To upgrade to a new major, stop the processes of the old major, run `schema.migrate()`, then deploy. 8.0 is an
   exception: it changes no table. Once `schema.migrate()` has run (it adds `0008_job_list` where a 7.0.x database lacks
-  it), 7.x and 8.0 processes can share a prefix during a rolling deploy.
+  it), 7.x and 8.0 processes can share a prefix during a rolling deploy. 11.0 is one too: it changes no table. Once
+  `schema.migrate()` has run (it adds `0011_fair_groups` where the database lacks it), 10.x and 11.0 processes
+  can share a prefix during a rolling deploy.
 - Run `schema.rollback()` only when no process of a newer version uses the prefix.
 - One place runs `schema.migrate()` for a prefix. The processes on one prefix run the same major.
 
@@ -398,7 +404,8 @@ blocked ◀─claim: a full key, no quota── pending ──claim──▶ run
  │                                         │ │                └──no attempts left, fatal ───▶ failed (+ failure job) ──▶ …
  │                                         │ └── jobs.cancel ────────────────────────────────▶ failed (no failure job)
  └── jobs.cancel ──────────────────────────┼─────────────────────────────────────────────────▶ failed (no failure job)
-                                           └── jobs.retry ◀──────────────────────────────── failed
+                                           ├── jobs.retry ◀──────────────────────────────── failed
+                                           └── jobs.rerun ◀──────────────────────────────── completed
 ```
 
 `jobs.remove` deletes a job in any status but `running`.
@@ -1062,9 +1069,9 @@ pause.
 
 ### Bulk operations
 
-`jobs.retry`, `jobs.cancel` and `jobs.remove` (`src/jobs_bulk.js`, SQL in `src/store/job_writes.js`) run in one
-transaction: sqlane's own on the queue's pool (READ COMMITTED), sqlane's own on a pool given as `connection` (the
-adapter's `poolTransaction`), or the caller's.
+`jobs.retry`, `jobs.rerun`, `jobs.cancel` and `jobs.remove` (`src/jobs_bulk.js`, SQL in `src/store/job_writes.js`)
+run in one transaction: sqlane's own on the queue's pool (READ COMMITTED), sqlane's own on a pool given as
+`connection` (the adapter's `poolTransaction`), or the caller's.
 
 1. **Read** the candidates, without a lock: the ids with their status and whether their payload exists, or the jobs of
    the filter. The ignored ids are decided here, and `strict` rejects before any lock.
@@ -1076,20 +1083,22 @@ adapter's `poolTransaction`), or the caller's.
    statement, a job claimed in between is not changed. A remove on MySQL and MariaDB deletes only the payloads whose job
    is gone. PostgreSQL returns the changed ids; MySQL and MariaDB count the changed rows.
 4. **After the commit** of a transaction that sqlane owns: the `cancelled` events, the wakes and hints of the retried
-   lanes, and the unblock of the concurrency keys of the cancelled or removed pending jobs. In the caller's transaction:
-   no event, and the rest at the adapter's after-commit hook, else at once.
+   or rerun lanes, and the unblock of the concurrency keys of the cancelled or removed pending jobs. In the caller's
+   transaction: no event, and the rest at the adapter's after-commit hook, else at once.
 
-A retry is due at `GREATEST(now, MAX(held_until))` of the job's slots, so it does not start beside a handler that may
-still run. No operation touches the slots. Every statement that can run on a caller's connection returns one-word
-column names, which a transform of postgres.js does not rename; id lists are an array parameter on PostgreSQL and
-chunks of 500 on MySQL and MariaDB. `batches` walks the jobs of the filter in the order of `jobs.list` over the index of
-`0008_job_list`, a transaction per batch of 1000, so each job is read at most once.
+A retry or a rerun is due at `GREATEST(now, MAX(held_until))` of the job's slots, so it does not start beside a
+handler that may still run. A completed job too may keep the lingering slots of an earlier run (a stall, or a release
+on close): its completion deletes only the slots of its own lock token. A rerun is the write of a `reset` retry, from
+`completed` instead of `failed`. No operation touches the slots. Every statement that can run on a caller's connection
+returns one-word column names, which a transform of postgres.js does not rename; id lists are an array parameter on
+PostgreSQL and chunks of 500 on MySQL and MariaDB. `batches` walks the jobs of the filter in the order of `jobs.list`
+over the index of `0008_job_list`, a transaction per batch of 1000, so each job is read at most once.
 
 ### Cleanup
 
 Cleanup is built in, so you need no external cron job. Every 5 minutes, each process deletes the completed and failed
-jobs whose retention has ended. It deletes them in batches of 1000 with SKIP LOCKED, so the processes share the work.
-`cleanup: false` turns it off.
+jobs whose retention has ended, with their payloads. It deletes them in batches of 1000 with SKIP LOCKED, so the
+processes share the work. `cleanup: false` turns it off.
 
 ### Connections
 

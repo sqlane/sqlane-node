@@ -1,7 +1,7 @@
-// The bulk methods of sqlane.jobs: retry, cancel and remove. The checks of their arguments, then one transaction
-// (atomic) or one per batch: read the candidates without a lock, decide the ignored ids, lock the rest by primary key
-// in id order with their status checked again, write guarded by the status. After the commit: the events, the wakes
-// and the unblocks. The SQL is in store/job_writes.js.
+// The bulk methods of sqlane.jobs: retry, rerun, cancel and remove. The checks of their arguments, then one
+// transaction (atomic) or one per batch: read the candidates without a lock, decide the ignored ids, lock the rest by
+// primary key in id order with their status checked again, write guarded by the status. After the commit: the events,
+// the wakes and the unblocks. The SQL is in store/job_writes.js.
 import { IgnoredJobsError, InvalidOptionsError, JobCancelledError } from './errors.js';
 import { toErrorJson } from './error_json.js';
 import { isPossibleJobId, shown, statusesOf } from './jobs_api.js';
@@ -24,11 +24,12 @@ import { checkObject } from './validate.js';
 /** @typedef {import('./types.js').BulkIgnoredJob} BulkIgnoredJob */
 /** @typedef {import('./types.js').BulkResult} BulkResult */
 /** @typedef {import('./types.js').Executor} Executor */
-/** @typedef {'retry' | 'cancel' | 'remove'} Operation */
+/** @typedef {'retry' | 'rerun' | 'cancel' | 'remove'} Operation */
 
 /** @type {Record<Operation, readonly JobStatus[]>} The statuses that each operation changes, and its default */
 export const ACCEPTED = {
     retry: ['failed'],
+    rerun: ['completed'],
     cancel: ['pending', 'blocked'],
     remove: ['pending', 'blocked', 'completed', 'failed'],
 };
@@ -43,6 +44,14 @@ const CANCEL_ERROR_JSON = (() => {
 
     return JSON.stringify({ name, message, code });
 })();
+
+/**
+ * @param {Operation} operation
+ * @returns {boolean} Whether it runs the jobs again: only those with a payload, and their lanes wake after the commit.
+ */
+function runsAgain(operation) {
+    return operation === 'retry' || operation === 'rerun';
+}
 
 /**
  * Runs func in a transaction of sqlane's own, again after a deadlock, a serialization failure or a 1020.
@@ -191,7 +200,7 @@ function filterOf(operation, given, status, where) {
  * @property {string[]} ids The changed ids (on MySQL outside a transaction: the locked ones).
  * @property {BulkIgnoredJob[]} ignored
  * @property {{ id: string, lane: string, attempts: number }[]} cancelled
- * @property {string[]} lanes The lanes of the retried jobs.
+ * @property {string[]} lanes The lanes of the retried or rerun jobs.
  * @property {string[]} keys The concurrency keys of the pending jobs cancelled or removed.
  */
 
@@ -228,9 +237,9 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
             const { lane, statuses } = /** @type {NonNullable<BulkCall['filter']>} */ (call.filter);
             const rows = await readByFilter({ executor, family, p }, { lane, statuses });
 
-            // A filter reports nothing: a retry skips the jobs without a payload
+            // A filter reports nothing: a retry or a rerun skips the jobs without a payload
             return {
-                candidates: rows.filter(row => operation !== 'retry' || row.found).map(row => row.id),
+                candidates: rows.filter(row => !runsAgain(operation) || row.found).map(row => row.id),
                 ignored: [],
             };
         }
@@ -250,7 +259,7 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
                 ignored.push({ jobId, reason: 'not_found' });
             } else if (!accepted.includes(row.status)) {
                 ignored.push({ jobId, reason: 'status', status: row.status });
-            } else if (operation === 'retry' && !row.found) {
+            } else if (runsAgain(operation) && !row.found) {
                 ignored.push({ jobId, reason: 'no_payload', status: row.status });
             } else {
                 candidates.push(jobId);
@@ -272,7 +281,11 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
         const statuses = statusesOfCall(operation, call);
 
         if (operation === 'retry') {
-            return retryJobs({ executor, family, p }, { ids, budget: call.budget });
+            return retryJobs({ executor, family, p }, { ids, from: 'failed', budget: call.budget });
+        }
+
+        if (operation === 'rerun') {
+            return retryJobs({ executor, family, p }, { ids, from: 'completed', budget: 'reset' });
         }
 
         if (operation === 'cancel') {
@@ -299,7 +312,7 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
             ? await lockJobs({ executor, family, p }, { ids: sorted, statuses })
             : [];
         const lockedIds = new Set(locked.map(job => job.id));
-        const usable = locked.filter(job => operation !== 'retry' || job.found);
+        const usable = locked.filter(job => !runsAgain(operation) || job.found);
         /** @type {BulkIgnoredJob[]} */
         let ignored = early;
 
@@ -341,7 +354,7 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
         const written = await write(executor, operation, call, ids);
         const changedIds = new Set(written.ids ?? ids);
         const changed = usable.filter(job => changedIds.has(job.id));
-        const lanes = operation === 'retry' ? [...new Set(changed.map(job => job.lane))] : [];
+        const lanes = runsAgain(operation) ? [...new Set(changed.map(job => job.lane))] : [];
 
         if (lanes.length && notifyChannel) {
             // The NOTIFY goes with the commit
@@ -356,7 +369,8 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
                 ? changed.map(job => ({ id: job.id, lane: job.lane, attempts: job.attempts }))
                 : [],
             lanes,
-            keys: operation === 'retry'
+            // A retry or a rerun removes no pending job
+            keys: runsAgain(operation)
                 ? []
                 : [...new Set(changed.filter(job => job.status === 'pending')
                         .flatMap(job => job.keys.filter(key => !isRateKey(key))))],

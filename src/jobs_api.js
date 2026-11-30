@@ -123,7 +123,7 @@ export function statusesOf(status, where) {
 
 /**
  * @param {import('./store/store.js').Store} store
- * @param {(operation: 'retry' | 'cancel' | 'remove', selector: unknown, options: unknown)
+ * @param {(operation: 'retry' | 'rerun' | 'cancel' | 'remove', selector: unknown, options: unknown)
  *     => Promise<import('./types.js').BulkResult>} bulk The bulk methods (jobs_bulk.js).
  * @returns {import('./sqlane.js').SqlaneJobs}
  */
@@ -218,6 +218,7 @@ export function createJobsApi(store, bulk) {
             return store.keyStats({ limit: /** @type {number} */ (limit), type: type ?? null, orderBy });
         },
         retry: (/** @type {unknown} */ selector, /** @type {unknown} */ options) => bulk('retry', selector, options),
+        rerun: (/** @type {unknown} */ selector, /** @type {unknown} */ options) => bulk('rerun', selector, options),
         cancel: (/** @type {unknown} */ selector, /** @type {unknown} */ options) => bulk('cancel', selector, options),
         remove: (/** @type {unknown} */ selector, /** @type {unknown} */ options) => bulk('remove', selector, options),
     });

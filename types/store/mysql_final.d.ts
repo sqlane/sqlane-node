@@ -20,7 +20,7 @@ export declare function renewLeases(executor: Executor, p: string, jobs: OwnedJo
  */
 export declare function markTimedOut(executor: Executor, p: string, job: OwnedJob): Promise<boolean>;
 /**
- * The jobs are done: completed until their retention ends, without their payloads; their keys are freed. One
+ * The jobs are done: completed until their retention ends, with their payloads; their keys are freed. One
  * transaction for many jobs: one commit.
  * @param {Executor} executor
  * @param {string} p

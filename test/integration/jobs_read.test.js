@@ -211,7 +211,7 @@ describe('jobs.get()', () => {
         });
     });
 
-    test('a completed job: its times, no payload; a failed job: its error with its code, its payload kept', async () => {
+    test('a completed job: its times and its payload; a failed job: its error with its code, its payload kept', async () => {
         const sqlane = await freshSqlane();
 
         runnerOf(sqlane).mount([handle('ok', () => {})]);
@@ -228,7 +228,7 @@ describe('jobs.get()', () => {
         const failed = await sqlane.jobs.get(broken.id);
 
         expect(completed).toMatchObject({ status: 'completed', attempts: 1, lastError: null });
-        expect(completed).not.toHaveProperty('payload');
+        expect(completed).toMatchObject({ payload: { n: 1 } });
         expect(completed?.startedAt).toBeInstanceOf(Date);
         expect(completed?.finishedAt).toBeInstanceOf(Date);
         // The default retention of a completed job: 1 h
@@ -432,6 +432,8 @@ describe('jobs.list()', () => {
         expect(pending.jobs.map(job => job.payload)).toStrictEqual([{ n: 3 }, { n: 2 }]);
         await expect(sqlane.jobs.list({ lane: 'ok', status: ['failed', 'completed'] }))
             .resolves.toMatchObject({ jobs: [{ id: done.id, status: 'completed' }], nextCursor: null });
+        await expect(sqlane.jobs.list({ lane: 'ok', status: 'completed' }, { includePayload: true }))
+            .resolves.toMatchObject({ jobs: [{ id: done.id, status: 'completed', payload: { n: 1 } }], nextCursor: null });
         await expect(sqlane.jobs.list({ lane: 'none' })).resolves.toStrictEqual({ jobs: [], nextCursor: null });
 
         // undefined counts as absent; a null cursor is the first page

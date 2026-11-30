@@ -41,8 +41,8 @@
                 "max": 212
             },
             "blocks": {
-                "min": 3881,
-                "max": 3908
+                "min": 3078,
+                "max": 3111
             }
         },
         "idle": {
@@ -86,8 +86,8 @@
                 "max": 1299
             },
             "blocks": {
-                "min": 7239,
-                "max": 7245
+                "min": 6939,
+                "max": 6945
             }
         },
         "global_rate_limits": {
@@ -101,8 +101,8 @@
                 "max": 1493
             },
             "blocks": {
-                "min": 10141,
-                "max": 10173
+                "min": 9841,
+                "max": 9883
             }
         },
         "paused_lane_blocked": {
@@ -116,8 +116,8 @@
                 "max": 809
             },
             "blocks": {
-                "min": 215502,
-                "max": 215702
+                "min": 215004,
+                "max": 215502
             }
         },
         "fair_groups_run": {
@@ -131,8 +131,8 @@
                 "max": 211
             },
             "blocks": {
-                "min": 3859,
-                "max": 3884
+                "min": 3061,
+                "max": 3087
             }
         }
     },
@@ -170,12 +170,12 @@
         "run": {
             "operations": 200,
             "statements": {
-                "min": 2001,
-                "max": 2001
+                "min": 1801,
+                "max": 1801
             },
             "rows": {
-                "min": 2198,
-                "max": 2198
+                "min": 1998,
+                "max": 1998
             },
             "blocks": {
                 "min": 0,
@@ -215,12 +215,12 @@
         "global_limits": {
             "operations": 100,
             "statements": {
-                "min": 1701,
-                "max": 1701
+                "min": 1601,
+                "max": 1601
             },
             "rows": {
-                "min": 32890,
-                "max": 32890
+                "min": 32790,
+                "max": 32790
             },
             "blocks": {
                 "min": 0,
@@ -230,12 +230,12 @@
         "global_rate_limits": {
             "operations": 100,
             "statements": {
-                "min": 1501,
-                "max": 1501
+                "min": 1401,
+                "max": 1401
             },
             "rows": {
-                "min": 13669,
-                "max": 13669
+                "min": 13569,
+                "max": 13569
             },
             "blocks": {
                 "min": 0,
@@ -245,12 +245,12 @@
         "paused_lane_blocked": {
             "operations": 100,
             "statements": {
-                "min": 1701,
-                "max": 1701
+                "min": 1601,
+                "max": 1601
             },
             "rows": {
-                "min": 221705,
-                "max": 221705
+                "min": 221605,
+                "max": 221605
             },
             "blocks": {
                 "min": 0,
@@ -260,12 +260,12 @@
         "fair_groups_run": {
             "operations": 200,
             "statements": {
-                "min": 2001,
-                "max": 2001
+                "min": 1801,
+                "max": 1801
             },
             "rows": {
-                "min": 1812,
-                "max": 1812
+                "min": 1612,
+                "max": 1612
             },
             "blocks": {
                 "min": 0,
@@ -307,12 +307,12 @@
         "run": {
             "operations": 200,
             "statements": {
-                "min": 2001,
-                "max": 2001
+                "min": 1801,
+                "max": 1801
             },
             "rows": {
-                "min": 2198,
-                "max": 2198
+                "min": 1998,
+                "max": 1998
             },
             "blocks": {
                 "min": 0,
@@ -352,12 +352,12 @@
         "global_limits": {
             "operations": 100,
             "statements": {
-                "min": 1701,
-                "max": 1701
+                "min": 1601,
+                "max": 1601
             },
             "rows": {
-                "min": 79296,
-                "max": 79296
+                "min": 79196,
+                "max": 79196
             },
             "blocks": {
                 "min": 0,
@@ -367,12 +367,12 @@
         "global_rate_limits": {
             "operations": 100,
             "statements": {
-                "min": 1501,
-                "max": 1501
+                "min": 1401,
+                "max": 1401
             },
             "rows": {
-                "min": 90382,
-                "max": 90382
+                "min": 90282,
+                "max": 90282
             },
             "blocks": {
                 "min": 0,
@@ -382,12 +382,12 @@
         "paused_lane_blocked": {
             "operations": 100,
             "statements": {
-                "min": 1701,
-                "max": 1701
+                "min": 1601,
+                "max": 1601
             },
             "rows": {
-                "min": 162006,
-                "max": 162091
+                "min": 161906,
+                "max": 161986
             },
             "blocks": {
                 "min": 0,
@@ -397,12 +397,12 @@
         "fair_groups_run": {
             "operations": 200,
             "statements": {
-                "min": 2001,
-                "max": 2001
+                "min": 1801,
+                "max": 1801
             },
             "rows": {
-                "min": 1812,
-                "max": 1812
+                "min": 1612,
+                "max": 1612
             },
             "blocks": {
                 "min": 0,
@@ -444,12 +444,12 @@
         "run": {
             "operations": 200,
             "statements": {
-                "min": 2001,
-                "max": 2001
+                "min": 1801,
+                "max": 1801
             },
             "rows": {
-                "min": 2198,
-                "max": 2198
+                "min": 1998,
+                "max": 1998
             },
             "blocks": {
                 "min": 0,
@@ -489,12 +489,12 @@
         "global_limits": {
             "operations": 100,
             "statements": {
-                "min": 1701,
-                "max": 1701
+                "min": 1601,
+                "max": 1601
             },
             "rows": {
-                "min": 79296,
-                "max": 79296
+                "min": 79196,
+                "max": 79196
             },
             "blocks": {
                 "min": 0,
@@ -504,12 +504,12 @@
         "global_rate_limits": {
             "operations": 100,
             "statements": {
-                "min": 1501,
-                "max": 1501
+                "min": 1401,
+                "max": 1401
             },
             "rows": {
-                "min": 89814,
-                "max": 89814
+                "min": 89714,
+                "max": 89714
             },
             "blocks": {
                 "min": 0,
@@ -519,12 +519,12 @@
         "paused_lane_blocked": {
             "operations": 100,
             "statements": {
-                "min": 1701,
-                "max": 1701
+                "min": 1601,
+                "max": 1601
             },
             "rows": {
-                "min": 162006,
-                "max": 162006
+                "min": 161906,
+                "max": 161906
             },
             "blocks": {
                 "min": 0,
@@ -534,12 +534,12 @@
         "fair_groups_run": {
             "operations": 200,
             "statements": {
-                "min": 2001,
-                "max": 2001
+                "min": 1801,
+                "max": 1801
             },
             "rows": {
-                "min": 1812,
-                "max": 1812
+                "min": 1612,
+                "max": 1612
             },
             "blocks": {
                 "min": 0,
@@ -589,8 +589,8 @@
                 "max": 212
             },
             "blocks": {
-                "min": 3887,
-                "max": 3904
+                "min": 3085,
+                "max": 3105
             }
         },
         "idle": {
@@ -634,8 +634,8 @@
                 "max": 1299
             },
             "blocks": {
-                "min": 7696,
-                "max": 7697
+                "min": 7396,
+                "max": 7397
             }
         },
         "global_rate_limits": {
@@ -649,8 +649,8 @@
                 "max": 1493
             },
             "blocks": {
-                "min": 10632,
-                "max": 10664
+                "min": 10342,
+                "max": 10364
             }
         },
         "paused_lane_blocked": {
@@ -664,8 +664,8 @@
                 "max": 809
             },
             "blocks": {
-                "min": 215253,
-                "max": 215255
+                "min": 214853,
+                "max": 214855
             }
         },
         "fair_groups_run": {
@@ -679,8 +679,8 @@
                 "max": 211
             },
             "blocks": {
-                "min": 3848,
-                "max": 3904
+                "min": 3061,
+                "max": 3109
             }
         }
     }

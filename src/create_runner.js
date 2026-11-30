@@ -24,7 +24,10 @@ const RUNNER_OPTION_NAMES = ['localMaxConcurrency', 'logger'];
 
 /** The latest migration that the claims and the scheduler need: their statements read its table and column */
 const REQUIRED_MIGRATION = '0010_pause';
-/** The migration of the fair groups: optional in 10.x. Without it, the lanes with fairGroup are claimed FIFO */
+/**
+ * The migration of the fair groups: required by the status reads from 11.0, not by the runner. Without it, the lanes
+ * with fairGroup are claimed FIFO
+ */
 const FAIR_GROUPS_MIGRATION = '0011_fair_groups';
 
 /**

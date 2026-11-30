@@ -509,6 +509,9 @@ export async function publicApiTypes() {
     expectTypeOf(retried.affectedJobIds).toEqualTypeOf(/** @type {string[] | undefined} */ (undefined));
     expectTypeOf(retried.ignoredJobs[0].reason)
         .toEqualTypeOf(/** @type {'not_found' | 'status' | 'no_payload'} */ ('status'));
+    const rerun = await sqlane.jobs.rerun({ lane: job, status: 'completed' }, { connection, strict: false });
+
+    expectTypeOf(rerun).toEqualTypeOf(/** @type {import('@sqlane/core').BulkResult} */ (retried));
     await sqlane.jobs.cancel({ lane: job, status: 'blocked' }, { mode: 'batches' });
     await sqlane.jobs.remove({ lane: 'build_report' }, { connection: mysqlPool, strict: false });
 
@@ -605,13 +608,14 @@ export async function publicApiTypes() {
     /** @type {import('@sqlane/core').SqlaneJobs} */
     // @ts-expect-error keyStats is missing
     const mockWithoutKeyStats = {
-        get: anyMethod, list: anyMethod, retry: anyMethod, cancel: anyMethod, remove: anyMethod,
+        get: anyMethod, list: anyMethod, retry: anyMethod, rerun: anyMethod, cancel: anyMethod, remove: anyMethod,
     };
     /** @type {import('@sqlane/core').SqlaneJobs} */
     const mock = {
         get: anyMethod,
         list: anyMethod,
         retry: anyMethod,
+        rerun: anyMethod,
         cancel: anyMethod,
         remove: anyMethod,
         keyStats: anyMethod,
@@ -642,6 +646,8 @@ export async function publicApiTypes() {
     await sqlane.jobs.remove({ jobIds: ['a'], status: 'failed' });
     // @ts-expect-error budget is for retry
     await sqlane.jobs.cancel({ jobIds: ['a'] }, { budget: 'reset' });
+    // @ts-expect-error budget is for retry: a rerun resets the attempts
+    await sqlane.jobs.rerun({ jobIds: ['a'] }, { budget: 'reset' });
     // @ts-expect-error not a mode
     await sqlane.jobs.cancel({ jobIds: ['a'] }, { mode: 'fast' });
     expectTypeOf(new JobCancelledError().code).toEqualTypeOf(/** @type {string} */ (''));

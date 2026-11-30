@@ -2,12 +2,12 @@ export type JobStatus = import('./types.js').JobStatus;
 export type BulkIgnoredJob = import('./types.js').BulkIgnoredJob;
 export type BulkResult = import('./types.js').BulkResult;
 export type Executor = import('./types.js').Executor;
-export type Operation = 'retry' | 'cancel' | 'remove';
+export type Operation = 'retry' | 'rerun' | 'cancel' | 'remove';
 /** @typedef {import('./types.js').JobStatus} JobStatus */
 /** @typedef {import('./types.js').BulkIgnoredJob} BulkIgnoredJob */
 /** @typedef {import('./types.js').BulkResult} BulkResult */
 /** @typedef {import('./types.js').Executor} Executor */
-/** @typedef {'retry' | 'cancel' | 'remove'} Operation */
+/** @typedef {'retry' | 'rerun' | 'cancel' | 'remove'} Operation */
 /** @type {Record<Operation, readonly JobStatus[]>} The statuses that each operation changes, and its default */
 export declare const ACCEPTED: Record<Operation, readonly JobStatus[]>;
 export type BulkCall = {
@@ -57,7 +57,7 @@ export type Outcome = {
         attempts: number;
     }[];
     /**
-     * The lanes of the retried jobs.
+     * The lanes of the retried or rerun jobs.
      */
     lanes: string[];
     /**
@@ -85,7 +85,7 @@ export type BulkDeps = {
  * @property {string[]} ids The changed ids (on MySQL outside a transaction: the locked ones).
  * @property {BulkIgnoredJob[]} ignored
  * @property {{ id: string, lane: string, attempts: number }[]} cancelled
- * @property {string[]} lanes The lanes of the retried jobs.
+ * @property {string[]} lanes The lanes of the retried or rerun jobs.
  * @property {string[]} keys The concurrency keys of the pending jobs cancelled or removed.
  */
 /**
