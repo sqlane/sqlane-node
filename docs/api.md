@@ -54,8 +54,9 @@ await runner.start();
     - [`sqlane.enqueueMany`](#sqlaneenqueuemany)
     - [`sqlane.jobs.get`](#sqlanejobsget)
     - [`sqlane.jobs.list`](#sqlanejobslist)
-    - [`sqlane.jobs.retry`, `cancel` and `remove`](#sqlanejobsretry-cancel-and-remove)
+    - [`sqlane.jobs.retry`, `rerun`, `cancel` and `remove`](#sqlanejobsretry-rerun-cancel-and-remove)
         - [`sqlane.jobs.retry`](#sqlanejobsretry)
+        - [`sqlane.jobs.rerun`](#sqlanejobsrerun)
         - [`sqlane.jobs.cancel`](#sqlanejobscancel)
         - [`sqlane.jobs.remove`](#sqlanejobsremove)
     - [`sqlane.jobs.keyStats`](#sqlanejobskeystats)
@@ -341,8 +342,8 @@ The handler's argument, one per attempt.
 
 - **Stop on abort.** Pass `signal` to `fetch`, your driver or SDK, or check `signal.aborted`.
 - **After an abort,** sqlane ignores how the handler ends; after a timeout the attempt fails.
-- **`runAt`.** Retries, stalls, releases, `runner.drain({ includeDelayed })` and `jobs.retry()` move it; waiting on a
-  global limit key does not. `startedAt − runAt` is how late the job started.
+- **`runAt`.** Retries, stalls, releases, `runner.drain({ includeDelayed })`, `jobs.retry()` and `jobs.rerun()` move
+  it; waiting on a global limit key does not. `startedAt − runAt` is how late the job started.
 
 **Example**
 
@@ -602,17 +603,17 @@ Creates the sqlane instance over your database. It connects, migrates and starts
 createSqlane<C>(options: SqlaneOptions<C>): Sqlane<C>
 ```
 
-| Option            | Type                           | Default        | Description                                                                     |
-| ----------------- | ------------------------------ | -------------- | ------------------------------------------------------------------------------- |
-| `adapter`         | `Adapter<C>`                   | required       | Your driver's or ORM's [adapter](#adapters), over a small pool of sqlane's own. |
-| `tablePrefix`     | `string`                       | `'sqlane_'`    | Prefix of sqlane's tables; matches `^[a-z][a-z0-9_]{0,31}$`.                    |
-| `defaults`        | `JobDefaults`                  | see below      | Job options of every lane that does not set its own.                            |
-| `hint`            | [`Hint`](#hint) \| `null`      | `null`         | Wakes the other processes when a lane has work.                                 |
-| `logger`          | `Logger`                       | none (no logs) | Receives sqlane's logs; also the runner's default logger.                       |
-| `onEvent`         | `(event: SqlaneEvent) => void` | none           | Receives every [event](#events) of the runners and of this instance.            |
-| `pollInterval`    | [`Duration`](#durations) > 0   | `'5s'`         | How often a started runner looks for jobs when nothing wakes it.                |
-| `maxPayloadBytes` | integer ≥ 1                    | `262144`       | Largest payload, in UTF-8 bytes of its JSON text (256 KiB).                     |
-| `cleanup`         | `boolean`                      | `true`         | Lets started runners delete jobs whose [retention](#retention) has ended.       |
+| Option            | Type                           | Default        | Description                                                                                    |
+| ----------------- | ------------------------------ | -------------- | ---------------------------------------------------------------------------------------------- |
+| `adapter`         | `Adapter<C>`                   | required       | Your driver's or ORM's [adapter](#adapters), over a small pool of sqlane's own.                |
+| `tablePrefix`     | `string`                       | `'sqlane_'`    | Prefix of sqlane's tables; matches `^[a-z][a-z0-9_]{0,31}$`.                                   |
+| `defaults`        | `JobDefaults`                  | see below      | Job options of every lane that does not set its own.                                           |
+| `hint`            | [`Hint`](#hint) \| `null`      | `null`         | Wakes the other processes when a lane has work.                                                |
+| `logger`          | `Logger`                       | none (no logs) | Receives sqlane's logs; also the runner's default logger.                                      |
+| `onEvent`         | `(event: SqlaneEvent) => void` | none           | Receives every [event](#events) of the runners and of this instance.                           |
+| `pollInterval`    | [`Duration`](#durations) > 0   | `'5s'`         | How often a started runner looks for jobs when nothing wakes it.                               |
+| `maxPayloadBytes` | integer ≥ 1                    | `262144`       | Largest payload, in UTF-8 bytes of its JSON text (256 KiB).                                    |
+| `cleanup`         | `boolean`                      | `true`         | Lets started runners delete jobs whose [retention](#retention) has ended, with their payloads. |
 
 **`adapter`** fixes `C`: the connections and transactions that `enqueue` accepts. sqlane claims jobs (a runner claims
 a job when it takes a due one to run it) and writes results through its pool.
@@ -800,7 +801,8 @@ sqlane.jobs.get<P = any>(jobId: string): Promise<JobRecord<P> | null>
 - **Job ids** are `<lane>:<dedupeKey>`, a schedule's job id, or a ULID. Pass the full id, not the dedupe key.
 - **Strings that cannot be ids** (empty, over 255 characters, not printable ASCII, or with a leading or trailing
   space) resolve to `null` without a query.
-- **`payload`** is included whenever the database holds one; a completed job has none.
+- **`payload`** is included whenever the database holds one: in every status, until the job is deleted. A job has
+  none only if its payload is missing (a broken enqueue outside a transaction, a manual change).
 - **`P`** is a TypeScript type only; sqlane does not check it.
 - **Connections.** `get` reads with the adapter's pool, outside your transactions, without a lock. It works before
   `runner.start()` and after `close()`.
@@ -884,13 +886,14 @@ do {
 } while (cursor !== null);
 ```
 
-### `sqlane.jobs.retry`, `cancel` and `remove`
+### `sqlane.jobs.retry`, `rerun`, `cancel` and `remove`
 
-`retry` runs failed jobs again, `cancel` fails waiting jobs, and `remove` deletes jobs, many per call. They share
-arguments, result and transaction rules. See [Job lifecycle](#job-lifecycle).
+`retry` runs failed jobs again, `rerun` runs completed jobs again, `cancel` fails waiting jobs, and `remove` deletes
+jobs, many per call. They share arguments, result and transaction rules. See [Job lifecycle](#job-lifecycle).
 
 ```ts
 sqlane.jobs.retry(selector: JobSelector, options?: RetryOptions): Promise<BulkResult>
+sqlane.jobs.rerun(selector: JobSelector, options?: BulkOptions): Promise<BulkResult>
 sqlane.jobs.cancel(selector: JobSelector, options?: BulkOptions): Promise<BulkResult>
 sqlane.jobs.remove(selector: JobSelector, options?: BulkOptions): Promise<BulkResult>
 ```
@@ -898,6 +901,7 @@ sqlane.jobs.remove(selector: JobSelector, options?: BulkOptions): Promise<BulkRe
 | Method   | Changes jobs in status (never `running`)    | Default `status` of a filter |
 | -------- | ------------------------------------------- | ---------------------------- |
 | `retry`  | `failed`                                    | `'failed'`                   |
+| `rerun`  | `completed`                                 | `'completed'`                |
 | `cancel` | `pending`, `blocked`                        | both                         |
 | `remove` | `pending`, `blocked`, `completed`, `failed` | all four                     |
 
@@ -931,11 +935,11 @@ An id that cannot be a job id finds no job, as with [`jobs.get`](#sqlanejobsget)
 
 `BulkIgnoredJob`:
 
-| Field    | Type                                          | Description                                                                  |
-| -------- | --------------------------------------------- | ---------------------------------------------------------------------------- |
-| `jobId`  | `string`                                      | The id, as you passed it.                                                    |
-| `reason` | `'not_found'` \| `'status'` \| `'no_payload'` | No such job; a status the method does not change; or no payload for `retry`. |
-| `status` | `JobStatus`                                   | The job's status, with `'status'` and `'no_payload'`.                        |
+| Field    | Type                                          | Description                                                                             |
+| -------- | --------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `jobId`  | `string`                                      | The id, as you passed it.                                                               |
+| `reason` | `'not_found'` \| `'status'` \| `'no_payload'` | No such job; a status the method does not change; or no payload for `retry` or `rerun`. |
+| `status` | `JobStatus`                                   | The job's status, with `'status'` and `'no_payload'`.                                   |
 
 More reasons may come in a minor version: handle an unknown `reason`.
 
@@ -948,7 +952,8 @@ More reasons may come in a minor version: handle an unknown `reason`.
 
 `IgnoredJobsError` has the code `IGNORED_JOBS` and an `ignoredJobs` list. Database and driver errors pass through.
 See [Errors](#errors). Options that do not go together: `jobIds` with `lane`, or neither, or `status` with `jobIds`;
-`strict` with a filter; `mode: 'batches'` with `jobIds`, `connection` or `strict`; `budget` with `cancel` or `remove`.
+`strict` with a filter; `mode: 'batches'` with `jobIds`, `connection` or `strict`; `budget` with `rerun`, `cancel` or
+`remove`.
 
 **Transactions.**
 
@@ -968,6 +973,7 @@ each at most once, so it ends even while new jobs arrive.
 | Method   | Work                                                                                                |
 | -------- | --------------------------------------------------------------------------------------------------- |
 | `retry`  | Wakes the runners of the retried lanes.                                                             |
+| `rerun`  | Wakes the runners of the rerun lanes.                                                               |
 | `cancel` | Emits a `cancelled` [event](#events) per job, with `jobId`, `lane` and `attempt`; then as `remove`. |
 | `remove` | Rechecks the global concurrency limit keys of `pending` jobs, so a blocked job may start.           |
 
@@ -978,7 +984,7 @@ at once. A failure here never rejects the call: sqlane emits an `error` event wi
 **Notes**
 
 - A job claimed by a runner during the call is left, and reported with its new status (or `not_found`).
-- A call that is not all or nothing may have changed some jobs before it rejected. Rerun it without `strict`.
+- A call that is not all or nothing may have changed some jobs before it rejected. Call it again without `strict`.
 - No runner needed: they work before `runner.start()` and after `runner.close()`.
 
 **Example**
@@ -1000,7 +1006,8 @@ Runs `failed` jobs again: each becomes `pending` and may start now, keeping its 
 sqlane.jobs.retry(selector: JobSelector, options?: RetryOptions): Promise<BulkResult>
 ```
 
-Selector, other options and result: see [`retry`, `cancel` and `remove`](#sqlanejobsretry-cancel-and-remove).
+Selector, other options and result: see
+[`retry`, `rerun`, `cancel` and `remove`](#sqlanejobsretry-rerun-cancel-and-remove).
 
 **`budget`** sets the retried job's attempts:
 
@@ -1013,8 +1020,8 @@ The new maximums stay: a later `'reset'` does not restore the enqueue's values.
 
 **Notes**
 
-- A `completed` job has no payload left: ignored as `'status'`. A failed job without a payload is skipped, reported
-  as `'no_payload'` with `jobIds`.
+- A `completed` job is not retried, though it keeps its payload: ignored as `'status'`; see
+  [`rerun`](#sqlanejobsrerun). A failed job without a payload is skipped, reported as `'no_payload'` with `jobIds`.
 - `finishedAt`, `expiresAt` and `blockedOn` become `null`; `lastError` stays until the next error.
 - `runAt` is now, or later while an earlier run still keeps a place in a global concurrency limit key (after a
   [stall](#stalls) or a [release on close](#closing-a-runner)).
@@ -1026,6 +1033,34 @@ The new maximums stay: a later `'reset'` does not restore the enqueue's values.
 await sqlane.jobs.retry({ lane: sendEmail }, { budget: 'one_more', mode: 'batches' });
 ```
 
+#### `sqlane.jobs.rerun`
+
+Runs `completed` jobs again: each becomes `pending` and may start now, keeping its id, `enqueuedAt` and payload.
+
+```ts
+sqlane.jobs.rerun(selector: JobSelector, options?: BulkOptions): Promise<BulkResult>
+```
+
+Selector, options and result: see [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobsretry-rerun-cancel-and-remove).
+
+**Notes**
+
+- The job changes in place: its id, `enqueuedAt`, `startedAt`, payload, dedupe key, `maxAttempts`, `maxStalls`,
+  retention and global limits stay as stored.
+- `attempts` and `stalls` go back to 0. `finishedAt`, `expiresAt` and `blockedOn` become `null`; `lastError` stays
+  until the next error.
+- `runAt` is now, or later while an earlier run still keeps a place in a global concurrency limit key (after a
+  [stall](#stalls) or a [release on close](#closing-a-runner)).
+- A completed job without a payload is skipped, reported as `'no_payload'` with `jobIds`.
+- The job runs again with its lane's handler, so make handlers idempotent; see [Job lifecycle](#job-lifecycle).
+  `rerun` emits no event.
+
+**Example**
+
+```ts
+await sqlane.jobs.rerun({ jobIds: [jobId] });
+```
+
 #### `sqlane.jobs.cancel`
 
 Cancels `pending` and `blocked` jobs: each becomes `failed` at once, without running again.
@@ -1034,7 +1069,7 @@ Cancels `pending` and `blocked` jobs: each becomes `failed` at once, without run
 sqlane.jobs.cancel(selector: JobSelector, options?: BulkOptions): Promise<BulkResult>
 ```
 
-Selector, options and result: see [`retry`, `cancel` and `remove`](#sqlanejobsretry-cancel-and-remove).
+Selector, options and result: see [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobsretry-rerun-cancel-and-remove).
 
 **Notes**
 
@@ -1058,7 +1093,7 @@ Deletes jobs and their payloads, in any status but `running`.
 sqlane.jobs.remove(selector: JobSelector, options?: BulkOptions): Promise<BulkResult>
 ```
 
-Selector, options and result: see [`retry`, `cancel` and `remove`](#sqlanejobsretry-cancel-and-remove).
+Selector, options and result: see [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobsretry-rerun-cancel-and-remove).
 
 **Notes**
 
@@ -1481,7 +1516,7 @@ none is missing.
 - **`targetVersion`** is `'X.Y.Z'`, from `'6.0.0'` up to the installed version (an installed `10.0.0-rc.1` counts as
   `10.0.0`). `'v9.0.0'`, `'9.0'` and pre-releases are invalid.
 - **Required and optional.** A migration up to `X.0.0` of the installed major version is required. A later one is
-  optional: only its feature needs it, such as `0011_fair_groups` for a [`fairGroup`](#fair-groups).
+  optional: only its feature needs it.
 - **The server check** runs at the first `migrate()` or `runner.start()` of an instance, and again after a failure.
 
 **Running it from your own migration tool.** Each migration file calls `migrate` with a pinned version. Its `down`
@@ -1491,7 +1526,7 @@ Run it outside your tool's transaction, with your app's `tablePrefix` and, in `d
 **Example.** A Knex migration file; `config` makes Knex run it without a transaction:
 
 ```ts
-// migrations/20261101_sqlane_10_0_0.ts
+// migrations/20261201_sqlane_11_0_0.ts
 import type { Knex } from 'knex';
 import { createSqlane } from '@sqlane/core';
 import { knexAdapter } from '@sqlane/core/adapter-knex';
@@ -1501,11 +1536,11 @@ export const config = { transaction: false };
 const sqlaneOf = (knex: Knex) => createSqlane({ adapter: knexAdapter(knex, { dialect: 'postgres' }) });
 
 export async function up(knex: Knex) {
-    await sqlaneOf(knex).schema.migrate({ targetVersion: '10.0.0' });
+    await sqlaneOf(knex).schema.migrate({ targetVersion: '11.0.0' });
 }
 
 export async function down(knex: Knex) {
-    await sqlaneOf(knex).schema.rollback({ targetVersion: '9.0.0', lockTimeout: '10s' });
+    await sqlaneOf(knex).schema.rollback({ targetVersion: '10.1.0', lockTimeout: '10s' });
 }
 ```
 
@@ -1546,7 +1581,7 @@ sqlane.schema.rollback(options: RollbackOptions): Promise<{ reverted: string[] }
 **Example.** See the `down` in [`migrate`](#sqlaneschemamigrate):
 
 ```ts
-const { reverted } = await sqlane.schema.rollback({ targetVersion: '9.0.0', lockTimeout: '10s' });
+const { reverted } = await sqlane.schema.rollback({ targetVersion: '10.1.0', lockTimeout: '10s' });
 ```
 
 ### `sqlane.schema.drop`
@@ -2044,7 +2079,7 @@ app.get('/health/jobs', (req, res) => {
 ### Job lifecycle
 
 A job's `status` says where it is in its life. Most changes made by a runner emit an [event](#events); `jobs.retry`,
-`jobs.remove`, and `jobs.cancel` inside your transaction emit none.
+`jobs.rerun`, `jobs.remove`, and `jobs.cancel` inside your transaction emit none.
 
 **Delivery.** A job runs at least once, and may run again after its handler did its work (after a stall, a release or
 a lost lease): make handlers idempotent, for example with a unique key in your own table.
@@ -2072,7 +2107,8 @@ A blocked job's `JobRecord.blockedOn` says what it waits for. There is no `cance
    └──────── running ───────────┘
                 │
                 ├───────► completed
-                │
+                │             │
+                │             └──► pending   (jobs.rerun)
                 ▼
               failed ◄─── cancel (pending or blocked)
                 │
@@ -2125,15 +2161,18 @@ At the deadline of [`runner.close`](#runnerclose), each unfinished handler's `si
 `mode: 'release'` (default) makes the job `pending`, using no attempt (event: `released`); it can run again 2 seconds
 after `exitsBy`, so the old handler cannot overlap it. `'abandon'` lets it stall.
 
-#### Cancel, retry and remove
+#### Cancel, retry, rerun and remove
 
-`jobs.cancel`, `jobs.retry` and `jobs.remove` never change a `running` job; see
-[`sqlane.jobs.retry`, `cancel` and `remove`](#sqlanejobsretry-cancel-and-remove).
+`jobs.cancel`, `jobs.retry`, `jobs.rerun` and `jobs.remove` never change a `running` job; see
+[`sqlane.jobs.retry`, `rerun`, `cancel` and `remove`](#sqlanejobsretry-rerun-cancel-and-remove).
 
 #### Retention
 
 - sqlane keeps a finished job for the lane's `retention` (default `completed: '1h'`, `failed: '30d'`, cancelled
-  jobs included), until `JobRecord.expiresAt`; then a started runner deletes it.
+  jobs included), until `JobRecord.expiresAt`; then a started runner deletes it. The payload lives as long as its
+  job: a completed or failed job keeps it until then, and the job and its payload are deleted together.
+- With large payloads, a shorter `completed` retention frees the space sooner. It also shortens the time in which a
+  dedupe key adds no new job, and in which [`jobs.rerun`](#sqlanejobsrerun) can run the job again.
 - `createSqlane({ cleanup: false })` turns deletion off.
 - A finished job keeps its dedupe key until sqlane deletes it.
 
@@ -2530,8 +2569,9 @@ A `JobRecord` is a job as [`sqlane.jobs.get`](#sqlanejobsget) and [`sqlane.jobs.
 - **`expiresAt`.** The job stays readable until cleanup deletes it; see [Retention](#retention).
 - **`lastError`.** Written for a failed attempt, a stall, a global `RateLimitedError` and `jobs.cancel`; kept if the
   job later completes.
-- **`payload`.** Absent when `jobs.list` ran without `includePayload`, or the database holds none, as for a completed
-  job.
+- **`payload`.** Absent when `jobs.list` ran without `includePayload`, or the payload is missing (a broken enqueue
+  outside a transaction, a manual change). A job keeps its payload in every status, until cleanup or `jobs.remove`
+  deletes both.
 
 **Limit keys: which `key` is which.**
 
@@ -2652,9 +2692,9 @@ type Hint = {
 **Channel and message.** The channel is `tablePrefix` + `ready` (`'sqlane_ready'` by default). A message is a lane
 name or `'*'`; pass it to `onMessage` unchanged.
 
-**When sqlane publishes.** Whenever a lane may have a job to run now, such as after an enqueue or a `jobs.retry`. After
-an enqueue, it publishes on commit if your adapter reports commits, else at once; receivers then keep looking until
-the job is visible.
+**When sqlane publishes.** Whenever a lane may have a job to run now, such as after an enqueue, a `jobs.retry` or a
+`jobs.rerun`. After an enqueue, it publishes on commit if your adapter reports commits, else at once; receivers then
+keep looking until the job is visible.
 
 **Failures.** A failure in your `Hint` never rejects a sqlane call; `enqueue` does not wait for `publish`. sqlane logs
 it and emits an [`error` event](#events) with this `operation`:
@@ -2721,7 +2761,7 @@ Every error sqlane creates is a `SqlaneError` with a stable `code`. All classes 
 | `ClosedError`                  | `CLOSED`                    | `start`, `drain` or `mount` after [`runner.close`](#runnerclose), or `createRunner` or a schema change after [`sqlane.close`](#sqlaneclose).                                                                                                                                                     |
 | `DrainTimeoutError`            | `DRAIN_TIMEOUT`             | [`runner.drain`](#runnerdrain) passes its `timeout`.                                                                                                                                                                                                                                             |
 | `MigrationLockTimeoutError`    | `MIGRATION_LOCK_TIMEOUT`    | [`schema.migrate`](#sqlaneschemamigrate), [`rollback`](#sqlaneschemarollback) or [`drop`](#sqlaneschemadrop) waits past `lockTimeout` for its lock.                                                                                                                                              |
-| `IgnoredJobsError`             | `IGNORED_JOBS`              | A [bulk `sqlane.jobs` method](#sqlanejobsretry-cancel-and-remove) with `strict: true` would ignore some ids; nothing changes.                                                                                                                                                                    |
+| `IgnoredJobsError`             | `IGNORED_JOBS`              | A [bulk `sqlane.jobs` method](#sqlanejobsretry-rerun-cancel-and-remove) with `strict: true` would ignore some ids; nothing changes.                                                                                                                                                              |
 | `JobTimeoutError`              | `JOB_TIMEOUT`               | An attempt passes the lane's `timeout`: aborts the [`signal`](#the-handler-context) and fails the attempt.                                                                                                                                                                                       |
 | `ShutdownError`                | `SHUTDOWN`                  | [`runner.close`](#runnerclose) reaches its deadline with the handler running: aborts its `signal`.                                                                                                                                                                                               |
 | `LeaseLostError`               | `LEASE_LOST`                | The runner cannot renew the lease in time: aborts the handler's `signal`.                                                                                                                                                                                                                        |
@@ -2790,7 +2830,7 @@ onEvent?: (event: SqlaneEvent) => void
 | ----------------------- | --------------------------------------------------------- | --------------------------------------------------------------------- |
 | `claimed`               | `runAt`, `enqueuedAt`, `startedAt` (`Date`)               | The handler starts.                                                   |
 | `completed`             | `durationMs`                                              | The handler returned.                                                 |
-| `retried`               | `durationMs`, `delayMs`, `error`                          | The attempt failed; the job reruns after `delayMs`.                   |
+| `retried`               | `durationMs`, `delayMs`, `error`                          | The attempt failed; the job runs again after `delayMs`.               |
 | `failed`                | `durationMs`, `error`                                     | The job failed for good.                                              |
 | `rate_limited`          | `durationMs`, `limit`, `key`, `scope`, `retryAt`, `error` | The handler threw a `RateLimitedError`; the job waits.                |
 | `timed_out`             | `durationMs`                                              | The attempt passed `timeout`; `signal` aborted.                       |

@@ -30,6 +30,12 @@ export async function exactOptionalTypes() {
         strict: undefined,
         includeAffectedJobIds: undefined,
     });
+    await sqlane.jobs.rerun({ jobIds: ['a'], lane: undefined, status: undefined }, {
+        connection: undefined,
+        mode: undefined,
+        strict: undefined,
+        includeAffectedJobIds: undefined,
+    });
     await sqlane.jobs.cancel({ lane: 'build_report', status: undefined, jobIds: undefined }, { strict: undefined });
     await sqlane.jobs.remove({ lane: 'build_report' }, { connection: undefined, mode: undefined });
 

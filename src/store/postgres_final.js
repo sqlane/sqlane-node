@@ -122,9 +122,6 @@ async function completeJob(executor, p, job) {
              WHERE id = $1 AND lock_token = $2
             RETURNING id
         ),
-        payloads AS (
-            DELETE FROM ${p}payloads WHERE id = $1 AND EXISTS (SELECT FROM done)
-        ),
         holds AS (
             DELETE FROM ${p}concurrency_slots WHERE job_id = $1 AND lock_token = $2
         )
@@ -135,7 +132,7 @@ async function completeJob(executor, p, job) {
 }
 
 /**
- * The jobs are done: completed until their retention ends, without their payloads; their slots are freed. One
+ * The jobs are done: completed until their retention ends, with their payloads; their slots are freed. One
  * statement for many jobs.
  * @param {Executor} executor
  * @param {string} p
@@ -159,9 +156,6 @@ export async function completeJobs(executor, p, jobs) {
               FROM owned
              WHERE j.id = owned.id AND j.lock_token = owned.lock_token
             RETURNING j.id
-        ),
-        payloads AS (
-            DELETE FROM ${p}payloads WHERE id IN (SELECT id FROM done)
         ),
         holds AS (
             DELETE FROM ${p}concurrency_slots s USING owned WHERE s.job_id = owned.id AND s.lock_token = owned.lock_token

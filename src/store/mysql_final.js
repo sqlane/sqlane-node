@@ -105,7 +105,7 @@ async function lingerHolds(executor, p, job, lingerMs) {
 }
 
 /**
- * The jobs are done: completed until their retention ends, without their payloads; their keys are freed. One
+ * The jobs are done: completed until their retention ends, with their payloads; their keys are freed. One
  * transaction for many jobs: one commit.
  * @param {Executor} executor
  * @param {string} p
@@ -123,13 +123,6 @@ export async function completeJobs(executor, p, jobs) {
                updated_at = ${NOW}
          WHERE id IN (${placeholders(ids.length)}) AND (id, lock_token) IN (${jobs.map(() => '(?, ?)').join(', ')})
     `, [...ids, ...jobs.flatMap(job => [job.id, job.lockToken])]);
-
-    if (changed) {
-        await executor.run(`
-            DELETE pl FROM ${p}payloads pl JOIN ${p}jobs j ON j.id = pl.id
-             WHERE pl.id IN (${placeholders(ids.length)}) AND j.status = 'completed'
-        `, ids);
-    }
 
     const withKeys = jobs.filter(job => job.limits?.length);
 

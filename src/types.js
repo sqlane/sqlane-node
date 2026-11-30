@@ -154,9 +154,9 @@
  * @property {readonly { key: string, max: number }[]} globalConcurrencyLimits Its keys, sorted, with their maxes.
  * @property {Date | null} scheduledAt The slot of a job of a schedule (also when it runs late); else null.
  * @property {Date} runAt The job's due time, as stored: its place in line. A retry, a release, a stall,
- *     `drain({ includeDelayed })` and `jobs.retry()` set it; a block on a key, its unblock and a `RateLimitedError`
- *     on a global rate key keep it. So the start delay, `startedAt − runAt`, includes the time on a key and a
- *     rate-limited run. From the app's clock with the `runAt` option, until the first rerun.
+ *     `drain({ includeDelayed })`, `jobs.retry()` and `jobs.rerun()` set it; a block on a key, its unblock and a
+ *     `RateLimitedError` on a global rate key keep it. So the start delay, `startedAt − runAt`, includes the time on a
+ *     key and a rate-limited run. From the app's clock with the `runAt` option, until the first of these sets it.
  * @property {Date} startedAt The start of this run, by the database clock, as `JobRecord.startedAt` shows it.
  * @property {string | null} fairGroup Its fair group (the lane's `fairGroup` at enqueue), whatever path claimed it.
  *     Null: none, or the runner's schema lacks `0011_fair_groups`.
@@ -596,14 +596,14 @@
  * @property {string} lane The lane.
  * @property {JobStatus} status The state when read. `pending` does not include `blocked`.
  * @property {number} attempts The finished attempts: a completion, a retry or a failure each add one. A `reset` retry
- *     sets it to 0.
+ *     and `jobs.rerun` set it to 0.
  * @property {number} maxAttempts Set at enqueue; a `one_more` retry changes it.
- * @property {number} stalls The times its lease ended while it ran. A `reset` retry sets it to 0.
+ * @property {number} stalls The times its lease ended while it ran. A `reset` retry and `jobs.rerun` set it to 0.
  * @property {number} maxStalls The stalls it survives: set at enqueue; a `one_more` retry changes it.
  * @property {Date} runAt When the job is due, or was: its place in line; a running or finished job, the due time of
  *     its last run. A blocked job keeps it; after a `RateLimitedError` on a global rate key, the due time of the run
- *     that was rate limited. `jobs.retry` sets it as a rerun does (truncated to the millisecond on PostgreSQL); a
- *     cancelled job that never ran keeps its due time.
+ *     that was rate limited. `jobs.retry` and `jobs.rerun` set it to when the job is due again (truncated to the
+ *     millisecond on PostgreSQL); a cancelled job that never ran keeps its due time.
  * @property {Date} enqueuedAt The time of the insert, not of the commit.
  * @property {Date | null} startedAt The start of its last run. Null: it never ran.
  * @property {Date | null} finishedAt When it completed or failed for good.
@@ -654,7 +654,7 @@
  */
 
 /**
- * The options of `jobs.cancel()` and `jobs.remove()`, and of `jobs.retry()` with `budget`.
+ * The options of `jobs.cancel()`, `jobs.remove()` and `jobs.rerun()`, and of `jobs.retry()` with `budget`.
  * @template [C=any]
  * @typedef {object} BulkOptions
  * @property {C | undefined} [connection] Atomic only. A connection or a client in a transaction: the call runs in it,
@@ -680,8 +680,8 @@
  * @typedef {object} BulkIgnoredJob
  * @property {string} jobId The id, as given.
  * @property {'not_found' | 'status' | 'no_payload'} reason `not_found`: no such job. `status`: a status that the
- *     operation does not change. `no_payload`: a job without a payload, which a retry cannot run. More reasons may come
- *     in a minor version.
+ *     operation does not change. `no_payload`: a job without a payload, which a retry or a rerun cannot run. More
+ *     reasons may come in a minor version.
  * @property {JobStatus} [status] The status of the job, with `status` and `no_payload`.
  */
 

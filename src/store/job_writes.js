@@ -1,8 +1,9 @@
-// The SQL of the bulk methods of sqlane.jobs: retry, cancel and remove, by phase (read, lock, write). Each function
-// runs on the executor it gets: the queue's pool, a transaction of sqlane's own, or the caller's connection. So every
-// statement returns one-word lowercase columns, which no transform of a driver renames (postgres.js `transform`). Id
-// and status lists are one array parameter on PostgreSQL (one prepared statement for every length), and chunks of 500
-// on MySQL and MariaDB (MariaDB turns an IN list of 1000 values into a semi-join; Prisma prepares on the server).
+// The SQL of the bulk methods of sqlane.jobs: retry, rerun, cancel and remove, by phase (read, lock, write). Each
+// function runs on the executor it gets: the queue's pool, a transaction of sqlane's own, or the caller's connection.
+// So every statement returns one-word lowercase columns, which no transform of a driver renames (postgres.js
+// `transform`). Id and status lists are one array parameter on PostgreSQL (one prepared statement for every length),
+// and chunks of 500 on MySQL and MariaDB (MariaDB turns an IN list of 1000 values into a semi-join; Prisma prepares on
+// the server).
 import { arrayParam } from './postgres_worker.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
@@ -215,12 +216,16 @@ export async function lockJobs({ executor, family, p }, { ids, statuses }) {
 }
 
 /**
- * Failed jobs back to pending: due now, or when the lingering slots of their earlier runs end. Guarded by the status.
+ * Failed or completed jobs back to pending: due now, or when the lingering slots of their earlier runs end. Guarded by
+ * the status.
  * @param {Db} db
- * @param {{ ids: readonly string[], budget: 'reset' | 'one_more' }} target
+ * @param {{ ids: readonly string[], from: 'failed' | 'completed', budget: 'reset' | 'one_more' }} target `from`: the
+ *     status that the jobs leave (a retry: failed; a rerun: completed).
  * @returns {Promise<Written>}
  */
-export async function retryJobs({ executor, family, p }, { ids, budget }) {
+export async function retryJobs({ executor, family, p }, { ids, from, budget }) {
+    // A literal, not a parameter: a closed set, and the statement of a retry stays the same
+    const status = from === 'completed' ? '\'completed\'' : '\'failed\'';
     const counts = budget === 'reset'
         ? 'j.attempts = 0, j.stalls = 0'
         : 'j.max_attempts = j.attempts + 1, j.max_stalls = GREATEST(j.max_stalls, j.stalls)';
@@ -233,7 +238,7 @@ export async function retryJobs({ executor, family, p }, { ids, budget }) {
                SET status = 'pending', ${counts.replaceAll(/j\.(\w+) =/g, '$1 =')},
                    run_at = GREATEST(date_trunc('milliseconds', clock_timestamp()), ${linger}),
                    blocked_on = NULL, finished_at = NULL, expires_at = NULL, updated_at = clock_timestamp()
-             WHERE j.id = ANY(${arrayParam(1, 'text')}) AND j.status = 'failed'
+             WHERE j.id = ANY(${arrayParam(1, 'text')}) AND j.status = ${status}
             RETURNING j.id AS id
         `, [ids]);
         const changed = rows.map(row => String(row.id));
@@ -247,7 +252,7 @@ export async function retryJobs({ executor, family, p }, { ids, budget }) {
                SET j.status = 'pending', ${counts},
                    j.run_at = GREATEST(UTC_TIMESTAMP(3), COALESCE(${linger}, UTC_TIMESTAMP(3))),
                    j.blocked_on = NULL, j.finished_at = NULL, j.expires_at = NULL, j.updated_at = UTC_TIMESTAMP(3)
-             WHERE j.id IN (${chunkMarks}) AND j.status = 'failed'
+             WHERE j.id IN (${chunkMarks}) AND j.status = ${status}
         `,
         params: chunk,
     }));
@@ -301,7 +306,7 @@ export async function cancelJobs({ executor, family, p }, { ids, statuses, error
  */
 export async function removeJobs({ executor, family, p }, { ids, statuses }) {
     if (family === 'postgres') {
-        // The job ids, not the payloads: a completed job has none
+        // The job ids, not the payloads: a job may have no payload row (a payload that went missing)
         const rows = await executor.query(`
             WITH d AS (
                 DELETE FROM ${p}jobs WHERE id = ANY(${arrayParam(1, 'text')}) AND status = ANY(${arrayParam(2, 'text')})
@@ -337,7 +342,7 @@ export async function removeJobs({ executor, family, p }, { ids, statuses }) {
 }
 
 /**
- * PostgreSQL with the `notify` option: the hint of the retried lanes, in the transaction (sent at its commit).
+ * PostgreSQL with the `notify` option: the hint of the retried or rerun lanes, in the transaction (sent at its commit).
  * @param {Executor} executor
  * @param {string} channel
  * @param {readonly string[]} lanes

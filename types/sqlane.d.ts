@@ -110,8 +110,8 @@ export interface SqlaneLanes<C = any> {
     groupStats(lane: LaneDefinition | string, options?: GroupStatsOptions): Promise<GroupStatsPage>;
 }
 /**
- * The jobs in the database: `sqlane.jobs`. Read them; retry, cancel or remove them in bulk; see the keys of the global
- * limits. Before `start()` and after `close()` too.
+ * The jobs in the database: `sqlane.jobs`. Read them; retry, rerun, cancel or remove them in bulk; see the keys of the
+ * global limits. Before `start()` and after `close()` too.
  * @template C The connections that the bulk methods accept as `connection`: those of the adapter.
  * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanejobsget | jobs}
  */
@@ -135,8 +135,8 @@ export interface SqlaneJobs<C = any> {
      */
     list<J extends LaneDefinition | string>(filter: JobFilter<J>, options?: ListJobsOptions): Promise<JobPage<HandlerPayload<J>>>;
     /**
-     * Runs failed jobs again: pending, due now, with the same id and enqueue time. A job without a payload is not
-     * retried.
+     * Runs failed jobs again: pending, due now, or when the lingering slots of an earlier run end, with the same id
+     * and enqueue time. A job without a payload is not retried.
      * @param selector `jobIds`, up to 1000 full ids, or a filter: `lane` and `status` (`'failed'`, the default).
      * @param options `budget` (`'reset'`, the default: attempts and stalls back to 0; `'one_more'`: one more
      *     attempt), `connection`, `mode`, `strict`, `includeAffectedJobIds`.
@@ -144,6 +144,15 @@ export interface SqlaneJobs<C = any> {
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanejobsretry | jobs.retry}
      */
     retry(selector: JobSelector, options?: RetryOptions<C>): Promise<BulkResult>;
+    /**
+     * Runs completed jobs again: pending, due now, or when the lingering slots of an earlier run end, with the same
+     * id, enqueue time and payload; attempts and stalls back to 0. A job without a payload is not rerun.
+     * @param selector `jobIds`, up to 1000 full ids, or a filter: `lane` and `status` (`'completed'`, the default).
+     * @param options `connection`, `mode`, `strict`, `includeAffectedJobIds`.
+     * @returns The count of the rerun jobs, their ids with `includeAffectedJobIds`, and the ignored ids.
+     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanejobsrerun | jobs.rerun}
+     */
+    rerun(selector: JobSelector, options?: BulkOptions<C>): Promise<BulkResult>;
     /**
      * Cancels pending and blocked jobs: they fail at once, with a `JobCancelledError`, without a failure job. A
      * running job is not changed.
@@ -276,7 +285,7 @@ export interface Sqlane<C> {
     close(options?: CloseOptions): Promise<void>;
     /** The lanes: count the jobs of each lane; pause and resume a lane in every process. */
     readonly lanes: SqlaneLanes<C>;
-    /** The jobs in the database: read them; retry, cancel or remove them in bulk. */
+    /** The jobs in the database: read them; retry, rerun, cancel or remove them in bulk. */
     readonly jobs: SqlaneJobs<C>;
     /** The schedules: list them; run a slot by hand; pause, resume or remove one in every process. */
     readonly schedules: SqlaneSchedules<C>;

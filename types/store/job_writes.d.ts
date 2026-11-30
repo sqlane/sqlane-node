@@ -95,13 +95,16 @@ export declare function lockJobs({ executor, family, p }: Db, { ids, statuses }:
     statuses: readonly JobStatus[];
 }): Promise<LockedJob[]>;
 /**
- * Failed jobs back to pending: due now, or when the lingering slots of their earlier runs end. Guarded by the status.
+ * Failed or completed jobs back to pending: due now, or when the lingering slots of their earlier runs end. Guarded by
+ * the status.
  * @param {Db} db
- * @param {{ ids: readonly string[], budget: 'reset' | 'one_more' }} target
+ * @param {{ ids: readonly string[], from: 'failed' | 'completed', budget: 'reset' | 'one_more' }} target `from`: the
+ *     status that the jobs leave (a retry: failed; a rerun: completed).
  * @returns {Promise<Written>}
  */
-export declare function retryJobs({ executor, family, p }: Db, { ids, budget }: {
+export declare function retryJobs({ executor, family, p }: Db, { ids, from, budget }: {
     ids: readonly string[];
+    from: 'failed' | 'completed';
     budget: 'reset' | 'one_more';
 }): Promise<Written>;
 /**
@@ -129,7 +132,7 @@ export declare function removeJobs({ executor, family, p }: Db, { ids, statuses 
     statuses: readonly JobStatus[];
 }): Promise<Written>;
 /**
- * PostgreSQL with the `notify` option: the hint of the retried lanes, in the transaction (sent at its commit).
+ * PostgreSQL with the `notify` option: the hint of the retried or rerun lanes, in the transaction (sent at its commit).
  * @param {Executor} executor
  * @param {string} channel
  * @param {readonly string[]} lanes

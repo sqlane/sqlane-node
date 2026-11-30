@@ -46,8 +46,8 @@ export declare function shown(value: unknown): string;
 export declare function statusesOf(status: unknown, where: string): readonly JobStatus[] | null;
 /**
  * @param {import('./store/store.js').Store} store
- * @param {(operation: 'retry' | 'cancel' | 'remove', selector: unknown, options: unknown)
+ * @param {(operation: 'retry' | 'rerun' | 'cancel' | 'remove', selector: unknown, options: unknown)
  *     => Promise<import('./types.js').BulkResult>} bulk The bulk methods (jobs_bulk.js).
  * @returns {import('./sqlane.js').SqlaneJobs}
  */
-export declare function createJobsApi(store: import('./store/store.js').Store, bulk: (operation: 'retry' | 'cancel' | 'remove', selector: unknown, options: unknown) => Promise<import('./types.js').BulkResult>): import('./sqlane.js').SqlaneJobs;
+export declare function createJobsApi(store: import('./store/store.js').Store, bulk: (operation: 'retry' | 'rerun' | 'cancel' | 'remove', selector: unknown, options: unknown) => Promise<import('./types.js').BulkResult>): import('./sqlane.js').SqlaneJobs;
