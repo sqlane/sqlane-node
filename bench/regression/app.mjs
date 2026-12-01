@@ -11,6 +11,9 @@
 // outcome. With `--trace-limits`, the names have the limits of the profile; without, none. A worker keeps, in memory,
 // a histogram of the latencies from the enqueue to the first start (in its counts: `latency_<bucket>`), and the job,
 // the start and the end of each run, which `runs` returns once, after the window: no message per job.
+//
+// `--replies` (from 11.0): the producer enqueues each job with a reply address on the lane `replies`, and the worker
+// handles that lane too; its completed jobs count as `replied`.
 import { createSocket } from 'node:dgram';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -27,6 +30,7 @@ const { values: args } = parseArgs({
         'names': { type: 'string', default: '1000' },
         'limit-keys': { type: 'string', default: '0' },
         'rate-limit-keys': { type: 'string', default: '0' },
+        'replies': { type: 'boolean', default: false },
         // producer
         'op': { type: 'string', default: 'enqueue' },
         'rate': { type: 'string', default: '20' },
@@ -183,9 +187,13 @@ if (trace) {
     }));
 }
 
+// With --replies: the lane of the reply jobs
+const replyLane = args.replies ? defineLane({ name: 'replies' }) : null;
+
 /** @type {Record<string, number>} */
 const counts = {
     ops: 0, jobs: 0, completed: 0, fired: 0, errors: 0, ...trace && { retried: 0, rateLimited: 0, internalErrors: 0 },
+    ...replyLane && { replied: 0 },
 };
 
 /**
@@ -262,9 +270,13 @@ const sqlane = createInstance({
     adapter,
     hint,
     [definitionsOption]: definitions,
-    onEvent: (/** @type {{ type: string }} */ event) => {
+    onEvent: (/** @type {{ type: string, lane?: string }} */ event) => {
         if (event.type === 'completed') {
             counts.completed++;
+
+            if (replyLane && event.lane === replyLane.name) {
+                counts.replied++;
+            }
         } else if (event.type === 'schedule_fired') {
             counts.fired++;
         } else if (trace && event.type === 'retried') {
@@ -319,6 +331,9 @@ async function operation(index, batch) {
 
             await sqlane.enqueueMany(pool, definition, items);
             counts.jobs += batch;
+        } else if (replyLane) {
+            await sqlane.enqueue(pool, definition, { index }, { replyTo: { lane: replyLane, correlation: { index } } });
+            counts.jobs++;
         } else {
             await sqlane.enqueue(pool, definition, { index });
             counts.jobs++;
@@ -513,7 +528,9 @@ if (role === 'setup') {
     const handler = trace ? runTraceJob : async () => {};
 
     if (runner) {
-        runner.mount(definitions.map(definition => lib.defineHandler(definition, handler)));
+        runner.mount([...definitions, ...replyLane ? [replyLane] : []].map(definition => lib.defineHandler(
+            definition, handler,
+        )));
         await runner.start();
     } else {
         for (const definition of definitions) {

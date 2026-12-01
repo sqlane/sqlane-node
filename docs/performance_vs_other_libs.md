@@ -222,19 +222,20 @@ operation ([pnpm bench](../bench/regression/ab.mjs)). CI also checks the stateme
 
 <!-- generated:backends -->
 
-| Per operation: statements · instructions                                                         | PostgreSQL 17.11 | MySQL 8.4.13   | MariaDB 11.8.9 |
-| ------------------------------------------------------------------------------------------------ | ---------------- | -------------- | -------------- |
-| `enqueue`, in a transaction of its own                                                           | 1.00 · 1.00 M    | 5.00 · 2.12 M  | 5.00 · 1.61 M  |
-| `enqueueMany` of 100 jobs                                                                        | 1.00 · 25.4 M    | 5.00 · 35.6 M  | 5.00 · 30.1 M  |
-| A job: its enqueue, claim, run and completion, over 1000 lanes                                   | 3.01 · 3.16 M    | 18.33 · 10.5 M | 18.36 · 8.64 M |
-| A second of a worker with 1000 lanes and no job                                                  | 0.200 · 0.64 M   | 0.200 · 2.21 M | 0.200 · 0.67 M |
-| A job with one of 100 keys of a global limit of 1: its enqueue, claim, run and completion        | 11.01 · 5.87 M   | 25.81 · 17.2 M | 26.20 · 19.5 M |
-| A job with one of 100 keys of a global rate limit of 1/s: its enqueue, claim, run and completion | 9.01 · 5.74 M    | 23.97 · 19.3 M | 23.86 · 22.5 M |
-| A schedule firing, one of 1000 `every: '10s'` schedules                                          | 0.051 · 0.40 M   | 0.081 · 0.82 M | 0.081 · 0.72 M |
+| Per operation: statements · instructions                                                               | PostgreSQL 17.11 | MySQL 8.4.13   | MariaDB 11.8.9 |
+| ------------------------------------------------------------------------------------------------------ | ---------------- | -------------- | -------------- |
+| `enqueue`, in a transaction of its own                                                                 | 1.00 · 1.00 M    | 5.00 · 2.12 M  | 5.00 · 1.61 M  |
+| `enqueueMany` of 100 jobs                                                                              | 1.00 · 25.4 M    | 5.00 · 35.6 M  | 5.00 · 30.1 M  |
+| A job: its enqueue, claim, run and completion, over 1000 lanes                                         | 3.01 · 3.16 M    | 18.33 · 10.5 M | 18.36 · 8.64 M |
+| A second of a worker with 1000 lanes and no job                                                        | 0.200 · 0.64 M   | 0.200 · 2.21 M | 0.200 · 0.67 M |
+| A job with one of 100 keys of a global limit of 1: its enqueue, claim, run and completion              | 11.01 · 5.87 M   | 25.81 · 17.2 M | 26.20 · 19.5 M |
+| A job with one of 100 keys of a global rate limit of 1/s: its enqueue, claim, run and completion       | 9.01 · 5.74 M    | 23.97 · 19.3 M | 23.86 · 22.5 M |
+| A schedule firing, one of 1000 `every: '10s'` schedules                                                | 0.051 · 0.40 M   | 0.081 · 0.82 M | 0.081 · 0.72 M |
+| A job enqueued with `replyTo` and its reply job: the enqueue, the claims, runs and completions of both | —                | —              | —              |
 
 Statements and CPU instructions of the sqlane processes and the database server, under steady load (`pnpm
 bench:regression`), without network delay, 26 November 2026, on an AMD Ryzen 5 3600 (6 cores, 12 threads), 64 GB, Linux
-7.2.
+7.2; —: not measured yet.
 
 <!-- /generated:backends -->
 
