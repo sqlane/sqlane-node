@@ -144,6 +144,7 @@ test('lanes.stats: the counts of each name', async () => {
         error: { name: 'Error', message: 'x' },
         failureJob: { lane: null, build: () => { throw new Error('none'); } },
         attemptUsed: true,
+        reply: null,
     });
     await store.completeJobs(claimed.filter(job => completedIds.includes(job.id)));
 

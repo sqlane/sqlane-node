@@ -7,7 +7,7 @@ import { testLane } from '../../support/runners.js';
  * `get` of a job with a falsy payload and a rate key; two pages of `list` with a status filter, across jobs of one
  * insert (the same enqueue time on MySQL and MariaDB).
  * @param {import('../../../src/types.js').Sqlane<any>} sqlane Migrated.
- * @param {unknown} connection A connection that `enqueue` of this adapter takes, outside a transaction.
+ * @param {unknown} connection A pool or an ORM instance that `enqueue` of this adapter takes.
  * @returns {Promise<string[]>} The ids of the two pages.
  */
 export async function checkJobsRead(sqlane, connection) {

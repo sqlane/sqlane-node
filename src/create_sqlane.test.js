@@ -3,6 +3,7 @@ import { ClosedError, ConfigError, InvalidOptionsError } from './errors.js';
 import { createSqlane } from './create_sqlane.js';
 import { defineConcurrencyLimit } from './define_concurrency_limit.js';
 import { defineLane } from './define_lane.js';
+import { internalsOf } from './sqlane_internals.js';
 import { handle, runnerOf, schedule, testLane } from '../test/support/runners.js';
 
 test('createSqlane needs an adapter', () => {
@@ -17,6 +18,39 @@ test.each([
     expect(() => createSqlane({ adapter: fakeAdapter().adapter, tablePrefix })).toThrow(ConfigError);
 });
 
+describe('progressInterval and maxProgressBytes', () => {
+    test.each([
+        ['a progressInterval of 0', { progressInterval: 0 }, 'createSqlane: "progressInterval" must be a positive'],
+        ['a negative progressInterval', { progressInterval: -1 }, '"progressInterval" must be a positive duration'],
+        ['a progressInterval that is not a duration', { progressInterval: 'often' }, '"progressInterval" must be'],
+        ['a maxProgressBytes of 0', { maxProgressBytes: 0 },
+            '"maxProgressBytes" must be an integer from 1 to "maxPayloadBytes" (262144), got 0'],
+        ['a maxProgressBytes that is not an integer', { maxProgressBytes: 1.5 }, '"maxProgressBytes" must be'],
+        ['a maxProgressBytes as a string', { maxProgressBytes: '10' }, '"maxProgressBytes" must be'],
+        ['a maxProgressBytes above maxPayloadBytes', { maxPayloadBytes: 1000, maxProgressBytes: 1001 },
+            '"maxProgressBytes" must be an integer from 1 to "maxPayloadBytes" (1000), got 1001'],
+    ])('%s: a ConfigError', (_, options, message) => {
+        expect(() => createSqlane(/** @type {any} */ ({ adapter: fakeAdapter().adapter, ...options })))
+            .toThrow(ConfigError);
+        expect(() => createSqlane(/** @type {any} */ ({ adapter: fakeAdapter().adapter, ...options })))
+            .toThrow(message);
+    });
+
+    test.each([
+        ['the defaults', {}, { progressIntervalMs: 5000, maxProgressBytes: 4096 }],
+        ['a maxPayloadBytes below 4 KiB: the default is it', { maxPayloadBytes: 1000 },
+            { progressIntervalMs: 5000, maxProgressBytes: 1000 }],
+        ['a maxProgressBytes of maxPayloadBytes', { maxPayloadBytes: 1000, maxProgressBytes: 1000 },
+            { progressIntervalMs: 5000, maxProgressBytes: 1000 }],
+        ['given values', { progressInterval: '250ms', maxProgressBytes: 1 },
+            { progressIntervalMs: 250, maxProgressBytes: 1 }],
+    ])('%s', (_, options, expected) => {
+        const sqlane = createSqlane({ adapter: fakeAdapter().adapter, ...options });
+
+        expect(internalsOf(sqlane, 'test')).toMatchObject(expected);
+    });
+});
+
 /**
  * An adapter over no database: every statement gives no row, the statements on the schedules are recorded. The
  * server is PostgreSQL 18 by default.
@@ -27,7 +61,7 @@ test.each([
  * @param {boolean} [options.allowUnsupportedDbVersion]
  * @param {boolean} [options.allowUnsupportedDbConfiguration]
  * @param {string} [options.sqlMode] What `@@SESSION.sql_mode` returns. Default: the default of MySQL 8.4.
- * @param {string[]} [options.migrations] The ids in `sqlane_migrations`. Default: `0010_pause`, which start() needs.
+ * @param {string[]} [options.migrations] The ids in `sqlane_migrations`. Default: the ones that start() needs.
  * @returns {{ adapter: import('./types.js').Adapter<any>, statements: string[], versionQueries: () => number }}
  */
 function fakeAdapter({
@@ -38,7 +72,7 @@ function fakeAdapter({
     allowUnsupportedDbConfiguration = false,
     sqlMode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,'
         + 'NO_ENGINE_SUBSTITUTION',
-    migrations = ['0010_pause'],
+    migrations = ['0010_pause', '0012_replies', '0013_progress'],
 } = {}) {
     /** @type {string[]} */
     const statements = [];

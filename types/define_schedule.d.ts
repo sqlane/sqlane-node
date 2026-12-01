@@ -8,10 +8,10 @@
  * @param {import('./types.js').ScheduleSettings & import('./types.js').ScheduleTiming
  *     & import('./types.js').SchedulePayload<J, P>} options `key` (required), `cron` with an optional `timezone`, or
  *     `every`; `payload`, `missed`, `overlap` and `jitter`.
- * @returns {import('./types.js').ScheduleDefinition<import('./types.js').HandlerPayload<J>>} Frozen. Its id is
+ * @returns {import('./index.js').ScheduleDefinition<import('./types.js').HandlerPayload<J>>} Frozen. Its id is
  *     `<lane>:<key>`.
  */
-export declare function defineSchedule<J extends import('./types.js').LaneDefinition, P>(lane: J, options: import('./types.js').ScheduleSettings & import('./types.js').ScheduleTiming & import('./types.js').SchedulePayload<J, P>): import('./types.js').ScheduleDefinition<import('./types.js').HandlerPayload<J>>;
+export declare function defineSchedule<J extends import('./types.js').LaneDefinition, P>(lane: J, options: import('./types.js').ScheduleSettings & import('./types.js').ScheduleTiming & import('./types.js').SchedulePayload<J, P>): import('./index.js').ScheduleDefinition<import('./types.js').HandlerPayload<J>>;
 /**
  * @param {unknown} value
  * @returns {value is import('./types.js').ScheduleDefinition} A schedule as `defineSchedule()` makes it: frozen, with

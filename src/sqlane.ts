@@ -15,6 +15,7 @@ import type {
     GroupStatsOptions,
     GroupStatsPage,
     HandlerPayload,
+    HandlerResult,
     JobFilter,
     JobPage,
     JobRecord,
@@ -167,10 +168,11 @@ export interface SqlaneJobs<C = any> {
     get<P = any>(jobId: string): Promise<JobRecord<P> | null>;
 
     /**
-     * Lists the jobs of one lane, newest first: by enqueue time, then by id. A page has at most `limit` jobs; pass its
-     * `nextCursor` to read the next one, with the same filter.
-     * @param filter `lane`, a lane definition or the name of a lane, and `status`, one status or a list. Without
-     *     `status`: every status.
+     * Lists the jobs of one lane, or of one reply lane across all lanes, newest first: by enqueue time, then by id. A
+     * page has at most `limit` jobs; pass its `nextCursor` to read the next one, with the same filter.
+     * @param filter `lane`, a lane definition or the name of a lane; `replyLane`, a reply lane or its name, with or
+     *     without `lane`; and `status`, one status or a list. Without `status`: every status. Without `lane`: payloads
+     *     typed `any`.
      * @param options `limit` (1 to 1000, default 100), `cursor` (the `nextCursor` of the previous page),
      *     `includePayload` (default `false`).
      * @returns A page: its jobs, and the cursor of the next page, null on the last page.
@@ -184,7 +186,8 @@ export interface SqlaneJobs<C = any> {
     /**
      * Runs failed jobs again: pending, due now, or when the lingering slots of an earlier run end, with the same id
      * and enqueue time. A job without a payload is not retried.
-     * @param selector `jobIds`, up to 1000 full ids, or a filter: `lane` and `status` (`'failed'`, the default).
+     * @param selector `jobIds`, up to 1000 full ids, or a filter: `lane`, `replyLane` or both, and `status`
+     *     (`'failed'`, the default).
      * @param options `budget` (`'reset'`, the default: attempts and stalls back to 0; `'one_more'`: one more
      *     attempt), `connection`, `mode`, `strict`, `includeAffectedJobIds`.
      * @returns The count of the retried jobs, their ids with `includeAffectedJobIds`, and the ignored ids.
@@ -195,7 +198,8 @@ export interface SqlaneJobs<C = any> {
     /**
      * Runs completed jobs again: pending, due now, or when the lingering slots of an earlier run end, with the same
      * id, enqueue time and payload; attempts and stalls back to 0. A job without a payload is not rerun.
-     * @param selector `jobIds`, up to 1000 full ids, or a filter: `lane` and `status` (`'completed'`, the default).
+     * @param selector `jobIds`, up to 1000 full ids, or a filter: `lane`, `replyLane` or both, and `status`
+     *     (`'completed'`, the default).
      * @param options `connection`, `mode`, `strict`, `includeAffectedJobIds`.
      * @returns The count of the rerun jobs, their ids with `includeAffectedJobIds`, and the ignored ids.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanejobsrerun | jobs.rerun}
@@ -204,9 +208,10 @@ export interface SqlaneJobs<C = any> {
 
     /**
      * Cancels pending and blocked jobs: they fail at once, with a `JobCancelledError`, without a failure job. A
-     * running job is not changed.
-     * @param selector `jobIds`, up to 1000 full ids, or a filter: `lane` and `status` (`'pending'`, `'blocked'`;
-     *     both by default).
+     * running job is not changed. A job with a reply address replies an `error` with the `JobCancelledError`, in the
+     * same transaction.
+     * @param selector `jobIds`, up to 1000 full ids, or a filter: `lane`, `replyLane` or both, and `status`
+     *     (`'pending'`, `'blocked'`; both by default).
      * @param options `connection`, `mode`, `strict`, `includeAffectedJobIds`.
      * @returns The count of the cancelled jobs, their ids with `includeAffectedJobIds`, and the ignored ids.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanejobscancel | jobs.cancel}
@@ -214,9 +219,11 @@ export interface SqlaneJobs<C = any> {
     cancel(selector: JobSelector, options?: BulkOptions<C>): Promise<BulkResult>;
 
     /**
-     * Deletes jobs and their payloads, in any status but running. Their dedupe keys are free again.
-     * @param selector `jobIds`, up to 1000 full ids, or a filter: `lane` and `status` (`'pending'`,
-     *     `'blocked'`, `'completed'`, `'failed'`; all four by default).
+     * Deletes jobs with their payloads, reply addresses and progress, in any status but running. Their dedupe keys are
+     * free again. A pending or blocked job with a reply address replies an `error` with a `JobRemovedError`, in the
+     * same transaction.
+     * @param selector `jobIds`, up to 1000 full ids, or a filter: `lane`, `replyLane` or both, and `status`
+     *     (`'pending'`, `'blocked'`, `'completed'`, `'failed'`; all four by default).
      * @param options `connection`, `mode`, `strict`, `includeAffectedJobIds`.
      * @returns The count of the removed jobs, their ids with `includeAffectedJobIds`, and the ignored ids.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanejobsremove | jobs.remove}
@@ -314,15 +321,17 @@ export interface Sqlane<C> {
      * @param connection Your transaction, or a connection in one, of the adapter's library; or a pool.
      * @param lane A lane definition: it gives the job its options.
      * @param payload JSON. With a typed definition, such as `defineLane<{ orderId: number }>(…)`, its type is checked.
-     * @param options `dedupeKey` to dedupe; `delay` or `runAt`; and overrides of the definition for this job.
+     * @param options `dedupeKey` to dedupe; `delay` or `runAt`; overrides of the definition for this job; `replyTo`,
+     *     the reply lane that gets a reply job at each end of the job, and its `correlation`. An existing job
+     *     (`created: false`) keeps its own options and address.
      * @returns The job id, and `created: false` when a job with this id exists already: nothing was added.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneenqueue | enqueue}
      */
-    enqueue<J extends LaneDefinition, P>(
+    enqueue<J extends LaneDefinition, P, Correlation = any, V = Correlation>(
         connection: C,
         lane: J,
         payload: EnqueuePayload<J, P>,
-        options?: EnqueueOptions,
+        options?: EnqueueOptions<HandlerResult<J>, Correlation, V>,
     ): Promise<EnqueueResult>;
 
     /**
@@ -330,15 +339,16 @@ export interface Sqlane<C> {
      * before it writes, so one bad item adds no job.
      * @param connection Your transaction, or a connection in one, of the adapter's library; or a pool.
      * @param lane A lane definition: it gives the jobs their options.
-     * @param items Each a `payload` and optional `options`, as in `enqueue`.
+     * @param items Each a `payload` and optional `options`, as in `enqueue`. All items share one reply lane type: make
+     *     one call per reply lane type.
      * @returns The results, in the order of the items. Two items with one `dedupeKey`: the first adds the job, the
      *     next get `created: false`.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneenqueuemany | enqueueMany}
      */
-    enqueueMany<J extends LaneDefinition, P>(
+    enqueueMany<J extends LaneDefinition, P, Correlation = any, V = Correlation>(
         connection: C,
         lane: J,
-        items: readonly EnqueueManyItem<J, P>[],
+        items: readonly EnqueueManyItem<J, P, Correlation, V>[],
     ): Promise<EnqueueResult[]>;
 
     /**

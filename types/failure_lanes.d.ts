@@ -30,14 +30,11 @@ export type FailureLanes = {
  * @param {(event: import('./types.js').SqlaneEvent) => void} params.emit
  * @param {(operation: string, error: unknown) => void} params.reportError
  * @param {(lane: string) => void} params.onAdded A failure job of the lane was added: its commit is to come.
- * @param {() => boolean} [params.fairGroupsReady] The schema has `0011_fair_groups`. Without, a failure job gets no
- *     fair group (its insert has no column to write it). Default: it has.
  * @returns {FailureLanes}
  */
-export declare function createFailureLanes({ defaults, emit, reportError, onAdded, fairGroupsReady }: {
+export declare function createFailureLanes({ defaults, emit, reportError, onAdded }: {
     defaults: import('./defaults.js').ResolvedDefaults;
     emit: (event: import('./types.js').SqlaneEvent) => void;
     reportError: (operation: string, error: unknown) => void;
     onAdded: (lane: string) => void;
-    fairGroupsReady?: () => boolean;
 }): FailureLanes;

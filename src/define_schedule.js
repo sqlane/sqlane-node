@@ -4,6 +4,8 @@ import { serializePayload } from './payload.js';
 import { checkSchedule } from './schedule.js';
 import { isPlainObject } from './validate.js';
 
+// Returns the alias of index.js, not of types.js: the declaration of an exported definition then names '@sqlane/core'
+// (scripts/check_declaration_emit.js)
 /**
  * Defines a schedule: a cron or an interval that adds a job of the lane at each slot. A runner fires it while it is
  * mounted (`runner.mount([schedule])`); `sqlane.schedules.runSlot(schedule)` runs a slot by hand. It holds no handler
@@ -14,7 +16,7 @@ import { isPlainObject } from './validate.js';
  * @param {import('./types.js').ScheduleSettings & import('./types.js').ScheduleTiming
  *     & import('./types.js').SchedulePayload<J, P>} options `key` (required), `cron` with an optional `timezone`, or
  *     `every`; `payload`, `missed`, `overlap` and `jitter`.
- * @returns {import('./types.js').ScheduleDefinition<import('./types.js').HandlerPayload<J>>} Frozen. Its id is
+ * @returns {import('./index.js').ScheduleDefinition<import('./types.js').HandlerPayload<J>>} Frozen. Its id is
  *     `<lane>:<key>`.
  */
 export function defineSchedule(lane, options) {

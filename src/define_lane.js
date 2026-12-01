@@ -7,13 +7,17 @@ const LANE_OPTION_NAMES = [
     'globalRateLimits', 'fairGroup',
 ];
 
+// Returns the alias of index.js, not of types.js: the declaration of an exported definition then names '@sqlane/core'
+// (scripts/check_declaration_emit.js)
 /**
  * Defines a lane and its options: what a job is. Producers and workers import the definition.
  * `defineLane<{ reportId: string }>(…)` declares the payload: `enqueue`, `defineHandler`, `defineSchedule`,
- * `globalConcurrencyLimits` and `globalRateLimits` then check it.
+ * `globalConcurrencyLimits` and `globalRateLimits` then check it. `defineLane<P, R>(…)` also declares what its handler
+ * returns, carried by a reply: `defineHandler` and the `replyTo` of `enqueue` then check it.
  * @template [P=any]
+ * @template [R=unknown]
  * @param {import('./types.js').LaneOptions<P>} options
- * @returns {import('./types.js').LaneDefinition<P>} Frozen.
+ * @returns {import('./index.js').LaneDefinition<P, R>} Frozen.
  */
 export function defineLane(options) {
     const name = typeof options?.name === 'string' ? options.name : '';

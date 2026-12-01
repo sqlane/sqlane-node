@@ -4,6 +4,7 @@ import { InvalidOptionsError } from './errors.js';
 import { MAX_LIMIT_KEY_LENGTH, normalizeGlobalLimits } from './concurrency_keys.js';
 import { normalizeGlobalRateLimits } from './rate_keys.js';
 import { serializePayload } from './payload.js';
+import { checkReplyTo } from './reply_to.js';
 import { SLOT_PREFIX, slotDedupeKeyOf } from './schedule.js';
 import {
     checkOptionFields,
@@ -14,6 +15,7 @@ import {
 
 const ENQUEUE_OPTION_NAMES = [
     'dedupeKey', 'delay', 'runAt', 'maxAttempts', 'maxStalls', 'retention', 'globalConcurrencyLimits', 'globalRateLimits',
+    'replyTo',
 ];
 const MAX_DEDUPE_KEY_LENGTH = 120;
 /** Sorted by creation order in this process, also within one millisecond */
@@ -37,6 +39,30 @@ const ulid = createMonotonicUlid();
  * @property {number} delayMs From the DB clock at insert. 0 with `runAt`.
  * @property {Date | null} runAt
  * @property {string | null} fairGroup Its fair group, from the definition's `fairGroup`; null: none.
+ * @property {ReplyAddress | null} reply Its reply address, from `replyTo`; null: none.
+ */
+
+/**
+ * The reply address of a new job: the row of `replies`.
+ * @typedef {object} ReplyAddress
+ * @property {string} lane The reply lane.
+ * @property {string} correlationJson
+ * @property {string} requestJobId The job the client enqueued: kept through forwarding.
+ * @property {string} requestLane
+ * @property {number} replyCount The replies added so far.
+ * @property {number} maxAttempts Of the reply job: from the reply lane's definition, then the defaults.
+ * @property {number} maxStalls Of the reply job.
+ * @property {number} completedRetentionMs Of the reply job.
+ * @property {number} failedRetentionMs Of the reply job.
+ */
+
+/**
+ * The settings of a job that its enqueue freezes.
+ * @typedef {object} JobSettings
+ * @property {number} maxAttempts
+ * @property {number} maxStalls
+ * @property {number} completedRetentionMs
+ * @property {number} failedRetentionMs
  */
 
 /**
@@ -135,6 +161,24 @@ function getSchedule(options, where) {
 }
 
 /**
+ * The settings of a job: the enqueue's options, then the definition, then the defaults.
+ * @param {import('./types.js').LaneDefinition} definition
+ * @param {import('./defaults.js').ResolvedDefaults} defaults
+ * @param {Record<string, any>} [options] Checked.
+ * @returns {JobSettings}
+ */
+function resolveJobSettings(definition, defaults, options = {}) {
+    const retention = { ...definition.retention, ...options.retention };
+
+    return {
+        maxAttempts: options.maxAttempts ?? definition.maxAttempts ?? defaults.maxAttempts,
+        maxStalls: options.maxStalls ?? definition.maxStalls ?? defaults.maxStalls,
+        completedRetentionMs: parseDuration(retention.completed) ?? defaults.retention.completedMs,
+        failedRetentionMs: parseDuration(retention.failed) ?? defaults.retention.failedMs,
+    };
+}
+
+/**
  * Checks an enqueue and computes the job to insert: options, then the definition, then the defaults.
  * @param {NewJobParams} params
  * @returns {NewJob}
@@ -161,6 +205,8 @@ export function buildNewJob({ lane, definition, defaults, payload, options = {},
         dedupeKey = slotDedupeKeyOf(slot.key, slot.at);
     }
 
+    const replyTo = checkReplyTo(options.replyTo, lane, where);
+
     const payloadJson = serializePayload(payload, maxPayloadBytes, where);
     /** @type {{ payload: unknown } | null} The payload as the handler gets it, as JSON gives it back: parsed once */
     let context = null;
@@ -169,31 +215,26 @@ export function buildNewJob({ lane, definition, defaults, payload, options = {},
     const rawLimits = options.globalConcurrencyLimits ?? definition.globalConcurrencyLimits?.(contextOf()) ?? [];
     const rawRateLimits = options.globalRateLimits ?? definition.globalRateLimits?.(contextOf()) ?? [];
     const limits = normalizeGlobalLimits(rawLimits, where);
-    const retention = { ...definition.retention, ...options.retention };
+    const id = dedupeKey === undefined ? ulid() : `${lane}:${dedupeKey}`;
 
     return {
-        id: dedupeKey === undefined ? ulid() : `${lane}:${dedupeKey}`,
+        id,
         hasJobId: dedupeKey !== undefined,
         lane,
         payloadJson,
         limits,
         rateLimits: normalizeGlobalRateLimits(rawRateLimits, where, limits.length),
-        maxAttempts: options.maxAttempts ?? definition.maxAttempts ?? defaults.maxAttempts,
-        maxStalls: options.maxStalls ?? definition.maxStalls ?? defaults.maxStalls,
-        completedRetentionMs: parseDuration(retention.completed) ?? defaults.retention.completedMs,
-        failedRetentionMs: parseDuration(retention.failed) ?? defaults.retention.failedMs,
+        ...resolveJobSettings(definition, defaults, options),
         ...getSchedule(options, where),
         fairGroup,
+        reply: replyTo && {
+            lane: replyTo.lane.name,
+            correlationJson: replyTo.correlationJson,
+            requestJobId: id,
+            requestLane: lane,
+            replyCount: 0,
+            // As an enqueue of the reply lane without options
+            ...resolveJobSettings(replyTo.lane, defaults),
+        },
     };
-}
-
-/**
- * A job that a runner adds itself (a failure job, the slot of a schedule), on a schema without `0011_fair_groups`: no
- * group, so its insert does not write the missing column.
- * @param {boolean} ready The schema has `0011_fair_groups`.
- * @param {NewJob} job
- * @returns {NewJob}
- */
-export function withoutGroupUnless(ready, job) {
-    return ready || job.fairGroup === null ? job : { ...job, fairGroup: null };
 }

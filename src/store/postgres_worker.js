@@ -345,7 +345,7 @@ function limitsOf(row) {
  * @returns {Promise<import('./store.js').ClaimResult>}
  */
 export async function claim(executor, p, {
-    candidateIds, fullIds, lockToken, lockedBy, leaseMs, pick, withRates, withFairGroups = false,
+    candidateIds, fullIds, lockToken, lockedBy, leaseMs, pick, withRates,
 }) {
     const ids = [...candidateIds, ...fullIds];
 
@@ -358,8 +358,7 @@ export async function claim(executor, p, {
                ${unlessStalledOut('rate_limits')}::text AS rate_limits, attempts, max_attempts, stalls, max_stalls,
                ${epochMs('created_at')} AS created_at_ms,
                ${epochMs('run_at')} AS run_at_ms,
-               (EXTRACT(EPOCH FROM clock_timestamp() - run_at) * 1000)::bigint AS waited_ms${
-    withFairGroups ? ', fair_group' : ''}`;
+               (EXTRACT(EPOCH FROM clock_timestamp() - run_at) * 1000)::bigint AS waited_ms, reply_lane, fair_group`;
     const pending = `FROM ${p}jobs j
          WHERE j.id = ANY(${arrayParam(1, 'text')}) AND j.status = 'pending' AND j.run_at <= clock_timestamp()
            AND ${notPaused(p, 'j.lane')}
@@ -396,6 +395,7 @@ export async function claim(executor, p, {
             waitedMs: Number(row.waited_ms),
             lockToken,
             fairGroup: /** @type {string | null | undefined} */ (row.fair_group) ?? null,
+            replyLane: (row.reply_lane ?? null) === null ? null : String(row.reply_lane),
         },
     }));
     const keys = [...new Set(locked.flatMap(({ job }) => job.limits.map(limit => limit.key)))];
@@ -517,24 +517,17 @@ export async function claim(executor, p, {
 }
 
 /**
- * @param {boolean} withFairGroups The schema has the column of the groups: RETURNING has it.
- * @returns {string} The column of the fair group in the RETURNING of a claim: ', j.fair_group', or ''.
- */
-const returnedGroup = withFairGroups => (withFairGroups ? ', j.fair_group' : '');
-
-/**
  * @param {string} p
- * @param {boolean} withFairGroups The CTE `claimed` returns the fair group.
  * @returns {string} The jobs of the CTE `claimed`, with their payloads, as a JSON text: oldest first.
  */
-function claimedJobsJson(p, withFairGroups) {
+function claimedJobsJson(p) {
     return `(
         SELECT json_agg(json_build_object(
-                   ${withFairGroups ? '\'fairGroup\', c.fair_group, ' : ''}'id', c.id, 'lane', c.lane, 'attempts', c.attempts,
+                   'fairGroup', c.fair_group, 'id', c.id, 'lane', c.lane, 'attempts', c.attempts,
                    'maxAttempts', c.max_attempts, 'stalls', c.stalls, 'maxStalls', c.max_stalls,
                    'createdAtMs', c.created_at_ms, 'waitedMs', c.waited_ms,
                    'runAtMs', ${epochMs('c.run_at')}, 'startedAtMs', ${epochMs('c.started_at')},
-                   'found', pl.id IS NOT NULL, 'payload', pl.payload
+                   'replyLane', c.reply_lane, 'found', pl.id IS NOT NULL, 'payload', pl.payload
                ) ORDER BY c.run_at, c.id)
           FROM claimed c LEFT JOIN ${p}payloads pl ON pl.id = c.id
     )::text`;
@@ -548,7 +541,7 @@ function claimedJobsJson(p, withFairGroups) {
 function parseClaimedJobs(json, lockToken) {
     /** @type {{ id: string, lane: string, attempts: number, maxAttempts: number, stalls: number, maxStalls: number,
      *     createdAtMs: number, waitedMs: number, runAtMs: number, startedAtMs: number, found: boolean,
-     *     payload: unknown, fairGroup?: string | null }[]} */
+     *     payload: unknown, fairGroup: string | null, replyLane: string | null }[]} */
     const jobs = (json ?? null) === null ? [] : JSON.parse(String(json));
 
     return jobs.map(job => ({
@@ -566,6 +559,7 @@ function parseClaimedJobs(json, lockToken) {
         waitedMs: job.waitedMs,
         lockToken,
         fairGroup: job.fairGroup ?? null,
+        replyLane: job.replyLane,
         payload: job.found ? { found: true, payload: job.payload } : { found: false, payload: undefined },
     }));
 }
@@ -623,7 +617,7 @@ function pickSql(withLimits) {
  * @returns {Promise<import('./store.js').ClaimDueResult>} The jobs in the order of run_at.
  */
 export async function claimDue(executor, p, {
-    requests, limitRooms, free, lockToken, lockedBy, leaseMs, withFairGroups = false,
+    requests, limitRooms, free, lockToken, lockedBy, leaseMs,
 }) {
     if (!requests.length || free <= 0) {
         return { jobs: [], next: [], unpicked: [], limited: [] };
@@ -643,7 +637,6 @@ export async function claimDue(executor, p, {
             lockToken,
             lockedBy,
             leaseMs,
-            withFairGroups,
         });
 
         return { ...result, unpicked: [] };
@@ -694,7 +687,7 @@ export async function claimDue(executor, p, {
              WHERE j.id = picked.id
             RETURNING j.id, j.lane, j.run_at, j.started_at, j.attempts, j.max_attempts, j.stalls, j.max_stalls,
                       ${epochMs('j.created_at')} AS created_at_ms,
-                      (EXTRACT(EPOCH FROM clock_timestamp() - j.run_at) * 1000)::bigint AS waited_ms${returnedGroup(withFairGroups)}
+                      (EXTRACT(EPOCH FROM clock_timestamp() - j.run_at) * 1000)::bigint AS waited_ms, j.reply_lane, j.fair_group
         ),
         -- The statement's snapshot: the picked jobs are still pending in it. A full claim does not read them: the next
         -- turn claims again
@@ -709,7 +702,7 @@ export async function claimDue(executor, p, {
              ) AS n
              WHERE (SELECT count(*) FROM picked) < $8
         )
-        SELECT ${claimedJobsJson(p, withFairGroups)} AS jobs,
+        SELECT ${claimedJobsJson(p)} AS jobs,
                (SELECT count(*) FROM picked) >= $8 AS full,
                (SELECT json_agg(json_build_object('name', lane, 'delayMs', delay_ms)) FROM next)::text AS next,
                -- The lanes with a locked row left, under any cap: the runner replays the choice for its tie pointer
@@ -748,11 +741,10 @@ export async function claimDue(executor, p, {
  * statement, and plans it no more.
  * @param {Executor} executor Outside a transaction.
  * @param {string} p
- * @param {{ name: string, limit: number, lockToken: string, lockedBy: string, leaseMs: number,
- *     withFairGroups: boolean }} params
+ * @param {{ name: string, limit: number, lockToken: string, lockedBy: string, leaseMs: number }} params
  * @returns {Promise<import('./store.js').ClaimDueResult>}
  */
-async function claimDueOfLane(executor, p, { name, limit, lockToken, lockedBy, leaseMs, withFairGroups }) {
+async function claimDueOfLane(executor, p, { name, limit, lockToken, lockedBy, leaseMs }) {
     const [row] = await executor.query(`
         WITH locked AS (
             SELECT id, ${LIMITED} AS limited FROM ${p}jobs
@@ -773,10 +765,10 @@ async function claimDueOfLane(executor, p, { name, limit, lockToken, lockedBy, l
              WHERE j.id = picked.id
             RETURNING j.id, j.lane, j.run_at, j.started_at, j.attempts, j.max_attempts, j.stalls, j.max_stalls,
                       ${epochMs('j.created_at')} AS created_at_ms,
-                      (EXTRACT(EPOCH FROM clock_timestamp() - j.run_at) * 1000)::bigint AS waited_ms${returnedGroup(withFairGroups)}
+                      (EXTRACT(EPOCH FROM clock_timestamp() - j.run_at) * 1000)::bigint AS waited_ms, j.reply_lane, j.fair_group
         )
         -- The statement's snapshot: the picked jobs are still pending in it
-        SELECT ${claimedJobsJson(p, withFairGroups)} AS jobs,
+        SELECT ${claimedJobsJson(p)} AS jobs,
                (
                    SELECT (EXTRACT(EPOCH FROM run_at - clock_timestamp()) * 1000)::bigint FROM ${p}jobs
                     WHERE status = 'pending' AND lane = $1 AND id NOT IN (SELECT id FROM picked)
@@ -907,7 +899,7 @@ async function claimDueGrouped(executor, p, { requests, limitRooms, free, lockTo
              WHERE j.id = picked.id
             RETURNING j.id, j.lane, j.run_at, j.started_at, j.attempts, j.max_attempts, j.stalls, j.max_stalls,
                       ${epochMs('j.created_at')} AS created_at_ms,
-                      (EXTRACT(EPOCH FROM clock_timestamp() - j.run_at) * 1000)::bigint AS waited_ms${returnedGroup(true)}
+                      (EXTRACT(EPOCH FROM clock_timestamp() - j.run_at) * 1000)::bigint AS waited_ms, j.reply_lane, j.fair_group
         ),
         next AS (
             SELECT request.name AS lane,
@@ -920,7 +912,7 @@ async function claimDueGrouped(executor, p, { requests, limitRooms, free, lockTo
              ) AS n
              WHERE (SELECT count(*) FROM picked) < $8
         )
-        SELECT ${claimedJobsJson(p, true)} AS jobs,
+        SELECT ${claimedJobsJson(p)} AS jobs,
                (SELECT count(*) FROM picked) >= $8 AS full,
                (SELECT json_agg(json_build_object('name', lane, 'delayMs', delay_ms)) FROM next)::text AS next,
                (SELECT json_agg(DISTINCT name) FROM locked WHERE id NOT IN (SELECT id FROM picked))::text AS unpicked,

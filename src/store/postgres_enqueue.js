@@ -29,6 +29,22 @@ export function toJobInput(job) {
         input.fair_group = job.fairGroup;
     }
 
+    // Only a job with a reply address, as the group
+    if (job.reply) {
+        Object.assign(input, {
+            reply_lane: job.reply.lane,
+            // As text, as the payload
+            correlation: job.reply.correlationJson,
+            request_job_id: job.reply.requestJobId,
+            request_lane: job.reply.requestLane,
+            reply_count: job.reply.replyCount,
+            reply_max_attempts: job.reply.maxAttempts,
+            reply_max_stalls: job.reply.maxStalls,
+            reply_completed_retention_ms: job.reply.completedRetentionMs,
+            reply_failed_retention_ms: job.reply.failedRetentionMs,
+        });
+    }
+
     return input;
 }
 
@@ -44,8 +60,50 @@ export function fairGroupColumn(jobs) {
 }
 
 /**
- * Inserts the jobs and their payloads. With a notify channel, a NOTIFY of the lane when it created a job, in the
- * same statement.
+ * The SQL of the reply addresses in the insert, only when a job has one: an insert without addresses is the statement
+ * of 10.x, unchanged (its prepared statement too).
+ * @param {string} p The table prefix.
+ * @param {import('../new_job.js').NewJob[]} jobs
+ * @returns {{ columns: string, jobColumn: string, returning: string, cte: string }} `columns`: of the recordset;
+ *     `jobColumn`: for the column list of the INSERT of the jobs and of its SELECT; `returning`: more columns of
+ *     `inserted`; `cte`: the insert of the addresses. All '' without addresses.
+ */
+function replySql(p, jobs) {
+    if (!jobs.some(job => job.reply)) {
+        return { columns: '', jobColumn: '', returning: '', cte: '' };
+    }
+
+    return {
+        columns: ', reply_lane text, correlation text, request_job_id text, request_lane text, reply_count integer, '
+            + 'reply_max_attempts integer, reply_max_stalls integer, reply_completed_retention_ms bigint, '
+            + 'reply_failed_retention_ms bigint',
+        jobColumn: ', reply_lane',
+        returning: ', created_at',
+        // The created_at of the job: the order of the addresses. A row left by a job deleted by hand belongs to the new
+        // job: every column is the input's
+        cte: `
+        replies AS (
+            INSERT INTO ${p}replies (id, reply_lane, correlation, request_job_id, request_lane, reply_count,
+                max_attempts, max_stalls, completed_retention_ms, failed_retention_ms, forwarded_to_job_id,
+                last_reply_job_id, created_at)
+            SELECT i.id, i.reply_lane, i.correlation::jsonb, i.request_job_id, i.request_lane, i.reply_count,
+                   i.reply_max_attempts, i.reply_max_stalls, i.reply_completed_retention_ms, i.reply_failed_retention_ms,
+                   NULL, NULL, j.created_at
+              FROM input i JOIN inserted j ON j.id = i.id
+             WHERE i.reply_lane IS NOT NULL
+            ON CONFLICT (id) DO UPDATE SET reply_lane = EXCLUDED.reply_lane, correlation = EXCLUDED.correlation,
+                request_job_id = EXCLUDED.request_job_id, request_lane = EXCLUDED.request_lane,
+                reply_count = EXCLUDED.reply_count, max_attempts = EXCLUDED.max_attempts,
+                max_stalls = EXCLUDED.max_stalls, completed_retention_ms = EXCLUDED.completed_retention_ms,
+                failed_retention_ms = EXCLUDED.failed_retention_ms, forwarded_to_job_id = NULL,
+                last_reply_job_id = NULL, created_at = EXCLUDED.created_at
+        ),`,
+    };
+}
+
+/**
+ * Inserts the jobs, their payloads and their reply addresses. With a notify channel, a NOTIFY of the lane when it
+ * created a job, in the same statement.
  * @param {import('../types.js').Executor} executor
  * @param {string} p The table prefix.
  * @param {import('../new_job.js').NewJob[]} jobs Their ids are distinct, of one lane.
@@ -55,26 +113,27 @@ export function fairGroupColumn(jobs) {
 export async function insertJobsPostgres(executor, p, jobs, { enqueueToken, notifyChannel = null }) {
     const input = jobs.map(toJobInput);
     const group = fairGroupColumn(jobs);
+    const reply = replySql(p, jobs);
     const rows = await executor.query(`
         WITH input AS (
             SELECT * FROM jsonb_to_recordset($1::text::jsonb) AS r(
                   id text, lane text, payload text, limit_keys text[], limit_maxes integer[], rate_limits jsonb,
                   max_attempts integer, max_stalls integer, completed_retention_ms bigint, failed_retention_ms bigint,
-                  delay_ms bigint, run_at timestamptz${group && ', fair_group text'}
+                  delay_ms bigint, run_at timestamptz${group && ', fair_group text'}${reply.columns}
             )
         ),
         inserted AS (
             INSERT INTO ${p}jobs (id, lane, status, run_at, max_attempts, max_stalls, limit_keys, limit_maxes,
-                rate_limits, enqueue_token, completed_retention_ms, failed_retention_ms, created_at, updated_at${group})
+                rate_limits, enqueue_token, completed_retention_ms, failed_retention_ms, created_at, updated_at${group}${reply.jobColumn})
             SELECT id, lane, 'pending',
                    -- Truncated: timestamptz(3) rounds, and a rounded-up time is not due for the claim
                    COALESCE(run_at, date_trunc('milliseconds', clock_timestamp() + delay_ms * interval '1 millisecond')),
                    max_attempts, max_stalls, limit_keys, limit_maxes, rate_limits, $2, completed_retention_ms,
-                   failed_retention_ms, clock_timestamp(), clock_timestamp()${group}
+                   failed_retention_ms, clock_timestamp(), clock_timestamp()${group}${reply.jobColumn}
               FROM input ORDER BY id
             ON CONFLICT (id) DO NOTHING
-            RETURNING id
-        ),
+            RETURNING id${reply.returning}
+        ),${reply.cte}
         payloads AS (
             INSERT INTO ${p}payloads (id, payload)
             SELECT input.id, input.payload::jsonb FROM input JOIN inserted ON inserted.id = input.id

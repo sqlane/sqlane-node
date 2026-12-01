@@ -68,9 +68,13 @@ export type ClaimedJob = {
     waitedMs: number;
     lockToken: string;
     /**
-     * Its fair group, read when the claim asks for it (`withFairGroups`); else null.
+     * Its fair group; null: none.
      */
     fairGroup: string | null;
+    /**
+     * The lane of the reply address that it holds (`jobs.reply_lane`); null: none.
+     */
+    replyLane: string | null;
 };
 export type ClaimParams = {
     candidateIds: string[];
@@ -103,10 +107,6 @@ export type ClaimParams = {
      * heads of the rate keys (`pausedFilter`). Set by the store.
      */
     pausedLanes?: readonly string[] | null;
-    /**
-     * The schema has `0011_fair_groups`: the claimed jobs have their fair group.
-     */
-    withFairGroups?: boolean;
 };
 export type RateWait = import('../gcra.js').RateWait;
 export type RateUnblockWait = RateWait & {
@@ -185,11 +185,6 @@ export type ClaimDueParams = {
      * ones (in the order of run_at), by share. PostgreSQL makes the same choice in SQL.
      */
     choose: (locked: StartableJob[]) => StartableJob[];
-    /**
-     * The schema has `0011_fair_groups`: the claimed jobs have their fair group. Set
-     * with a request that has `groups`.
-     */
-    withFairGroups?: boolean;
 };
 export type StartableJob = ClaimedJob & {
     payload: {
@@ -229,8 +224,12 @@ export type OwnedJob = {
     id: string;
     lockToken: string;
 };
+export type ProgressItem = OwnedJob & {
+    valueJson: string;
+};
 export type FinishedJob = OwnedJob & {
     limits?: readonly import('../concurrency_keys.js').GlobalLimit[];
+    reply?: import('../reply_payload.js').CompletionReply | null;
 };
 export type FailedJob = {
     id: string;
@@ -273,6 +272,25 @@ export type FailParams = {
      * False: a job past its `maxStalls`, failed at its claim, without a run.
      */
     attemptUsed: boolean;
+    /**
+     * The error of the reply, for a run that
+     * holds an address; null: none. The job replies only when it still holds an address in the database.
+     */
+    reply: {
+        error: import('../error_json.js').ErrorJson;
+    } | null;
+};
+export type FailResult = {
+    /**
+     * False: the lock token did not match; nothing written.
+     */
+    changed: boolean;
+    failureResult: FailureJobResult | null;
+    /**
+     * Null: no reply (the job holds no
+     * address, or `reply` was null).
+     */
+    replyResult: import('../reply_payload.js').ReplyWriteResult | null;
 };
 export type LaneCounts = Omit<import('../types.js').LaneStats, 'pausedGlobally'>;
 export type Store = StoreMethods & import('./pauses.js').PauseStore & {
@@ -324,18 +342,30 @@ export type StoreMethods = {
     renewLeases: (jobs: OwnedJob[], leaseMs: number) => Promise<Set<string>>;
     markTimedOut: (job: OwnedJob) => Promise<boolean>;
     /**
-     * In one transaction (one statement on PostgreSQL):
-     * the jobs that it completed.
+     * In one
+     * transaction (one statement on PostgreSQL, without replies): the jobs that it completed, and their replies.
      */
-    completeJobs: (jobs: FinishedJob[]) => Promise<number>;
+    completeJobs: (jobs: FinishedJob[]) => Promise<import('../reply_payload.js').CompleteResult>;
     retryJob: (job: OwnedJob, params: {
         delayMs: number;
         error: import('../error_json.js').ErrorJson;
     }) => Promise<boolean>;
-    failJob: (job: OwnedJob, params: FailParams) => Promise<{
-        changed: boolean;
-        failureResult: FailureJobResult | null;
-    }>;
+    /**
+     * With its failure job and its reply,
+     * in one transaction.
+     */
+    failJob: (job: OwnedJob, params: FailParams) => Promise<FailResult>;
+    /**
+     * The next job of a run, and the run's
+     * address moved to it, in a queue transaction of its own.
+     */
+    forwardJob: (job: OwnedJob, params: ForwardParams) => Promise<import('../reply_payload.js').ForwardResult>;
+    /**
+     * The latest progress of the runs: only for a job
+     * that runs with the item's lock token. PostgreSQL: one statement on the pool; MySQL and MariaDB: a queue
+     * transaction, one statement per 500 runs.
+     */
+    writeProgress: (items: ProgressItem[]) => Promise<void>;
     releaseJob: (job: OwnedJob, params: {
         delayMs: number;
         lingerMs: number;
@@ -347,11 +377,10 @@ export type StoreMethods = {
      */
     rateLimited: (job: OwnedJob, params: RateLimitedParams) => Promise<RateLimitedResult>;
     /**
-     * One read, with no
-     * lock (`withFairGroups`: the schema has `0011_fair_groups`, the stale jobs have their group): the stale jobs, and
-     * the parts of the sweep that have work.
+     * One read, with no lock: the stale jobs (with
+     * their fair group), and the parts of the sweep that have work.
      */
-    findRecoveryWork: (limit: number, withFairGroups?: boolean) => Promise<RecoveryWork>;
+    findRecoveryWork: (limit: number) => Promise<RecoveryWork>;
     /**
      * One more stall:
      * the job is pending again, its slots linger for one lease. Past its `maxStalls`, it keeps its due time, so it is
@@ -425,6 +454,16 @@ export type StoreMethods = {
 export type ScheduleRead = {
     clock: import('./fire_slots.js').ClockSample;
     rows: import('./fire_slots.js').ScheduleRow[];
+};
+export type ForwardParams = {
+    /**
+     * Without `reply`: the address of the job, if it holds one.
+     */
+    nextJob: import('../new_job.js').NewJob;
+    /**
+     * Throws to roll back: the run's signal aborted.
+     */
+    beforeCommit: () => void;
 };
 export type RateLimitedParams = {
     /**
@@ -524,7 +563,8 @@ export type SweepResult = {
  * @property {Date} startedAt The database time of the claim, as stored in `started_at`; also the time of its new slots.
  * @property {number} waitedMs Since it was due.
  * @property {string} lockToken
- * @property {string | null} fairGroup Its fair group, read when the claim asks for it (`withFairGroups`); else null.
+ * @property {string | null} fairGroup Its fair group; null: none.
+ * @property {string | null} replyLane The lane of the reply address that it holds (`jobs.reply_lane`); null: none.
  */
 /**
  * @typedef {object} ClaimParams
@@ -541,7 +581,6 @@ export type SweepResult = {
  *     rows of the rate keys in the statement that locks the jobs. Without, a statement of its own, if they have some.
  * @property {readonly string[] | null} [pausedLanes] MySQL and MariaDB: the paused lanes of the last probe, for the
  *     heads of the rate keys (`pausedFilter`). Set by the store.
- * @property {boolean} [withFairGroups] The schema has `0011_fair_groups`: the claimed jobs have their fair group.
  */
 /** @typedef {import('../gcra.js').RateWait} RateWait */
 /**
@@ -580,8 +619,6 @@ export type SweepResult = {
  * @property {number} leaseMs
  * @property {(locked: StartableJob[]) => StartableJob[]} choose MySQL and MariaDB: the jobs to take among the locked
  *     ones (in the order of run_at), by share. PostgreSQL makes the same choice in SQL.
- * @property {boolean} [withFairGroups] The schema has `0011_fair_groups`: the claimed jobs have their fair group. Set
- *     with a request that has `groups`.
  */
 /**
  * A claimed job with its payload.
@@ -608,8 +645,16 @@ export type SweepResult = {
  * @property {string} lockToken
  */
 /**
- * A job that this process ran, with its global limits.
- * @typedef {OwnedJob & { limits?: readonly import('../concurrency_keys.js').GlobalLimit[] }} FinishedJob
+ * The latest progress of a run, to write.
+ * @typedef {OwnedJob & { valueJson: string }} ProgressItem
+ */
+/**
+ * A job that this process ran, with its global limits, and its reply when the run holds an address.
+ * @typedef {OwnedJob & {
+ *     limits?: readonly import('../concurrency_keys.js').GlobalLimit[],
+ *     reply?: import('../reply_payload.js').CompletionReply | null,
+ * }} FinishedJob `reply`: none or null: the job does not reply. The job replies only when it still holds an address
+ *     in the database.
  */
 /**
  * The job that fails for good, as the failure job gets it.
@@ -640,6 +685,15 @@ export type SweepResult = {
  * @property {import('../error_json.js').ErrorJson} error
  * @property {FailureJobBuilder} failureJob
  * @property {boolean} attemptUsed False: a job past its `maxStalls`, failed at its claim, without a run.
+ * @property {{ error: import('../error_json.js').ErrorJson } | null} reply The error of the reply, for a run that
+ *     holds an address; null: none. The job replies only when it still holds an address in the database.
+ */
+/**
+ * @typedef {object} FailResult
+ * @property {boolean} changed False: the lock token did not match; nothing written.
+ * @property {FailureJobResult | null} failureResult
+ * @property {import('../reply_payload.js').ReplyWriteResult | null} replyResult Null: no reply (the job holds no
+ *     address, or `reply` was null).
  */
 /**
  * The counts of a lane with jobs: `lanes.stats()` adds its pause.
@@ -677,19 +731,24 @@ export type SweepResult = {
  * @property {(ids: string[]) => Promise<Map<string, unknown>>} readPayloads
  * @property {(jobs: OwnedJob[], leaseMs: number) => Promise<Set<string>>} renewLeases
  * @property {(job: OwnedJob) => Promise<boolean>} markTimedOut
- * @property {(jobs: FinishedJob[]) => Promise<number>} completeJobs In one transaction (one statement on PostgreSQL):
- *     the jobs that it completed.
+ * @property {(jobs: FinishedJob[]) => Promise<import('../reply_payload.js').CompleteResult>} completeJobs In one
+ *     transaction (one statement on PostgreSQL, without replies): the jobs that it completed, and their replies.
  * @property {(job: OwnedJob, params: { delayMs: number, error: import('../error_json.js').ErrorJson })
  *     => Promise<boolean>} retryJob
- * @property {(job: OwnedJob, params: FailParams)
- *     => Promise<{ changed: boolean, failureResult: FailureJobResult | null }>} failJob
+ * @property {(job: OwnedJob, params: FailParams) => Promise<FailResult>} failJob With its failure job and its reply,
+ *     in one transaction.
+ * @property {(job: OwnedJob, params: ForwardParams)
+ *     => Promise<import('../reply_payload.js').ForwardResult>} forwardJob The next job of a run, and the run's
+ *     address moved to it, in a queue transaction of its own.
+ * @property {(items: ProgressItem[]) => Promise<void>} writeProgress The latest progress of the runs: only for a job
+ *     that runs with the item's lock token. PostgreSQL: one statement on the pool; MySQL and MariaDB: a queue
+ *     transaction, one statement per 500 runs.
  * @property {(job: OwnedJob, params: { delayMs: number, lingerMs: number }) => Promise<boolean>} releaseJob
  * @property {(job: OwnedJob, params: RateLimitedParams) => Promise<RateLimitedResult>} rateLimited The handler threw a
  *     RateLimitedError on global rate keys of the job: their next start is `retryAfter` from now at the earliest, the
  *     job is blocked on the first of them, without an attempt used; its slots are freed.
- * @property {(limit: number, withFairGroups?: boolean) => Promise<RecoveryWork>} findRecoveryWork One read, with no
- *     lock (`withFairGroups`: the schema has `0011_fair_groups`, the stale jobs have their group): the stale jobs, and
- *     the parts of the sweep that have work.
+ * @property {(limit: number) => Promise<RecoveryWork>} findRecoveryWork One read, with no lock: the stale jobs (with
+ *     their fair group), and the parts of the sweep that have work.
  * @property {(id: string, params: { leaseMs: number }) => Promise<StaleJobResult>} recoverStaleJob One more stall:
  *     the job is pending again, its slots linger for one lease. Past its `maxStalls`, it keeps its due time, so it is
  *     due at once, in its place in line: its next claim fails it.
@@ -720,6 +779,11 @@ export type SweepResult = {
 /**
  * @typedef {{ clock: import('./fire_slots.js').ClockSample, rows: import('./fire_slots.js').ScheduleRow[] }}
  *     ScheduleRead
+ */
+/**
+ * @typedef {object} ForwardParams
+ * @property {import('../new_job.js').NewJob} nextJob Without `reply`: the address of the job, if it holds one.
+ * @property {() => void} beforeCommit Throws to roll back: the run's signal aborted.
  */
 /**
  * @typedef {object} RateLimitedParams

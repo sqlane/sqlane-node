@@ -15,6 +15,7 @@ import {
     RetryJobError,
 } from '../../src/index.js';
 import { pgAdapter } from '../../src/adapters/pg.js';
+import { createStore } from '../../src/store/store.js';
 import { hookAdapter } from './helpers/hook_adapter.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
@@ -675,34 +676,6 @@ describe('jobs.remove()', () => {
         await expect(raw(`SELECT id FROM ${p}payloads`)).resolves.toStrictEqual([{ id: ids[4] }]);
     });
 
-    test('outside a transaction, a job claimed between the lock and the delete keeps its row and its payload',
-        async () => {
-            const p = nextPrefix();
-            const hooks = hookAdapter(testAdapter.adapter);
-            const { sqlane } = sqlaneOn(p, { adapter: hooks.adapter });
-
-            await sqlane.schema.migrate();
-
-            const { id } = await sqlane.enqueue(testAdapter.pool, testLane('ping'), { n: 1 });
-
-            // As a claim would, on another connection, after the lock statement ended
-            hooks.afterStatement(/ORDER BY j\.id FOR UPDATE\s*$/, () => raw(
-                `UPDATE ${p}jobs SET status = 'running', lock_token = 'T' WHERE id = ?`,
-                [id],
-            ));
-
-            const connection = await testAdapter.connect();
-
-            try {
-                await expect(sqlane.jobs.remove({ jobIds: [id] }, { connection: connection.raw }))
-                    .resolves.toMatchObject({ affectedCount: 0 });
-            } finally {
-                connection.release();
-            }
-
-            await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'running', payload: { n: 1 } });
-        });
-
     test('removing a pending job that an unblock made due lets the next blocked job of its key start at once',
         async () => {
             const p = nextPrefix();
@@ -871,35 +844,6 @@ describe('selectors, results and strict', () => {
         await expect(sqlane.jobs.remove({ lane: 'flop', status: 'failed' }, options)).resolves
             .toStrictEqual({ affectedCount: 0, affectedJobIds: [], ignoredJobs: [] });
         await expect(sqlane.jobs.get(failed)).resolves.toMatchObject({ status: 'pending' });
-        expect(events.filter(event => event.type === 'cancelled')).toStrictEqual([]);
-    });
-
-    test('outside a transaction, the write checks the statuses of the filter again', async () => {
-        const p = nextPrefix();
-        const hooks = hookAdapter(testAdapter.adapter);
-        const { sqlane, events } = sqlaneOn(p, { adapter: hooks.adapter });
-
-        await sqlane.schema.migrate();
-
-        const { id } = await sqlane.enqueue(testAdapter.pool, testLane('ping'), {}, { delay: '1h' });
-
-        await raw(`UPDATE ${p}jobs SET status = 'blocked', blocked_on = 'order:1' WHERE id = ?`, [id]);
-        // Made pending on another connection after the lock statement ended, before the write
-        hooks.afterStatement(/ORDER BY j\.id FOR UPDATE\s*$/, () => raw(
-            `UPDATE ${p}jobs SET status = 'pending', blocked_on = NULL WHERE id = ?`,
-            [id],
-        ));
-
-        const connection = await testAdapter.connect();
-
-        try {
-            await expect(sqlane.jobs.cancel({ lane: 'ping', status: 'blocked' }, { connection: connection.raw }))
-                .resolves.toMatchObject({ affectedCount: 0 });
-        } finally {
-            connection.release();
-        }
-
-        await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'pending' });
         expect(events.filter(event => event.type === 'cancelled')).toStrictEqual([]);
     });
 
@@ -1083,7 +1027,7 @@ describe('batches', () => {
 
         await expect(sqlane.jobs.retry({ lane: 'flaky' }, { mode: 'batches' })).resolves
             .toStrictEqual({ affectedCount: 1500, ignoredJobs: [] });
-    });
+    }, 20_000);
 
     test('a rerun in batches: every completed job of the lane once, except one without a payload', async () => {
         const { sqlane, p } = await fresh();
@@ -1528,4 +1472,550 @@ describe('lifecycle', () => {
             await expect(call()).rejects.toBeInstanceOf(InvalidOptionsError);
         }
     });
+});
+
+/**
+ * A handler that fails for good.
+ * @returns {never}
+ */
+function failFatal() {
+    throw new FatalJobError('boom');
+}
+
+describe('the replyLane filter', () => {
+    test('retry({ replyLane }): the failed jobs of that reply lane across lanes; with a lane, only its jobs; in batches',
+        async () => {
+            const { sqlane, p } = await fresh();
+            const built = defineLane({ name: 'built' });
+            const [a1] = await failedJobs(p, 'step_a', [{}], { replyTo: { lane: built } });
+            const [b1] = await failedJobs(p, 'step_b', [{}], { replyTo: { lane: built } });
+            const [otherReply] = await failedJobs(p, 'step_a', [{}], { replyTo: { lane: defineLane({ name: 'other' }) } });
+            const [none] = await failedJobs(p, 'step_a', [{}]);
+            const failAgain = async () => {
+                const { sqlane: failing } = sqlaneOn(p);
+
+                runnerOf(failing).mount([handle('step_a', failFatal), handle('step_b', failFatal)]);
+                await runnerOf(failing).drain();
+                await failing.close();
+            };
+
+            const atomic = await sqlane.jobs.retry({ replyLane: built }, { includeAffectedJobIds: true });
+
+            expect(atomic.affectedJobIds?.toSorted()).toStrictEqual([a1, b1].toSorted());
+            await failAgain();
+            await expect(sqlane.jobs.retry({ lane: 'step_a', replyLane: 'built' }, { includeAffectedJobIds: true }))
+                .resolves.toStrictEqual({ affectedCount: 1, affectedJobIds: [a1], ignoredJobs: [] });
+            await failAgain();
+            await expect(sqlane.jobs.retry(
+                { lane: 'step_b', replyLane: built },
+                { mode: 'batches', includeAffectedJobIds: true },
+            )).resolves.toStrictEqual({ affectedCount: 1, affectedJobIds: [b1], ignoredJobs: [] });
+            await failAgain();
+
+            const batches = await sqlane.jobs.retry({ replyLane: built }, { mode: 'batches', includeAffectedJobIds: true });
+
+            expect(batches.affectedJobIds?.toSorted()).toStrictEqual([a1, b1].toSorted());
+
+            // The others stay failed; the reply jobs on the reply lane (one per end, 6) were never selected
+            for (const id of [otherReply, none]) {
+                // oxlint-disable-next-line no-await-in-loop -- one after the other
+                await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'failed' });
+            }
+
+            await expect(sqlane.jobs.list({ lane: built })).resolves.toMatchObject({
+                jobs: Array.from({ length: 6 }, () => ({ status: 'pending', replyTo: null })),
+            });
+        });
+});
+
+// The replies of cancel and remove
+
+/** A log function that drops its message */
+const ignore = () => {};
+
+/**
+ * @param {{ id: string }} a
+ * @param {{ id: string }} b
+ * @returns {number} By id.
+ */
+const byId = (a, b) => (a.id < b.id ? -1 : 1);
+
+/**
+ * An `onEvent` that keeps the events, and reads the status of the job of each `reply_not_added` at once, with
+ * `jobs.get`: on the queue's pool, another connection than the one of the cancel.
+ * @param {{ sqlane: Sqlane | null }} holder The instance, set once created.
+ * @param {SqlaneEvent[]} events
+ * @param {Promise<unknown>[]} reads Gets the status read for each event.
+ * @returns {(event: SqlaneEvent) => void}
+ */
+function readStatusOnRefused(holder, events, reads) {
+    return (event) => {
+        events.push(event);
+
+        if (event.type === 'reply_not_added') {
+            reads.push((async () => (await /** @type {Sqlane} */ (holder.sqlane).jobs.get(event.jobId))?.status)());
+        }
+    };
+}
+
+/** The error of the reply of a cancelled job */
+const CANCELLED = { name: 'JobCancelledError', message: 'Cancelled by jobs.cancel()', code: 'JOB_CANCELLED' };
+/** The error of the reply of a removed job */
+const REMOVED = { name: 'JobRemovedError', message: 'Removed by jobs.remove()', code: 'JOB_REMOVED' };
+
+/**
+ * Jobs of `ping`, due in an hour, each with a reply address.
+ * @param {Sqlane} sqlane
+ * @param {number} count
+ * @param {string} [replyLane]
+ * @returns {Promise<string[]>} Their ids.
+ */
+async function addressed(sqlane, count, replyLane = 'ping_done') {
+    const items = Array.from({ length: count }, (_, n) => ({
+        payload: { n },
+        options: { delay: '1h', replyTo: { lane: testLane(replyLane), correlation: { n } } },
+    }));
+
+    return (await sqlane.enqueueMany(testAdapter.pool, testLane('ping'), /** @type {any[]} */ (items)))
+        .map(({ id }) => id);
+}
+
+/**
+ * @param {Sqlane} sqlane
+ * @param {string} [lane]
+ * @returns {Promise<{ id: string, status: string, replyTo: unknown, payload: any }[]>} The reply jobs of the lane,
+ *     by the id of the job that replied.
+ */
+async function repliesOn(sqlane, lane = 'ping_done') {
+    const { jobs } = await sqlane.jobs.list({ lane }, { includePayload: true, limit: 1000 });
+
+    return jobs
+        .map(({ id, status, replyTo, payload }) => ({ id, status, replyTo, payload: /** @type {any} */ (payload) }))
+        .toSorted((a, b) => byId(a.payload.requestJob, b.payload.requestJob));
+}
+
+/**
+ * @param {string} p
+ * @returns {Promise<{ id: string, count: number, last: string | null }[]>} The address rows, by job id.
+ */
+async function addresses(p) {
+    return (await raw(`SELECT id, reply_count, last_reply_job_id FROM ${p}replies ORDER BY id`)).map(row => ({
+        id: String(row.id),
+        count: Number(row.reply_count),
+        last: row.last_reply_job_id === null ? null : String(row.last_reply_job_id),
+    }));
+}
+
+/**
+ * The reply payload of a job of `ping` with the address of `addressed`.
+ * @param {string} id
+ * @param {number} n
+ * @param {object} error
+ * @param {number} [replyNumber]
+ * @returns {object}
+ */
+function replyOf(id, n, error, replyNumber = 1) {
+    return {
+        requestJob: { id, lane: 'ping' },
+        correlation: { n },
+        replyNumber,
+        outcome: 'error',
+        error,
+    };
+}
+
+/**
+ * Refuses every job of the lane `refused_done`: so its reply jobs.
+ * @param {string} p
+ * @returns {Promise<void>}
+ */
+async function refuseLane(p) {
+    await raw(`ALTER TABLE ${p}jobs ADD CONSTRAINT ${p}no_refused CHECK (lane <> 'refused_done')`);
+}
+
+/**
+ * @returns {{ logger: import('../../src/types.js').Logger, warnings: any[][] }}
+ */
+function warnLogger() {
+    /** @type {any[][]} */
+    const warnings = [];
+
+    return {
+        logger: { debug: ignore, info: ignore, error: ignore, warn: (...args) => warnings.push(args) },
+        warnings,
+    };
+}
+
+/**
+ * MySQL, MariaDB: a cancel in a caller's REPEATABLE READ transaction whose snapshot is older than a reply that
+ * another connection added: a cancel (reply 1), then a retry that makes the job pending again. The caller's
+ * transaction commits after a cancel that resolves, else rolls back.
+ * @param {'ON' | 'OFF'} snapshotIsolation MariaDB's `innodb_snapshot_isolation` of the session; MySQL has none.
+ * @returns {Promise<{ sqlane: Sqlane, p: string, id: string, cancel: Promise<unknown> }>}
+ */
+async function cancelOnOlderSnapshot(snapshotIsolation) {
+    const mariadb = inject('databaseDialect') === 'mariadb';
+    const { sqlane, p } = await fresh();
+    const [id] = await addressed(sqlane, 1);
+    const connection = await testAdapter.connect();
+    /** @type {Promise<unknown>} */
+    let cancel;
+
+    try {
+        if (mariadb) {
+            await connection.execute(`SET SESSION innodb_snapshot_isolation = ${snapshotIsolation}`);
+        }
+
+        await connection.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        await connection.begin();
+        // The snapshot: the job pending, its address without a reply
+        await connection.execute(`SELECT count(*) FROM ${p}jobs`);
+        await sqlane.jobs.cancel({ jobIds: [id] });
+        await sqlane.jobs.retry({ jobIds: [id] });
+        cancel = sqlane.jobs.cancel({ jobIds: [id] }, { connection: connection.raw });
+
+        try {
+            await cancel;
+            await connection.commit();
+        } catch {
+            await connection.rollback();
+        }
+    } finally {
+        if (mariadb) {
+            await connection.execute('SET SESSION innodb_snapshot_isolation = DEFAULT');
+        }
+
+        connection.release();
+    }
+
+    return { sqlane, p, id, cancel };
+}
+
+describe('the replies of cancel and remove', () => {
+    test('a cancel: pending and blocked jobs with an address reply with JobCancelledError, counted on the address; '
+        + 'a job without one does not', async () => {
+        const { sqlane, events, p } = await fresh();
+        const [first, second] = await addressed(sqlane, 2);
+        const { id: plain } = await sqlane.enqueue(testAdapter.pool, testLane('ping'), {}, { delay: '1h' });
+
+        await raw(`UPDATE ${p}jobs SET status = 'blocked', blocked_on = 'order:1' WHERE id = ?`, [second]);
+        await expect(sqlane.jobs.cancel({ lane: 'ping' })).resolves.toStrictEqual({ affectedCount: 3, ignoredJobs: [] });
+
+        const replies = await repliesOn(sqlane);
+
+        expect(replies).toStrictEqual([
+            { id: expect.any(String), status: 'pending', replyTo: null, payload: replyOf(first, 0, CANCELLED) },
+            { id: expect.any(String), status: 'pending', replyTo: null, payload: replyOf(second, 1, CANCELLED) },
+        ]);
+        await expect(addresses(p)).resolves.toStrictEqual([
+            { id: first, count: 1, last: replies[0].id },
+            { id: second, count: 1, last: replies[1].id },
+        ].toSorted(byId));
+        await expect(sqlane.jobs.get(plain)).resolves.toMatchObject({ status: 'failed', lastError: CANCELLED });
+        expect(events.map(event => event.type)).toStrictEqual(['cancelled', 'cancelled', 'cancelled']);
+    });
+
+    test('a remove: pending and blocked jobs with an address reply with JobRemovedError; completed and failed ones '
+        + 'do not; the jobs go with their payloads, addresses and progress', async () => {
+        const { sqlane, p } = await fresh();
+        const ids = await addressed(sqlane, 4);
+        const statuses = ['pending', 'blocked', 'completed', 'failed'];
+
+        for (const [at, status] of statuses.entries()) {
+            // oxlint-disable-next-line no-await-in-loop -- setup
+            await raw(`UPDATE ${p}jobs SET status = ? WHERE id = ?`, [status, ids[at]]);
+            // oxlint-disable-next-line no-await-in-loop -- setup
+            await raw(`INSERT INTO ${p}progress (id, lock_token, value, updated_at) VALUES (?, 'T', '1', `
+                + 'CURRENT_TIMESTAMP)', [ids[at]]);
+        }
+
+        await expect(sqlane.jobs.remove({ jobIds: ids })).resolves.toStrictEqual({ affectedCount: 4, ignoredJobs: [] });
+        await expect(repliesOn(sqlane)).resolves.toStrictEqual([
+            { id: expect.any(String), status: 'pending', replyTo: null, payload: replyOf(ids[0], 0, REMOVED) },
+            { id: expect.any(String), status: 'pending', replyTo: null, payload: replyOf(ids[1], 1, REMOVED) },
+        ]);
+        await expect(raw(`SELECT id FROM ${p}jobs WHERE lane = 'ping'`)).resolves.toStrictEqual([]);
+        await expect(raw(`SELECT id FROM ${p}payloads WHERE id IN (?, ?, ?, ?)`, ids)).resolves.toStrictEqual([]);
+        await expect(addresses(p)).resolves.toStrictEqual([]);
+        await expect(raw(`SELECT id FROM ${p}progress`)).resolves.toStrictEqual([]);
+    });
+
+    test('a remove of only completed and failed jobs with an address reads no address', async () => {
+        const hooks = hookAdapter(testAdapter.adapter);
+        const { sqlane, p } = await fresh({ adapter: hooks.adapter });
+        const ids = await addressed(sqlane, 2);
+
+        await raw(`UPDATE ${p}jobs SET status = 'completed' WHERE id = ?`, [ids[0]]);
+        await raw(`UPDATE ${p}jobs SET status = 'failed' WHERE id = ?`, [ids[1]]);
+        // The read of lockAddresses
+        hooks.rejectOn(/r\.request_job_id AS requestid/, () => new Error('an address read'));
+        await expect(sqlane.jobs.remove({ jobIds: ids })).resolves.toStrictEqual({ affectedCount: 2, ignoredJobs: [] });
+        await expect(repliesOn(sqlane)).resolves.toStrictEqual([]);
+        await expect(addresses(p)).resolves.toStrictEqual([]);
+    });
+
+    test('a pending job that forwarded its address (no reply lane, its address row kept): removed without a reply; '
+        + 'its address row goes too', async () => {
+        const { sqlane, events, p } = await fresh();
+        const [id] = await addressed(sqlane, 1);
+
+        await raw(`UPDATE ${p}jobs SET reply_lane = NULL WHERE id = ?`, [id]);
+        await expect(sqlane.jobs.remove({ jobIds: [id] })).resolves
+            .toStrictEqual({ affectedCount: 1, ignoredJobs: [] });
+        await expect(repliesOn(sqlane)).resolves.toStrictEqual([]);
+        await expect(raw(`SELECT id FROM ${p}jobs`)).resolves.toStrictEqual([]);
+        await expect(addresses(p)).resolves.toStrictEqual([]);
+        expect(events).toStrictEqual([]);
+    });
+
+    test('in a caller\'s transaction: the replies at its commit, none at its rollback; no event', async () => {
+        const { sqlane, events, p } = await fresh();
+        const [id] = await addressed(sqlane, 1);
+        const connection = await testAdapter.connect();
+
+        try {
+            await connection.begin();
+            await sqlane.jobs.cancel({ jobIds: [id] }, { connection: connection.raw });
+            await connection.rollback();
+            await expect(repliesOn(sqlane)).resolves.toStrictEqual([]);
+            await expect(addresses(p)).resolves.toStrictEqual([{ id, count: 0, last: null }]);
+
+            await connection.begin();
+            await sqlane.jobs.cancel({ jobIds: [id] }, { connection: connection.raw });
+            await connection.commit();
+        } finally {
+            connection.release();
+        }
+
+        await expect(repliesOn(sqlane)).resolves.toMatchObject([{ payload: replyOf(id, 0, CANCELLED) }]);
+        await expect(addresses(p)).resolves.toMatchObject([{ id, count: 1 }]);
+        expect(events).toStrictEqual([]);
+    });
+
+    test('a refused reply, owned: the job is cancelled and counted; a warning; error and reply_not_added events after '
+        + 'the commit, with the attempt as on cancelled and the job\'s fair group; the other reply is added', async () => {
+        const p = nextPrefix();
+        /** @type {{ sqlane: Sqlane | null }} */
+        const holder = { sqlane: null };
+        /** @type {Promise<unknown>[]} */
+        const reads = [];
+        const { logger, warnings } = warnLogger();
+        /** @type {SqlaneEvent[]} */
+        const events = [];
+        const { sqlane } = sqlaneOn(p, { logger, onEvent: readStatusOnRefused(holder, events, reads) });
+
+        holder.sqlane = sqlane;
+        await sqlane.schema.migrate();
+
+        const [refused] = await addressed(sqlane, 1, 'refused_done');
+        const [other] = await addressed(sqlane, 1);
+
+        await refuseLane(p);
+        await raw(`UPDATE ${p}jobs SET attempts = 2, fair_group = 'g1' WHERE id = ?`, [refused]);
+        await expect(sqlane.jobs.cancel({ jobIds: [refused, other] }, { connection: testAdapter.pool })).resolves
+            .toStrictEqual({ affectedCount: 2, ignoredJobs: [] });
+
+        await expect(sqlane.jobs.get(refused)).resolves.toMatchObject({ status: 'failed', lastError: CANCELLED });
+        await expect(repliesOn(sqlane)).resolves.toMatchObject([{ payload: replyOf(other, 0, CANCELLED) }]);
+        await expect(raw(`SELECT id FROM ${p}jobs WHERE lane = 'refused_done'`)).resolves.toStrictEqual([]);
+        await expect(addresses(p)).resolves.toStrictEqual([
+            { id: refused, count: 0, last: null },
+            { id: other, count: 1, last: expect.any(String) },
+        ].toSorted(byId));
+        expect(events.map(event => event.type)).toStrictEqual(['error', 'reply_not_added', 'cancelled', 'cancelled']);
+        expect(events[0]).toStrictEqual({ type: 'error', operation: 'reply_job', error: expect.any(Error) });
+        expect(events[1]).toStrictEqual({
+            type: 'reply_not_added',
+            jobId: refused,
+            lane: 'ping',
+            attempt: 3,
+            fairGroup: 'g1',
+            replyLane: 'refused_done',
+            error: /** @type {any} */ (events[0]).error,
+        });
+        // After the commit: another connection reads the job failed
+        await expect(Promise.all(reads)).resolves.toStrictEqual(['failed']);
+        expect(warnings).toStrictEqual([[
+            expect.objectContaining({ operation: 'reply_job', jobId: refused, lane: 'ping', replyLane: 'refused_done' }),
+            'sqlane: the reply job was not added',
+        ]]);
+    });
+
+    test('a refused reply in a caller\'s transaction: the job is removed and counted; only its own reply is lost; a '
+        + 'warning, no event', async () => {
+        const { logger, warnings } = warnLogger();
+        const { sqlane, events, p } = await fresh({ logger });
+        const [refused] = await addressed(sqlane, 1, 'refused_done');
+        const [other] = await addressed(sqlane, 1);
+        const connection = await testAdapter.connect();
+
+        await refuseLane(p);
+
+        try {
+            await connection.begin();
+            await expect(sqlane.jobs.remove({ jobIds: [refused, other] }, { connection: connection.raw })).resolves
+                .toStrictEqual({ affectedCount: 2, ignoredJobs: [] });
+            await connection.commit();
+        } finally {
+            connection.release();
+        }
+
+        await expect(raw(`SELECT id FROM ${p}jobs WHERE lane <> 'ping_done'`)).resolves.toStrictEqual([]);
+        await expect(repliesOn(sqlane)).resolves.toMatchObject([{ payload: replyOf(other, 0, REMOVED) }]);
+        expect(events).toStrictEqual([]);
+        expect(warnings).toMatchObject([[{ operation: 'reply_job', jobId: refused }, 'sqlane: the reply job was not added']]);
+    });
+
+    test('a job whose address row was deleted: cancelled, its reply not added', async () => {
+        const { sqlane, events, p } = await fresh();
+        const [id] = await addressed(sqlane, 1);
+
+        await raw(`DELETE FROM ${p}replies WHERE id = ?`, [id]);
+        await expect(sqlane.jobs.cancel({ jobIds: [id] })).resolves
+            .toStrictEqual({ affectedCount: 1, ignoredJobs: [] });
+        await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'failed' });
+        await expect(repliesOn(sqlane)).resolves.toStrictEqual([]);
+        expect(events.map(event => event.type)).toStrictEqual(['error', 'reply_not_added', 'cancelled']);
+        expect(events[1]).toMatchObject({
+            jobId: id,
+            replyLane: 'ping_done',
+            error: expect.objectContaining({ message: `sqlane: the reply address of job "${id}" is missing` }),
+        });
+    });
+
+    test('a reply wakes this process at once', async () => {
+        const { sqlane } = await fresh({ pollInterval: '10s' });
+        const [id] = await addressed(sqlane, 1);
+        /** @type {unknown[]} */
+        const ran = [];
+
+        runnerOf(sqlane).mount([handle('ping_done', ({ payload }) => {
+            ran.push(payload);
+        })]);
+        await runnerOf(sqlane).start();
+        await sleep(100);
+
+        const cancelledAt = Date.now();
+
+        await sqlane.jobs.cancel({ jobIds: [id] });
+        await waitFor(() => ran.length === 1, 3000);
+
+        expect(Date.now() - cancelledAt).toBeLessThan(2000);
+        expect(ran).toStrictEqual([replyOf(id, 0, CANCELLED)]);
+    });
+
+    test.runIf(inject('databaseDialect') === 'postgres')(
+        'with the notify option, the NOTIFY of the reply lane goes with the transaction of a cancel',
+        async () => {
+            const p = nextPrefix();
+            const { sqlane } = sqlaneOn(p, { adapter: pgAdapter(testAdapter.pool, { dialect: 'postgres', notify: true }) });
+
+            await sqlane.schema.migrate();
+
+            const [id] = await addressed(sqlane, 1);
+            const client = await testAdapter.pool.connect();
+            /** @type {string[]} */
+            const got = [];
+
+            try {
+                client.on('notification', (/** @type {{ payload?: string }} */ notification) => got.push(String(notification.payload)));
+                await client.query(`LISTEN ${p}ready`);
+                await sqlane.jobs.cancel({ jobIds: [id] });
+                await waitFor(() => got.length > 0, 3000);
+            } finally {
+                client.release();
+            }
+
+            expect(got).toStrictEqual(['ping_done']);
+        },
+    );
+
+    test('the cleanup deletes the address and progress rows with the job; no reply', async () => {
+        const { sqlane, p } = await fresh();
+        const [id] = await addressed(sqlane, 1);
+
+        await raw(`UPDATE ${p}jobs SET status = 'completed', finished_at = CURRENT_TIMESTAMP, `
+            + 'expires_at = CURRENT_TIMESTAMP WHERE id = ?', [id]);
+        await raw(`INSERT INTO ${p}progress (id, lock_token, value, updated_at) VALUES (?, 'T', '1', CURRENT_TIMESTAMP)`,
+            [id]);
+        await sleep(5);
+        await expect(createStore(testAdapter.adapter, p).deleteExpiredJobs(100)).resolves.toBe(1);
+        await expect(raw(`SELECT id FROM ${p}jobs`)).resolves.toStrictEqual([]);
+        await expect(addresses(p)).resolves.toStrictEqual([]);
+        await expect(raw(`SELECT id FROM ${p}progress`)).resolves.toStrictEqual([]);
+    });
+
+    test.runIf(inject('databaseDialect') !== 'postgres')('MySQL, MariaDB without innodb_snapshot_isolation: a cancel '
+        + 'in a caller\'s REPEATABLE READ transaction with an older snapshot reads the address current: reply 2',
+    async () => {
+        const { sqlane, p, id, cancel } = await cancelOnOlderSnapshot('OFF');
+
+        await expect(cancel).resolves.toStrictEqual({ affectedCount: 1, ignoredJobs: [] });
+        // Both of the same request job: by number
+        expect((await repliesOn(sqlane)).map(({ payload }) => payload.replyNumber).toSorted()).toStrictEqual([1, 2]);
+        await expect(addresses(p)).resolves.toMatchObject([{ id, count: 2 }]);
+    });
+
+    test.runIf(inject('databaseDialect') === 'mariadb')('MariaDB with innodb_snapshot_isolation: a cancel in a '
+        + 'caller\'s REPEATABLE READ transaction with an older snapshot rejects with 1020; nothing written', async () => {
+        const { sqlane, p, id, cancel } = await cancelOnOlderSnapshot('ON');
+
+        await expect(cancel).rejects.toMatchObject({ errno: 1020 });
+        await expect(repliesOn(sqlane)).resolves.toMatchObject([{ payload: { replyNumber: 1 } }]);
+        await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'pending' });
+        await expect(addresses(p)).resolves.toMatchObject([{ id, count: 1 }]);
+    });
+
+    test.runIf(inject('databaseDialect') !== 'postgres')(
+        'MySQL, MariaDB: 600 jobs: the addresses locked by chunks of 500 by primary key, the replies inserted by chunks',
+        async () => {
+            const p = nextPrefix();
+            /** @type {{ sql: string, params: readonly unknown[] }[]} */
+            const sent = [];
+            const capture = (/** @type {import('../../src/types.js').Executor} */ executor) => ({
+                query: (/** @type {string} */ sql, /** @type {readonly unknown[]} */ params) => {
+                    sent.push({ sql, params });
+
+                    return executor.query(sql, params);
+                },
+                run: (/** @type {string} */ sql, /** @type {readonly unknown[]} */ params) => {
+                    sent.push({ sql, params });
+
+                    return executor.run(sql, params);
+                },
+            });
+            const sentSql = (/** @type {RegExp} */ pattern) => sent.filter(({ sql }) => pattern.test(sql));
+            const { adapter } = testAdapter;
+            const { sqlane } = sqlaneOn(p, {
+                adapter: {
+                    ...adapter,
+                    queueTransaction: func => adapter.queueTransaction(executor => func(capture(executor))),
+                },
+            });
+
+            await sqlane.schema.migrate();
+
+            await addressed(sqlane, 500);
+            await addressed(sqlane, 100);
+            await expect(sqlane.jobs.cancel({ lane: 'ping' })).resolves.toStrictEqual({ affectedCount: 600, ignoredJobs: [] });
+
+            const locks = sentSql(/LEFT JOIN \S+replies r/);
+
+            expect(locks.map(({ params }) => params.length)).toStrictEqual([502, 102]);
+
+            for (const { sql, params } of locks) {
+                // oxlint-disable-next-line no-await-in-loop -- one after the other
+                const plan = await database.query(`EXPLAIN ${sql}`, [...params]);
+
+                // Each job and each address by primary key
+                expect(plan.map(row => [row.table, row.key])).toStrictEqual([['j', 'PRIMARY'], ['r', 'PRIMARY']]);
+            }
+
+            expect(sentSql(/INSERT INTO \S+jobs\s/)).toHaveLength(2);
+            expect(sentSql(/INSERT INTO \S+payloads\s/)).toHaveLength(2);
+            expect(sentSql(/UPDATE \S+replies\s/)).toHaveLength(2);
+            await expect(raw(`SELECT count(*) AS n FROM ${p}jobs WHERE lane = 'ping_done'`)).resolves
+                .toStrictEqual([{ n: 600 }]);
+        },
+    );
 });

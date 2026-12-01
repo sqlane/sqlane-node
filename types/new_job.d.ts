@@ -29,6 +29,48 @@ export type NewJob = {
      * Its fair group, from the definition's `fairGroup`; null: none.
      */
     fairGroup: string | null;
+    /**
+     * Its reply address, from `replyTo`; null: none.
+     */
+    reply: ReplyAddress | null;
+};
+export type ReplyAddress = {
+    /**
+     * The reply lane.
+     */
+    lane: string;
+    correlationJson: string;
+    /**
+     * The job the client enqueued: kept through forwarding.
+     */
+    requestJobId: string;
+    requestLane: string;
+    /**
+     * The replies added so far.
+     */
+    replyCount: number;
+    /**
+     * Of the reply job: from the reply lane's definition, then the defaults.
+     */
+    maxAttempts: number;
+    /**
+     * Of the reply job.
+     */
+    maxStalls: number;
+    /**
+     * Of the reply job.
+     */
+    completedRetentionMs: number;
+    /**
+     * Of the reply job.
+     */
+    failedRetentionMs: number;
+};
+export type JobSettings = {
+    maxAttempts: number;
+    maxStalls: number;
+    completedRetentionMs: number;
+    failedRetentionMs: number;
 };
 export type NewJobParams = {
     lane: string;
@@ -55,11 +97,3 @@ export type NewJobParams = {
  * @returns {NewJob}
  */
 export declare function buildNewJob({ lane, definition, defaults, payload, options, maxPayloadBytes, slot }: NewJobParams): NewJob;
-/**
- * A job that a runner adds itself (a failure job, the slot of a schedule), on a schema without `0011_fair_groups`: no
- * group, so its insert does not write the missing column.
- * @param {boolean} ready The schema has `0011_fair_groups`.
- * @param {NewJob} job
- * @returns {NewJob}
- */
-export declare function withoutGroupUnless(ready: boolean, job: NewJob): NewJob;

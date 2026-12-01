@@ -9,11 +9,14 @@ import { STALLED_ERROR } from '../error_json.js';
 import { notPaused, pausedFilter } from './pauses.js';
 import { createMonotonicUlid } from '../ulid.js';
 import { insertJobsMysql } from './mysql_enqueue.js';
+import { insertReplyJobs, lockAddresses, moveAddress } from './mysql_replies.js';
+import { addReplies, completeWithReplies, forwardWithAddress, jobEndsOf } from '../reply_payload.js';
 import { rateLimitsTable } from './mysql_worker.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('./store.js').OwnedJob} OwnedJob */
 /** @typedef {import('./store.js').FailureJobResult} FailureJobResult */
+/** @typedef {import('./store.js').FailResult} FailResult */
 
 const NOW = 'UTC_TIMESTAMP(3)';
 /** The clock of the rate keys: µs */
@@ -21,6 +24,7 @@ const NOW_US = 'UTC_TIMESTAMP(6)';
 const HELD = `(s.held_until IS NULL OR s.held_until >= ${NOW})`;
 const CLEAR_LOCK = 'lock_token = NULL, locked_by = NULL, locked_until = NULL, timed_out_at = NULL';
 const enqueueToken = createMonotonicUlid();
+const replyJobId = createMonotonicUlid();
 
 /**
  * @param {number} count
@@ -105,15 +109,14 @@ async function lingerHolds(executor, p, job, lingerMs) {
 }
 
 /**
- * The jobs are done: completed until their retention ends, with their payloads; their keys are freed. One
- * transaction for many jobs: one commit.
+ * The jobs are done: completed until their retention ends, with their payloads; their keys are freed.
  * @param {Executor} executor
  * @param {string} p
  * @param {import('./store.js').FinishedJob[]} jobs
  * @returns {Promise<number>} The jobs that this call completed: the others lost their lease, or an earlier try
  *     committed.
  */
-export async function completeJobs(executor, p, jobs) {
+async function completeOwned(executor, p, jobs) {
     const ids = jobs.map(job => job.id);
     // `id IN`: the range on the primary key; the pairs check the lock tokens
     const changed = await executor.run(`
@@ -135,6 +138,35 @@ export async function completeJobs(executor, p, jobs) {
     }
 
     return changed;
+}
+
+/**
+ * The jobs are done: completed until their retention ends, with their payloads; their keys are freed. One
+ * transaction for many jobs: one commit. With replies: their addresses locked by their lock tokens, the completion,
+ * the `last_error` of the invalid results, then the reply jobs (reply_payload.js `completeWithReplies`).
+ * @param {Executor} executor In a transaction.
+ * @param {string} p
+ * @param {import('./store.js').FinishedJob[]} jobs In the order of their ids.
+ * @returns {Promise<import('../reply_payload.js').CompleteResult>}
+ */
+export async function completeJobs(executor, p, jobs) {
+    if (!jobs.some(job => job.reply)) {
+        return { changed: await completeOwned(executor, p, jobs), replies: new Map() };
+    }
+
+    return completeWithReplies(jobs, {
+        lockAddresses: filter => lockAddresses(executor, p, filter),
+        complete: owned => completeOwned(executor, p, owned),
+        setLastErrors: async (errors) => {
+            await executor.run(`
+                UPDATE ${p}jobs
+                   SET last_error = CASE id ${errors.map(() => 'WHEN ? THEN ?').join(' ')} END
+                 WHERE id IN (${placeholders(errors.length)})
+            `, [...errors.flatMap(error => [error.id, error.errorJson]), ...errors.map(error => error.id)]);
+        },
+        insert: replies => insertReplyJobs(executor, p, replies, { enqueueToken: enqueueToken(), updateAddress: true }),
+        newId: replyJobId,
+    });
 }
 
 /**
@@ -214,11 +246,12 @@ async function addFailureJob(executor, p, row, { error, failureJob }) {
  * @param {string} p
  * @param {string} where The condition of the row, on `j`.
  * @param {unknown[]} params
- * @returns {Promise<Record<string, unknown> | undefined>} The job and its payload, locked.
+ * @returns {Promise<Record<string, unknown> | undefined>} The job and its payload, locked; `reply_lane`: the lane of
+ *     the address that it holds.
  */
 async function lockJob(executor, p, where, params) {
     const [row] = await executor.query(`
-        SELECT j.id, j.lane, j.attempts, j.max_attempts,
+        SELECT j.id, j.lane, j.attempts, j.max_attempts, j.reply_lane,
                CAST(pl.payload AS CHAR) AS payload
           FROM ${p}jobs j LEFT JOIN ${p}payloads pl ON pl.id = j.id
          WHERE ${where}
@@ -229,20 +262,22 @@ async function lockJob(executor, p, where, params) {
 }
 
 /**
- * The job fails for good: failed until its retention ends, with its payload; its slots are freed; its failure job is
- * added in the same transaction.
+ * The job fails for good: failed until its retention ends, with its payload; its slots are freed; its failure job,
+ * then its reply (with `params.reply`, when it holds an address) are added in the same transaction.
  * @param {Executor} executor
  * @param {string} p
  * @param {OwnedJob} job
  * @param {import('./store.js').FailParams} params
- * @returns {Promise<{ changed: boolean, failureResult: FailureJobResult | null }>}
+ * @returns {Promise<FailResult>}
  */
 export async function failJob(executor, p, job, params) {
     const row = await lockJob(executor, p, 'j.id = ? AND j.lock_token = ?', [job.id, job.lockToken]);
 
     if (!row) {
-        return { changed: false, failureResult: null };
+        return { changed: false, failureResult: null, replyResult: null };
     }
+
+    const ends = await jobEndsOf(row, params.reply, ids => lockAddresses(executor, p, { ids }));
 
     await executor.run(`
         UPDATE ${p}jobs
@@ -253,7 +288,48 @@ export async function failJob(executor, p, job, params) {
     `, [JSON.stringify(params.error), job.id]);
     await deleteHolds(executor, p, job);
 
-    return { changed: true, failureResult: await addFailureJob(executor, p, row, params) };
+    const failureResult = await addFailureJob(executor, p, row, params);
+    const replies = await addReplies(
+        ends,
+        added => insertReplyJobs(executor, p, added, { enqueueToken: enqueueToken(), updateAddress: true }),
+        replyJobId,
+    );
+
+    return { changed: true, failureResult, replyResult: replies.get(job.id) ?? null };
+}
+
+/**
+ * Locks the job by its lock token, without its payload: the start of a forward.
+ * @param {Executor} executor In a transaction.
+ * @param {string} p
+ * @param {OwnedJob} job
+ * @returns {Promise<string | null | undefined>} Its `reply_lane`; undefined: the run no longer owns it.
+ */
+export async function lockOwned(executor, p, job) {
+    const [row] = await executor.query(`
+        SELECT id, reply_lane FROM ${p}jobs WHERE id = ? AND lock_token = ? FOR UPDATE
+    `, [job.id, job.lockToken]);
+
+    return row && (row.reply_lane === null || row.reply_lane === undefined ? null : String(row.reply_lane));
+}
+
+/**
+ * The forward of a run's job: the next job, and the job's address moved to it (reply_payload.js
+ * `forwardWithAddress`). Call it in a transaction of its own.
+ * @param {Executor} executor In a transaction.
+ * @param {string} p
+ * @param {OwnedJob} job
+ * @param {{ nextJob: import('../new_job.js').NewJob, beforeCommit: () => void }} params
+ * @returns {Promise<import('../reply_payload.js').ForwardResult>}
+ */
+export function forwardJob(executor, p, job, { nextJob, beforeCommit }) {
+    return forwardWithAddress(job, nextJob, {
+        lockOwned: () => lockOwned(executor, p, job),
+        lockAddresses: filter => lockAddresses(executor, p, filter),
+        insert: async next => (await insertJobsMysql(executor, p, [next], enqueueToken())).has(next.id),
+        moveAddress: nextJobId => moveAddress(executor, p, { jobId: job.id, nextJobId }),
+        beforeCommit,
+    });
 }
 
 /**
@@ -329,13 +405,12 @@ export async function rateLimited(executor, p, job, { limits, retryAfterMs, erro
  * @param {Executor} executor
  * @param {string} p
  * @param {number} limit Of the stale jobs.
- * @param {boolean} [withFairGroups] The schema has `0011_fair_groups`: the stale jobs with their fair group.
- * @returns {Promise<readonly Record<string, unknown>[]>} id, lane, fair_group (with `withFairGroups`), and the parts:
+ * @returns {Promise<readonly Record<string, unknown>[]>} id, lane, fair_group, and the parts:
  *     lingers, orphans, blocked, idle_rate_keys (0 or 1).
  */
-export async function readRecoveryWork(executor, p, limit, withFairGroups = false) {
+export async function readRecoveryWork(executor, p, limit) {
     return executor.query(`
-        SELECT stale.id, stale.lane${withFairGroups ? ', stale.fair_group' : ''}, parts.*
+        SELECT stale.id, stale.lane, stale.fair_group, parts.*
           FROM (
               SELECT EXISTS (SELECT 1 FROM ${p}concurrency_slots WHERE held_until < ${NOW}) AS lingers,
                      EXISTS (
@@ -349,7 +424,7 @@ export async function readRecoveryWork(executor, p, limit, withFairGroups = fals
                      EXISTS (SELECT 1 FROM ${p}rate_limits WHERE tat < ${NOW_US}) AS idle_rate_keys
           ) AS parts
           LEFT JOIN (
-              SELECT id, lane, locked_until${withFairGroups ? ', fair_group' : ''} FROM ${p}jobs FORCE INDEX (${p}jobs_status_lane_run_at)
+              SELECT id, lane, locked_until, fair_group FROM ${p}jobs FORCE INDEX (${p}jobs_status_lane_run_at)
                WHERE status = 'running' AND locked_until < ${NOW}
                ORDER BY locked_until LIMIT ?
           ) AS stale ON TRUE
@@ -728,8 +803,8 @@ export async function deleteIdleRateKeys(executor, p, limit) {
 }
 
 /**
- * Deletes a batch of completed and failed jobs whose retention ended, with their payloads. SKIP LOCKED: processes
- * share the work.
+ * Deletes a batch of completed and failed jobs whose retention ended, with their payloads, reply addresses and
+ * progress: no reply. SKIP LOCKED: processes share the work.
  * @param {Executor} executor
  * @param {string} p
  * @param {number} limit
@@ -749,6 +824,8 @@ export async function deleteExpiredJobs(executor, p, limit) {
     const deleted = await executor.run(`DELETE FROM ${p}jobs WHERE id IN (${placeholders(ids.length)})`, ids);
 
     await executor.run(`DELETE FROM ${p}payloads WHERE id IN (${placeholders(ids.length)})`, ids);
+    await executor.run(`DELETE FROM ${p}replies WHERE id IN (${placeholders(ids.length)})`, ids);
+    await executor.run(`DELETE FROM ${p}progress WHERE id IN (${placeholders(ids.length)})`, ids);
 
     return deleted;
 }

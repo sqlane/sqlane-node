@@ -1,10 +1,11 @@
 // The bulk methods of sqlane.jobs: retry, rerun, cancel and remove. The checks of their arguments, then one
 // transaction (atomic) or one per batch: read the candidates without a lock, decide the ignored ids, lock the rest by
-// primary key in id order with their status checked again, write guarded by the status. After the commit: the events,
-// the wakes and the unblocks. The SQL is in store/job_writes.js.
-import { IgnoredJobsError, InvalidOptionsError, JobCancelledError } from './errors.js';
+// primary key in id order with their status checked again, write guarded by the status; a cancel or a remove adds the
+// replies of the waiting jobs that hold an address. After the commit: the events, the wakes and the unblocks. The SQL
+// is in store/job_writes.js.
+import { IgnoredJobsError, InvalidOptionsError, JobCancelledError, JobRemovedError } from './errors.js';
 import { toErrorJson } from './error_json.js';
-import { isPossibleJobId, shown, statusesOf } from './jobs_api.js';
+import { isPossibleJobId, laneFilterOf, shown, statusesOf } from './jobs_api.js';
 import {
     cancelJobs,
     lockJobs,
@@ -17,7 +18,6 @@ import {
 } from './store/job_writes.js';
 import { isRateKey } from './rate_keys.js';
 import { isQuickRetryError } from './transient_error.js';
-import { checkedLaneName } from './lane_names.js';
 import { checkObject } from './validate.js';
 
 /** @typedef {import('./types.js').JobStatus} JobStatus */
@@ -38,12 +38,18 @@ const MAX_IDS = 1000;
 const BATCH_SIZE = 1000;
 /** The retries of an owned transaction after a deadlock, a serialization failure or a 1020, as the sweep's */
 const MAX_TRANSIENT_RETRIES = 3;
-/** The `last_error` of a cancelled job: no stack, the same for every job */
-const CANCEL_ERROR_JSON = (() => {
-    const { name, message, code } = toErrorJson(new JobCancelledError('Cancelled by jobs.cancel()'));
+/** The `last_error` of a cancelled job, and the error of its reply: no stack, the same for every job */
+const CANCEL_ERROR = noStack(toErrorJson(new JobCancelledError('Cancelled by jobs.cancel()')));
+/** The error of the reply of a removed job */
+const REMOVE_ERROR = noStack(toErrorJson(new JobRemovedError('Removed by jobs.remove()')));
 
-    return JSON.stringify({ name, message, code });
-})();
+/**
+ * @param {import('./error_json.js').ErrorJson} error
+ * @returns {import('./error_json.js').ErrorJson} Its name, message and code.
+ */
+function noStack({ name, message, code }) {
+    return { name, message, code };
+}
 
 /**
  * @param {Operation} operation
@@ -77,7 +83,7 @@ async function owned(transaction, func) {
  * The arguments of a call, checked.
  * @typedef {object} BulkCall
  * @property {string[] | null} ids The distinct ids, in the order of their first appearance. Null: a filter.
- * @property {{ lane: string, statuses: readonly JobStatus[] } | null} filter
+ * @property {import('./store/job_writes.js').Filter | null} filter
  * @property {'atomic' | 'batches'} mode
  * @property {boolean} strict
  * @property {boolean} includeAffectedJobIds
@@ -95,7 +101,12 @@ async function owned(transaction, func) {
 export function checkBulk(operation, selector, options) {
     const where = `jobs.${operation}`;
     const scope = { where, ErrorClass: InvalidOptionsError };
-    const { jobIds, lane, status } = checkObject(selector, ['jobIds', 'lane', 'status'], 'selector', scope);
+    const { jobIds, lane, status, replyLane } = checkObject(
+        selector,
+        ['jobIds', 'lane', 'status', 'replyLane'],
+        'selector',
+        scope,
+    );
     const optionNames = ['connection', 'mode', 'strict', 'includeAffectedJobIds',
         ...(operation === 'retry' ? ['budget'] : [])];
     const {
@@ -106,8 +117,14 @@ export function checkBulk(operation, selector, options) {
         budget = 'reset',
     } = checkObject(options ?? {}, optionNames, 'options', scope);
 
-    if ((jobIds === undefined) === (lane === undefined)) {
-        throw new InvalidOptionsError(`${where}: the selector takes "jobIds", or a filter with "lane", not both`);
+    if (jobIds !== undefined && replyLane !== undefined) {
+        throw new InvalidOptionsError(`${where}: "replyLane" is for a filter, not for "jobIds"`);
+    }
+
+    if ((jobIds === undefined) === (lane === undefined && replyLane === undefined)) {
+        throw new InvalidOptionsError(
+            `${where}: the selector takes "jobIds", or a filter with "lane" or "replyLane", not both`,
+        );
     }
 
     if (jobIds !== undefined && status !== undefined) {
@@ -132,7 +149,7 @@ export function checkBulk(operation, selector, options) {
     }
 
     const ids = jobIds === undefined ? null : idsOf(jobIds, where);
-    const filter = lane === undefined ? null : filterOf(operation, lane, status, where);
+    const filter = jobIds === undefined ? filterOf(operation, { lane, replyLane, status }, where) : null;
 
     if (mode === 'batches' && (ids || connection !== undefined || strict)) {
         throw new InvalidOptionsError(`${where}: 'batches' takes a filter, without "connection" and "strict"`);
@@ -173,13 +190,13 @@ function idsOf(jobIds, where) {
 
 /**
  * @param {Operation} operation
- * @param {unknown} given A lane, or its definition.
- * @param {unknown} status
+ * @param {{ lane: unknown, replyLane: unknown, status: unknown }} given `lane`, `replyLane`: a lane, or its definition;
+ *     at least one of them.
  * @param {string} where
- * @returns {{ lane: string, statuses: readonly JobStatus[] }}
+ * @returns {import('./store/job_writes.js').Filter}
  */
-function filterOf(operation, given, status, where) {
-    const lane = checkedLaneName(given, where, '"lane"');
+function filterOf(operation, { lane: givenLane, replyLane: givenReply, status }, where) {
+    const { lane, replyLane } = laneFilterOf(givenLane, givenReply, where);
 
     const accepted = ACCEPTED[operation];
     const statuses = statusesOf(status, where) ?? accepted;
@@ -190,18 +207,30 @@ function filterOf(operation, given, status, where) {
             others.join(', ')} jobs`);
     }
 
-    return { lane, statuses };
+    return { lane, replyLane, statuses };
 }
+
+/**
+ * A reply that the database refused, for its events.
+ * @typedef {object} RefusedReply
+ * @property {string} jobId
+ * @property {string} lane
+ * @property {number} attempt As on `cancelled`: the attempt that the job would have run next.
+ * @property {string | null} fairGroup
+ * @property {string} replyLane
+ * @property {unknown} error
+ */
 
 /**
  * What a transaction changed, for the result and for the work after its commit.
  * @typedef {object} Outcome
  * @property {number} count
- * @property {string[]} ids The changed ids (on MySQL outside a transaction: the locked ones).
+ * @property {string[]} ids The changed ids.
  * @property {BulkIgnoredJob[]} ignored
  * @property {{ id: string, lane: string, attempts: number }[]} cancelled
- * @property {string[]} lanes The lanes of the retried or rerun jobs.
+ * @property {string[]} lanes The lanes of the retried or rerun jobs, and of the reply jobs added.
  * @property {string[]} keys The concurrency keys of the pending jobs cancelled or removed.
+ * @property {RefusedReply[]} refused
  */
 
 /**
@@ -213,6 +242,7 @@ function filterOf(operation, given, status, where) {
  * @property {(keys: string[]) => Promise<void>} unblockKeys Never rejects.
  * @property {(event: import('./types.js').SqlaneEvent) => void} emit
  * @property {(operation: string, error: unknown) => void} reportError
+ * @property {import('./types.js').Logger | undefined} logger
  * @property {string | null} notifyChannel
  */
 
@@ -220,8 +250,18 @@ function filterOf(operation, given, status, where) {
  * @param {BulkDeps} deps
  * @returns {(operation: Operation, selector: unknown, options: unknown) => Promise<BulkResult>}
  */
-export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit, reportError, notifyChannel }) {
-    const family = adapter.dialect === 'postgres' ? 'postgres' : 'mysql';
+export function createBulk({
+    adapter,
+    tablePrefix: p,
+    wakeFor,
+    unblockKeys,
+    emit,
+    reportError,
+    logger,
+    notifyChannel,
+}) {
+    const { dialect } = adapter;
+    const family = dialect === 'postgres' ? 'postgres' : 'mysql';
 
     /**
      * Steps 1 and 2: the candidates, and the ignored ids. No lock.
@@ -234,8 +274,10 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
         const accepted = ACCEPTED[operation];
 
         if (!call.ids) {
-            const { lane, statuses } = /** @type {NonNullable<BulkCall['filter']>} */ (call.filter);
-            const rows = await readByFilter({ executor, family, p }, { lane, statuses });
+            const rows = await readByFilter(
+                { executor, family, dialect, p },
+                /** @type {NonNullable<BulkCall['filter']>} */ (call.filter),
+            );
 
             // A filter reports nothing: a retry or a rerun skips the jobs without a payload
             return {
@@ -245,7 +287,7 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
         }
 
         const possible = call.ids.filter(isPossibleJobId);
-        const rows = possible.length ? await readByIds({ executor, family, p }, possible) : [];
+        const rows = possible.length ? await readByIds({ executor, family, dialect, p }, possible) : [];
         const byId = new Map(rows.map(row => [row.id, row]));
         /** @type {string[]} */
         const candidates = [];
@@ -270,29 +312,31 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
     }
 
     /**
-     * The write of an operation on the locked ids, guarded by the status.
+     * The write of an operation on the locked jobs, guarded by the status.
      * @param {Executor} executor
      * @param {Operation} operation
      * @param {BulkCall} call
-     * @param {string[]} ids
-     * @returns {Promise<{ count: number, ids: string[] | null }>}
+     * @param {import('./store/job_writes.js').LockedJob[]} jobs
+     * @returns {Promise<import('./store/job_writes.js').Written & {
+     *     replies?: Map<string, import('./reply_payload.js').ReplyWriteResult> }>}
      */
-    function write(executor, operation, call, ids) {
+    function write(executor, operation, call, jobs) {
         const statuses = statusesOfCall(operation, call);
+        const ids = jobs.map(job => job.id);
 
         if (operation === 'retry') {
-            return retryJobs({ executor, family, p }, { ids, from: 'failed', budget: call.budget });
+            return retryJobs({ executor, family, dialect, p }, { ids, from: 'failed', budget: call.budget });
         }
 
         if (operation === 'rerun') {
-            return retryJobs({ executor, family, p }, { ids, from: 'completed', budget: 'reset' });
+            return retryJobs({ executor, family, dialect, p }, { ids, from: 'completed', budget: 'reset' });
         }
 
         if (operation === 'cancel') {
-            return cancelJobs({ executor, family, p }, { ids, statuses, errorJson: CANCEL_ERROR_JSON });
+            return cancelJobs({ executor, family, dialect, p }, { jobs, statuses, error: CANCEL_ERROR });
         }
 
-        return removeJobs({ executor, family, p }, { ids, statuses });
+        return removeJobs({ executor, family, dialect, p }, { jobs, statuses, error: REMOVE_ERROR });
     }
 
     /**
@@ -309,7 +353,7 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
         // Byte order: the ids are printable ASCII, compared as the columns are (ascii_bin, COLLATE "C")
         const sorted = candidates.toSorted();
         const locked = sorted.length
-            ? await lockJobs({ executor, family, p }, { ids: sorted, statuses })
+            ? await lockJobs({ executor, family, dialect, p }, { ids: sorted, statuses })
             : [];
         const lockedIds = new Set(locked.map(job => job.id));
         const usable = locked.filter(job => !runsAgain(operation) || job.found);
@@ -318,7 +362,7 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
 
         if (call.ids) {
             const changed = candidates.filter(id => !lockedIds.has(id));
-            const reread = changed.length ? await readByIds({ executor, family, p }, changed) : [];
+            const reread = changed.length ? await readByIds({ executor, family, dialect, p }, changed) : [];
             const byId = new Map(reread.map(row => [row.id, row]));
             /** @type {Map<string, BulkIgnoredJob>} */
             const reasons = new Map(early.map(entry => [entry.jobId, entry]));
@@ -345,16 +389,15 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
             }
         }
 
-        const ids = usable.map(job => job.id);
-
-        if (!ids.length) {
-            return { count: 0, ids: [], ignored, cancelled: [], lanes: [], keys: [] };
+        if (!usable.length) {
+            return { count: 0, ids: [], ignored, cancelled: [], lanes: [], keys: [], refused: [] };
         }
 
-        const written = await write(executor, operation, call, ids);
-        const changedIds = new Set(written.ids ?? ids);
+        const written = await write(executor, operation, call, usable);
+        const changedIds = new Set(written.ids ?? usable.map(job => job.id));
         const changed = usable.filter(job => changedIds.has(job.id));
-        const lanes = runsAgain(operation) ? [...new Set(changed.map(job => job.lane))] : [];
+        const { added, refused } = repliesOf(changed, written.replies);
+        const lanes = [...new Set([...runsAgain(operation) ? changed.map(job => job.lane) : [], ...added])];
 
         if (lanes.length && notifyChannel) {
             // The NOTIFY goes with the commit
@@ -374,7 +417,43 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
                 ? []
                 : [...new Set(changed.filter(job => job.status === 'pending')
                         .flatMap(job => job.keys.filter(key => !isRateKey(key))))],
+            refused,
         };
+    }
+
+    /**
+     * The replies of the changed jobs: the lanes of those added; those refused, warned of at once, in any transaction.
+     * @param {import('./store/job_writes.js').LockedJob[]} changed
+     * @param {Map<string, import('./reply_payload.js').ReplyWriteResult> | undefined} replies
+     * @returns {{ added: string[], refused: RefusedReply[] }}
+     */
+    function repliesOf(changed, replies) {
+        /** @type {string[]} */
+        const added = [];
+        /** @type {RefusedReply[]} */
+        const refused = [];
+
+        for (const job of replies?.size ? changed : []) {
+            const reply = replies?.get(job.id);
+
+            if (reply?.added) {
+                added.push(reply.replyLane);
+            } else if (reply) {
+                logger?.warn({
+                    error: reply.error, operation: 'reply_job', jobId: job.id, lane: job.lane, replyLane: reply.replyLane,
+                }, 'sqlane: the reply job was not added');
+                refused.push({
+                    jobId: job.id,
+                    lane: job.lane,
+                    attempt: job.attempts + 1,
+                    fairGroup: job.fairGroup,
+                    replyLane: reply.replyLane,
+                    error: reply.error,
+                });
+            }
+        }
+
+        return { added, refused };
     }
 
     /**
@@ -383,6 +462,11 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
      */
     function afterOwnedCommit(outcome) {
         try {
+            for (const { error, ...job } of outcome.refused) {
+                emit({ type: 'error', operation: 'reply_job', error });
+                emit({ type: 'reply_not_added', ...job, error });
+            }
+
             for (const job of outcome.cancelled) {
                 emit({ type: 'cancelled', jobId: job.id, lane: job.lane, attempt: job.attempts + 1 });
             }
@@ -400,7 +484,8 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
     }
 
     /**
-     * After a call in the caller's transaction: no event; the wakes and the unblocks at the adapter's after-commit
+     * After a call in the caller's transaction: no event (a refused reply was warned of); the wakes and the unblocks at
+     * the adapter's after-commit
      * hook, else at once. Never throws.
      * @param {unknown} connection
      * @param {Outcome} outcome
@@ -495,17 +580,17 @@ export function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit
      * @returns {Promise<Outcome>}
      */
     async function runBatches(operation, call) {
-        const { lane, statuses } = /** @type {NonNullable<BulkCall['filter']>} */ (call.filter);
+        const filter = /** @type {NonNullable<BulkCall['filter']>} */ (call.filter);
         /** @type {Outcome} */
-        const total = { count: 0, ids: [], ignored: [], cancelled: [], lanes: [], keys: [] };
+        const total = { count: 0, ids: [], ignored: [], cancelled: [], lanes: [], keys: [], refused: [] };
         /** @type {{ ms: number, id: string } | null} */
         let after = null;
 
         for (;;) {
             // oxlint-disable-next-line no-await-in-loop -- one batch after the other
             const batch = await readBatch(
-                { executor: adapter.queue, family, p },
-                { lane, statuses, after, limit: BATCH_SIZE },
+                { executor: adapter.queue, family, dialect, p },
+                { ...filter, after, limit: BATCH_SIZE },
             );
 
             if (!batch.length) {

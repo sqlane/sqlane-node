@@ -1,6 +1,7 @@
 export type Executor = import('../types.js').Executor;
 export type OwnedJob = import('./store.js').OwnedJob;
 export type FailureJobResult = import('./store.js').FailureJobResult;
+export type FailResult = import('./store.js').FailResult;
 /**
  * Renews the leases of the jobs that the process runs. A row locked by another transaction is skipped: it does not
  * block the others.
@@ -21,14 +22,14 @@ export declare function renewLeases(executor: Executor, p: string, jobs: OwnedJo
 export declare function markTimedOut(executor: Executor, p: string, job: OwnedJob): Promise<boolean>;
 /**
  * The jobs are done: completed until their retention ends, with their payloads; their keys are freed. One
- * transaction for many jobs: one commit.
- * @param {Executor} executor
+ * transaction for many jobs: one commit. With replies: their addresses locked by their lock tokens, the completion,
+ * the `last_error` of the invalid results, then the reply jobs (reply_payload.js `completeWithReplies`).
+ * @param {Executor} executor In a transaction.
  * @param {string} p
- * @param {import('./store.js').FinishedJob[]} jobs
- * @returns {Promise<number>} The jobs that this call completed: the others lost their lease, or an earlier try
- *     committed.
+ * @param {import('./store.js').FinishedJob[]} jobs In the order of their ids.
+ * @returns {Promise<import('../reply_payload.js').CompleteResult>}
  */
-export declare function completeJobs(executor: Executor, p: string, jobs: import('./store.js').FinishedJob[]): Promise<number>;
+export declare function completeJobs(executor: Executor, p: string, jobs: import('./store.js').FinishedJob[]): Promise<import('../reply_payload.js').CompleteResult>;
 /**
  * The attempt failed: pending again after the delay, one more attempt used; its slots are freed.
  * @param {Executor} executor
@@ -42,18 +43,36 @@ export declare function retryJob(executor: Executor, p: string, job: OwnedJob, {
     error: import('../error_json.js').ErrorJson;
 }): Promise<boolean>;
 /**
- * The job fails for good: failed until its retention ends, with its payload; its slots are freed; its failure job is
- * added in the same transaction.
+ * The job fails for good: failed until its retention ends, with its payload; its slots are freed; its failure job,
+ * then its reply (with `params.reply`, when it holds an address) are added in the same transaction.
  * @param {Executor} executor
  * @param {string} p
  * @param {OwnedJob} job
  * @param {import('./store.js').FailParams} params
- * @returns {Promise<{ changed: boolean, failureResult: FailureJobResult | null }>}
+ * @returns {Promise<FailResult>}
  */
-export declare function failJob(executor: Executor, p: string, job: OwnedJob, params: import('./store.js').FailParams): Promise<{
-    changed: boolean;
-    failureResult: FailureJobResult | null;
-}>;
+export declare function failJob(executor: Executor, p: string, job: OwnedJob, params: import('./store.js').FailParams): Promise<FailResult>;
+/**
+ * Locks the job by its lock token, without its payload: the start of a forward.
+ * @param {Executor} executor In a transaction.
+ * @param {string} p
+ * @param {OwnedJob} job
+ * @returns {Promise<string | null | undefined>} Its `reply_lane`; undefined: the run no longer owns it.
+ */
+export declare function lockOwned(executor: Executor, p: string, job: OwnedJob): Promise<string | null | undefined>;
+/**
+ * The forward of a run's job: the next job, and the job's address moved to it (reply_payload.js
+ * `forwardWithAddress`). Call it in a transaction of its own.
+ * @param {Executor} executor In a transaction.
+ * @param {string} p
+ * @param {OwnedJob} job
+ * @param {{ nextJob: import('../new_job.js').NewJob, beforeCommit: () => void }} params
+ * @returns {Promise<import('../reply_payload.js').ForwardResult>}
+ */
+export declare function forwardJob(executor: Executor, p: string, job: OwnedJob, { nextJob, beforeCommit }: {
+    nextJob: import('../new_job.js').NewJob;
+    beforeCommit: () => void;
+}): Promise<import('../reply_payload.js').ForwardResult>;
 /**
  * The job is released, without an attempt used: pending again after the delay.
  * @param {Executor} executor
@@ -87,11 +106,10 @@ export declare function rateLimited(executor: Executor, p: string, job: OwnedJob
  * @param {Executor} executor
  * @param {string} p
  * @param {number} limit Of the stale jobs.
- * @param {boolean} [withFairGroups] The schema has `0011_fair_groups`: the stale jobs with their fair group.
- * @returns {Promise<readonly Record<string, unknown>[]>} id, lane, fair_group (with `withFairGroups`), and the parts:
+ * @returns {Promise<readonly Record<string, unknown>[]>} id, lane, fair_group, and the parts:
  *     lingers, orphans, blocked, idle_rate_keys (0 or 1).
  */
-export declare function readRecoveryWork(executor: Executor, p: string, limit: number, withFairGroups?: boolean): Promise<readonly Record<string, unknown>[]>;
+export declare function readRecoveryWork(executor: Executor, p: string, limit: number): Promise<readonly Record<string, unknown>[]>;
 /**
  * A running job whose lease ended: one more stall, pending again after 30 s × 2^stalls (at most 1 h). Its slots linger
  * for one lease: its old handler may still run. Past its maxStalls, it keeps its due time (due at once), and its next
@@ -164,8 +182,8 @@ export declare function sweepSlots(executor: Executor, p: string, limit: number,
  */
 export declare function deleteIdleRateKeys(executor: Executor, p: string, limit: number): Promise<number>;
 /**
- * Deletes a batch of completed and failed jobs whose retention ended, with their payloads. SKIP LOCKED: processes
- * share the work.
+ * Deletes a batch of completed and failed jobs whose retention ended, with their payloads, reply addresses and
+ * progress: no reply. SKIP LOCKED: processes share the work.
  * @param {Executor} executor
  * @param {string} p
  * @param {number} limit

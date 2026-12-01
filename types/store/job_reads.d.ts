@@ -30,7 +30,14 @@ export type FamilySql = {
  */
 export declare function getJob(executor: Executor, family: Family, p: string, id: string): Promise<JobRecord | null>;
 export type ListParams = {
-    lane: string;
+    /**
+     * Null: every lane; then `replyLane` is set.
+     */
+    lane: string | null;
+    /**
+     * The jobs whose reply address has this lane. Null: with an address or without.
+     */
+    replyLane: string | null;
     /**
      * Null: every status.
      */
@@ -47,7 +54,8 @@ export type ListParams = {
 };
 /**
  * @typedef {object} ListParams
- * @property {string} lane
+ * @property {string | null} lane Null: every lane; then `replyLane` is set.
+ * @property {string | null} replyLane The jobs whose reply address has this lane. Null: with an address or without.
  * @property {readonly import('../types.js').JobStatus[] | null} statuses Null: every status.
  * @property {number} limit
  * @property {{ enqueuedAtMs: number, id: string } | null} after The last job of the previous page.
@@ -59,6 +67,12 @@ export type ListParams = {
  * a row comparison, which it does not do with an OR; MySQL and MariaDB with the OR, which they turn into ranges, and an
  * index hint, without which MariaDB 10.11 filters the rows of the lane, and MySQL 8.4 and MariaDB 11.8 sort the rows of
  * a status.
+ *
+ * With `replyLane`: with a lane, the same walk, each job joined to its address by primary key (MySQL and MariaDB: in
+ * that order, `STRAIGHT_JOIN`). Without a lane, the walk is on the index `(reply_lane, created_at, id)` of
+ * `replies`, each address joined to its job by primary key: the same order, since an address has the `created_at` of
+ * its job. It reads every address of the reply lane until the page fills: a status filter reads past the jobs of other
+ * statuses.
  * @param {Executor} executor
  * @param {Family} family
  * @param {string} p
@@ -66,7 +80,7 @@ export type ListParams = {
  * @returns {Promise<{ jobs: JobRecord[], last: { enqueuedAtMs: number, id: string } | null }>} `last`: the last job of
  *     the page, when a next page may exist.
  */
-export declare function listJobs(executor: Executor, family: Family, p: string, { lane, statuses, limit, after, includePayload }: ListParams): Promise<{
+export declare function listJobs(executor: Executor, family: Family, p: string, { lane, replyLane, statuses, limit, after, includePayload }: ListParams): Promise<{
     jobs: JobRecord[];
     last: {
         enqueuedAtMs: number;

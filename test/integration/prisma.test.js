@@ -10,6 +10,7 @@ import { createSqlane, defineConcurrencyLimit, defineLane, MigrationLockTimeoutE
 import { poolTransactionIsolation, readCommitted, readsAcrossCommit } from './helpers/isolation.js';
 import { checkJobsBulk } from './helpers/jobs_bulk_checks.js';
 import { checkJobsRead } from './helpers/jobs_read_checks.js';
+import { checkForwardAndProgress, checkReplyEnd, checkReplyEnqueue } from './helpers/reply_checks.js';
 import { checkSchemaChanges, SCHEMA_CHANGES } from './helpers/schema_checks.js';
 import { checkStartTimes } from './helpers/start_time_checks.js';
 import { handle, testLane, runnerOf } from '../support/runners.js';
@@ -142,11 +143,14 @@ test('schema.migrate() through Prisma: the tables, once', async () => {
 });
 
 /**
- * The migrations that a rollback to 6.0.0 reverts after one that timed out on the lock of the jobs: all of them. The
- * newest, 0011, alters the jobs first, so the timed-out run reverted nothing on MySQL and MariaDB either (each of their
- * DDL commits); PostgreSQL rolls back the whole run anyway.
+ * The migrations that a rollback to 6.0.0 reverts after one that timed out on the lock of the jobs. PostgreSQL rolls
+ * back the whole timed-out run: all of them. On MySQL and MariaDB each DDL commits: the timed-out run reverted 0013 (a
+ * table the app did not read) and dropped the table of 0012, then timed out on its ALTER of the jobs, record kept.
  */
-const REVERTED_AFTER_TIMEOUT = ['0011_fair_groups', '0010_pause', '0009_lanes', '0008_job_list'];
+const REVERTED_AFTER_TIMEOUT = [
+    ...dialect === 'postgres' ? ['0013_progress'] : [],
+    '0012_replies', '0011_fair_groups', '0010_pause', '0009_lanes', '0008_job_list',
+];
 
 test('schema.rollback() through Prisma: a table lock held longer than lockTimeout, a MigrationLockTimeoutError', async () => {
     const { sqlane, p } = await freshSqlane();
@@ -189,6 +193,30 @@ test('the start time of a run: the event, JobInfo, JobRecord and its slots agree
     const { sqlane, p, events } = await freshSqlane();
 
     await expect(checkStartTimes(sqlane, prisma, { p, database, events })).resolves.toBeUndefined();
+});
+
+test('an enqueue with replyTo through the adapter: the address row, the job\'s created_at', async () => {
+    const { sqlane, p } = await freshSqlane();
+
+    await expect(checkReplyEnqueue(
+        sqlane,
+        prisma,
+        func => prisma.$transaction((/** @type {any} */ tx) => func(tx)),
+        { p, database },
+    )).resolves.toBe(2);
+});
+
+test('the runner\'s end through the adapter: a result reply, an error reply, a refused reply', async () => {
+    const { sqlane, p } = await freshSqlane();
+
+    await expect(checkReplyEnd(sqlane, prisma, { p, database })).resolves.toBeUndefined();
+});
+
+test('a forward and progress through the adapter: the next job takes the address, one reply; progress read '
+    + 'back', async () => {
+    const { sqlane, p } = await freshSqlane({ progressInterval: 20 });
+
+    await expect(checkForwardAndProgress(sqlane, prisma, { p, database })).resolves.toBeUndefined();
 });
 
 test('sqlane.jobs: retry, cancel and remove through the adapter', async () => {

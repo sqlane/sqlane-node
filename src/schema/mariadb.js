@@ -228,6 +228,54 @@ export function mariadbMigrations(p) {
                 `ALTER TABLE ${p}jobs DROP COLUMN IF EXISTS fair_group`,
             ],
         },
+        {
+            // 11.0: the replies. The addresses in a table of their own, one row per job that ever held one, with the
+            // list of a reply lane by enqueue time (the created_at of its job): no index on the jobs. Then the lane of
+            // the address that a job holds now (a nullable column at the end: INSTANT). Its down drops both: the
+            // addresses are lost, the jobs never reply.
+            id: '0012_replies',
+            version: '11.0.0',
+            statements: [
+                `CREATE TABLE IF NOT EXISTS ${p}replies (
+                    id VARCHAR(255) ${ASCII} NOT NULL,
+                    reply_lane VARCHAR(128) ${ASCII} NOT NULL,
+                    correlation JSON NOT NULL,
+                    request_job_id VARCHAR(255) ${ASCII} NOT NULL,
+                    request_lane VARCHAR(128) ${ASCII} NOT NULL,
+                    reply_count INT NOT NULL,
+                    max_attempts INT NOT NULL,
+                    max_stalls INT NOT NULL,
+                    completed_retention_ms BIGINT NOT NULL,
+                    failed_retention_ms BIGINT NOT NULL,
+                    forwarded_to_job_id VARCHAR(255) ${ASCII} NULL,
+                    last_reply_job_id VARCHAR(255) ${ASCII} NULL,
+                    created_at DATETIME(3) NOT NULL,
+                    PRIMARY KEY (id),
+                    KEY ${p}replies_lane (reply_lane, created_at, id)
+                ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin`,
+                `ALTER TABLE ${p}jobs ADD COLUMN IF NOT EXISTS reply_lane VARCHAR(128) ${ASCII} NULL`,
+            ],
+            down: [
+                `DROP TABLE IF EXISTS ${p}replies`,
+                `ALTER TABLE ${p}jobs DROP COLUMN IF EXISTS reply_lane`,
+            ],
+        },
+        {
+            // 11.0: the progress of a run, one row per job whose run wrote one, seen only while the run that wrote it
+            // holds the job (its lock_token). Its down drops it: the progress is lost.
+            id: '0013_progress',
+            version: '11.0.0',
+            statements: [
+                `CREATE TABLE IF NOT EXISTS ${p}progress (
+                    id VARCHAR(255) ${ASCII} NOT NULL,
+                    lock_token VARCHAR(26) ${ASCII} NOT NULL,
+                    value JSON NOT NULL,
+                    updated_at DATETIME(3) NOT NULL,
+                    PRIMARY KEY (id)
+                ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin`,
+            ],
+            down: [`DROP TABLE IF EXISTS ${p}progress`],
+        },
     ];
 }
 

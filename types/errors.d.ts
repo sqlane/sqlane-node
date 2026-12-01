@@ -128,13 +128,46 @@ export declare class IgnoredJobsError extends SqlaneError {
         ignoredJobs: readonly import('./types.js').BulkIgnoredJob[];
     });
 }
-/** Thrown by a handler: the job fails at once, without retries; its failure job runs. */
-export declare class FatalJobError extends SqlaneError {
+/**
+ * The error of a job that `sqlane.jobs.remove()` deleted while it waited: the `error` of its reply. A handler that
+ * throws it throws an ordinary error.
+ */
+export declare class JobRemovedError extends SqlaneError {
     /**
-     * @param {string} message
+     * @param {string} [message] Default: `'Removed'`.
      * @param {ErrorOptions} [options]
      */
-    constructor(message: string, options?: ErrorOptions);
+    constructor(message?: string, options?: ErrorOptions);
+}
+/**
+ * The handler of a job with a reply address returned a value that is not JSON, or larger than `maxPayloadBytes`: the
+ * job completes, its reply and its `lastError` carry this error, and a warning is logged; no failure job runs.
+ */
+export declare class InvalidResultError extends SqlaneError {
+    /**
+     * @param {string} [message] Default: `'Invalid result'`.
+     * @param {ErrorOptions} [options]
+     */
+    constructor(message?: string, options?: ErrorOptions);
+}
+/**
+ * Thrown by a handler: the job fails at once, without retries; its failure job runs. `details`: structured data, such
+ * as invalid fields, kept as given; the runner writes it to `lastError` when it is JSON of at most 16 KiB, and drops it
+ * otherwise (an `error` event with the operation `error_details`, and a warning).
+ */
+export declare class FatalJobError extends SqlaneError {
+    /**
+     * @readonly
+     * @type {unknown}
+     */
+    details: unknown;
+    /**
+     * @param {string} message
+     * @param {ErrorOptions & { details?: unknown }} [options]
+     */
+    constructor(message: string, options?: ErrorOptions & {
+        details?: unknown;
+    });
 }
 /** Thrown by a handler: the job is retried after `delay` instead of the backoff. It still uses an attempt. */
 export declare class RetryJobError extends SqlaneError {

@@ -8,7 +8,7 @@ import { handle, runnerOf } from '../../support/runners.js';
  * MariaDB, a parameter that the adapter binds). The `claimed` event, `JobInfo`, `JobRecord.startedAt` and the slot's
  * time are the same.
  * @param {import('../../../src/types.js').Sqlane<any>} sqlane Migrated, not started; its events in `events`.
- * @param {unknown} connection A connection that `enqueue` of this adapter takes, outside a transaction.
+ * @param {unknown} connection A pool or an ORM instance that `enqueue` of this adapter takes.
  * @param {object} tables
  * @param {string} tables.p The table prefix of the instance.
  * @param {import('../../support/test_database.js').TestDatabaseConnection} tables.database

@@ -33,8 +33,10 @@ async function insertChunk(executor, p, jobs, enqueueToken) {
     // The column of the fair group only when a job has a group: an insert without groups runs on a schema without
     // 0011_fair_groups
     const withGroups = jobs.some(job => job.fairGroup !== null);
+    // The column of the reply address only when a job has one: the statements without addresses are those of 10.x
+    const withReplies = jobs.some(job => job.reply);
     const values = jobs.map(job => `(?, ?, 'pending', ${runAtSql(job).sql}, ?, ?, ?, ?, ?, ?, ?, ?, `
-        + `UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)${withGroups ? ', ?' : ''})`);
+        + `UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)${withGroups ? ', ?' : ''}${withReplies ? ', ?' : ''})`);
     const params = jobs.flatMap((job) => {
         const row = [
             job.id,
@@ -54,20 +56,26 @@ async function insertChunk(executor, p, jobs, enqueueToken) {
             row.push(job.fairGroup);
         }
 
+        if (withReplies) {
+            row.push(job.reply?.lane ?? null);
+        }
+
         return row;
     });
 
     // A duplicate id keeps its row: its token is not this one.
     await executor.query(`
         INSERT INTO ${p}jobs (id, lane, status, run_at, max_attempts, max_stalls, limit_keys, limit_maxes,
-            rate_limits, enqueue_token, completed_retention_ms, failed_retention_ms, created_at, updated_at${withGroups ? ', fair_group' : ''})
+            rate_limits, enqueue_token, completed_retention_ms, failed_retention_ms, created_at, updated_at${withGroups ? ', fair_group' : ''}${withReplies ? ', reply_lane' : ''})
         VALUES ${values.join(', ')}
         ON DUPLICATE KEY UPDATE id = id
     `, params);
 
     const ids = jobs.map(job => job.id);
+    // With addresses: the created_at of each job, as µs since the epoch, for its address
+    const createdAt = withReplies ? ', TIMESTAMPDIFF(MICROSECOND, \'1970-01-01\', created_at) AS created_us' : '';
     const rows = await executor.query(`
-        SELECT id FROM ${p}jobs WHERE id IN (${ids.map(() => '?').join(', ')}) AND enqueue_token = ?
+        SELECT id${createdAt} FROM ${p}jobs WHERE id IN (${ids.map(() => '?').join(', ')}) AND enqueue_token = ?
     `, [...ids, enqueueToken]);
     const created = new Set(rows.map(row => String(row.id)));
     const createdJobs = jobs.filter(job => created.has(job.id));
@@ -80,11 +88,52 @@ async function insertChunk(executor, p, jobs, enqueueToken) {
         `, createdJobs.flatMap(job => [job.id, job.payloadJson]));
     }
 
+    const createdReplies = createdJobs.filter(job => job.reply);
+
+    if (createdReplies.length) {
+        /** @type {Map<string, unknown>} */
+        const createdUs = new Map(rows.map(row => [String(row.id), row.created_us]));
+
+        // The created_at of the job, copied: the order of the addresses. A row left by a job deleted by hand belongs
+        // to the new job: every column is this one's
+        await executor.query(`
+            INSERT INTO ${p}replies (id, reply_lane, correlation, request_job_id, request_lane, reply_count,
+                max_attempts, max_stalls, completed_retention_ms, failed_retention_ms, forwarded_to_job_id,
+                last_reply_job_id, created_at)
+            VALUES ${createdReplies.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, '
+                + '\'1970-01-01\' + INTERVAL ? MICROSECOND)').join(', ')}
+            ON DUPLICATE KEY UPDATE
+                reply_lane = VALUES(reply_lane), correlation = VALUES(correlation),
+                request_job_id = VALUES(request_job_id), request_lane = VALUES(request_lane),
+                reply_count = VALUES(reply_count), max_attempts = VALUES(max_attempts),
+                max_stalls = VALUES(max_stalls), completed_retention_ms = VALUES(completed_retention_ms),
+                failed_retention_ms = VALUES(failed_retention_ms), forwarded_to_job_id = NULL,
+                last_reply_job_id = NULL, created_at = VALUES(created_at)
+        `, createdReplies.flatMap((job) => {
+            const reply = /** @type {import('../new_job.js').ReplyAddress} */ (job.reply);
+
+            return [
+                job.id,
+                reply.lane,
+                reply.correlationJson,
+                reply.requestJobId,
+                reply.requestLane,
+                reply.replyCount,
+                reply.maxAttempts,
+                reply.maxStalls,
+                reply.completedRetentionMs,
+                reply.failedRetentionMs,
+                // As text: a BIGINT may come back as a string or a bigint, and an integer stays exact
+                String(createdUs.get(job.id)),
+            ];
+        }));
+    }
+
     return created;
 }
 
 /**
- * Inserts the jobs and their payloads. Call it in a transaction.
+ * Inserts the jobs, their payloads and their reply addresses. Call it in a transaction.
  * @param {import('../types.js').Executor} executor
  * @param {string} p The table prefix.
  * @param {import('../new_job.js').NewJob[]} jobs Their ids are distinct.
