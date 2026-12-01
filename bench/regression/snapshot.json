@@ -134,6 +134,21 @@
                 "min": 3061,
                 "max": 3087
             }
+        },
+        "reply": {
+            "operations": 100,
+            "statements": {
+                "min": 604,
+                "max": 605
+            },
+            "rows": {
+                "min": 416,
+                "max": 417
+            },
+            "blocks": {
+                "min": 5086,
+                "max": 5166
+            }
         }
     },
     "mysql-8.4": {
@@ -266,6 +281,21 @@
             "rows": {
                 "min": 1612,
                 "max": 1612
+            },
+            "blocks": {
+                "min": 0,
+                "max": 0
+            }
+        },
+        "reply": {
+            "operations": 100,
+            "statements": {
+                "min": 2801,
+                "max": 2801
+            },
+            "rows": {
+                "min": 1504,
+                "max": 1506
             },
             "blocks": {
                 "min": 0,
@@ -408,6 +438,21 @@
                 "min": 0,
                 "max": 0
             }
+        },
+        "reply": {
+            "operations": 100,
+            "statements": {
+                "min": 2801,
+                "max": 2801
+            },
+            "rows": {
+                "min": 1504,
+                "max": 1506
+            },
+            "blocks": {
+                "min": 0,
+                "max": 0
+            }
         }
     },
     "mariadb-11.8": {
@@ -540,6 +585,21 @@
             "rows": {
                 "min": 1612,
                 "max": 1612
+            },
+            "blocks": {
+                "min": 0,
+                "max": 0
+            }
+        },
+        "reply": {
+            "operations": 100,
+            "statements": {
+                "min": 2801,
+                "max": 2801
+            },
+            "rows": {
+                "min": 1504,
+                "max": 1506
             },
             "blocks": {
                 "min": 0,
@@ -681,6 +741,21 @@
             "blocks": {
                 "min": 3061,
                 "max": 3109
+            }
+        },
+        "reply": {
+            "operations": 100,
+            "statements": {
+                "min": 604,
+                "max": 605
+            },
+            "rows": {
+                "min": 416,
+                "max": 417
+            },
+            "blocks": {
+                "min": 5098,
+                "max": 5162
             }
         }
     }

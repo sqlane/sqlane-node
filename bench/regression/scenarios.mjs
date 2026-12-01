@@ -179,6 +179,39 @@ export const SCENARIOS = [
         },
     },
     {
+        name: 'reply',
+        unit: 'job enqueued with `replyTo`, claimed, run and completed, and its reply job claimed, run and completed',
+        timing: ROUNDS,
+        async run({ lib, create, createRunner, pool, measure }) {
+            const convert = lib.defineLane({ name: 'convert' });
+            const converted = lib.defineLane({ name: 'converted' });
+            const sqlane = create();
+            const runner = createRunner(sqlane, { localMaxConcurrency: 1 });
+
+            handleAll(lib, runner, [convert, converted]);
+            await sqlane.schema.migrate();
+
+            const stats = await measure(async () => {
+                for (let index = 0; index < 100; index++) {
+                    await sqlane.enqueue(pool, convert, { index }, {
+                        replyTo: { lane: converted, correlation: { index } },
+                    });
+                }
+
+                // The 100 jobs, then their 100 reply jobs
+                const { completed } = await runner.drain({ timeout: '60s' });
+
+                if (completed !== 200) {
+                    throw new Error(`reply: ${completed} of 200 jobs completed`);
+                }
+            });
+
+            await sqlane.close();
+
+            return { operations: 100, stats };
+        },
+    },
+    {
         name: 'idle',
         unit: '`drain()` of 1000 added lanes with no job: its rounds until it finds none',
         async run({ lib, create, createRunner, measure }) {
