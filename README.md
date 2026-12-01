@@ -206,13 +206,16 @@ transaction, so:
   polling as the fallback.
 - **[Failure jobs](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#failedjobpayload).** A job of your choice
   runs when another fails for good.
+- **[Replies and progress](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#replies-and-progress).** A job
+  reports its result or error to a reply lane of the client's, in the transaction that ends it; pipelines hand the
+  reply on, and handlers report progress.
 - **[Graceful shutdown](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#runnerclose).** Running jobs get a
   deadline; the unfinished ones go back to the queue without using an attempt.
 - **And the basics:** [retries with backoff](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#backoff),
   delayed jobs and deduplication by `dedupeKey` ([enqueue](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneenqueue)),
   timeouts that abort the handler ([defineLane](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#definelane)),
   [crash recovery](https://github.com/sqlane/sqlane-node/blob/main/docs/design.md#leases-and-stalls),
-  [typed payloads](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#typed-payloads),
+  [typed payloads](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#typed-payloads-and-results),
   [events](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#events) and
   [stats](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanelanesstats), and
   [migrations by version](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschemamigrate), with rollback

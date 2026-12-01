@@ -12,8 +12,8 @@ What breaks:
   are large.
 - With `createSqlane({ cleanup: false })`, or your own SQL that deletes job rows, the payloads stay until you delete
   them.
-- `0011_fair_groups` (10.1.0) is now required: on a database that lacks it, run `schema.migrate()` before or during the
-  upgrade. `schema.getMigrationStatus().ok` and `findSchemaProblems().ok` are `false` until it runs.
+- `0011_fair_groups` (10.1.0) is now required: on a database that lacks it, run `schema.migrate()` before the
+  deploy. `schema.getMigrationStatus().ok` and `findSchemaProblems().ok` are `false` until it runs.
 
 New: [`jobs.rerun`](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanejobsrerun) runs completed jobs
 again: each becomes `pending` in place, with the same id, payload and dedupe key, and attempts back to 0. A job
