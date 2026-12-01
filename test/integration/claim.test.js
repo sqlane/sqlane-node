@@ -852,7 +852,7 @@ describe('global concurrency limits', () => {
 
         // Nothing to unblock while the key is full
         await expect(store.unblock(['client:c1'])).resolves.toStrictEqual([]);
-        await expect(store.completeJobs([claimed[0]])).resolves.toBe(1);
+        await expect(store.completeJobs([claimed[0]])).resolves.toStrictEqual({ changed: 1, replies: new Map() });
         await expect(store.unblock(['client:c1', 'client:c2'])).resolves.toStrictEqual(['send']);
         await expect(statuses(p).then(rows => rows.find(row => row.id === jobs[2].id)))
             .resolves.toStrictEqual({ id: jobs[2].id, status: 'pending', blocked_on: null });
@@ -2065,5 +2065,50 @@ describe('a job past its maxStalls: claimed without its limits, as its claim fai
         expect(claimed.limited).toStrictEqual([]);
         await expect(slotsOf(p)).resolves.toStrictEqual([]);
         await expect(aheadMs(p)).resolves.toStrictEqual({});
+    });
+});
+
+describe('the reply lane of a claimed job: jobs.reply_lane, on every claim path', () => {
+    const done = defineLane({ name: 'done' });
+    const replyTo = { lane: done, correlation: 'c1' };
+    const order = defineConcurrencyLimit({ name: 'order', max: 1 });
+    const keyed = defineLane({ name: 'keyed', globalConcurrencyLimits: () => [order], timeout: '1m' });
+
+    test('claimDue, one lane and two lanes: the lane of the address, or null', async () => {
+        const { sqlane, store } = await freshTables();
+        const a1 = await sqlane.enqueue(testAdapter.pool, testLane('a'), {}, { runAt: ago(30), replyTo });
+        const a2 = await sqlane.enqueue(testAdapter.pool, testLane('a'), {}, { runAt: ago(20) });
+        const b1 = await sqlane.enqueue(testAdapter.pool, testLane('b'), {}, { runAt: ago(25), replyTo });
+        const c1 = await sqlane.enqueue(testAdapter.pool, testLane('c'), {}, { runAt: ago(15) });
+        const one = await claimDue(store, { requests: [request('a', 5, 0)] });
+
+        expect(one.map(job => [job.id, job.replyLane])).toStrictEqual([[a1.id, 'done'], [a2.id, null]]);
+
+        const two = await claimDue(store, { requests: [request('b', 5, 0), request('c', 5, 1)] });
+
+        expect(two.map(job => [job.id, job.replyLane])).toStrictEqual([[b1.id, 'done'], [c1.id, null]]);
+    });
+
+    test('claim, global limits: the lane of the address, or null', async () => {
+        const { sqlane, store } = await freshTables();
+        const withAddress = await sqlane.enqueue(testAdapter.pool, keyed, {}, { runAt: ago(20), replyTo });
+        const [claimed] = await claimAll(store, [withAddress.id], 'T1');
+
+        expect(claimed).toMatchObject({ id: withAddress.id, replyLane: 'done' });
+
+        const other = await freshTables();
+        const without = await other.sqlane.enqueue(testAdapter.pool, keyed, {}, { runAt: ago(20) });
+
+        await expect(claimAll(other.store, [without.id], 'T1')).resolves.toMatchObject([{ replyLane: null }]);
+    });
+
+    test('a job past its maxStalls, claimed without its limits: the lane of the address', async () => {
+        const { p, sqlane, store } = await freshTables();
+        const stalled = await sqlane.enqueue(testAdapter.pool, keyed, {}, { runAt: ago(20), replyTo });
+
+        await stallOut(p, stalled.id);
+        await expect(claimWithBlocks(store, [stalled.id], 'T1')).resolves.toMatchObject({
+            jobs: [{ id: stalled.id, limits: [], replyLane: 'done' }],
+        });
     });
 });

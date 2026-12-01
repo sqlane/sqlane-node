@@ -37,6 +37,14 @@ export type SqlaneInternals = {
     defaults: import('./defaults.js').ResolvedDefaults;
     maxPayloadBytes: number;
     pollIntervalMs: number;
+    /**
+     * How often the runner writes the progress of its jobs.
+     */
+    progressIntervalMs: number;
+    /**
+     * The largest progress value, in UTF-8 bytes of its JSON.
+     */
+    maxProgressBytes: number;
     cleanup: boolean;
     /**
      * Undocumented options, for the tests of sqlane.

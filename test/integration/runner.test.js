@@ -22,8 +22,18 @@ import { handle, testLane, runnerOf } from '../support/runners.js';
 /** @typedef {import('../../src/types.js').SqlaneEvent} SqlaneEvent */
 
 /** Fast timers: the tests wait milliseconds, not minutes */
-const TIMINGS = { leaseMs: 5000, renewIntervalMs: 500, recoveryIntervalMs: 500, missingPayloadGraceMs: 60_000 };
+const TIMINGS = { leaseMs: 5000, renewIntervalMs: 500, recoveryIntervalMs: 500 };
 const fixedBackoff = /** @type {const} */ ({ type: 'fixed', delay: 10, jitter: 0 });
+/** @type {Record<'mysql' | 'postgres', (p: string) => string>} */
+const DELETE_PAYLOAD_SQL = {
+    mysql: p => `DELETE FROM ${p}payloads WHERE id = ?`,
+    postgres: p => `DELETE FROM ${p}payloads WHERE id = $1`,
+};
+/** @type {Record<'mysql' | 'postgres', (p: string) => string>} */
+const READ_LAST_ERROR_SQL = {
+    mysql: p => `SELECT CAST(last_error AS CHAR) AS last_error FROM ${p}jobs WHERE id = ?`,
+    postgres: p => `SELECT last_error::text AS last_error FROM ${p}jobs WHERE id = $1`,
+};
 
 /** @type {import('../support/test_database.js').TestDatabaseConnection} */
 let database;
@@ -304,6 +314,35 @@ describe('start()', () => {
             { lane: 'limited', status: 'completed', attempts: 2 },
         ]);
         expect(events.find(event => event.type === 'retried')).toMatchObject({ lane: 'limited', delayMs: 300 });
+    });
+
+    test('a job whose payload row was deleted: failed at once with MissingPayloadError, an attempt used, with its '
+        + 'failure job; no pending round trip', async () => {
+        const lostFailed = defineLane({ name: 'lost_failed' });
+        const lost = defineLane({ name: 'lost', maxAttempts: 3, failureLane: lostFailed });
+        const { sqlane, p, events } = await freshSqlane();
+        /** @type {string[]} */
+        const ran = [];
+        const { id } = await sqlane.enqueue(testAdapter.pool, lost, { n: 1 });
+
+        await database.query(DELETE_PAYLOAD_SQL[database.family](p), [id]);
+        runnerOf(sqlane).mount([handle(lost, ({ job }) => {
+            ran.push(job.id);
+        })]);
+        await runnerOf(sqlane).start();
+        await waitFor(() => events.some(event => event.type === 'failed'));
+
+        expect(ran).toStrictEqual([]);
+        await expect(readJobs(p)).resolves.toMatchObject([
+            { id, lane: 'lost', status: 'failed', attempts: 1 },
+            { lane: 'lost_failed' },
+        ]);
+
+        const [row] = await database.query(READ_LAST_ERROR_SQL[database.family](p), [id]);
+
+        expect(JSON.parse(String(row.last_error))).toMatchObject({ name: 'MissingPayloadError', code: 'MISSING_PAYLOAD' });
+        expect(events.filter(event => /** @type {{ jobId?: string }} */ (event).jobId === id))
+            .toMatchObject([{ type: 'claimed' }, { type: 'failed', error: { code: 'MISSING_PAYLOAD' } }]);
     });
 });
 

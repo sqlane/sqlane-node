@@ -15,10 +15,7 @@ export type BulkCall = {
      * The distinct ids, in the order of their first appearance. Null: a filter.
      */
     ids: string[] | null;
-    filter: {
-        lane: string;
-        statuses: readonly JobStatus[];
-    } | null;
+    filter: import('./store/job_writes.js').Filter | null;
     mode: 'atomic' | 'batches';
     strict: boolean;
     includeAffectedJobIds: boolean;
@@ -29,7 +26,7 @@ export type BulkCall = {
  * The arguments of a call, checked.
  * @typedef {object} BulkCall
  * @property {string[] | null} ids The distinct ids, in the order of their first appearance. Null: a filter.
- * @property {{ lane: string, statuses: readonly JobStatus[] } | null} filter
+ * @property {import('./store/job_writes.js').Filter | null} filter
  * @property {'atomic' | 'batches'} mode
  * @property {boolean} strict
  * @property {boolean} includeAffectedJobIds
@@ -44,10 +41,21 @@ export type BulkCall = {
  * @throws {InvalidOptionsError}
  */
 export declare function checkBulk(operation: Operation, selector: unknown, options: unknown): BulkCall;
+export type RefusedReply = {
+    jobId: string;
+    lane: string;
+    /**
+     * As on `cancelled`: the attempt that the job would have run next.
+     */
+    attempt: number;
+    fairGroup: string | null;
+    replyLane: string;
+    error: unknown;
+};
 export type Outcome = {
     count: number;
     /**
-     * The changed ids (on MySQL outside a transaction: the locked ones).
+     * The changed ids.
      */
     ids: string[];
     ignored: BulkIgnoredJob[];
@@ -57,13 +65,14 @@ export type Outcome = {
         attempts: number;
     }[];
     /**
-     * The lanes of the retried or rerun jobs.
+     * The lanes of the retried or rerun jobs, and of the reply jobs added.
      */
     lanes: string[];
     /**
      * The concurrency keys of the pending jobs cancelled or removed.
      */
     keys: string[];
+    refused: RefusedReply[];
 };
 export type BulkDeps = {
     store: import('./store/store.js').Store;
@@ -76,17 +85,29 @@ export type BulkDeps = {
     unblockKeys: (keys: string[]) => Promise<void>;
     emit: (event: import('./types.js').SqlaneEvent) => void;
     reportError: (operation: string, error: unknown) => void;
+    logger: import('./types.js').Logger | undefined;
     notifyChannel: string | null;
 };
+/**
+ * A reply that the database refused, for its events.
+ * @typedef {object} RefusedReply
+ * @property {string} jobId
+ * @property {string} lane
+ * @property {number} attempt As on `cancelled`: the attempt that the job would have run next.
+ * @property {string | null} fairGroup
+ * @property {string} replyLane
+ * @property {unknown} error
+ */
 /**
  * What a transaction changed, for the result and for the work after its commit.
  * @typedef {object} Outcome
  * @property {number} count
- * @property {string[]} ids The changed ids (on MySQL outside a transaction: the locked ones).
+ * @property {string[]} ids The changed ids.
  * @property {BulkIgnoredJob[]} ignored
  * @property {{ id: string, lane: string, attempts: number }[]} cancelled
- * @property {string[]} lanes The lanes of the retried or rerun jobs.
+ * @property {string[]} lanes The lanes of the retried or rerun jobs, and of the reply jobs added.
  * @property {string[]} keys The concurrency keys of the pending jobs cancelled or removed.
+ * @property {RefusedReply[]} refused
  */
 /**
  * @typedef {object} BulkDeps
@@ -97,10 +118,11 @@ export type BulkDeps = {
  * @property {(keys: string[]) => Promise<void>} unblockKeys Never rejects.
  * @property {(event: import('./types.js').SqlaneEvent) => void} emit
  * @property {(operation: string, error: unknown) => void} reportError
+ * @property {import('./types.js').Logger | undefined} logger
  * @property {string | null} notifyChannel
  */
 /**
  * @param {BulkDeps} deps
  * @returns {(operation: Operation, selector: unknown, options: unknown) => Promise<BulkResult>}
  */
-export declare function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit, reportError, notifyChannel }: BulkDeps): (operation: Operation, selector: unknown, options: unknown) => Promise<BulkResult>;
+export declare function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit, reportError, logger, notifyChannel, }: BulkDeps): (operation: Operation, selector: unknown, options: unknown) => Promise<BulkResult>;

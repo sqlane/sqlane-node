@@ -2,10 +2,13 @@ import { expect, test } from 'vitest';
 import { migrationsOf, rollbackMigrations, runMigrations } from './migrations.js';
 import { compareVersions, parseVersion } from './version.js';
 
-/** The migrations of 6.0, of the rate limits, of the lists of jobs, of the lanes, of the pauses and of the groups */
+/**
+ * The migrations of 6.0, of the rate limits, of the lists of jobs, of the lanes, of the pauses, of the groups, of the
+ * replies and of the progress
+ */
 const SIX = [
     '0005_concurrency_limits', '0006_concurrency_slots', '0007_rate_limits', '0008_job_list', '0009_lanes', '0010_pause',
-    '0011_fair_groups',
+    '0011_fair_groups', '0012_replies', '0013_progress',
 ];
 
 /**
@@ -384,10 +387,11 @@ test.each([
 });
 
 test('mysql: a cut 0011_fair_groups (the column there, no index, no record) runs again: the index only', async () => {
-    const known = migrationsOf('mysql', 'q_').map(({ id }) => id);
-    const { adapter, sent } = mysqlRecorder('mysql', known.slice(0, -1), ['q_jobs.fair_group']);
+    const known = migrationsOf('mysql', 'q_').map(({ id }) => id).filter(id => id < '0011');
+    const { adapter, sent } = mysqlRecorder('mysql', known, ['q_jobs.fair_group']);
 
-    await expect(runMigrations(adapter, 'q_', {}, LANES_CONTEXT)).resolves.toStrictEqual(['0011_fair_groups']);
+    await expect(runMigrations(adapter, 'q_', { targetVersion: '10.1.0' }, LANES_CONTEXT))
+        .resolves.toStrictEqual(['0011_fair_groups']);
     expect(sent.filter(sql => sql.startsWith('ALTER TABLE')).map(sql => sql.replaceAll(/\s+/gu, ' '))).toStrictEqual([
         'ALTER TABLE q_jobs ADD KEY q_jobs_status_lane_group (status, lane, fair_group, run_at, id)',
     ]);
@@ -396,12 +400,185 @@ test('mysql: a cut 0011_fair_groups (the column there, no index, no record) runs
 
 test('mysql: a cut rollback of 0011_fair_groups (the index dropped, the record kept) runs again: the column only',
     async () => {
-        const known = migrationsOf('mysql', 'q_').map(({ id }) => id);
+        const known = migrationsOf('mysql', 'q_').map(({ id }) => id).filter(id => id < '0012');
         const { adapter, sent } = mysqlRecorder('mysql', known, ['q_jobs.fair_group']);
 
         await expect(rollbackMigrations(adapter, 'q_', { targetVersion: '10.0.0' }, LANES_CONTEXT))
             .resolves.toStrictEqual(['0011_fair_groups']);
         expect(sent.filter(sql => /^(?:ALTER|DROP) /u.test(sql)))
             .toStrictEqual(['ALTER TABLE q_jobs DROP COLUMN fair_group']);
+        expect(sent).toContain('DELETE FROM q_migrations WHERE id = ?');
+    });
+
+/** The columns of `<p>replies`, as the migration of each dialect writes them, on one line */
+const REPLIES_COLUMNS = {
+    mysql: [
+        'id VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+        'reply_lane VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+        'correlation JSON NOT NULL',
+        'request_job_id VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+        'request_lane VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+        'reply_count INT NOT NULL',
+        'max_attempts INT NOT NULL',
+        'max_stalls INT NOT NULL',
+        'completed_retention_ms BIGINT NOT NULL',
+        'failed_retention_ms BIGINT NOT NULL',
+        'forwarded_to_job_id VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NULL',
+        'last_reply_job_id VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NULL',
+        'created_at DATETIME(3) NOT NULL',
+        'PRIMARY KEY (id)',
+        'KEY q_replies_lane (reply_lane, created_at, id)',
+    ],
+    postgres: [
+        'id varchar(255) COLLATE "C" NOT NULL PRIMARY KEY',
+        'reply_lane varchar(128) COLLATE "C" NOT NULL',
+        'correlation jsonb NOT NULL',
+        'request_job_id varchar(255) COLLATE "C" NOT NULL',
+        'request_lane varchar(128) COLLATE "C" NOT NULL',
+        'reply_count integer NOT NULL',
+        'max_attempts integer NOT NULL',
+        'max_stalls integer NOT NULL',
+        'completed_retention_ms bigint NOT NULL',
+        'failed_retention_ms bigint NOT NULL',
+        'forwarded_to_job_id varchar(255) COLLATE "C"',
+        'last_reply_job_id varchar(255) COLLATE "C"',
+        'created_at timestamptz(3) NOT NULL',
+    ],
+};
+
+/**
+ * @param {import('./migrations.js').Step} step A CREATE TABLE.
+ * @returns {string[]} Its columns and keys, each on one line.
+ */
+const tableParts = step => stepSql(step).replaceAll(/\s+/gu, ' ')
+    .replace(/^[^(]*\( /u, '').replace(/ \)[^)]*$/u, '').split(/, (?![^(]*\))/u);
+
+test.each([
+    {
+        dialect: 'mysql',
+        columns: REPLIES_COLUMNS.mysql,
+        statements: [
+            expect.stringMatching(/^CREATE TABLE IF NOT EXISTS q_replies \(.*\) ENGINE = InnoDB .* utf8mb4_0900_bin$/u),
+            { unlessColumnExists: ['q_jobs', 'reply_lane'],
+                sql: 'ALTER TABLE q_jobs ADD COLUMN reply_lane VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL' },
+        ],
+        down: [
+            'DROP TABLE IF EXISTS q_replies',
+            { ifColumnExists: ['q_jobs', 'reply_lane'], sql: 'ALTER TABLE q_jobs DROP COLUMN reply_lane' },
+        ],
+    },
+    {
+        dialect: 'mariadb',
+        columns: REPLIES_COLUMNS.mysql,
+        statements: [
+            expect.stringMatching(/^CREATE TABLE IF NOT EXISTS q_replies \(.*\) ENGINE = InnoDB .* utf8mb4_bin$/u),
+            'ALTER TABLE q_jobs ADD COLUMN IF NOT EXISTS reply_lane VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL',
+        ],
+        down: ['DROP TABLE IF EXISTS q_replies', 'ALTER TABLE q_jobs DROP COLUMN IF EXISTS reply_lane'],
+    },
+    {
+        dialect: 'postgres',
+        columns: REPLIES_COLUMNS.postgres,
+        statements: [
+            'ALTER TABLE q_jobs ADD COLUMN IF NOT EXISTS reply_lane varchar(128) COLLATE "C"',
+            expect.stringMatching(/^CREATE TABLE IF NOT EXISTS q_replies \(.*\)$/u),
+            'CREATE INDEX IF NOT EXISTS q_replies_lane ON q_replies (reply_lane, created_at, id)',
+        ],
+        down: ['DROP TABLE IF EXISTS q_replies', 'ALTER TABLE q_jobs DROP COLUMN IF EXISTS reply_lane'],
+    },
+])('$dialect: 0012_replies (11.0.0): the table of the addresses with the index of a reply lane, and the nullable '
+    + 'reply_lane of the jobs, never indexed; its down drops both', ({ dialect, columns, statements, down }) => {
+    const replies = /** @type {import('./migrations.js').Migration} */ (migrationsOf(
+        /** @type {import('./types.js').Dialect} */ (dialect),
+        'q_',
+    ).find(({ id }) => id === '0012_replies'));
+    const create = /** @type {import('./migrations.js').Step} */ (replies.statements.find(
+        step => stepSql(step).startsWith('CREATE TABLE'),
+    ));
+
+    expect(replies.version).toBe('11.0.0');
+    expect(replies.statements.map(flatStep)).toStrictEqual(statements);
+    expect(tableParts(create)).toStrictEqual(columns);
+    expect(replies.down?.map(flatStep)).toStrictEqual(down);
+});
+
+test.each([
+    {
+        dialect: 'mysql',
+        columns: [
+            'id VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+            'lock_token VARCHAR(26) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+            'value JSON NOT NULL',
+            'updated_at DATETIME(3) NOT NULL',
+            'PRIMARY KEY (id)',
+        ],
+    },
+    {
+        dialect: 'mariadb',
+        columns: [
+            'id VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+            'lock_token VARCHAR(26) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+            'value JSON NOT NULL',
+            'updated_at DATETIME(3) NOT NULL',
+            'PRIMARY KEY (id)',
+        ],
+    },
+    {
+        dialect: 'postgres',
+        columns: [
+            'id varchar(255) COLLATE "C" NOT NULL PRIMARY KEY',
+            'lock_token varchar(26) COLLATE "C" NOT NULL',
+            'value jsonb NOT NULL',
+            'updated_at timestamptz(3) NOT NULL',
+        ],
+    },
+])('$dialect: 0013_progress (11.0.0): the table of the progress, by job, with no other index; its down drops it', ({
+    dialect, columns,
+}) => {
+    const progress = /** @type {import('./migrations.js').Migration} */ (migrationsOf(
+        /** @type {import('./types.js').Dialect} */ (dialect),
+        'q_',
+    ).find(({ id }) => id === '0013_progress'));
+
+    expect(progress.version).toBe('11.0.0');
+    expect(progress.statements).toHaveLength(1);
+    expect(progress.statements[0]).toMatch(/^CREATE TABLE IF NOT EXISTS q_progress \(/u);
+    expect(tableParts(progress.statements[0])).toStrictEqual(columns);
+    expect(progress.down).toStrictEqual(['DROP TABLE IF EXISTS q_progress']);
+});
+
+test('mysql: a cut 0012_replies (the table there, no column, no record) runs again: CREATE TABLE IF NOT EXISTS, then '
+    + 'the column', async () => {
+    const known = migrationsOf('mysql', 'q_').map(({ id }) => id).filter(id => id < '0012');
+    const { adapter, sent } = mysqlRecorder('mysql', known, []);
+
+    await expect(runMigrations(adapter, 'q_', {}, LANES_CONTEXT))
+        .resolves.toStrictEqual(['0012_replies', '0013_progress']);
+    expect(sent.filter(sql => /^(?:ALTER|CREATE) /u.test(sql)).map(sql => sql.replaceAll(/\s+/gu, ' '))).toStrictEqual([
+        expect.stringMatching(/^CREATE TABLE IF NOT EXISTS q_migrations /u),
+        expect.stringMatching(/^CREATE TABLE IF NOT EXISTS q_replies /u),
+        'ALTER TABLE q_jobs ADD COLUMN reply_lane VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL',
+        expect.stringMatching(/^CREATE TABLE IF NOT EXISTS q_progress /u),
+    ]);
+});
+
+test('mysql: a cut 0012_replies (the table and the column there, no record) runs again: no ALTER', async () => {
+    const known = migrationsOf('mysql', 'q_').map(({ id }) => id).filter(id => id < '0012');
+    const { adapter, sent } = mysqlRecorder('mysql', known, ['q_jobs.reply_lane']);
+
+    await expect(runMigrations(adapter, 'q_', { targetVersion: '11.0.0' }, LANES_CONTEXT))
+        .resolves.toStrictEqual(['0012_replies', '0013_progress']);
+    expect(sent.filter(sql => sql.startsWith('ALTER TABLE'))).toStrictEqual([]);
+});
+
+test('mysql: a cut rollback of 0012_replies (the table dropped, the column there, the record kept) runs again',
+    async () => {
+        const known = migrationsOf('mysql', 'q_').map(({ id }) => id).filter(id => id < '0013');
+        const { adapter, sent } = mysqlRecorder('mysql', known, ['q_jobs.reply_lane']);
+
+        await expect(rollbackMigrations(adapter, 'q_', { targetVersion: '10.1.0' }, LANES_CONTEXT))
+            .resolves.toStrictEqual(['0012_replies']);
+        expect(sent.filter(sql => /^(?:ALTER|DROP) /u.test(sql)))
+            .toStrictEqual(['DROP TABLE IF EXISTS q_replies', 'ALTER TABLE q_jobs DROP COLUMN reply_lane']);
         expect(sent).toContain('DELETE FROM q_migrations WHERE id = ?');
     });

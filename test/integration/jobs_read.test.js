@@ -1,6 +1,6 @@
 // sqlane.jobs.get() and sqlane.jobs.list(): the jobs as the database has them, on each dialect, through the public API.
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, inject, test } from 'vitest';
 import {
     createSqlane,
     defineConcurrencyLimit,
@@ -11,6 +11,8 @@ import {
     RateLimitedError,
 } from '../../src/index.js';
 import { MAX_STACK_LENGTH } from '../../src/error_json.js';
+import { listJobs } from '../../src/store/job_reads.js';
+import { readBatch } from '../../src/store/job_writes.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
 import { handle, runnerOf, schedule, testLane } from '../support/runners.js';
@@ -99,6 +101,26 @@ function failingOnce(message) {
             throw new Error(message);
         }
     };
+}
+
+/**
+ * Raw SQL of the test, with `?` placeholders, on either family.
+ * @param {string} sql
+ * @param {unknown[]} [params]
+ * @returns {Promise<any[]>}
+ */
+function raw(sql, params = []) {
+    let index = 0;
+
+    return database.query(database.family === 'postgres' ? sql.replaceAll('?', () => `$${++index}`) : sql, params);
+}
+
+/**
+ * @param {string | null} cursor
+ * @returns {unknown[]} Its parts.
+ */
+function partsOf(cursor) {
+    return JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8'));
 }
 
 /**
@@ -207,6 +229,8 @@ describe('jobs.get()', () => {
             globalConcurrencyLimits: [],
             globalRateLimits: [],
             blockedOn: null,
+            replyTo: null,
+            progress: null,
             payload: { reportId: 'r1' },
         });
     });
@@ -661,6 +685,276 @@ describe('jobs.list()', () => {
         ])) {
             // oxlint-disable-next-line no-await-in-loop -- one after the other
             await expect(sqlane.jobs.list(filter, options)).rejects.toBeInstanceOf(InvalidOptionsError);
+        }
+    });
+});
+
+describe('replyTo and the replyLane filter', () => {
+    const built = defineLane({ name: 'built' });
+    const other = defineLane({ name: 'other_built' });
+
+    test('replyTo: the address of a job, null without; its reply and its forward', async () => {
+        const sqlane = await freshSqlane();
+        const convert = defineLane({ name: 'convert' });
+        const p = `${database.tablePrefix}${prefixCount}_`;
+        const addressed = await sqlane.enqueue(testAdapter.pool, convert, { n: 1 }, {
+            replyTo: { lane: built, correlation: { videoId: 'v1', at: [1, 'é'] } },
+        });
+        const bare = await sqlane.enqueue(testAdapter.pool, convert, { n: 2 }, { replyTo: { lane: built } });
+        const plain = await sqlane.enqueue(testAdapter.pool, convert, { n: 3 });
+
+        await expect(sqlane.jobs.get(addressed.id)).resolves.toMatchObject({
+            replyTo: {
+                type: 'lane',
+                lane: 'built',
+                correlation: { videoId: 'v1', at: [1, 'é'] },
+                requestJob: { id: addressed.id, lane: 'convert' },
+                forwardedToJobId: null,
+                lastReplyJobId: null,
+            },
+            progress: null,
+        });
+        await expect(sqlane.jobs.get(bare.id)).resolves.toHaveProperty('replyTo.correlation', null);
+        await expect(sqlane.jobs.get(plain.id)).resolves.toHaveProperty('replyTo', null);
+
+        // The list has the same records, with and without the payloads
+        for (const includePayload of [false, true]) {
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            const { jobs } = await sqlane.jobs.list({ lane: convert }, { includePayload });
+
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            expect(jobs.map(job => job.replyTo)).toStrictEqual(await Promise.all([plain, bare, addressed]
+                .map(async ({ id }) => (await sqlane.jobs.get(id))?.replyTo)));
+        }
+
+        // A reply sets lastReplyJobId; a forward (by hand here) sets forwardedToJobId
+        runnerOf(sqlane).mount([handle(convert, ({ payload }) => payload)]);
+        await runnerOf(sqlane).drain();
+        await raw(`UPDATE ${p}replies SET forwarded_to_job_id = ? WHERE id = ?`, ['next:j1', bare.id]);
+
+        const done = await sqlane.jobs.get(addressed.id);
+        const replyJobId = String(done?.replyTo?.lastReplyJobId);
+
+        expect(done).toMatchObject({ status: 'completed', replyTo: { forwardedToJobId: null } });
+        // The reply job: on the reply lane, without an address of its own
+        await expect(sqlane.jobs.get(replyJobId)).resolves.toMatchObject({ lane: 'built', replyTo: null });
+        await expect(sqlane.jobs.get(bare.id)).resolves.toHaveProperty('replyTo.forwardedToJobId', 'next:j1');
+    });
+
+    test('list({ replyLane }): across lanes, newest first; with a lane: only its jobs; with a status', async () => {
+        const sqlane = await freshSqlane();
+        const stepA = defineLane({ name: 'step_a' });
+        const stepB = defineLane({ name: 'step_b' });
+        const a1 = await sqlane.enqueue(testAdapter.pool, stepA, {}, { replyTo: { lane: built } });
+
+        await sleep(3);
+
+        const b1 = await sqlane.enqueue(testAdapter.pool, stepB, {}, { replyTo: { lane: built } });
+
+        await sleep(3);
+
+        const a2 = await sqlane.enqueue(testAdapter.pool, stepA, {}, { replyTo: { lane: built }, delay: '1h' });
+
+        await sqlane.enqueue(testAdapter.pool, stepA, {}, { replyTo: { lane: other } });
+        await sqlane.enqueue(testAdapter.pool, stepA, {});
+        await sqlane.enqueue(testAdapter.pool, built, {});
+
+        const ids = async (/** @type {any} */ filter, /** @type {any} */ options = {}) => (
+            await sqlane.jobs.list(filter, options)).jobs.map(job => job.id);
+
+        await expect(ids({ replyLane: built })).resolves.toStrictEqual([a2.id, b1.id, a1.id]);
+        await expect(ids({ replyLane: 'built', status: undefined }, { includePayload: true }))
+            .resolves.toStrictEqual([a2.id, b1.id, a1.id]);
+        await expect(ids({ lane: stepA, replyLane: 'built' })).resolves.toStrictEqual([a2.id, a1.id]);
+        await expect(ids({ lane: 'step_b', replyLane: built }, { includePayload: true }))
+            .resolves.toStrictEqual([b1.id]);
+        await expect(ids({ replyLane: 'none' })).resolves.toStrictEqual([]);
+        await expect(ids({ lane: 'built', replyLane: 'built' })).resolves.toStrictEqual([]);
+
+        // b1 completes; a1 fails; a2 waits
+        runnerOf(sqlane).mount([handle(stepA, () => {
+            throw new FatalJobError('boom');
+        }), handle(stepB, () => {})]);
+        await runnerOf(sqlane).drain();
+
+        await expect(ids({ replyLane: built, status: 'pending' })).resolves.toStrictEqual([a2.id]);
+        await expect(ids({ replyLane: built, status: ['completed', 'failed'] })).resolves.toStrictEqual([b1.id, a1.id]);
+        await expect(ids({ lane: stepA, replyLane: built, status: ['completed', 'failed'] }))
+            .resolves.toStrictEqual([a1.id]);
+    });
+
+    /**
+     * Two inserts of 5 jobs with an address, on two lanes: the same enqueue time per insert outside PostgreSQL.
+     * @param {Sqlane} sqlane
+     * @returns {Promise<void>}
+     */
+    async function enqueueTwoGroups(sqlane) {
+        const keys = ['B', '_', 'a', 'b', 'Z'];
+
+        for (const lane of ['step_a', 'step_b']) {
+            // oxlint-disable-next-line no-await-in-loop -- one insert after the other
+            await sqlane.enqueueMany(testAdapter.pool, testLane(lane), keys.map(key => ({
+                payload: {},
+                options: { dedupeKey: key, replyTo: { lane: built } },
+            })));
+        }
+    }
+
+    test.each([
+        ['alone', { replyLane: built }, 10, null],
+        ['with a lane', { lane: 'step_a', replyLane: built }, 5, 'step_a'],
+    ])('pages of a reply lane %s: each job once, in the order of one list; a cursor of 6 parts',
+        async (_, filter, count, lane) => {
+            const sqlane = await freshSqlane();
+
+            await enqueueTwoGroups(sqlane);
+
+            const single = await sqlane.jobs.list(filter, { limit: 1000 });
+            const page1 = await sqlane.jobs.list(filter, { limit: 2 });
+            const paged = [
+                ...page1.jobs.map(job => job.id),
+                ...await idsFrom(sqlane, filter, { limit: 2 }, page1.nextCursor),
+            ];
+
+            expect(single.jobs).toHaveLength(count);
+            expect(paged).toStrictEqual(single.jobs.map(job => job.id));
+            expect(single.jobs.map(job => job.id))
+                .toStrictEqual(single.jobs.toSorted(listOrder).map(job => job.id));
+            expect(partsOf(page1.nextCursor))
+                .toStrictEqual([1, lane, null, expect.any(Number), expect.any(String), 'built']);
+
+            // A cursor of a lane alone is the one of 10.x: 5 parts
+            expect(partsOf((await sqlane.jobs.list({ lane: 'step_a' }, { limit: 2 })).nextCursor)).toHaveLength(5);
+        });
+
+    test.runIf(inject('databaseDialect') !== 'postgres')(
+        'MySQL, MariaDB: the pages of a reply lane cross a group of one enqueue time, on the id of the cursor',
+        async () => {
+            const sqlane = await freshSqlane();
+
+            await enqueueTwoGroups(sqlane);
+
+            const single = await sqlane.jobs.list({ replyLane: built }, { limit: 1000 });
+            const tie = tieOf(single.jobs.filter(job => job.lane === 'step_a'));
+
+            expect(tie).toHaveLength(5);
+
+            // A page ends after the first job of the group: the next page starts inside it
+            const limit = single.jobs.findIndex(job => job.id === tie?.[0].id) + 1;
+            const page1 = await sqlane.jobs.list({ replyLane: built }, { limit });
+
+            expect([...page1.jobs.map(job => job.id), ...await idsFrom(sqlane, { replyLane: built }, { limit },
+                page1.nextCursor)]).toStrictEqual(single.jobs.map(job => job.id));
+        },
+    );
+
+    test('an orphan address of a deleted job: the job of the same id enqueued again has none, and is not matched',
+        async () => {
+            const sqlane = await freshSqlane();
+            const p = `${database.tablePrefix}${prefixCount}_`;
+            const first = await sqlane.enqueue(testAdapter.pool, testLane('step_a'), {}, {
+                dedupeKey: 'k1',
+                replyTo: { lane: built },
+            });
+
+            await raw(`DELETE FROM ${p}jobs WHERE id = ?`, [first.id]);
+            await raw(`DELETE FROM ${p}payloads WHERE id = ?`, [first.id]);
+            // Another enqueue time than the address's
+            await sleep(5);
+
+            const again = await sqlane.enqueue(testAdapter.pool, testLane('step_a'), {}, { dedupeKey: 'k1' });
+
+            expect(again).toStrictEqual({ id: first.id, created: true });
+            await expect(raw(`SELECT id FROM ${p}replies WHERE id = ?`, [first.id])).resolves.toHaveLength(1);
+            await expect(sqlane.jobs.get(first.id)).resolves.toMatchObject({ id: first.id, replyTo: null });
+            await expect(sqlane.jobs.list({ lane: 'step_a' })).resolves.toMatchObject({ jobs: [{ replyTo: null }] });
+            await expect(sqlane.jobs.list({ replyLane: built })).resolves.toStrictEqual({ jobs: [], nextCursor: null });
+            await expect(sqlane.jobs.list({ lane: 'step_a', replyLane: built }))
+                .resolves.toStrictEqual({ jobs: [], nextCursor: null });
+        });
+
+    test('a cursor is bound to its reply lane; bad reply lanes reject with an InvalidOptionsError', async () => {
+        const sqlane = await freshSqlane();
+
+        await sqlane.enqueueMany(testAdapter.pool, testLane('step_a'), [{}, {}, {}].map(() => ({
+            payload: {},
+            options: { replyTo: { lane: built } },
+        })));
+
+        const both = await sqlane.jobs.list({ lane: 'step_a', replyLane: built }, { limit: 1 });
+        const alone = await sqlane.jobs.list({ replyLane: built }, { limit: 1 });
+        const plain = await sqlane.jobs.list({ lane: 'step_a' }, { limit: 1 });
+
+        for (const [filter, cursor] of /** @type {[any, string | null][]} */ ([
+            [{ lane: 'step_a' }, both.nextCursor],
+            [{ replyLane: built }, both.nextCursor],
+            [{ lane: 'step_a', replyLane: other }, both.nextCursor],
+            [{ lane: 'step_a', replyLane: built }, alone.nextCursor],
+            [{ lane: 'step_a', replyLane: built }, plain.nextCursor],
+            [{ replyLane: built }, plain.nextCursor],
+            [{}, alone.nextCursor],
+            [{ replyLane: 'Bad Name' }, undefined],
+            [{ replyLane: { name: 'Bad Name' } }, undefined],
+            [{ replyLane: null }, undefined],
+            [{ lane: 'step_a', replyLane: 42 }, undefined],
+            [{ replyLane: built, jobIds: ['a'] }, undefined],
+        ])) {
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            await expect(sqlane.jobs.list(filter, { cursor })).rejects.toBeInstanceOf(InvalidOptionsError);
+        }
+
+        await expect(sqlane.jobs.list({ replyLane: built }, { limit: 5, cursor: alone.nextCursor }))
+            .resolves.toMatchObject({ jobs: [{}, {}], nextCursor: null });
+    });
+
+    test.runIf(inject('databaseDialect') !== 'postgres').each([
+        // A batch reads no progress
+        ['a reply lane alone: the index of replies', { lane: null, replyLane: 'built' }, [['r', 'replies_lane'],
+            ['j', 'PRIMARY'], ['g', 'PRIMARY']], [['r', 'replies_lane'], ['j', 'PRIMARY']]],
+        ['a reply lane with a lane: the index of the lane', { lane: 'step_a', replyLane: 'built' }, [['j', 'jobs_list'],
+            ['r', 'PRIMARY'], ['g', 'PRIMARY']], [['j', 'jobs_list'], ['r', 'PRIMARY']]],
+        // A batch of a lane alone reads no address
+        ['a lane alone: the index of the lane', { lane: 'step_a', replyLane: null }, [['j', 'jobs_list'],
+            ['r', 'PRIMARY'], ['g', 'PRIMARY']], [['j', 'jobs_list']]],
+    ])('MySQL, MariaDB: the plans of jobs.list and of a bulk batch, %s, each address, progress or job by primary key; '
+        + 'no filesort', async (_, filter, expected, batchExpected) => {
+        const sqlane = await freshSqlane();
+        const p = `${database.tablePrefix}${prefixCount}_`;
+        /** @type {{ sql: string, params: readonly unknown[] }[]} */
+        const sent = [];
+        const executor = {
+            query: (/** @type {string} */ sql, /** @type {readonly unknown[]} */ values) => {
+                sent.push({ sql, params: values });
+
+                return testAdapter.adapter.queue.query(sql, values);
+            },
+            run: testAdapter.adapter.queue.run,
+        };
+
+        await sqlane.enqueue(testAdapter.pool, testLane('step_a'), {}, { replyTo: { lane: built } });
+        await listJobs(executor, 'mysql', p, {
+            ...filter,
+            statuses: ['pending', 'failed'],
+            limit: 10,
+            after: { enqueuedAtMs: Date.now() + 60_000, id: 'step_a:z' },
+            includePayload: false,
+        });
+        await readBatch({ executor, family: 'mysql', dialect: inject('databaseDialect'), p }, {
+            ...filter,
+            statuses: ['pending', 'failed'],
+            limit: 10,
+            after: { ms: Date.now() + 60_000, id: 'step_a:z' },
+        });
+        expect(sent).toHaveLength(2);
+
+        for (const [{ sql, params }, keys] of /** @type {const} */ ([[sent[0], expected], [sent[1], batchExpected]])) {
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            const plan = await database.query(`EXPLAIN ${sql}`, [...params]);
+
+            // The index names without the prefix of the tables
+            expect(plan.map(row => [row.table, String(row.key).replace(p, '')])).toStrictEqual(keys);
+            // The walk stops at its limit: no read of every row of the lane before LIMIT
+            expect(plan.map(row => String(row.Extra))).not.toContainEqual(expect.stringContaining('filesort'));
         }
     });
 });

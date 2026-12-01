@@ -266,7 +266,6 @@ function claimLanes(store, lanes, { free = 100, lockToken = 'TOKEN1' } = {}) {
         lockToken,
         lockedBy: `test:${lockToken}`,
         leaseMs: 240_000,
-        withFairGroups: true,
         // MySQL and MariaDB: the choice of the runner (dispatcher.js)
         choose: (locked) => {
             const rows = orderDueRows(locked, requests);
@@ -314,6 +313,16 @@ describe('the store: the groups of a lane and their claim', () => {
         expect(jobs.map(job => job.id).toSorted()).toStrictEqual([a[0], b, n].toSorted());
         expect(jobs.map(job => job.fairGroup).toSorted()).toStrictEqual(['a', 'b', null].toSorted());
         expect(limited).toStrictEqual([]);
+    });
+
+    test('the claim of a grouped lane reads jobs.reply_lane: the lane of the address, or null', async () => {
+        const { sqlane: on, store } = await freshTables();
+        const replyTo = { lane: defineLane({ name: 'convert_done' }), correlation: null };
+        const a = await on.enqueue(testAdapter.pool, convert, { queue: 'a' }, { runAt: ago(20), replyTo });
+        const [b] = await enqueueGroup(on, 'b', 1, { secondsAgo: 10 });
+        const { jobs } = await claimLanes(store, [{ name: 'convert', maxJobs: 2, dueGroups: ['a', 'b'] }]);
+
+        expect(jobs.map(job => [job.id, job.replyLane])).toStrictEqual([[a.id, 'convert_done'], [b, null]]);
     });
 
     test('one grouped lane, 1 slot, 3 groups: exactly 1 job, of the first group', async () => {
@@ -413,7 +422,7 @@ describe('the store: the groups of a lane and their claim', () => {
             .resolves.toMatchObject({ jobs: [], limited: ['convert'] });
     });
 
-    test('the plain claims return the group of the row with withFairGroups', async () => {
+    test('the plain claims return the group of the row', async () => {
         const { sqlane: on, store } = await freshTables();
 
         await enqueueGroup(on, 'a', 1);
@@ -422,7 +431,7 @@ describe('the store: the groups of a lane and their claim', () => {
             .resolves.toMatchObject({ jobs: [{ fairGroup: 'a' }] });
     });
 
-    test('the claim of the lanes with global limits returns the group of the row with withFairGroups', async () => {
+    test('the claim of the lanes with global limits returns the group of the row', async () => {
         const { sqlane: on, store } = await freshTables();
         const [id] = await enqueueGroup(on, 'a', 1);
 
@@ -433,17 +442,16 @@ describe('the store: the groups of a lane and their claim', () => {
             lockedBy: 'test:TOKEN1',
             leaseMs: 240_000,
             pick: locked => locked,
-            withFairGroups: true,
         })).resolves.toMatchObject({ jobs: [{ id, fairGroup: 'a' }] });
     });
 
-    test('the recovery read returns the group of a stale job with withFairGroups: the stalled event has it', async () => {
+    test('the recovery read returns the group of a stale job: the stalled event has it', async () => {
         const { p, sqlane: on, store } = await freshTables();
         const [id] = await enqueueGroup(on, 'a', 1);
         await database.query(`UPDATE ${p}jobs SET status = 'running', lock_token = 'T', locked_until = ${PAST_LEASE} `
             + `WHERE id = ${PARAM_1}`, [id]);
 
-        await expect(store.findRecoveryWork(10, true)).resolves.toMatchObject({
+        await expect(store.findRecoveryWork(10)).resolves.toMatchObject({
             stale: [{ id, lane: 'convert', fairGroup: 'a' }],
         });
     });
@@ -567,7 +575,6 @@ async function compareGroupedChoice(on, store, random, round) {
         lockToken: `G${round}`,
         lockedBy: `test:G${round}`,
         leaseMs: 240_000,
-        withFairGroups: true,
         choose: locked => chooseRows({
             rows: requests.flatMap(request => orderDueRows(locked, requests).filter(row => row.lane === request.name)
                 .slice(0, request.maxJobs)),
@@ -986,88 +993,34 @@ describe('the runner: a lane with fair groups', () => {
             expect(started).toStrictEqual(['now', 'soon']);
         });
 
-    test('a schema without 0011: FIFO, fairGroups false, one warning; schema.migrate() at runtime: by group, no restart',
-        async () => {
-            /** @type {unknown[][]} */
-            const warnings = [];
-            const logger = {
-                debug: noop, info: noop, warn: (/** @type {unknown[]} */ ...args) => warnings.push(args), error: noop,
-            };
-
-            prefixCount++;
-
-            const p = `${database.tablePrefix}${prefixCount}_`;
-            const on = instanceOn(p);
-            const runner = createRunner(on, { localMaxConcurrency: 1, logger });
-            /** @type {(string | null)[]} */
-            const seen = [];
-
-            await on.schema.migrate({ targetVersion: '10.0.0' });
-            runner.mount([defineHandler(convert, ({ job }) => {
-                seen.push(job.fairGroup);
-            })]);
-            await on.enqueue(testAdapter.pool, convert, { queue: null });
-            await runner.start();
-            await waitFor(() => seen.length === 1);
-
-            expect(seen).toStrictEqual([null]);
-            expect(runner.getStatus(convert)).toMatchObject({ mounted: true, fairGroups: false });
-            expect(warnings.filter(([, message]) => String(message).includes('0011_fair_groups'))).toHaveLength(1);
-
-            await on.schema.migrate();
-            await waitFor(() => runner.getStatus(convert).fairGroups);
-            await enqueueGroup(on, 'a', 1);
-            await waitFor(() => seen.length === 2);
-
-            expect(seen).toStrictEqual([null, 'a']);
-        });
-
-    test('drain() reads the records again while 0011 is missing: by group after schema.migrate()', async () => {
+    test.each(['10.0.0', '10.1.0'])('a schema of %s: start() and drain() reject with a ConfigError that names '
+        + '0012_replies, and claim nothing; after schema.migrate(), by group', async (version) => {
         prefixCount++;
 
         const p = `${database.tablePrefix}${prefixCount}_`;
         const on = instanceOn(p);
         const runner = createRunner(on, { localMaxConcurrency: 1 });
+        /** @type {(string | null)[]} */
+        const seen = [];
 
-        await on.schema.migrate({ targetVersion: '10.0.0' });
-        runner.mount([defineHandler(convert, () => {})]);
-        await runner.drain();
-        expect(runner.getStatus(convert).fairGroups).toBe(false);
+        await on.schema.migrate({ targetVersion: version });
+        runner.mount([defineHandler(convert, ({ job }) => {
+            seen.push(job.fairGroup);
+        })]);
+        await on.enqueue(testAdapter.pool, convert, { queue: null });
+        await expect(runner.start()).rejects.toThrow(new ConfigError(
+            'start(): the migration 0012_replies is not applied: run schema.migrate()',
+        ));
+        await expect(runner.drain()).rejects.toThrow(new ConfigError(
+            'drain(): the migration 0012_replies is not applied: run schema.migrate()',
+        ));
+        await expect(database.query(`SELECT status FROM ${p}jobs`)).resolves.toStrictEqual([{ status: 'pending' }]);
 
         await on.schema.migrate();
+        await enqueueGroup(on, 'a', 1);
         await runner.drain();
+        expect(new Set(seen)).toStrictEqual(new Set(['a', null]));
         expect(runner.getStatus(convert).fairGroups).toBe(true);
-    });
-
-    test('a schema without 0011: the failure jobs and the slots of a runner are added, without a group', async () => {
-        prefixCount++;
-
-        const p = `${database.tablePrefix}${prefixCount}_`;
-        const on = instanceOn(p);
-        const runner = createRunner(on, { localMaxConcurrency: 2 });
-        const failed = defineLane({ name: 'convert_failed', fairGroup: () => 'failures' });
-        const failing = defineLane({ name: 'convert_once', maxAttempts: 1, failureLane: failed,
-            fairGroup: ({ payload }) => payload.queue });
-        const ticking = defineSchedule(failed, { key: 'tick', every: '1s', payload: {} });
-        /** @type {string[]} */
-        const groups = [];
-
-        await on.schema.migrate({ targetVersion: '10.0.0' });
-        runner.mount([
-            defineHandler(failing, () => {
-                throw new Error('broken');
-            }),
-            defineHandler(failed, ({ job }) => {
-                groups.push(String(job.fairGroup));
-            }),
-            ticking,
-        ]);
-        await on.enqueue(testAdapter.pool, failing, { queue: null });
-        await runner.start();
-        // The failure job, and at least one slot of the schedule: both in the failure lane, without a group
-        await waitFor(() => groups.length >= 2, 5000);
-
-        expect(groups.slice(0, 2)).toStrictEqual(['null', 'null']);
     });
 });
 

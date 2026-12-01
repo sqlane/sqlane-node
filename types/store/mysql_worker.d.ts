@@ -87,7 +87,7 @@ export declare function findCandidates(executor: Executor, p: string, limitsByLa
  * @param {ClaimParams} params
  * @returns {Promise<import('./store.js').ClaimResult>}
  */
-export declare function claim(executor: Executor, p: string, { candidateIds, fullIds, lockToken, lockedBy, leaseMs, pick, pausedLanes, withFairGroups, }: ClaimParams): Promise<import('./store.js').ClaimResult>;
+export declare function claim(executor: Executor, p: string, { candidateIds, fullIds, lockToken, lockedBy, leaseMs, pick, pausedLanes, }: ClaimParams): Promise<import('./store.js').ClaimResult>;
 /**
  * Finds, claims and reads the due jobs of lanes without global limits. Call it in a queue transaction. One statement
  * locks the oldest due jobs of each lane that no other claim holds (SKIP LOCKED), with their payloads; the ones that
@@ -97,7 +97,7 @@ export declare function claim(executor: Executor, p: string, { candidateIds, ful
  * @param {import('./store.js').ClaimDueParams} params
  * @returns {Promise<import('./store.js').ClaimDueResult>} The jobs in the order of run_at.
  */
-export declare function claimDue(executor: Executor, p: string, { requests, free, lockToken, lockedBy, leaseMs, choose, withFairGroups, }: import('./store.js').ClaimDueParams): Promise<import('./store.js').ClaimDueResult>;
+export declare function claimDue(executor: Executor, p: string, { requests, free, lockToken, lockedBy, leaseMs, choose, }: import('./store.js').ClaimDueParams): Promise<import('./store.js').ClaimDueResult>;
 /**
  * @param {Executor} executor
  * @param {string} p

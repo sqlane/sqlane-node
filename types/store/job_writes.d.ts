@@ -1,11 +1,18 @@
 export type Executor = import('../types.js').Executor;
 export type JobStatus = import('../types.js').JobStatus;
+export type ErrorJson = import('../error_json.js').ErrorJson;
+export type ReplyWriteResult = import('../reply_payload.js').ReplyWriteResult;
 export type Db = {
     executor: Executor;
     /**
      * MariaDB runs the SQL of MySQL.
      */
     family: 'mysql' | 'postgres';
+    /**
+     * For the lock of the reply addresses: MariaDB has no
+     * `FOR UPDATE OF`.
+     */
+    dialect: 'mysql' | 'mariadb' | 'postgres';
     /**
      * The table prefix.
      */
@@ -32,6 +39,11 @@ export type LockedJob = {
      * Its payload exists.
      */
     found: boolean;
+    /**
+     * The lane of the reply address that it holds; null: none.
+     */
+    replyLane: string | null;
+    fairGroup: string | null;
 };
 export type Written = {
     /**
@@ -43,6 +55,9 @@ export type Written = {
      */
     ids: string[] | null;
 };
+export type EndWritten = Written & {
+    replies: Map<string, ReplyWriteResult>;
+};
 /**
  * The jobs of the ids, with their status and whether their payload exists. No lock.
  * @param {Db} db
@@ -50,30 +65,50 @@ export type Written = {
  * @returns {Promise<ReadJob[]>}
  */
 export declare function readByIds({ executor, family, p }: Db, ids: readonly string[]): Promise<ReadJob[]>;
+export type Filter = {
+    /**
+     * Null: every lane; then `replyLane` is set.
+     */
+    lane: string | null;
+    /**
+     * The jobs whose reply address has this lane. Null: with an address or without.
+     */
+    replyLane: string | null;
+    statuses: readonly JobStatus[];
+};
+export type Params = {
+    /**
+     * The parameters of a statement, in the order of the text.
+     */
+    params: unknown[];
+    /**
+     * Adds one, and returns its placeholder (`$n` or `?`).
+     */
+    param: (value: unknown) => string;
+    /**
+     * PostgreSQL: adds an array, and returns
+     * its placeholder with the cast to the array of `type`.
+     */
+    arrayParamOf: (value: readonly unknown[], type: 'text') => string;
+};
 /**
- * The jobs of a lane in the statuses, and whether their payload exists. No lock.
+ * The jobs of a filter, and whether their payload exists. No lock.
  * @param {Db} db
- * @param {{ lane: string, statuses: readonly JobStatus[] }} filter
+ * @param {Filter} filter
  * @returns {Promise<{ id: string, found: boolean }[]>}
  */
-export declare function readByFilter({ executor, family, p }: Db, { lane, statuses }: {
-    lane: string;
-    statuses: readonly JobStatus[];
-}): Promise<{
+export declare function readByFilter(db: Db, filter: Filter): Promise<{
     id: string;
     found: boolean;
 }[]>;
 /**
- * The next batch of the jobs of a lane in the statuses, in the order of `jobs.list`: after `after`, newest first. No
- * lock. It seeks in the index of 0008_job_list, as `jobs.list`.
+ * The next batch of the jobs of a filter, in the order of `jobs.list`: after `after`, newest first. No lock. It seeks
+ * in the index of 0008_job_list, or without a lane in the index of `replies`, as `jobs.list`.
  * @param {Db} db
- * @param {{ lane: string, statuses: readonly JobStatus[], after: { ms: number, id: string } | null, limit: number }}
- *     params
+ * @param {Filter & { after: { ms: number, id: string } | null, limit: number }} params
  * @returns {Promise<{ id: string, ms: number }[]>}
  */
-export declare function readBatch({ executor, family, p }: Db, { lane, statuses, after, limit }: {
-    lane: string;
-    statuses: readonly JobStatus[];
+export declare function readBatch(db: Db, { after, limit, ...filter }: Filter & {
     after: {
         ms: number;
         id: string;
@@ -108,31 +143,35 @@ export declare function retryJobs({ executor, family, p }: Db, { ids, from, budg
     budget: 'reset' | 'one_more';
 }): Promise<Written>;
 /**
- * Pending and blocked jobs to failed, with the error of a cancel, from now for their failed retention. Guarded by the
- * status.
- * @param {Db} db
- * @param {{ ids: readonly string[], statuses: readonly JobStatus[], errorJson: string }} target `statuses`: pending,
- *     blocked or both. `errorJson`: the `last_error` of the jobs.
- * @returns {Promise<Written>}
+ * Pending and blocked jobs to failed, with the error of a cancel, from now for their failed retention; a job that
+ * holds a reply address replies with it. Guarded by the status.
+ * @param {Db} db In a transaction.
+ * @param {{ jobs: readonly LockedJob[], statuses: readonly JobStatus[], error: ErrorJson }} target `jobs`: locked, in
+ *     id order. `statuses`: pending, blocked or both. `error`: the `last_error` of the jobs, and of their replies.
+ * @returns {Promise<EndWritten>}
  */
-export declare function cancelJobs({ executor, family, p }: Db, { ids, statuses, errorJson }: {
-    ids: readonly string[];
+export declare function cancelJobs(db: Db, { jobs, statuses, error }: {
+    jobs: readonly LockedJob[];
     statuses: readonly JobStatus[];
-    errorJson: string;
-}): Promise<Written>;
+    error: ErrorJson;
+}): Promise<EndWritten>;
 /**
- * Deletes the jobs in the statuses, and their payloads. Guarded by the status: a job claimed meanwhile keeps its row
- * and its payload. The slots are not touched: a linger stays until its time.
- * @param {Db} db
- * @param {{ ids: readonly string[], statuses: readonly JobStatus[] }} target
- * @returns {Promise<Written>}
+ * Deletes the jobs in the statuses, with their payloads, reply addresses and progress; a pending or blocked job that
+ * holds a reply address replies with the error of a remove. Guarded by the status. The slots are not touched: a linger
+ * stays until its time.
+ * @param {Db} db In a transaction.
+ * @param {{ jobs: readonly LockedJob[], statuses: readonly JobStatus[], error: ErrorJson }} target `jobs`: locked, in
+ *     id order. `error`: of the replies.
+ * @returns {Promise<EndWritten>}
  */
-export declare function removeJobs({ executor, family, p }: Db, { ids, statuses }: {
-    ids: readonly string[];
+export declare function removeJobs(db: Db, { jobs, statuses, error }: {
+    jobs: readonly LockedJob[];
     statuses: readonly JobStatus[];
-}): Promise<Written>;
+    error: ErrorJson;
+}): Promise<EndWritten>;
 /**
- * PostgreSQL with the `notify` option: the hint of the retried or rerun lanes, in the transaction (sent at its commit).
+ * PostgreSQL with the `notify` option: the hint of the retried or rerun lanes, and of the lanes of the reply jobs
+ * added, in the transaction (sent at its commit).
  * @param {Executor} executor
  * @param {string} channel
  * @param {readonly string[]} lanes

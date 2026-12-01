@@ -13,6 +13,7 @@ import {
 import type {
     Handler,
     HandlerPayload,
+    HandlerResult,
     LaneHandler,
     LaneRunStatus,
     Mount,
@@ -28,6 +29,8 @@ type Report = { reportId: string; pages?: number };
 
 // A handler written apart
 const handler: Handler<Report> = ({ payload }) => payload.reportId;
+// A handler written apart for a lane with R
+const countPages: Handler<Report, { pages: number }> = async () => ({ pages: 1 });
 
 /** The type tests: never called. */
 export async function typedPayloadsTypes() {
@@ -173,4 +176,21 @@ export async function typedPayloadsTypes() {
     await sqlane.schedules.runSlot(daily, { at: '2026-01-01T00:00:00Z' });
 
     expectTypeOf<Page>().toEqualTypeOf<Report>();
+
+    // A definition without R: its handler returns anything, as before; with R, its handler returns R
+    expectTypeOf<HandlerResult<typeof buildReport>>().toBeUnknown();
+    defineHandler(buildReport, () => new Date());
+
+    const counted = defineLane<Report, { pages: number }>({ name: 'counted' });
+
+    expectTypeOf<HandlerResult<typeof counted>>().toEqualTypeOf<{ pages: number }>();
+    expectTypeOf<HandlerPayload<typeof counted>>().toEqualTypeOf<Report>();
+    defineHandler(counted, ({ payload }) => ({ pages: payload.pages ?? 0 }));
+    // @ts-expect-error the handler of counted returns its pages
+    defineHandler(counted, () => {});
+    defineHandler(counted, countPages);
+    // Handler<P> is still the type of a handler of P: it accepts handlers of any R
+    const bareHandler: Handler<Report> = countPages;
+
+    void bareHandler;
 }

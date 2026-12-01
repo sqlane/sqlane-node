@@ -17,6 +17,8 @@ const LIMITS = '0005_concurrency_limits';
 const LANES = '0009_lanes';
 const PAUSE = '0010_pause';
 const FAIR_GROUPS = '0011_fair_groups';
+const REPLIES = '0012_replies';
+const PROGRESS = '0013_progress';
 const ASCII = ' collate ascii_bin';
 
 /** @type {Record<string, ExpectedTable>} MySQL; MariaDB with its JSON as `longtext` */
@@ -51,6 +53,7 @@ const MYSQL = {
             ['blocked_on', `varchar(255)${ASCII}`, false, LIMITS],
             ['rate_limits', 'json', false, '0007_rate_limits'],
             ['fair_group', `varchar(255)${ASCII}`, false, FAIR_GROUPS],
+            ['reply_lane', `varchar(128)${ASCII}`, false, REPLIES],
         ],
         indexes: [
             ['PRIMARY', 'unique (id)'],
@@ -102,6 +105,35 @@ const MYSQL = {
         columns: [['lane', `varchar(128)${ASCII}`, true], ['paused_at', 'datetime(3)', true]],
         indexes: [['PRIMARY', 'unique (lane)']],
     },
+    replies: {
+        migration: REPLIES,
+        columns: [
+            ['id', `varchar(255)${ASCII}`, true],
+            ['reply_lane', `varchar(128)${ASCII}`, true],
+            ['correlation', 'json', true],
+            ['request_job_id', `varchar(255)${ASCII}`, true],
+            ['request_lane', `varchar(128)${ASCII}`, true],
+            ['reply_count', 'int', true],
+            ['max_attempts', 'int', true],
+            ['max_stalls', 'int', true],
+            ['completed_retention_ms', 'bigint', true],
+            ['failed_retention_ms', 'bigint', true],
+            ['forwarded_to_job_id', `varchar(255)${ASCII}`, false],
+            ['last_reply_job_id', `varchar(255)${ASCII}`, false],
+            ['created_at', 'datetime(3)', true],
+        ],
+        indexes: [['PRIMARY', 'unique (id)'], ['replies_lane', '(reply_lane, created_at, id)']],
+    },
+    progress: {
+        migration: PROGRESS,
+        columns: [
+            ['id', `varchar(255)${ASCII}`, true],
+            ['lock_token', `varchar(26)${ASCII}`, true],
+            ['value', 'json', true],
+            ['updated_at', 'datetime(3)', true],
+        ],
+        indexes: [['PRIMARY', 'unique (id)']],
+    },
 };
 
 /** @type {Record<string, ExpectedTable>} MariaDB stores JSON as `longtext` */
@@ -152,6 +184,7 @@ const POSTGRES = {
             ['blocked_on', `${VARCHAR}(255)${C}`, false, LIMITS],
             ['rate_limits', 'jsonb', false, '0007_rate_limits'],
             ['fair_group', `${VARCHAR}(255)${C}`, false, FAIR_GROUPS],
+            ['reply_lane', `${VARCHAR}(128)${C}`, false, REPLIES],
         ],
         indexes: [
             ['jobs_pkey', 'unique (id)'],
@@ -203,6 +236,35 @@ const POSTGRES = {
         migration: PAUSE,
         columns: [['lane', `${VARCHAR}(128)${C}`, true], ['paused_at', TIME, true]],
         indexes: [['paused_lanes_pkey', 'unique (lane)']],
+    },
+    replies: {
+        migration: REPLIES,
+        columns: [
+            ['id', `${VARCHAR}(255)${C}`, true],
+            ['reply_lane', `${VARCHAR}(128)${C}`, true],
+            ['correlation', 'jsonb', true],
+            ['request_job_id', `${VARCHAR}(255)${C}`, true],
+            ['request_lane', `${VARCHAR}(128)${C}`, true],
+            ['reply_count', 'integer', true],
+            ['max_attempts', 'integer', true],
+            ['max_stalls', 'integer', true],
+            ['completed_retention_ms', 'bigint', true],
+            ['failed_retention_ms', 'bigint', true],
+            ['forwarded_to_job_id', `${VARCHAR}(255)${C}`, false],
+            ['last_reply_job_id', `${VARCHAR}(255)${C}`, false],
+            ['created_at', TIME, true],
+        ],
+        indexes: [['replies_pkey', 'unique (id)'], ['replies_lane', '(reply_lane, created_at, id)']],
+    },
+    progress: {
+        migration: PROGRESS,
+        columns: [
+            ['id', `${VARCHAR}(255)${C}`, true],
+            ['lock_token', `${VARCHAR}(26)${C}`, true],
+            ['value', 'jsonb', true],
+            ['updated_at', TIME, true],
+        ],
+        indexes: [['progress_pkey', 'unique (id)']],
     },
 };
 

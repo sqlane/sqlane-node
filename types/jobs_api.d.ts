@@ -1,6 +1,13 @@
 export type JobStatus = import('./types.js').JobStatus;
 export type ListCursor = {
-    lane: string;
+    /**
+     * Null: every lane, with a `replyLane`.
+     */
+    lane: string | null;
+    /**
+     * Null: no filter by reply lane.
+     */
+    replyLane: string | null;
     /**
      * Sorted; null: every status.
      */
@@ -10,7 +17,8 @@ export type ListCursor = {
 };
 /**
  * @typedef {object} ListCursor The filter of a list and the last job of its page: the next page starts after it.
- * @property {string} lane
+ * @property {string | null} lane Null: every lane, with a `replyLane`.
+ * @property {string | null} replyLane Null: no filter by reply lane.
  * @property {readonly JobStatus[] | null} statuses Sorted; null: every status.
  * @property {number} enqueuedAtMs
  * @property {string} id
@@ -26,7 +34,7 @@ export declare function isPossibleJobId(id: unknown): boolean;
  * @returns {string} Opaque: base64url of a JSON array. A later field of the filter goes at its end, only when it is
  *     not its default, so that older versions of the major read the cursors of the default filters.
  */
-export declare function encodeCursor({ lane, statuses, enqueuedAtMs, id }: ListCursor): string;
+export declare function encodeCursor({ lane, replyLane, statuses, enqueuedAtMs, id }: ListCursor): string;
 /**
  * @param {unknown} value
  * @returns {ListCursor}
@@ -44,6 +52,18 @@ export declare function shown(value: unknown): string;
  * @returns {readonly JobStatus[] | null} The set, sorted. Null: every status.
  */
 export declare function statusesOf(status: unknown, where: string): readonly JobStatus[] | null;
+/**
+ * The lanes of a filter: a lane, a reply lane, or both.
+ * @param {unknown} lane A lane definition or a name; undefined: every lane, when `replyLane` is given.
+ * @param {unknown} replyLane A lane definition or a name; undefined: none.
+ * @param {string} where The method, for the message.
+ * @returns {{ lane: string | null, replyLane: string | null }} The names. `lane` null: every lane, with a `replyLane`.
+ * @throws {InvalidOptionsError} A lane that is neither a definition nor a valid name; neither of them.
+ */
+export declare function laneFilterOf(lane: unknown, replyLane: unknown, where: string): {
+    lane: string | null;
+    replyLane: string | null;
+};
 /**
  * @param {import('./store/store.js').Store} store
  * @param {(operation: 'retry' | 'rerun' | 'cancel' | 'remove', selector: unknown, options: unknown)

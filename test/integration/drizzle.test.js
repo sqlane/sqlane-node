@@ -16,6 +16,7 @@ import { createSqlane, defineConcurrencyLimit, defineLane } from '../../src/inde
 import { poolTransactionIsolation, readCommitted, readsAcrossCommit } from './helpers/isolation.js';
 import { checkJobsBulk } from './helpers/jobs_bulk_checks.js';
 import { checkJobsRead } from './helpers/jobs_read_checks.js';
+import { checkForwardAndProgress, checkReplyEnd, checkReplyEnqueue } from './helpers/reply_checks.js';
 import { checkSchemaChanges, SCHEMA_CHANGES } from './helpers/schema_checks.js';
 import { checkStartTimes } from './helpers/start_time_checks.js';
 import { handle, testLane, runnerOf } from '../support/runners.js';
@@ -162,6 +163,30 @@ describe.each([
         const { sqlane, p, events } = await freshSqlane();
 
         await expect(checkStartTimes(sqlane, db, { p, database, events })).resolves.toBeUndefined();
+    });
+
+    test('an enqueue with replyTo through the adapter: the address row, the job\'s created_at', async () => {
+        const { sqlane, p } = await freshSqlane();
+
+        await expect(checkReplyEnqueue(
+            sqlane,
+            db,
+            func => db.transaction(tx => func(tx)),
+            { p, database },
+        )).resolves.toBe(2);
+    });
+
+    test('the runner\'s end through the adapter: a result reply, an error reply, a refused reply', async () => {
+        const { sqlane, p } = await freshSqlane();
+
+        await expect(checkReplyEnd(sqlane, db, { p, database })).resolves.toBeUndefined();
+    });
+
+    test('a forward and progress through the adapter: the next job takes the address, one reply; progress read '
+        + 'back', async () => {
+        const { sqlane, p } = await freshSqlane({ progressInterval: 20 });
+
+        await expect(checkForwardAndProgress(sqlane, db, { p, database })).resolves.toBeUndefined();
     });
 
     test('sqlane.jobs: retry, cancel and remove through the adapter', async () => {

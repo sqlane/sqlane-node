@@ -55,6 +55,7 @@ describe('with a definition', () => {
             delayMs: 0,
             runAt: null,
             fairGroup: null,
+            reply: null,
         });
     });
 
@@ -282,5 +283,53 @@ describe('the fair group', () => {
     test('the enqueue options [] and undefined of the limits: accepted', () => {
         expect(buildGroup({ queue: 'a' }, { globalConcurrencyLimits: [], globalRateLimits: undefined }))
             .toMatchObject({ fairGroup: 'a', limits: [], rateLimits: [] });
+    });
+});
+
+describe('the reply address (replyTo)', () => {
+    const reportDone = defineLane({ name: 'report_done', maxAttempts: 7, retention: { failed: '2d' } });
+
+    test('its row: the reply lane, the correlation as JSON, this job as the request, the settings of the reply lane', () => {
+        const job = build({ options: { dedupeKey: 'r1', replyTo: { lane: reportDone, correlation: { at: 'x' } } } });
+
+        expect(job.reply).toStrictEqual({
+            lane: 'report_done',
+            correlationJson: '{"at":"x"}',
+            requestJobId: 'build_report:r1',
+            requestLane: 'build_report',
+            replyCount: 0,
+            // The reply lane's definition, then the defaults: not the job's lane, not the enqueue's options
+            maxAttempts: 7,
+            maxStalls: 2,
+            completedRetentionMs: 3_600_000,
+            failedRetentionMs: 172_800_000,
+        });
+        // The job's own settings do not change
+        expect(job).toMatchObject({ maxAttempts: 5, completedRetentionMs: 600_000 });
+    });
+
+    test('the request id of a job without a dedupe key: its ULID', () => {
+        const job = build({ options: { replyTo: { lane: reportDone } } });
+
+        expect(job.reply).toMatchObject({ requestJobId: job.id, correlationJson: 'null' });
+    });
+
+    test('the defaults of the instance for a reply lane without settings', () => {
+        const job = build({
+            defaults: resolveDefaults({ maxAttempts: 9, maxStalls: 0, retention: { completed: '1m' } }),
+            options: { replyTo: { lane: defineLane({ name: 'plain_done' }), correlation: null } },
+        });
+
+        expect(job.reply).toMatchObject({ maxAttempts: 9, maxStalls: 0, completedRetentionMs: 60_000 });
+    });
+
+    test.each([null, undefined])('replyTo %s: no address', (replyTo) => {
+        expect(build({ options: { replyTo } }).reply).toBeNull();
+    });
+
+    test('a bad replyTo: an InvalidOptionsError of the enqueue', () => {
+        expect(() => build({ options: /** @type {any} */ ({ replyTo: { lane: 'report_done' } }) }))
+            .toThrow(new InvalidOptionsError('enqueue("build_report"): "replyTo.lane" must be a lane definition, '
+                + 'from defineLane()'));
     });
 });

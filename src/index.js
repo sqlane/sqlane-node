@@ -16,7 +16,9 @@ export {
     InvalidConcurrencyLimitError,
     InvalidOptionsError,
     InvalidRateLimitError,
+    InvalidResultError,
     JobCancelledError,
+    JobRemovedError,
     JobTimeoutError,
     LeaseLostError,
     MigrationLockTimeoutError,
@@ -68,28 +70,57 @@ export {
 /** @typedef {import('./types.js').DrainOptions} DrainOptions */
 /** @typedef {import('./types.js').DrainResult} DrainResult */
 /** @typedef {import('./types.js').Duration} Duration */
-/** @typedef {import('./types.js').EnqueueOptions} EnqueueOptions */
+/**
+ * @typedef {import('./types.js').EnqueueManyItem<J, P, Correlation, V>} EnqueueManyItem
+ * @template J
+ * @template P
+ * @template Correlation
+ * @template V
+ */
+/**
+ * @typedef {import('./types.js').EnqueueOptions<R, Correlation, V>} EnqueueOptions
+ * @template [R=any]
+ * @template [Correlation=any]
+ * @template [V=Correlation]
+ */
+/** @typedef {import('./types.js').EnqueueOptionsWithoutReply} EnqueueOptionsWithoutReply */
 /** @typedef {import('./types.js').EnqueueResult} EnqueueResult */
 /** @typedef {import('./types.js').Executor} Executor */
 /** @typedef {import('./types.js').FailedJobPayload} FailedJobPayload */
 /**
- * @typedef {import('./types.js').Handler<P>} Handler
+ * @typedef {import('./types.js').ForwardedReply<R>} ForwardedReply
+ * @template [R=unknown]
+ */
+/** @typedef {import('./types.js').ForwardReplyOptions} ForwardReplyOptions */
+/**
+ * @typedef {import('./types.js').Handler<P, R>} Handler
  * @template [P=any]
+ * @template [R=any]
  */
 /**
- * @typedef {import('./types.js').HandlerContext<P>} HandlerContext
+ * @typedef {import('./types.js').HandlerContext<P, R>} HandlerContext
  * @template [P=any]
+ * @template [R=any]
  */
 /**
  * @typedef {import('./types.js').HandlerPayload<J>} HandlerPayload
  * @template J
  */
+/**
+ * @typedef {import('./types.js').HandlerResult<J>} HandlerResult
+ * @template J
+ */
+/**
+ * @typedef {import('./types.js').HandlerReturn<R>} HandlerReturn
+ * @template R
+ */
 /** @typedef {import('./types.js').HandlerOptions} HandlerOptions */
 /** @typedef {import('./types.js').Hint} Hint */
 /** @typedef {import('./types.js').JobDefaults} JobDefaults */
 /**
- * @typedef {import('./types.js').LaneDefinition<P>} LaneDefinition
+ * @typedef {import('./types.js').LaneDefinition<P, R>} LaneDefinition
  * @template [P=any]
+ * @template [R=unknown]
  */
 /**
  * @typedef {import('./types.js').LaneHandler<P>} LaneHandler
@@ -101,6 +132,7 @@ export {
  * @template {import('./types.js').LaneDefinition | string} [J=import('./types.js').LaneDefinition | string]
  */
 /** @typedef {import('./types.js').JobInfo} JobInfo */
+/** @typedef {import('./types.js').JsonValue} JsonValue */
 /**
  * @typedef {import('./types.js').JobPage<P>} JobPage
  * @template [P=any]
@@ -146,6 +178,21 @@ export {
 /** @typedef {import('./types.js').RateLimit} RateLimit */
 /** @typedef {import('./types.js').RateLimitKey} RateLimitKey */
 /** @typedef {import('./types.js').RateLimitOptions} RateLimitOptions */
+/**
+ * @typedef {import('./types.js').ReplyPayload<R, Correlation>} ReplyPayload
+ * @template [R=any]
+ * @template [Correlation=null]
+ */
+/**
+ * @typedef {import('./types.js').ReplyResult<R>} ReplyResult
+ * @template R
+ */
+/**
+ * @typedef {import('./types.js').ReplyTo<R, Correlation, V>} ReplyTo
+ * @template R
+ * @template [Correlation=null]
+ * @template [V=Correlation]
+ */
 /** @typedef {import('./types.js').Retention} Retention */
 /**
  * @typedef {import('./types.js').RetryOptions<C>} RetryOptions

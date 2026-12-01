@@ -8,6 +8,9 @@ import {
     InvalidConcurrencyLimitError,
     InvalidOptionsError,
     InvalidRateLimitError,
+    InvalidResultError,
+    JobCancelledError,
+    JobRemovedError,
     JobTimeoutError,
     LeaseLostError,
     MigrationLockTimeoutError,
@@ -28,6 +31,9 @@ const ERRORS = [
     [InvalidConcurrencyLimitError, 'INVALID_CONCURRENCY_LIMIT'],
     [InvalidOptionsError, 'INVALID_OPTIONS'],
     [InvalidRateLimitError, 'INVALID_RATE_LIMIT'],
+    [InvalidResultError, 'INVALID_RESULT'],
+    [JobCancelledError, 'JOB_CANCELLED'],
+    [JobRemovedError, 'JOB_REMOVED'],
     [JobTimeoutError, 'JOB_TIMEOUT'],
     [LeaseLostError, 'LEASE_LOST'],
     [MigrationLockTimeoutError, 'MIGRATION_LOCK_TIMEOUT'],
@@ -43,6 +49,28 @@ test.each(ERRORS)('%o has its name and code, and extends SqlaneError', (ErrorCla
     expect(error).toBeInstanceOf(SqlaneError);
     expect({ name: error.name, code: error.code, message: error.message, cause: error.cause })
         .toStrictEqual({ name: ErrorClass.name, code, message: 'message', cause });
+});
+
+test.each([
+    [JobCancelledError, 'Cancelled'],
+    [JobRemovedError, 'Removed'],
+    [InvalidResultError, 'Invalid result'],
+])('%o has a default message', (ErrorClass, message) => {
+    expect(new ErrorClass().message).toBe(message);
+});
+
+test('FatalJobError keeps its details as given; undefined without them', () => {
+    const details = { fields: ['email'], at: new Date(0), big: 1n };
+    const cause = new Error('cause');
+    const error = new FatalJobError('invalid', { details, cause });
+
+    expect({ details: error.details, cause: error.cause, hasDetails: Object.hasOwn(error, 'details') })
+        .toStrictEqual({ details, cause, hasDetails: true });
+    expect(error.details).toBe(details);
+    expect(new FatalJobError('x', { details: null }).details).toBeNull();
+    expect(new FatalJobError('x').details).toBeUndefined();
+    expect('cause' in new FatalJobError('x')).toBe(false);
+    expect('cause' in new FatalJobError('x', { details: 1 })).toBe(false);
 });
 
 test('RetryJobError keeps its delay', () => {

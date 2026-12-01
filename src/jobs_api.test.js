@@ -10,7 +10,13 @@ function cursorOf(parts) {
     return Buffer.from(JSON.stringify(parts)).toString('base64url');
 }
 
-const CURSOR = { lane: 'build_report', statuses: /** @type {const} */ (['pending', 'failed']), enqueuedAtMs: 1_763_500_000_123, id: 'build_report:r1' };
+const CURSOR = {
+    lane: /** @type {string | null} */ ('build_report'),
+    replyLane: /** @type {string | null} */ (null),
+    statuses: /** @type {const} */ (['pending', 'failed']),
+    enqueuedAtMs: 1_763_500_000_123,
+    id: 'build_report:r1',
+};
 
 /**
  * A cursor that decodes to the bytes of a valid one, but that encodeCursor never writes.
@@ -47,13 +53,48 @@ describe('cursors', () => {
         expect(decodeCursor(encodeCursor({ ...CURSOR, statuses: null }))).toStrictEqual({ ...CURSOR, statuses: null });
     });
 
+    test('the longest cursor: two names of 128, an id of 255 escaped characters, every status', () => {
+        const name = 'a'.repeat(128);
+        const cursor = {
+            lane: name,
+            replyLane: name,
+            statuses: /** @type {const} */ (['pending', 'blocked', 'running', 'completed', 'failed']),
+            enqueuedAtMs: Date.UTC(9999, 11, 31, 23, 59, 59, 999),
+            id: '"'.repeat(255),
+        };
+        const encoded = encodeCursor(cursor);
+
+        expect(encoded).toHaveLength(1130);
+        expect(decodeCursor(encoded)).toStrictEqual(cursor);
+    });
+
+    test('a reply lane: a 6th part, only when set; the lane may then be null', () => {
+        const plain = JSON.parse(Buffer.from(encodeCursor(CURSOR), 'base64url').toString('utf8'));
+
+        // A cursor without a reply lane is the one of 10.x: 5 parts
+        expect(plain).toStrictEqual([1, 'build_report', ['pending', 'failed'], CURSOR.enqueuedAtMs, CURSOR.id]);
+
+        for (const cursor of [
+            { ...CURSOR, replyLane: 'report_built' },
+            { ...CURSOR, lane: null, replyLane: 'report_built' },
+        ]) {
+            const encoded = encodeCursor(cursor);
+
+            expect(JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))).toHaveLength(6);
+            expect(decodeCursor(encoded)).toStrictEqual(cursor);
+        }
+    });
+
     test.each([
         ['not a string', 42],
         ['not base64 JSON', 'nonsense'],
         ['not an array', cursorOf({ version: 1 })],
         ['another version', cursorOf([2, 'build_report', null, 0, 'build_report:r1'])],
         ['fewer fields', cursorOf([1, 'build_report', null, 0])],
-        ['more fields', cursorOf([1, 'build_report', null, 0, 'build_report:r1', 'extra'])],
+        ['a bad reply lane', cursorOf([1, 'build_report', null, 0, 'build_report:r1', 'Bad Name'])],
+        ['a null reply lane', cursorOf([1, 'build_report', null, 0, 'build_report:r1', null])],
+        ['no lane and no reply lane', cursorOf([1, null, null, 0, 'build_report:r1'])],
+        ['more fields', cursorOf([1, 'build_report', null, 0, 'build_report:r1', 'report_built', 'extra'])],
         ['a bad lane name', cursorOf([1, 'Bad Name', null, 0, 'build_report:r1'])],
         ['an unknown status', cursorOf([1, 'build_report', ['done'], 0, 'build_report:r1'])],
         ['statuses out of order', cursorOf([1, 'build_report', ['failed', 'pending'], 0, 'build_report:r1'])],
@@ -73,7 +114,7 @@ describe('cursors', () => {
         ['a valid cursor and one more character', nonCanonical('extra')],
         ['a valid cursor with the unused bits of its last character set', nonCanonical('bits')],
         // Valid JSON, padded with spaces: only the length rejects it
-        ['more than 1024 characters', Buffer.from(`[1, "build_report", null, 0, "build_report:r1"${' '.repeat(800)}]`)
+        ['more than 1200 characters', Buffer.from(`[1, "build_report", null, 0, "build_report:r1"${' '.repeat(860)}]`)
             .toString('base64url')],
     ])('decode rejects %s', (_, cursor) => {
         expect(() => decodeCursor(cursor)).toThrow(InvalidOptionsError);
@@ -84,6 +125,7 @@ describe('list: unknown fields', () => {
     test.each([
         ['in the filter', { lane: 'build_report', sort: undefined }, undefined],
         ['in the options', { lane: 'build_report' }, { order: undefined }],
+        ['with a reply lane', { replyLane: 'report_built', sort: undefined }, undefined],
     ])('an unknown field set to undefined rejects %s', async (_, filter, options) => {
         const jobs = createJobsApi(/** @type {any} */ ({}), /** @type {any} */ (null));
 
@@ -120,6 +162,77 @@ test.each([
     [`build_report:${'x'.repeat(243)}`, false],
 ])('isPossibleJobId(%j): %s', (id, expected) => {
     expect(isPossibleJobId(id)).toBe(expected);
+});
+
+/**
+ * @returns {{ jobs: ReturnType<typeof createJobsApi>, calls: any[] }} The API over a store that records the calls of
+ *     listJobs; each page has one job, and a next page.
+ */
+function withListStore() {
+    /** @type {any[]} */
+    const calls = [];
+    const store = {
+        listJobs: async (/** @type {unknown} */ params) => {
+            calls.push(params);
+
+            return { jobs: [], last: { enqueuedAtMs: 1000, id: 'step:j1' } };
+        },
+    };
+
+    return { jobs: createJobsApi(/** @type {any} */ (store), /** @type {any} */ (null)), calls };
+}
+
+describe('list: the reply lane', () => {
+    test('with a lane, or alone; a definition or a name; its cursor continues only its filter', async () => {
+        const { jobs, calls } = withListStore();
+        const both = await jobs.list({ lane: 'step', replyLane: { name: 'report_built' } });
+        const alone = await jobs.list({ replyLane: 'report_built', status: 'running' });
+        const plain = await jobs.list({ lane: 'step', replyLane: undefined });
+
+        expect(calls.map(({ lane, replyLane, statuses }) => ({ lane, replyLane, statuses }))).toStrictEqual([
+            { lane: 'step', replyLane: 'report_built', statuses: null },
+            { lane: null, replyLane: 'report_built', statuses: ['running'] },
+            { lane: 'step', replyLane: null, statuses: null },
+        ]);
+
+        await jobs.list({ lane: 'step', replyLane: 'report_built' }, { cursor: both.nextCursor });
+        await jobs.list({ replyLane: 'report_built', status: 'running' }, { cursor: alone.nextCursor });
+        expect(calls.slice(3).map(call => call.after)).toStrictEqual([
+            { enqueuedAtMs: 1000, id: 'step:j1' },
+            { enqueuedAtMs: 1000, id: 'step:j1' },
+        ]);
+
+        for (const [filter, cursor] of /** @type {[any, string | null][]} */ ([
+            [{ lane: 'step' }, both.nextCursor],
+            [{ replyLane: 'report_built' }, both.nextCursor],
+            [{ lane: 'step', replyLane: 'other' }, both.nextCursor],
+            [{ replyLane: 'report_built' }, alone.nextCursor],
+            [{ lane: 'step', replyLane: 'report_built', status: 'running' }, alone.nextCursor],
+            [{ lane: 'step', replyLane: 'report_built' }, plain.nextCursor],
+        ])) {
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            await expect(jobs.list(filter, { cursor })).rejects
+                .toThrow('jobs.list: "cursor" is the cursor of a list with another filter');
+        }
+    });
+
+    test.each([
+        ['neither lane nor reply lane', {}, /"lane" must be a lane definition or a name/],
+        ['a reply lane of undefined', { replyLane: undefined }, /"lane" must be a lane definition or a name/],
+        ['a bad reply lane name', { replyLane: 'Bad Name' }, /"replyLane" must be a lane definition or a name/],
+        ['a bad reply lane definition', { lane: 'step', replyLane: { name: 1 } },
+            /"replyLane" must be a lane definition or a name/],
+        ['a reply lane of null', { replyLane: null }, /"replyLane" must be a lane definition or a name/],
+        ['a bad lane with a reply lane', { lane: 'Bad Name', replyLane: 'report_built' },
+            /"lane" must be a lane definition or a name/],
+    ])('%s rejects with an InvalidOptionsError', async (_, filter, message) => {
+        const { jobs, calls } = withListStore();
+        const call = jobs.list(/** @type {any} */ (filter));
+
+        await expect(call).rejects.toBeInstanceOf(InvalidOptionsError);
+        await expect(call).rejects.toThrow(message);
+        expect(calls).toStrictEqual([]);
+    });
 });
 
 /**

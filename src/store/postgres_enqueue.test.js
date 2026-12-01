@@ -60,6 +60,7 @@ test('the input of a job: its rate limits as a JSON array, null without', () => 
         delayMs: 0,
         runAt: null,
         fairGroup: null,
+        reply: null,
     };
 
     expect(toJobInput(job)).toMatchObject({ limit_keys: null, limit_maxes: null, rate_limits: job.rateLimits });
@@ -75,15 +76,25 @@ test('every insert of jobs in src/ writes the fair group: the inventory of the i
         .filter(file => /(?<!\.test)\.js$/u.test(file))
         .filter(file => insertOfJobs.test(readFileSync(join(src, file), 'utf8')));
 
+    // The reply jobs: a reply lane has no fair group (checked at the enqueue of its address)
+    const withoutGroups = new Set([
+        join('store', 'mariadb_replies.js'),
+        join('store', 'mysql_replies.js'),
+        join('store', 'postgres_replies.js'),
+    ]);
+
     // A new insert of jobs: give it the column of the group (only when a job has one), then add it here
     expect(files.toSorted()).toStrictEqual([
         join('store', 'mariadb_enqueue.js'),
+        join('store', 'mariadb_replies.js'),
         join('store', 'mysql_enqueue.js'),
+        join('store', 'mysql_replies.js'),
         join('store', 'postgres_enqueue.js'),
+        join('store', 'postgres_replies.js'),
         join('store', 'postgres_schedules.js'),
     ]);
 
-    for (const file of files) {
+    for (const file of files.filter(name => !withoutGroups.has(name))) {
         expect(readFileSync(join(src, file), 'utf8')).toContain('fair_group');
     }
 });
@@ -92,7 +103,7 @@ test('the input of a job: its fair group; the statement names the column only wh
     /** @type {import('../new_job.js').NewJob} */
     const job = {
         id: 'a', hasJobId: false, lane: 'a', payloadJson: '{}', limits: [], rateLimits: [], maxAttempts: 1, maxStalls: 0,
-        completedRetentionMs: 0, failedRetentionMs: 0, delayMs: 0, runAt: null, fairGroup: 'g',
+        completedRetentionMs: 0, failedRetentionMs: 0, delayMs: 0, runAt: null, fairGroup: 'g', reply: null,
     };
     const grouped = await capture(executor => insertJobsPostgres(executor, 'sqlane_', [job, { ...job, id: 'b',
         fairGroup: null }], { enqueueToken: 't' }));
@@ -103,4 +114,44 @@ test('the input of a job: its fair group; the statement names the column only wh
     expect(toJobInput(job)).toMatchObject({ fair_group: 'g' });
     expect(grouped.sql).toMatch(/updated_at, fair_group\)/);
     expect(plain.sql).not.toMatch(/fair_group/);
+});
+
+test('the reply address: in the input and in one more step of the same statement, only when a job has one', async () => {
+    /** @type {import('../new_job.js').NewJob} */
+    const job = {
+        id: 'a', hasJobId: false, lane: 'a', payloadJson: '{}', limits: [], rateLimits: [], maxAttempts: 1, maxStalls: 0,
+        completedRetentionMs: 0, failedRetentionMs: 0, delayMs: 0, runAt: null, fairGroup: null,
+        reply: {
+            lane: 'a_done', correlationJson: 'null', requestJobId: 'a', requestLane: 'a', replyCount: 0, maxAttempts: 3,
+            maxStalls: 2, completedRetentionMs: 10, failedRetentionMs: 20,
+        },
+    };
+    const withReply = await capture(executor => insertJobsPostgres(executor, 'sqlane_', [job, { ...job, id: 'b',
+        reply: null }], { enqueueToken: 't' }));
+    const plain = await capture(executor => insertJobsPostgres(executor, 'sqlane_', [{ ...job, reply: null }], {
+        enqueueToken: 't',
+    }));
+
+    expect(toJobInput(job)).toMatchObject({
+        reply_lane: 'a_done',
+        // As text: a JSON null in a jsonb column of the recordset would be SQL NULL
+        correlation: 'null',
+        request_job_id: 'a',
+        request_lane: 'a',
+        reply_count: 0,
+        reply_max_attempts: 3,
+        reply_max_stalls: 2,
+        reply_completed_retention_ms: 10,
+        reply_failed_retention_ms: 20,
+    });
+    expect(toJobInput({ ...job, reply: null })).not.toHaveProperty('reply_lane');
+    expect(withReply.sql).toMatch(/updated_at, reply_lane\)/);
+    expect(withReply.sql).toMatch(/RETURNING id, created_at/);
+    expect(withReply.sql).toMatch(/INSERT INTO sqlane_replies \(/);
+    expect(withReply.sql).toMatch(/NULL, NULL, j\.created_at\s+FROM input i JOIN inserted j ON j\.id = i\.id/);
+    expect(plain.sql).not.toMatch(/repl/);
+    // The statement without addresses: the pinned one
+    expect(createHash('sha256').update(plain.sql).digest('hex')).toBe(createHash('sha256').update((await capture(
+        executor => insertJobsPostgres(executor, 'sqlane_', [], { enqueueToken: 't' }),
+    )).sql).digest('hex'));
 });

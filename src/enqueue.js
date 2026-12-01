@@ -66,13 +66,15 @@ export function createEnqueuer({
      * @param {C | undefined} connection Undefined: the queue's pool.
      * @param {import('./new_job.js').NewJob[]} jobs Distinct ids.
      * @returns {Promise<Set<string>>} The ids that it created. A job with a fair group on a schema without its column
-     *     (`0011_fair_groups`): a `ConfigError`.
+     *     (`0011_fair_groups`): a `ConfigError`. With a reply address the missing column may be `reply_lane`
+     *     (`0012_replies`): the database's error, as for every other call without `0012_replies` (no `ConfigError`).
      */
     async function insertJobsOf(connection, jobs) {
         try {
             return await insertJobsOn(connection, jobs);
         } catch (error) {
-            if (jobs.some(job => job.fairGroup !== null) && isMissingColumnError(error)) {
+            if (jobs.some(job => job.fairGroup !== null) && !jobs.some(job => job.reply)
+                && isMissingColumnError(error)) {
                 throw new ConfigError(`enqueue(${JSON.stringify(jobs[0].lane)}): a job with a fair group needs the `
                     + 'migration 0011_fair_groups: run schema.migrate()', { cause: error });
             }

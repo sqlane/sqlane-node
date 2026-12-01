@@ -38,6 +38,10 @@ export async function exactOptionalTypes() {
     });
     await sqlane.jobs.cancel({ lane: 'build_report', status: undefined, jobIds: undefined }, { strict: undefined });
     await sqlane.jobs.remove({ lane: 'build_report' }, { connection: undefined, mode: undefined });
+    // replyLane: undefined with a lane; status: undefined with a replyLane
+    await sqlane.jobs.list({ lane: 'build_report', replyLane: undefined });
+    await sqlane.jobs.list({ replyLane: 'shop.replies', status: undefined, lane: undefined });
+    await sqlane.jobs.cancel({ jobIds: ['a'], lane: undefined, status: undefined, replyLane: undefined });
 
     // keyStats: an option set to undefined counts as absent
     await sqlane.jobs.keyStats({ limit: undefined, type: undefined, orderBy: undefined });

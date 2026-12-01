@@ -188,15 +188,56 @@ export class IgnoredJobsError extends SqlaneError {
     }
 }
 
-/** Thrown by a handler: the job fails at once, without retries; its failure job runs. */
-export class FatalJobError extends SqlaneError {
+/**
+ * The error of a job that `sqlane.jobs.remove()` deleted while it waited: the `error` of its reply. A handler that
+ * throws it throws an ordinary error.
+ */
+export class JobRemovedError extends SqlaneError {
     /**
-     * @param {string} message
+     * @param {string} [message] Default: `'Removed'`.
      * @param {ErrorOptions} [options]
      */
     constructor(message, options) {
-        super('FATAL_JOB', message, options);
+        super('JOB_REMOVED', message ?? 'Removed', options);
+        this.name = 'JobRemovedError';
+    }
+}
+
+/**
+ * The handler of a job with a reply address returned a value that is not JSON, or larger than `maxPayloadBytes`: the
+ * job completes, its reply and its `lastError` carry this error, and a warning is logged; no failure job runs.
+ */
+export class InvalidResultError extends SqlaneError {
+    /**
+     * @param {string} [message] Default: `'Invalid result'`.
+     * @param {ErrorOptions} [options]
+     */
+    constructor(message, options) {
+        super('INVALID_RESULT', message ?? 'Invalid result', options);
+        this.name = 'InvalidResultError';
+    }
+}
+
+/**
+ * Thrown by a handler: the job fails at once, without retries; its failure job runs. `details`: structured data, such
+ * as invalid fields, kept as given; the runner writes it to `lastError` when it is JSON of at most 16 KiB, and drops it
+ * otherwise (an `error` event with the operation `error_details`, and a warning).
+ */
+export class FatalJobError extends SqlaneError {
+    /**
+     * @param {string} message
+     * @param {ErrorOptions & { details?: unknown }} [options]
+     */
+    constructor(message, options) {
+        const { details, ...errorOptions } = options ?? {};
+
+        super('FATAL_JOB', message, options && errorOptions);
         this.name = 'FatalJobError';
+        /**
+         * @readonly
+         * @type {unknown}
+         */
+        this.details = details;
     }
 }
 
