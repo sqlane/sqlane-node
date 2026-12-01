@@ -59,7 +59,7 @@ export type Dispatcher = {
     claiming: () => boolean;
     /**
      * The lane is claimed by fair group now: its handler's definition
-     * has `fairGroup`, the schema has `0011_fair_groups`, and no job of it brought global limits.
+     * has `fairGroup` and no job of it brought global limits.
      */
     claimsByGroup: (lane: string) => boolean;
 };
@@ -81,13 +81,11 @@ export type Dispatcher = {
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
  * @param {(entry: HandlerEntry) => void} params.wakeAfterRates Its local rate limits that admit no start now: a wake of
  *     their lanes when one may start.
- * @param {() => boolean} params.fairGroupsReady The schema has `0011_fair_groups`: the claims read the groups, and the
- *     lanes with `fairGroup` are claimed by group.
  * @param {(lane: string) => (group: import('./fair_groups.js').FairGroup) => number} params.groupRunningOf The jobs of
  *     each group of the lane that run in this process.
  * @returns {Dispatcher}
  */
-export declare function createDispatcher({ store, registry, localMaxConcurrency, running, timings: t, random, state, logger, reportError, startJob, unblockKeys, armRateWake, wakeAfterRates, fairGroupsReady, groupRunningOf, }: {
+export declare function createDispatcher({ store, registry, localMaxConcurrency, running, timings: t, random, state, logger, reportError, startJob, unblockKeys, armRateWake, wakeAfterRates, groupRunningOf, }: {
     store: import('./store/store.js').Store;
     registry: import('./registry.js').Registry;
     localMaxConcurrency: number;
@@ -104,6 +102,5 @@ export declare function createDispatcher({ store, registry, localMaxConcurrency,
     unblockKeys: (keys: readonly string[]) => Promise<void>;
     armRateWake: (key: string, delayMs: number) => void;
     wakeAfterRates: (entry: HandlerEntry) => void;
-    fairGroupsReady: () => boolean;
     groupRunningOf: (lane: string) => (group: import('./fair_groups.js').FairGroup) => number;
 }): Dispatcher;

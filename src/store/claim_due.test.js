@@ -7,9 +7,10 @@ import * as mysqlWorker from './mysql_worker.js';
 /**
  * @param {string} id
  * @param {string | null} payload Null: the statement did not see it.
+ * @param {string | null} [replyLane] The lane of its reply address.
  * @returns {Record<string, unknown>} A row of the claim statement (MariaDB reads payload_found from the payload).
  */
-function lockedRow(id, payload) {
+function lockedRow(id, payload, replyLane = null) {
     return {
         id,
         lane: 'a',
@@ -24,6 +25,7 @@ function lockedRow(id, payload) {
         nowms: 1005,
         payload,
         payload_found: payload === null ? 0 : 1,
+        reply_lane: replyLane,
     };
 }
 
@@ -116,6 +118,17 @@ describe.each([
         // The claim, the update, the probe
         expect(sent).toHaveLength(3);
         expect(sent.some(({ sql }) => sql.includes('FROM sqlane_payloads WHERE'))).toBe(false);
+    });
+
+    test('the claim reads jobs.reply_lane: the lane of the address, or null', async () => {
+        const { result, sent } = await claimWith(
+            claimDue,
+            [lockedRow('j1', '{"n":1}', 'done'), lockedRow('j2', '{"n":2}')],
+            {},
+        );
+
+        expect(result.jobs.map(job => [job.id, job.replyLane])).toStrictEqual([['j1', 'done'], ['j2', null]]);
+        expect(sent[0].sql).toContain('j.reply_lane');
     });
 });
 

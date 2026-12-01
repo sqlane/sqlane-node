@@ -12,6 +12,7 @@ import { checkAdapterDialect } from './dialect.js';
  * @property {(query: string, parameters?: any[], options?: { prepare?: boolean }) => Promise<any>} unsafe Resolves
  *     to the rows, with `count`.
  * @property {(options: string, func: (sql: any) => Promise<any>) => Promise<any>} [begin]
+ * @property {(func: (sql: any) => Promise<any>) => Promise<any>} [savepoint] A transaction: a savepoint in it.
  * @property {() => Promise<PostgresJsSql & { release: () => void }>} [reserve] The pool.
  * @property {() => void} [release] A reserved connection.
  * @property {(channel: string, onNotify: (payload: string) => void) => Promise<{ unlisten: () => Promise<void> }>}
@@ -45,13 +46,22 @@ const PREPARE = Object.freeze({ prepare: true });
 
 /**
  * @param {PostgresJsSql} sql
- * @returns {import('../types.js').Executor}
+ * @returns {import('../store/savepoint.js').SavepointExecutor} In a transaction, with `savepoint`: postgres.js fails a
+ *     transaction at its end for a statement that failed in it, though SQL rolled back to a savepoint after it; a
+ *     statement that fails under `sql.savepoint` only rolls back to it.
  */
 function executorOf(sql) {
+    const { savepoint } = sql;
+
     return {
         // A RowList: an array with `count`
         query: async (query, params) => [...await sql.unsafe(query, [...params], PREPARE)],
         run: async (query, params) => Number((await sql.unsafe(query, [...params], PREPARE)).count ?? 0),
+        ...savepoint && {
+            savepoint: async (func) => {
+                await savepoint.call(sql, inner => func(executorOf(inner)));
+            },
+        },
     };
 }
 

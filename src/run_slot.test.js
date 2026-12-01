@@ -31,7 +31,7 @@ function recordingSqlane({ afterCommit } = {}) {
             }
 
             if (sql === 'SELECT id FROM sqlane_migrations') {
-                return [{ id: '0010_pause' }];
+                return [{ id: '0010_pause' }, { id: '0012_replies' }, { id: '0013_progress' }];
             }
 
             if (!sql.includes('INSERT')) {

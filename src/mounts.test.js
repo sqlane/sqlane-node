@@ -127,7 +127,7 @@ function harness({ localMaxConcurrency = 10, random = () => 0 } = {}) {
             return { jobs: picked, blockedKeys: [], blockedLanes: [], rateWaits: [] };
         },
         readPayloads: async (/** @type {string[]} */ jobIds) => new Map(jobIds.map(id => [id, null])),
-        completeJobs: async (/** @type {unknown[]} */ jobs) => jobs.length,
+        completeJobs: async (/** @type {unknown[]} */ jobs) => ({ changed: jobs.length, replies: new Map() }),
         renewLeases: async (/** @type {{ id: string }[]} */ jobs) => new Set(jobs.map(job => job.id)),
         releaseJob: async () => true,
         unblock: async () => [],
@@ -207,6 +207,7 @@ function harness({ localMaxConcurrency = 10, random = () => 0 } = {}) {
                 waitedMs: 0,
                 lockToken: `token-${ids}`,
                 fairGroup: null,
+                replyLane: null,
                 payload: { found: true, payload: null },
             });
         },

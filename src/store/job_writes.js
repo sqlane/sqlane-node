@@ -4,21 +4,40 @@
 // `transform`). Id and status lists are one array parameter on PostgreSQL (one prepared statement for every length),
 // and chunks of 500 on MySQL and MariaDB (MariaDB turns an IN list of 1000 values into a semi-join; Prisma prepares on
 // the server).
+//
+// A cancel or a remove of jobs that hold a reply address adds their replies in the same transaction, with the reply
+// sequence of the *_replies.js modules: the addresses of the locked jobs that wait, the write, then the reply jobs.
+// Every call runs in a transaction (sqlane's own, or the caller's): the locked rows stay locked until the write.
+import { addReplies } from '../reply_payload.js';
+import { createMonotonicUlid } from '../ulid.js';
+import * as mariadbReplies from './mariadb_replies.js';
+import * as mysqlReplies from './mysql_replies.js';
+import * as postgresReplies from './postgres_replies.js';
 import { arrayParam } from './postgres_worker.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('../types.js').JobStatus} JobStatus */
+/** @typedef {import('../error_json.js').ErrorJson} ErrorJson */
+/** @typedef {import('../reply_payload.js').ReplyWriteResult} ReplyWriteResult */
 
 /**
  * Where the statements run.
  * @typedef {object} Db
  * @property {Executor} executor
  * @property {'mysql' | 'postgres'} family MariaDB runs the SQL of MySQL.
+ * @property {'mysql' | 'mariadb' | 'postgres'} dialect For the lock of the reply addresses: MariaDB has no
+ *     `FOR UPDATE OF`.
  * @property {string} p The table prefix.
  */
 
 /** The ids of one MySQL statement */
 const CHUNK_SIZE = 500;
+/** The statuses of the jobs that reply to a cancel or a remove: those that wait */
+const WAITING = /** @type {readonly JobStatus[]} */ (['pending', 'blocked']);
+/** The reply store of each dialect */
+const REPLIES = { mariadb: mariadbReplies, mysql: mysqlReplies, postgres: postgresReplies };
+const replyJobId = createMonotonicUlid();
+const enqueueToken = createMonotonicUlid();
 
 /**
  * A job read before its lock.
@@ -37,6 +56,8 @@ const CHUNK_SIZE = 500;
  * @property {string[]} keys The keys of its global limits, as stored.
  * @property {string} lane
  * @property {boolean} found Its payload exists.
+ * @property {string | null} replyLane The lane of the reply address that it holds; null: none.
+ * @property {string | null} fairGroup
  */
 
 /**
@@ -44,6 +65,12 @@ const CHUNK_SIZE = 500;
  * @typedef {object} Written
  * @property {number} count The jobs that it changed.
  * @property {string[] | null} ids Their exact ids on PostgreSQL; null on MySQL and MariaDB.
+ */
+
+/**
+ * The result of a cancel or a remove.
+ * @typedef {Written & { replies: Map<string, ReplyWriteResult> }} EndWritten `replies`: by job id, the jobs that it
+ *     changed and that held an address while they waited.
  */
 
 /**
@@ -129,58 +156,155 @@ export async function readByIds({ executor, family, p }, ids) {
 }
 
 /**
- * The jobs of a lane in the statuses, and whether their payload exists. No lock.
+ * A filter of the bulk methods.
+ * @typedef {object} Filter
+ * @property {string | null} lane Null: every lane; then `replyLane` is set.
+ * @property {string | null} replyLane The jobs whose reply address has this lane. Null: with an address or without.
+ * @property {readonly JobStatus[]} statuses
+ */
+
+/**
+ * @typedef {object} Params
+ * @property {unknown[]} params The parameters of a statement, in the order of the text.
+ * @property {(value: unknown) => string} param Adds one, and returns its placeholder (`$n` or `?`).
+ * @property {(value: readonly unknown[], type: 'text') => string} arrayParamOf PostgreSQL: adds an array, and returns
+ *     its placeholder with the cast to the array of `type`.
+ */
+
+/**
+ * @param {'mysql' | 'postgres'} family
+ * @returns {Params}
+ */
+function paramsOf(family) {
+    /** @type {unknown[]} */
+    const params = [];
+
+    return {
+        params,
+        param: (value) => {
+            params.push(value);
+
+            return family === 'postgres' ? `$${params.length}` : '?';
+        },
+        arrayParamOf: (value, type) => {
+            params.push(value);
+
+            return arrayParam(params.length, type);
+        },
+    };
+}
+
+/**
+ * The tables of a filter, and the alias of the one whose order a batch walks: `jobs j` and, with a reply lane,
+ * `replies r` joined by primary key and `created_at` (an orphan address of an earlier job of that id matches no job).
+ * Without a lane, the walk is on the index `(reply_lane, created_at, id)` of `replies`. MySQL and MariaDB keep the
+ * order of the tables with `STRAIGHT_JOIN`.
  * @param {Db} db
- * @param {{ lane: string, statuses: readonly JobStatus[] }} filter
+ * @param {Filter} filter
+ * @param {(value: unknown) => string} param
+ * @param {boolean} ordered A walk in the order of `jobs.list`: MySQL and MariaDB name the index of the lane.
+ * @returns {{ from: string, where: string, walk: 'j' | 'r' }} `where`: the condition on the lanes.
+ */
+function filterTables({ family, p }, { lane, replyLane }, param, ordered) {
+    const mysql = family !== 'postgres';
+    const on = 'ON r.id = j.id AND r.created_at = j.created_at';
+
+    if (lane === null) {
+        return {
+            from: mysql
+                ? `${p}replies r FORCE INDEX (${p}replies_lane) STRAIGHT_JOIN ${p}jobs j FORCE INDEX (PRIMARY) ${on}`
+                : `${p}replies r JOIN ${p}jobs j ${on}`,
+            where: `r.reply_lane = ${param(replyLane)}`,
+            walk: 'r',
+        };
+    }
+
+    const jobs = `${p}jobs j${mysql && ordered ? ` FORCE INDEX (${p}jobs_list)` : ''}`;
+
+    if (replyLane === null) {
+        return { from: jobs, where: `j.lane = ${param(lane)}`, walk: 'j' };
+    }
+
+    const replies = mysql
+        ? `STRAIGHT_JOIN ${p}replies r FORCE INDEX (PRIMARY) ${on} AND r.reply_lane = ${param(replyLane)}`
+        : `JOIN ${p}replies r ${on} AND r.reply_lane = ${param(replyLane)}`;
+
+    return { from: `${jobs} ${replies}`, where: `j.lane = ${param(lane)}`, walk: 'j' };
+}
+
+/**
+ * @param {'mysql' | 'postgres'} family
+ * @param {Params} bind
+ * @param {readonly JobStatus[]} statuses
+ * @returns {string} The condition on the status of `j`: on PostgreSQL one array parameter.
+ */
+function statusIn(family, { param, arrayParamOf }, statuses) {
+    if (family === 'postgres') {
+        return `j.status = ANY(${arrayParamOf(statuses, 'text')})`;
+    }
+
+    return `j.status IN (${statuses.map(status => param(status)).join(', ')})`;
+}
+
+/**
+ * The jobs of a filter, and whether their payload exists. No lock.
+ * @param {Db} db
+ * @param {Filter} filter
  * @returns {Promise<{ id: string, found: boolean }[]>}
  */
-export async function readByFilter({ executor, family, p }, { lane, statuses }) {
-    const select = `SELECT j.id AS id, pl.id IS NOT NULL AS found FROM ${p}jobs j LEFT JOIN ${
-        p}payloads pl ON pl.id = j.id`;
-    const rows = family === 'postgres'
-        ? await executor.query(
-                `${select} WHERE j.lane = $1 AND j.status = ANY(${arrayParam(2, 'text')})`,
-                [lane, statuses],
-            )
-        : await executor.query(
-                `${select} WHERE j.lane = ? AND j.status IN (${marks(statuses.length)})`,
-                [lane, ...statuses],
-            );
+export async function readByFilter(db, filter) {
+    const { executor, family, p } = db;
+    const bind = paramsOf(family);
+    const { params, param } = bind;
+    const { from, where } = filterTables(db, filter, param, false);
+    const rows = await executor.query(`SELECT j.id AS id, pl.id IS NOT NULL AS found FROM ${from} LEFT JOIN ${
+        p}payloads pl ON pl.id = j.id WHERE ${where} AND ${statusIn(family, bind, filter.statuses)}`, params);
 
     return rows.map(row => ({ id: String(row.id), found: foundOf(row) }));
 }
 
 /**
- * The next batch of the jobs of a lane in the statuses, in the order of `jobs.list`: after `after`, newest first. No
- * lock. It seeks in the index of 0008_job_list, as `jobs.list`.
+ * The next batch of the jobs of a filter, in the order of `jobs.list`: after `after`, newest first. No lock. It seeks
+ * in the index of 0008_job_list, or without a lane in the index of `replies`, as `jobs.list`.
  * @param {Db} db
- * @param {{ lane: string, statuses: readonly JobStatus[], after: { ms: number, id: string } | null, limit: number }}
- *     params
+ * @param {Filter & { after: { ms: number, id: string } | null, limit: number }} params
  * @returns {Promise<{ id: string, ms: number }[]>}
  */
-export async function readBatch({ executor, family, p }, { lane, statuses, after, limit }) {
+export async function readBatch(db, { after, limit, ...filter }) {
+    const { executor, family } = db;
+    const bind = paramsOf(family);
+    const { params, param } = bind;
+    const { from, where, walk } = filterTables(db, filter, param, true);
+    const statuses = statusIn(family, bind, filter.statuses);
+
     if (family === 'postgres') {
-        const keyset = after ? ' AND (j.created_at, j.id) < ($4::timestamptz, $5)' : '';
+        const keyset = after
+            ? ` AND (${walk}.created_at, ${walk}.id) < (${param(new Date(after.ms).toISOString())}::timestamptz, ${
+                param(after.id)})`
+            : '';
         const rows = await executor.query(`
-            SELECT j.id AS id, (EXTRACT(EPOCH FROM j.created_at) * 1000)::bigint AS ms
-              FROM ${p}jobs j
-             WHERE j.lane = $1 AND j.status = ANY(${arrayParam(2, 'text')})${keyset}
-             ORDER BY j.created_at DESC, j.id DESC
-             LIMIT $3
-        `, after ? [lane, statuses, limit, new Date(after.ms).toISOString(), after.id] : [lane, statuses, limit]);
+            SELECT j.id AS id, (EXTRACT(EPOCH FROM ${walk}.created_at) * 1000)::bigint AS ms
+              FROM ${from}
+             WHERE ${where} AND ${statuses}${keyset}
+             ORDER BY ${walk}.created_at DESC, ${walk}.id DESC
+             LIMIT ${param(limit)}
+        `, params);
 
         return rows.map(row => ({ id: String(row.id), ms: Number(row.ms) }));
     }
 
     const time = after && new Date(after.ms).toISOString().replace('T', ' ').replace('Z', '');
-    const keyset = after ? ' AND (j.created_at < ? OR (j.created_at = ? AND j.id < ?))' : '';
+    const keyset = after
+        ? ` AND (${walk}.created_at < ${param(time)} OR (${walk}.created_at = ${param(time)} AND ${walk}.id < ${
+            param(after.id)}))`
+        : '';
     const rows = await executor.query(`
-        SELECT j.id AS id, TIMESTAMPDIFF(MICROSECOND, '1970-01-01', j.created_at) DIV 1000 AS ms
-          FROM ${p}jobs j FORCE INDEX (${p}jobs_list)
-         WHERE j.lane = ? AND j.status IN (${marks(statuses.length)})${keyset}
-         ORDER BY j.created_at DESC, j.id DESC
-         LIMIT ?
-    `, [lane, ...statuses, ...(after ? [time, time, after.id] : []), limit]);
+        SELECT j.id AS id, TIMESTAMPDIFF(MICROSECOND, '1970-01-01', ${walk}.created_at) DIV 1000 AS ms
+          FROM ${from}
+         WHERE ${where} AND ${statuses}${keyset}
+         ORDER BY ${walk}.created_at DESC, ${walk}.id DESC
+         LIMIT ${param(limit)}
+    `, params);
 
     return rows.map(row => ({ id: String(row.id), ms: Number(row.ms) }));
 }
@@ -195,6 +319,7 @@ export async function readBatch({ executor, family, p }, { lane, statuses, after
 export async function lockJobs({ executor, family, p }, { ids, statuses }) {
     const limits = family === 'postgres' ? 'array_to_json(j.limit_keys)::text' : 'CAST(j.limit_keys AS CHAR)';
     const columns = `j.id AS id, j.status AS status, j.attempts AS attempts, ${limits} AS limits, j.lane AS lane, `
+        + 'j.reply_lane AS replylane, j.fair_group AS fairgroup, '
         + `EXISTS (SELECT 1 FROM ${p}payloads pl WHERE pl.id = j.id) AS found`;
     const rows = family === 'postgres'
         ? await executor.query(`SELECT ${columns} FROM ${p}jobs j WHERE j.id = ANY(${arrayParam(1, 'text')
@@ -212,7 +337,51 @@ export async function lockJobs({ executor, family, p }, { ids, statuses }) {
         keys: row.limits === null || row.limits === undefined ? [] : JSON.parse(String(row.limits)),
         lane: String(row.lane),
         found: foundOf(row),
+        replyLane: row.replylane === null || row.replylane === undefined ? null : String(row.replylane),
+        fairGroup: row.fairgroup === null || row.fairgroup === undefined ? null : String(row.fairgroup),
     }));
+}
+
+/**
+ * The reply sequence around the write of a cancel or a remove: the addresses of the locked jobs that wait (pending or
+ * blocked) and hold one, read and locked; the write; then one reply job each for the jobs that the write changed, in
+ * the same transaction. Completed and failed jobs keep their address, but do not reply.
+ * @param {Db} db In a transaction, with the jobs locked (`lockJobs`).
+ * @param {readonly LockedJob[]} jobs
+ * @param {{ error: ErrorJson, updateAddress: boolean }} reply The error of the replies. `updateAddress`: false when
+ *     the write deletes the address rows.
+ * @param {() => Promise<Written>} write It changes every locked job that is still in its statuses.
+ * @returns {Promise<EndWritten>}
+ */
+async function withReplies({ executor, dialect, p }, jobs, { error, updateAddress }, write) {
+    const store = REPLIES[dialect];
+    /** @type {Map<string, string>} */
+    // The statuses known from the lock: finished jobs need no read; the read keeps its status filter (a current read)
+    const heldLanes = new Map(jobs.flatMap(job => (job.replyLane === null || !WAITING.includes(job.status)
+        ? []
+        : [[job.id, job.replyLane]])));
+    const addresses = heldLanes.size
+        ? await store.lockAddresses(executor, p, { ids: [...heldLanes.keys()], statuses: WAITING })
+        : [];
+    const written = await write();
+
+    if (!addresses.length) {
+        return { ...written, replies: new Map() };
+    }
+
+    const changed = new Set(written.ids ?? jobs.map(job => job.id));
+    const ends = addresses.filter(address => changed.has(address.jobId)).map(address => ({
+        address,
+        heldLane: /** @type {string} */ (heldLanes.get(address.jobId)),
+        outcome: /** @type {const} */ ({ outcome: 'error', error }),
+    }));
+    const replies = await addReplies(
+        ends,
+        added => store.insertReplyJobs(executor, p, added, { enqueueToken: enqueueToken(), updateAddress }),
+        replyJobId,
+    );
+
+    return { ...written, replies };
 }
 
 /**
@@ -261,14 +430,26 @@ export async function retryJobs({ executor, family, p }, { ids, from, budget }) 
 }
 
 /**
- * Pending and blocked jobs to failed, with the error of a cancel, from now for their failed retention. Guarded by the
- * status.
+ * Pending and blocked jobs to failed, with the error of a cancel, from now for their failed retention; a job that
+ * holds a reply address replies with it. Guarded by the status.
+ * @param {Db} db In a transaction.
+ * @param {{ jobs: readonly LockedJob[], statuses: readonly JobStatus[], error: ErrorJson }} target `jobs`: locked, in
+ *     id order. `statuses`: pending, blocked or both. `error`: the `last_error` of the jobs, and of their replies.
+ * @returns {Promise<EndWritten>}
+ */
+export function cancelJobs(db, { jobs, statuses, error }) {
+    const ids = jobs.map(job => job.id);
+    const errorJson = JSON.stringify(error);
+
+    return withReplies(db, jobs, { error, updateAddress: true }, () => cancelLocked(db, { ids, statuses, errorJson }));
+}
+
+/**
  * @param {Db} db
- * @param {{ ids: readonly string[], statuses: readonly JobStatus[], errorJson: string }} target `statuses`: pending,
- *     blocked or both. `errorJson`: the `last_error` of the jobs.
+ * @param {{ ids: readonly string[], statuses: readonly JobStatus[], errorJson: string }} target
  * @returns {Promise<Written>}
  */
-export async function cancelJobs({ executor, family, p }, { ids, statuses, errorJson }) {
+async function cancelLocked({ executor, family, p }, { ids, statuses, errorJson }) {
     if (family === 'postgres') {
         const rows = await executor.query(`
             UPDATE ${p}jobs
@@ -298,13 +479,27 @@ export async function cancelJobs({ executor, family, p }, { ids, statuses, error
 }
 
 /**
- * Deletes the jobs in the statuses, and their payloads. Guarded by the status: a job claimed meanwhile keeps its row
- * and its payload. The slots are not touched: a linger stays until its time.
+ * Deletes the jobs in the statuses, with their payloads, reply addresses and progress; a pending or blocked job that
+ * holds a reply address replies with the error of a remove. Guarded by the status. The slots are not touched: a linger
+ * stays until its time.
+ * @param {Db} db In a transaction.
+ * @param {{ jobs: readonly LockedJob[], statuses: readonly JobStatus[], error: ErrorJson }} target `jobs`: locked, in
+ *     id order. `error`: of the replies.
+ * @returns {Promise<EndWritten>}
+ */
+export function removeJobs(db, { jobs, statuses, error }) {
+    const ids = jobs.map(job => job.id);
+
+    // The address rows are deleted by the write: their replies do not count on them
+    return withReplies(db, jobs, { error, updateAddress: false }, () => removeLocked(db, { ids, statuses }));
+}
+
+/**
  * @param {Db} db
  * @param {{ ids: readonly string[], statuses: readonly JobStatus[] }} target
  * @returns {Promise<Written>}
  */
-export async function removeJobs({ executor, family, p }, { ids, statuses }) {
+async function removeLocked({ executor, family, p }, { ids, statuses }) {
     if (family === 'postgres') {
         // The job ids, not the payloads: a job may have no payload row (a payload that went missing)
         const rows = await executor.query(`
@@ -312,7 +507,9 @@ export async function removeJobs({ executor, family, p }, { ids, statuses }) {
                 DELETE FROM ${p}jobs WHERE id = ANY(${arrayParam(1, 'text')}) AND status = ANY(${arrayParam(2, 'text')})
                 RETURNING id
             ),
-            pl AS (DELETE FROM ${p}payloads WHERE id IN (SELECT id FROM d))
+            pl AS (DELETE FROM ${p}payloads WHERE id IN (SELECT id FROM d)),
+            r AS (DELETE FROM ${p}replies WHERE id IN (SELECT id FROM d)),
+            g AS (DELETE FROM ${p}progress WHERE id IN (SELECT id FROM d))
             SELECT id AS id FROM d
         `, [ids, statuses]);
         const changed = rows.map(row => String(row.id));
@@ -328,21 +525,21 @@ export async function removeJobs({ executor, family, p }, { ids, statuses }) {
         params: [...chunk, ...statuses],
     }));
 
-    // Only the payloads whose job is gone: outside a transaction, a job claimed between the lock and the delete keeps
-    // its row, and must keep its payload
-    await byChunks(executor, ids, (chunkMarks, chunk) => ({
-        sql: `
-            DELETE pl FROM ${p}payloads pl FORCE INDEX (PRIMARY) LEFT JOIN ${p}jobs j ON j.id = pl.id
-             WHERE pl.id IN (${chunkMarks}) AND j.id IS NULL
-        `,
-        params: chunk,
-    }));
+    // By the locked ids: in the transaction, the write deleted each of them
+    for (const table of ['payloads', 'replies', 'progress']) {
+        // oxlint-disable-next-line no-await-in-loop -- one statement at a time
+        await byChunks(executor, ids, (chunkMarks, chunk) => ({
+            sql: `DELETE t FROM ${p}${table} t FORCE INDEX (PRIMARY) WHERE t.id IN (${chunkMarks})`,
+            params: chunk,
+        }));
+    }
 
     return { count: changed, ids: null };
 }
 
 /**
- * PostgreSQL with the `notify` option: the hint of the retried or rerun lanes, in the transaction (sent at its commit).
+ * PostgreSQL with the `notify` option: the hint of the retried or rerun lanes, and of the lanes of the reply jobs
+ * added, in the transaction (sent at its commit).
  * @param {Executor} executor
  * @param {string} channel
  * @param {readonly string[]} lanes

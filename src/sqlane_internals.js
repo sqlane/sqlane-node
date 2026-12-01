@@ -24,6 +24,8 @@ import { ConfigError } from './errors.js';
  * @property {import('./defaults.js').ResolvedDefaults} defaults
  * @property {number} maxPayloadBytes
  * @property {number} pollIntervalMs
+ * @property {number} progressIntervalMs How often the runner writes the progress of its jobs.
+ * @property {number} maxProgressBytes The largest progress value, in UTF-8 bytes of its JSON.
  * @property {boolean} cleanup
  * @property {Record<string, any>} testTimings Undocumented options, for the tests of sqlane.
  * @property {import('./types.js').Logger | undefined} logger

@@ -242,8 +242,8 @@ test('completeJobs: completed until its retention, with its payload, without key
     const tables = await freshTables();
     const job = await claimedJob(tables, { retention: { completed: '10m' } });
 
-    await expect(tables.store.completeJobs([job])).resolves.toBe(1);
-    await expect(tables.store.completeJobs([job])).resolves.toBe(0);
+    await expect(tables.store.completeJobs([job])).resolves.toStrictEqual({ changed: 1, replies: new Map() });
+    await expect(tables.store.completeJobs([job])).resolves.toStrictEqual({ changed: 0, replies: new Map() });
 
     const row = await readJob(tables.p, job.id);
 
@@ -285,7 +285,7 @@ test.runIf(inject('databaseDialect') === 'postgres')('completeJobs: PostgreSQL c
     let queryCount = 0;
 
     try {
-        await expect(tables.store.completeJobs([job])).resolves.toBe(1);
+        await expect(tables.store.completeJobs([job])).resolves.toStrictEqual({ changed: 1, replies: new Map() });
     } finally {
         queryCount = stopRecording();
     }
@@ -342,7 +342,8 @@ test('completeJobs: one write for many jobs, the own ones only; the payloads sta
         pick: locked => locked,
     });
 
-    await expect(tables.store.completeJobs([job, plain, { ...lost, lockToken: 'other' }])).resolves.toBe(2);
+    await expect(tables.store.completeJobs([job, plain, { ...lost, lockToken: 'other' }]))
+        .resolves.toStrictEqual({ changed: 2, replies: new Map() });
     await expect(readJob(tables.p, job.id)).resolves.toMatchObject({ status: 'completed', payload: { orderId: 1 } });
     await expect(readJob(tables.p, plain.id)).resolves.toMatchObject({ status: 'completed', payload: { n: 1 } });
     await expect(readJob(tables.p, lost.id)).resolves.toMatchObject({ status: 'running', payload: { n: 2 } });
@@ -354,11 +355,11 @@ test('a write with another lock token changes nothing', async () => {
     const job = await claimedJob(tables);
     const other = { id: job.id, lockToken: 'other' };
 
-    await expect(tables.store.completeJobs([other])).resolves.toBe(0);
+    await expect(tables.store.completeJobs([other])).resolves.toStrictEqual({ changed: 0, replies: new Map() });
     await expect(tables.store.retryJob(other, { delayMs: 0, error: toErrorJson('x') })).resolves.toBe(false);
     await expect(tables.store.releaseJob(other, { delayMs: 0, lingerMs: 0 })).resolves.toBe(false);
-    await expect(tables.store.failJob(other, { error: toErrorJson('x'), failureJob, attemptUsed: true }))
-        .resolves.toStrictEqual({ changed: false, failureResult: null });
+    await expect(tables.store.failJob(other, { error: toErrorJson('x'), failureJob, attemptUsed: true, reply: null }))
+        .resolves.toStrictEqual({ changed: false, failureResult: null, replyResult: null });
     await expect(readJob(tables.p, job.id)).resolves.toMatchObject({ status: 'running', lock_token: job.lockToken });
     await expect(readHolds(tables.p)).resolves.toMatchObject([{ limit_key: 'order:1', job_id: job.id }]);
 });
@@ -485,6 +486,7 @@ describe('failJob', () => {
             error: toErrorJson(new Error('gone')),
             failureJob,
             attemptUsed: true,
+            reply: null,
         });
 
         expect(result).toMatchObject({ changed: true, failureResult: { added: { lane: 'sync_failed' } } });
@@ -515,6 +517,7 @@ describe('failJob', () => {
             error: toErrorJson('gone'),
             failureJob: { ...failureJob, build: failed => ({ ...failureJob.build(failed), lane: 'x'.repeat(200) }) },
             attemptUsed: true,
+            reply: null,
         });
 
         expect(result.changed).toBe(true);
@@ -534,6 +537,7 @@ describe('failJob', () => {
             // MySQL refuses it in the JSON column, after the job row; on PostgreSQL, JSON.parse throws before the SQL
             failureJob: { ...failureJob, build: failed => ({ ...failureJob.build(failed), payloadJson: '{not json' }) },
             attemptUsed: true,
+            reply: null,
         });
 
         expect(result.failureResult).toHaveProperty('notAdded');
@@ -556,6 +560,7 @@ describe('failJob', () => {
                 },
             },
             attemptUsed: true,
+            reply: null,
         });
 
         expect(result).toMatchObject({
@@ -572,7 +577,8 @@ describe('failJob', () => {
             error: toErrorJson('gone'),
             failureJob: { ...failureJob, lane: null },
             attemptUsed: true,
-        })).resolves.toStrictEqual({ changed: true, failureResult: null });
+            reply: null,
+        })).resolves.toStrictEqual({ changed: true, failureResult: null, replyResult: null });
         await expect(readJob(tables.p, none.id)).resolves.toMatchObject({ status: 'failed', failure_lane: null });
 
         const [{ count }] = await database.query(`SELECT COUNT(*) AS count FROM ${tables.p}jobs`);
@@ -583,7 +589,7 @@ describe('failJob', () => {
     test('without an attempt used (a job past its maxStalls, failed at its claim): its attempts stay', async () => {
         const tables = await freshTables();
         const job = await claimedJob(tables);
-        const result = await tables.store.failJob(job, { error: toErrorJson('gone'), failureJob, attemptUsed: false });
+        const result = await tables.store.failJob(job, { error: toErrorJson('gone'), failureJob, attemptUsed: false, reply: null });
 
         expect(result).toMatchObject({ changed: true, failureResult: { added: { lane: 'sync_failed' } } });
         await expect(readJob(tables.p, job.id)).resolves.toMatchObject({ status: 'failed', attempts: 0 });
@@ -692,7 +698,7 @@ describe('stall recovery', () => {
         await sleep(20);
         await expect(tables.store.findRecoveryWork(10)).resolves.toStrictEqual({
             ...NO_RECOVERY_WORK,
-            // fairGroup: null without withFairGroups (the runner passes it once the schema has 0011_fair_groups)
+            // fairGroup: null, the jobs have none
             stale: [
                 { id: first.id, lane: 'sync_order', fairGroup: null },
                 { id: second.id, lane: 'sync_order', fairGroup: null },
@@ -787,7 +793,7 @@ test('deleteExpiredJobs: the finished jobs after their retention, with their pay
 
     const failed = await claimedJob(tables, { retention: { failed: 0 } });
 
-    await tables.store.failJob(failed, { error: toErrorJson('x'), failureJob, attemptUsed: true });
+    await tables.store.failJob(failed, { error: toErrorJson('x'), failureJob, attemptUsed: true, reply: null });
 
     const kept = await claimedJob(tables, { retention: { completed: '1h' } });
 

@@ -50,8 +50,9 @@ function staticallyReached(entry) {
 
 /** The runner side: outside it, only index.js imports it, and only create_runner.js of it */
 const RUNNER_SIDE = [
-    'create_runner.js', 'dispatcher.js', 'failure_lanes.js', 'job_runs.js', 'key_unblocks.js', 'leases.js',
-    'local_limits.js', 'maintenance.js', 'mounts.js', 'registry.js', 'reprobes.js', 'runner.js', 'scheduler.js',
+    'create_runner.js', 'dispatcher.js', 'failure_lanes.js', 'forward_reply.js', 'job_runs.js', 'key_unblocks.js',
+    'leases.js', 'local_limits.js', 'maintenance.js', 'mounts.js', 'progress.js', 'registry.js', 'reprobes.js',
+    'runner.js', 'scheduler.js',
 ];
 
 test('the core, src/create_sqlane.js, reaches only the modules of the allowlist: none of the runner side', () => {
@@ -62,15 +63,18 @@ test('the core, src/create_sqlane.js, reaches only the modules of the allowlist:
         'concurrency_keys.js', 'create_sqlane.js', 'cron.js', 'defaults.js', 'define_concurrency_limit.js',
         'define_rate_limit.js', 'define_schedule.js', 'duration.js', 'enqueue.js', 'error_json.js', 'errors.js',
         'gcra.js', 'global_pauses.js', 'hint_channel.js', 'jobs_api.js', 'jobs_bulk.js', 'lane_names.js',
-        'local_settings.js', 'migrations.js', 'new_job.js', 'payload.js', 'rate_keys.js', 'rate_limit_shape.js',
-        'run_slot.js', 'schedule.js', 'schedule_list.js',
+        'local_settings.js', 'migrations.js', 'new_job.js', 'payload.js', 'rate_keys.js', 'rate_limit_shape.js', 'reply_payload.js',
+        'reply_to.js', 'run_slot.js', 'schedule.js', 'schedule_list.js',
         'schema/expected.js', 'schema/mariadb.js', 'schema/mysql.js', 'schema/postgres.js', 'schema_status.js',
         'server_check.js', 'sqlane_internals.js', 'store/fire_slots.js', 'store/group_stats.js', 'store/job_reads.js',
         'store/job_writes.js',
-        'store/key_stats.js', 'store/mariadb_enqueue.js', 'store/mariadb_final.js', 'store/mariadb_schedules.js',
-        'store/mariadb_worker.js', 'store/mysql_enqueue.js', 'store/mysql_final.js', 'store/mysql_schedules.js',
+        'store/key_stats.js', 'store/mariadb_enqueue.js', 'store/mariadb_final.js', 'store/mariadb_progress.js',
+        'store/mariadb_replies.js', 'store/mariadb_schedules.js', 'store/mariadb_worker.js', 'store/mysql_enqueue.js',
+        'store/mysql_final.js', 'store/mysql_progress.js', 'store/mysql_replies.js', 'store/mysql_schedules.js',
         'store/mysql_worker.js', 'store/pauses.js', 'store/postgres_enqueue.js', 'store/postgres_final.js',
-        'store/postgres_schedules.js', 'store/postgres_worker.js', 'store/schema_reads.js', 'store/store.js',
+        'store/postgres_progress.js', 'store/postgres_replies.js',
+        'store/postgres_schedules.js', 'store/postgres_worker.js', 'store/savepoint.js', 'store/schema_reads.js',
+        'store/store.js',
         'time_zone.js', 'transient_error.js', 'ulid.js', 'validate.js', 'version.js',
     ]);
 });

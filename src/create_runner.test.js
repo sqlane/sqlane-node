@@ -10,11 +10,11 @@ import { ClosedError, ConfigError, InvalidOptionsError } from './errors.js';
  * An adapter over a PostgreSQL 18 with no rows: every statement gives none, but the version of the server and the
  * recorded migrations.
  * @param {object} [options]
- * @param {string[] | null} [options.migrations] The ids in `sqlane_migrations`; null: no such table. Default:
- *     `0010_pause` only, the one that the runner reads.
+ * @param {string[] | null} [options.migrations] The ids in `sqlane_migrations`; null: no such table. Default: the
+ *     ones that the runner needs.
  * @returns {import('./types.js').Adapter<any>}
  */
-function fakeAdapter({ migrations = ['0010_pause'] } = {}) {
+function fakeAdapter({ migrations = ['0010_pause', '0012_replies', '0013_progress'] } = {}) {
     /** @type {import('./types.js').Executor} */
     const executor = {
         query: async (sql) => {
@@ -205,7 +205,7 @@ describe('the rules of a runner', () => {
     });
 });
 
-describe('the migrations: 0010_pause is required', () => {
+describe('the migrations: 0010_pause, 0012_replies and 0013_progress are required', () => {
     test('applied: start() and drain() read the records once per runner', async () => {
         const adapter = fakeAdapter();
         const sent = recordSql(adapter);
@@ -220,6 +220,10 @@ describe('the migrations: 0010_pause is required', () => {
 
     test.each([
         ['not recorded', ['0009_lanes'], 'start(): the migration 0010_pause is not applied: run schema.migrate()'],
+        ['a schema of 10.x: the first missing one named', ['0010_pause', '0011_fair_groups'],
+            'start(): the migration 0012_replies is not applied: run schema.migrate()'],
+        ['0013_progress not recorded', ['0010_pause', '0011_fair_groups', '0012_replies'],
+            'start(): the migration 0013_progress is not applied: run schema.migrate()'],
         ['no table of the migrations', null, 'start(): the table sqlane_migrations is missing: run schema.migrate()'],
     ])('%s: start() rejects with a ConfigError, and claims nothing; again at the next call', async (
         _,
@@ -237,14 +241,18 @@ describe('the migrations: 0010_pause is required', () => {
         await runner.close({ deadline: 0 });
     });
 
-    test('drain() rejects with a ConfigError before any claim', async () => {
-        const adapter = fakeAdapter({ migrations: ['0009_lanes'] });
+    test.each([
+        [['0009_lanes'], '0010_pause'],
+        [['0010_pause', '0011_fair_groups'], '0012_replies'],
+        [['0010_pause', '0011_fair_groups', '0012_replies'], '0013_progress'],
+    ])('drain() on %j rejects with a ConfigError that names %s, before any claim', async (migrations, missing) => {
+        const adapter = fakeAdapter({ migrations });
         const sent = recordSql(adapter);
         const runner = createRunner(createSqlane({ adapter }));
 
         runner.mount([defineHandler(report, () => {})]);
         await expect(runner.drain()).rejects.toThrow(new ConfigError(
-            'drain(): the migration 0010_pause is not applied: run schema.migrate()',
+            `drain(): the migration ${missing} is not applied: run schema.migrate()`,
         ));
         expect(sent.filter(sql => sql.includes('sqlane_jobs'))).toStrictEqual([]);
     });

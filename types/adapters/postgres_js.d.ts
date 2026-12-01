@@ -8,6 +8,10 @@ export type PostgresJsSql = {
     }) => Promise<any>;
     begin?: (options: string, func: (sql: any) => Promise<any>) => Promise<any>;
     /**
+     * A transaction: a savepoint in it.
+     */
+    savepoint?: (func: (sql: any) => Promise<any>) => Promise<any>;
+    /**
      * The pool.
      */
     reserve?: () => Promise<PostgresJsSql & {

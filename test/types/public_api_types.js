@@ -10,8 +10,11 @@ import {
     defineLane,
     defineRateLimit,
     defineSchedule,
+    FatalJobError,
     IgnoredJobsError,
+    InvalidResultError,
     JobCancelledError,
+    JobRemovedError,
     RateLimitedError,
     RetryJobError,
 } from '@sqlane/core';
@@ -313,11 +316,14 @@ export async function publicApiTypes() {
     // A declared payload with defineLane<P>: a type argument, also in JSDoc
     const typed = defineLane(/** @type {import('@sqlane/core').LaneOptions<{ id: string }>} */ ({ name: 'typed' }));
 
-    // LaneDefinition is Readonly<LaneOptions>
+    // LaneDefinition is Readonly<LaneOptions>, and its result in the type only
     /** @type {Readonly<import('@sqlane/core').LaneOptions<{ id: string }>>} */
     const readonlyOptions = anyValue();
+    /** @type {import('@sqlane/core').LaneDefinition<{ id: string }, unknown>} */
+    const typedDefinition = anyValue();
 
-    expectTypeOf(typed).toEqualTypeOf(readonlyOptions);
+    expectTypeOf(typed).toEqualTypeOf(typedDefinition);
+    expectTypeOf(typed).toMatchTypeOf(readonlyOptions);
     await sqlane.enqueue(connection, typed, { id: 'a' });
     // @ts-expect-error id is a string
     await sqlane.enqueue(connection, typed, { id: 1 });
@@ -651,6 +657,13 @@ export async function publicApiTypes() {
     // @ts-expect-error not a mode
     await sqlane.jobs.cancel({ jobIds: ['a'] }, { mode: 'fast' });
     expectTypeOf(new JobCancelledError().code).toEqualTypeOf(/** @type {string} */ (''));
+    expectTypeOf(new JobRemovedError().code).toEqualTypeOf(/** @type {string} */ (''));
+    expectTypeOf(new InvalidResultError('m', { cause: new Error('a') }).code).toEqualTypeOf(/** @type {string} */ (''));
+    // The details of a FatalJobError: as given; JSON in a JobError
+    expectTypeOf(new FatalJobError('invalid', { details: { fields: ['a'] } }).details).toBeUnknown();
+    void new FatalJobError('invalid', { details: 1n, cause: new Error('a') });
+    expectTypeOf(/** @type {import('@sqlane/core').JobError} */ ({ name: '', message: '' }).details)
+        .toEqualTypeOf(/** @type {import('@sqlane/core').JsonValue | undefined} */ (undefined));
     expectTypeOf(new IgnoredJobsError('m', { ignoredJobs: [] }).ignoredJobs).toEqualTypeOf(
         /** @type {readonly import('@sqlane/core').BulkResult['ignoredJobs'][number][]} */ ([]),
     );
@@ -721,6 +734,13 @@ export async function publicApiTypes() {
                 expectTypeOf(event.runAt).toEqualTypeOf(new Date());
                 expectTypeOf(event.enqueuedAt).toEqualTypeOf(new Date());
                 expectTypeOf(event.startedAt).toEqualTypeOf(new Date());
+            }
+
+            if (event.type === 'reply_not_added') {
+                expectTypeOf(event.replyLane).toBeString();
+                expectTypeOf(event.error).toBeUnknown();
+                expectTypeOf(event.fairGroup).toEqualTypeOf(/** @type {string | null} */ (null));
+                expectTypeOf(event.attempt).toBeNumber();
             }
 
             if (event.type === 'schedule_fired') {

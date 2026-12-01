@@ -213,6 +213,52 @@ export function postgresMigrations(p) {
                 `ALTER TABLE ${p}jobs DROP COLUMN IF EXISTS fair_group`,
             ],
         },
+        {
+            // 11.0: the replies. The lane of the address that a job holds now: a nullable column, metadata only, never
+            // indexed. The addresses in a table of their own, one row per job that ever held one, with the list of a
+            // reply lane by enqueue time (the created_at of its job). Its down drops both: the addresses are lost, the
+            // jobs never reply.
+            id: '0012_replies',
+            version: '11.0.0',
+            statements: [
+                `ALTER TABLE ${p}jobs ADD COLUMN IF NOT EXISTS reply_lane varchar(128) COLLATE "C"`,
+                `CREATE TABLE IF NOT EXISTS ${p}replies (
+                    id varchar(255) COLLATE "C" NOT NULL PRIMARY KEY,
+                    reply_lane varchar(128) COLLATE "C" NOT NULL,
+                    correlation jsonb NOT NULL,
+                    request_job_id varchar(255) COLLATE "C" NOT NULL,
+                    request_lane varchar(128) COLLATE "C" NOT NULL,
+                    reply_count integer NOT NULL,
+                    max_attempts integer NOT NULL,
+                    max_stalls integer NOT NULL,
+                    completed_retention_ms bigint NOT NULL,
+                    failed_retention_ms bigint NOT NULL,
+                    forwarded_to_job_id varchar(255) COLLATE "C",
+                    last_reply_job_id varchar(255) COLLATE "C",
+                    created_at timestamptz(3) NOT NULL
+                )`,
+                `CREATE INDEX IF NOT EXISTS ${p}replies_lane ON ${p}replies (reply_lane, created_at, id)`,
+            ],
+            down: [
+                `DROP TABLE IF EXISTS ${p}replies`,
+                `ALTER TABLE ${p}jobs DROP COLUMN IF EXISTS reply_lane`,
+            ],
+        },
+        {
+            // 11.0: the progress of a run, one row per job whose run wrote one, seen only while the run that wrote it
+            // holds the job (its lock_token). Its down drops it: the progress is lost.
+            id: '0013_progress',
+            version: '11.0.0',
+            statements: [
+                `CREATE TABLE IF NOT EXISTS ${p}progress (
+                    id varchar(255) COLLATE "C" NOT NULL PRIMARY KEY,
+                    lock_token varchar(26) COLLATE "C" NOT NULL,
+                    value jsonb NOT NULL,
+                    updated_at timestamptz(3) NOT NULL
+                )`,
+            ],
+            down: [`DROP TABLE IF EXISTS ${p}progress`],
+        },
     ];
 }
 

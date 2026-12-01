@@ -53,7 +53,7 @@ const CLAIM_LANES_PER_SLOT = 4;
  *     limits and the runner's cap.
  * @property {() => boolean} claiming A claim runs: it may have counted the free slots before a job ended.
  * @property {(lane: string) => boolean} claimsByGroup The lane is claimed by fair group now: its handler's definition
- *     has `fairGroup`, the schema has `0011_fair_groups`, and no job of it brought global limits.
+ *     has `fairGroup` and no job of it brought global limits.
  */
 
 /**
@@ -94,8 +94,6 @@ function groupsLeft(rows, claimed) {
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
  * @param {(entry: HandlerEntry) => void} params.wakeAfterRates Its local rate limits that admit no start now: a wake of
  *     their lanes when one may start.
- * @param {() => boolean} params.fairGroupsReady The schema has `0011_fair_groups`: the claims read the groups, and the
- *     lanes with `fairGroup` are claimed by group.
  * @param {(lane: string) => (group: import('./fair_groups.js').FairGroup) => number} params.groupRunningOf The jobs of
  *     each group of the lane that run in this process.
  * @returns {Dispatcher}
@@ -114,7 +112,6 @@ export function createDispatcher({
     unblockKeys,
     armRateWake,
     wakeAfterRates,
-    fairGroupsReady,
     groupRunningOf,
 }) {
     const lockedBy = `${hostname()}:${process.pid}:${createMonotonicUlid()()}`;
@@ -318,12 +315,11 @@ export function createDispatcher({
 
     /**
      * @param {string} lane
-     * @returns {boolean} Claimed by fair group now: its handler's definition has `fairGroup`, the schema has
-     *     `0011_fair_groups`, and no job of it brought global limits (those claim the lane FIFO with its limits).
+     * @returns {boolean} Claimed by fair group now: its handler's definition has `fairGroup`, and no job of it brought
+     *     global limits (those claim the lane FIFO with its limits).
      */
     function claimsByGroup(lane) {
-        return Boolean(registry.getEntry(lane)?.definition.fairGroup) && fairGroupsReady()
-            && !lanesWithLimits.has(lane);
+        return Boolean(registry.getEntry(lane)?.definition.fairGroup) && !lanesWithLimits.has(lane);
     }
 
     /**
@@ -695,7 +691,6 @@ export function createDispatcher({
             lockToken: lockToken(),
             lockedBy,
             leaseMs: t.leaseMs,
-            withFairGroups: fairGroupsReady(),
             // MySQL and MariaDB: the choice over the locked rows, those of a grouped lane in the order of its groups
             choose: (locked) => {
                 // The rows of a grouped lane past its maxJobs are cut, but count as left for the pointer of its groups
@@ -846,7 +841,6 @@ export function createDispatcher({
                 return picked.chosen;
             },
             withRates: [...startable, ...full].some(candidate => lanesWithRates.has(candidate.lane)),
-            withFairGroups: fairGroupsReady(),
         });
 
         // A rate key frees by time: its timer, here

@@ -12,9 +12,9 @@ export type Timings = {
      */
     maxFinalizingMs: number;
     /**
-     * A job without its payload waits this long for it.
+     * How often the progress of the runs is written.
      */
-    missingPayloadGraceMs: number;
+    progressIntervalMs: number;
 };
 /** @typedef {import('./store/store.js').ClaimedJob} ClaimedJob */
 /** @typedef {import('./registry.js').HandlerEntry} HandlerEntry */
@@ -27,7 +27,7 @@ export type Timings = {
  * @property {number} cleanupIntervalMs
  * @property {number} pollIntervalMs
  * @property {number} maxFinalizingMs How long a failed write of a result is retried.
- * @property {number} missingPayloadGraceMs A job without its payload waits this long for it.
+ * @property {number} progressIntervalMs How often the progress of the runs is written.
  */
 /** @type {Timings} */
 export declare const DEFAULT_TIMINGS: Timings;
@@ -40,6 +40,16 @@ export type RunnerParams = {
      */
     localMaxConcurrency: number;
     defaults: import('./defaults.js').ResolvedDefaults;
+    /**
+     * Of the instance: the largest result of a run that holds a reply address.
+     * Default: 256 KiB.
+     */
+    maxPayloadBytes?: number;
+    /**
+     * Of the instance: the largest progress value. Default: 4 KiB, or
+     * `maxPayloadBytes` when smaller.
+     */
+    maxProgressBytes?: number;
     cleanup: boolean;
     logger: import('./types.js').Logger | undefined;
     onEvent: ((event: import('./types.js').SqlaneEvent) => void) | undefined;
@@ -57,11 +67,6 @@ export type RunnerParams = {
      * For tests: the random start of the tie pointer.
      */
     random?: () => number;
-    /**
-     * The schema has `0011_fair_groups`: the claims read the groups, the lanes
-     * with `fairGroup` are claimed by group, the failure jobs keep their group. Default: it has.
-     */
-    fairGroupsReady?: () => boolean;
 };
 export type Runner = {
     /**
@@ -148,6 +153,10 @@ export type Runner = {
  * @property {import('./registry.js').Registry} registry
  * @property {number} localMaxConcurrency The runner's cap.
  * @property {import('./defaults.js').ResolvedDefaults} defaults
+ * @property {number} [maxPayloadBytes] Of the instance: the largest result of a run that holds a reply address.
+ *     Default: 256 KiB.
+ * @property {number} [maxProgressBytes] Of the instance: the largest progress value. Default: 4 KiB, or
+ *     `maxPayloadBytes` when smaller.
  * @property {boolean} cleanup
  * @property {import('./types.js').Logger | undefined} logger
  * @property {((event: import('./types.js').SqlaneEvent) => void) | undefined} onEvent
@@ -156,8 +165,6 @@ export type Runner = {
  *     at once, with no re-probes.
  * @property {Partial<Timings>} [timings] For tests.
  * @property {() => number} [random] For tests: the random start of the tie pointer.
- * @property {() => boolean} [fairGroupsReady] The schema has `0011_fair_groups`: the claims read the groups, the lanes
- *     with `fairGroup` are claimed by group, the failure jobs keep their group. Default: it has.
  */
 /**
  * @typedef {object} Runner
@@ -195,4 +202,4 @@ export type Runner = {
  * @param {RunnerParams} params
  * @returns {Runner}
  */
-export declare function createRunner({ store, registry, localMaxConcurrency, defaults, cleanup, logger, onEvent, hintChannel, hintsAfterCommit, timings, random, fairGroupsReady, }: RunnerParams): Runner;
+export declare function createRunner({ store, registry, localMaxConcurrency, defaults, maxPayloadBytes, maxProgressBytes, cleanup, logger, onEvent, hintChannel, hintsAfterCommit, timings, random, }: RunnerParams): Runner;

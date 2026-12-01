@@ -4,8 +4,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { getBackoffMs } from './backoff.js';
 import { parseDuration } from './duration.js';
 import { STALLED_ERROR, toErrorJson } from './error_json.js';
-import { FatalJobError, JobTimeoutError, MissingPayloadError, RateLimitedError, RetryJobError } from './errors.js';
+import {
+    FatalJobError, InvalidResultError, JobTimeoutError, MissingPayloadError, RateLimitedError, RetryJobError,
+} from './errors.js';
+import { isForwardedReply } from './forwarded_reply.js';
+import { createForwardReply } from './forward_reply.js';
 import { nowUs, pauseRate } from './local_rates.js';
+import { serializePayload } from './payload.js';
 import { parseRateKey, rateKeyOf } from './rate_limit_shape.js';
 import { scheduledAtOf } from './schedule.js';
 
@@ -29,6 +34,23 @@ const MAX_COMPLETE_BATCH = 100;
  * @property {boolean} completionConfirmed The completion batch changed every owned row.
  * @property {number} leaseEndsAt
  * @property {number} startedAt
+ * @property {string | null} progressJson The latest progress that the handler set, as JSON. Null: none.
+ * @property {string | null} replyLane The lane of the address that the run holds; null: none (or it forwarded it).
+ * @property {import('./forward_reply.js').ForwardCall | null} forward The latest forwardReply() call; null: none.
+ */
+
+/**
+ * How the handler ended.
+ * @typedef {object} HandlerOutcome
+ * @property {unknown} error Null: it succeeded.
+ * @property {unknown} value What it returned: undefined after an error.
+ */
+
+/**
+ * The write of a completion, for its job.
+ * @typedef {object} Completion
+ * @property {boolean} confirmed The batch changed every owned row.
+ * @property {import('./reply_payload.js').ReplyWriteResult | null} replyResult Null: no reply.
  */
 
 /**
@@ -64,10 +86,21 @@ export async function waitAtMost(promise, ms, { ref = true } = {}) {
 }
 
 /**
+ * What setProgress() of a run does with a value.
+ * @typedef {object} ProgressSink
+ * @property {number} maxBytes The largest value, in UTF-8 bytes of its JSON.
+ * @property {(job: RunningJob) => void} set The run has a new value: to write.
+ * @property {(job: RunningJob, error: unknown) => void} dropped A value that is not JSON, or too large: dropped.
+ */
+
+/**
+ * The context of a run, but its payload.
  * @param {RunningJob} job
+ * @param {ProgressSink} progress
+ * @param {import('./types.js').HandlerContext['forwardReply']} forwardReply Of the run (forward_reply.js).
  * @returns {import('./types.js').HandlerContext}
  */
-function contextOf(job) {
+export function contextOf(job, progress, forwardReply) {
     const { claimed } = job;
 
     return {
@@ -85,6 +118,24 @@ function contextOf(job) {
             fairGroup: claimed.fairGroup,
         },
         signal: job.controller.signal,
+        setProgress(value) {
+            // After the run's end, or once the signal has aborted (timeout, close, lease lost): ignored
+            if (job.settled || job.controller.signal.aborted) {
+                return;
+            }
+
+            try {
+                job.progressJson = serializePayload(value, progress.maxBytes, 'setProgress()', 'the progress');
+            } catch (error) {
+                // Never throws: the value is dropped
+                progress.dropped(job, error);
+
+                return;
+            }
+
+            progress.set(job);
+        },
+        forwardReply,
     };
 }
 
@@ -95,8 +146,13 @@ function contextOf(job) {
  * @param {import('./types.js').Logger | undefined} params.logger
  * @param {(event: import('./types.js').SqlaneEvent) => void} params.emit
  * @param {(operation: string, error: unknown) => void} params.reportError
+ * @param {(lane: string) => void} params.onReplyAdded A reply job of the lane was added: its commit is to come.
+ * @param {(lane: string) => void} params.onForwarded The next job of a forward, of the lane, committed.
+ * @param {number} params.maxPayloadBytes Of the instance: the largest result of a run that holds an address.
+ * @param {number} params.maxProgressBytes Of the instance: the largest progress value.
+ * @param {import('./progress.js').ProgressWriter} params.progressWriter
  * @param {{ completed: number, retried: number, failed: number }} params.counts The results, counted for drain().
- * @param {{ leaseMs: number, maxFinalizingMs: number, missingPayloadGraceMs: number }} params.timings
+ * @param {{ leaseMs: number, maxFinalizingMs: number }} params.timings
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {import('./failure_lanes.js').FailureLanes} params.failureLanes
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with a job blocked on it.
@@ -111,6 +167,11 @@ export function createJobRuns({
     logger,
     emit,
     reportError,
+    onReplyAdded,
+    onForwarded,
+    maxPayloadBytes,
+    maxProgressBytes,
+    progressWriter,
     counts,
     timings: t,
     state,
@@ -119,19 +180,39 @@ export function createJobRuns({
     wakeAfterRates,
     hintChannel,
 }) {
-    /** @type {{ job: import('./store/store.js').FinishedJob, written: PromiseWithResolvers<boolean> }[]} */
+    /** @type {{ job: import('./store/store.js').FinishedJob, written: PromiseWithResolvers<Completion> }[]} */
     let toComplete = [];
+    /** @type {ProgressSink} */
+    const progress = {
+        maxBytes: maxProgressBytes,
+        set: progressWriter.set,
+        dropped: (job, error) => warn('progress_value', error, 'dropped a progress value', {
+            jobId: job.claimed.id, lane: job.claimed.lane,
+        }),
+    };
     let completing = false;
+    /** @type {import('./forward_reply.js').ForwardDeps} */
+    const forwards = {
+        store,
+        defaults,
+        maxPayloadBytes,
+        maxFinalizingMs: t.maxFinalizingMs,
+        onCommitted: onForwarded,
+        onRefused: (job, { replyLane, error }) => reportReply({
+            jobId: job.claimed.id, lane: job.claimed.lane, attempt: job.claimed.attempts + 1,
+            fairGroup: job.claimed.fairGroup,
+        }, { added: false, replyLane, error }),
+    };
 
     /**
      * Completes the job in the next write. One write at a time: the jobs that finish during a write go together in the
      * next one, in one transaction. The first write waits for the jobs that finish in the same turn of the event loop
      * (the jobs of one claim, with short handlers): one commit for them, and their slots free together for one claim.
      * @param {import('./store/store.js').FinishedJob} job
-     * @returns {Promise<boolean>} Every job in its batch was completed. Rejects with the error of its write.
+     * @returns {Promise<Completion>} Rejects with the error of its write.
      */
     function completeJob(job) {
-        /** @type {PromiseWithResolvers<boolean>} */
+        /** @type {PromiseWithResolvers<Completion>} */
         const written = Promise.withResolvers();
 
         toComplete.push({ job, written });
@@ -153,13 +234,13 @@ export function createJobRuns({
             try {
                 // In the order of the ids: the row locks of two writes come in one order
                 // oxlint-disable-next-line no-await-in-loop -- one write at a time
-                const changed = await store.completeJobs(
+                const { changed, replies } = await store.completeJobs(
                     batch.map(entry => entry.job).toSorted((a, b) => (a.id < b.id ? -1 : 1)),
                 );
 
-                for (const { written } of batch) {
+                for (const { job, written } of batch) {
                     // The count cannot identify stale entries in a partial batch: keep all their wakes.
-                    written.resolve(changed === batch.length);
+                    written.resolve({ confirmed: changed === batch.length, replyResult: replies.get(job.id) ?? null });
                 }
             } catch (error) {
                 for (const { written } of batch) {
@@ -172,14 +253,41 @@ export function createJobRuns({
     }
 
     /**
-     * Runs a write of the result until it succeeds; on errors, it retries with a backoff while the lease is renewed.
+     * A warning, and an `error` event: the job still ends.
+     * @param {string} operation
+     * @param {unknown} error
+     * @param {string} message
+     * @param {Record<string, unknown>} fields
+     */
+    function warn(operation, error, message, fields) {
+        logger?.warn({ error, operation, ...fields }, `sqlane: ${message}`);
+        emit({ type: 'error', operation, error });
+    }
+
+    /**
+     * The JSON of the error of an attempt: the `details` of a FatalJobError that are not JSON, or too large, are
+     * dropped, with a warning and an `error` event (operation `error_details`).
+     * @param {RunningJob} job
+     * @param {unknown} error
+     * @returns {import('./error_json.js').ErrorJson}
+     */
+    function errorJsonOf(job, error) {
+        return toErrorJson(error, {
+            onDroppedDetails: dropped => warn('error_details', dropped, 'dropped the details of a FatalJobError', {
+                jobId: job.claimed.id, lane: job.claimed.lane,
+            }),
+        });
+    }
+
+    /**
+     * Runs a write of the result until it succeeds; on errors, it retries with a backoff while the lease is renewed,
+     * until `maxFinalizingMs` from `since`.
      * @param {RunningJob} job
      * @param {() => Promise<unknown>} write
+     * @param {number} since When the run's end began (the handler's end): the wait for a forward shares its budget.
      * @returns {Promise<void>}
      */
-    async function writeResult(job, write) {
-        const since = Date.now();
-
+    async function writeResult(job, write, since) {
         for (let attempt = 0; ; attempt++) {
             try {
                 // oxlint-disable-next-line no-await-in-loop -- a retry waits for the previous try
@@ -201,11 +309,107 @@ export function createJobRuns({
     }
 
     /**
+     * The reply of a run that completes: none when it holds no address (its value is not looked at); else its result,
+     * or an InvalidResultError for a value that is not JSON, larger than `maxPayloadBytes`, or a ForwardedReply that
+     * this run did not make by a move of its address.
      * @param {RunningJob} job
-     * @param {unknown} error Null: the handler succeeded.
+     * @param {unknown} value The handler's return value.
+     * @returns {{ reply: import('./reply_payload.js').CompletionReply | null, invalid?: unknown }} invalid: the error
+     *     of an invalid result, for the warning once the database adds its reply.
+     */
+    function completionReplyOf(job, value) {
+        if (job.replyLane === null) {
+            return { reply: null };
+        }
+
+        const heldLane = job.replyLane;
+        /** @type {unknown} */
+        let invalid;
+
+        if (isForwardedReply(value)) {
+            // Its own forward moved the address (replyLane null): this one is of another run
+            invalid = new InvalidResultError('The handler: its result is a ForwardedReply of another run');
+        } else {
+            try {
+                return {
+                    reply: {
+                        heldLane,
+                        outcome: {
+                            outcome: 'result',
+                            resultJson: value === undefined
+                                ? undefined
+                                : serializePayload(value, maxPayloadBytes, 'The handler', 'its result'),
+                        },
+                    },
+                };
+            } catch (error) {
+                invalid = error;
+            }
+        }
+
+        const message = invalid instanceof Error ? invalid.message : String(invalid);
+
+        return {
+            reply: {
+                heldLane,
+                outcome: { outcome: 'error', error: { name: 'InvalidResultError', message, code: 'INVALID_RESULT' } },
+            },
+            invalid,
+        };
+    }
+
+    /**
+     * Waits for a pending forwardReply() call of the run, at most `maxFinalizingMs` from `since` (the budget of the
+     * end's write too): whether the run still holds an address is known once it settles. A call that rejected fails an
+     * attempt whose handler succeeded.
+     * @param {RunningJob} job
+     * @param {HandlerOutcome} outcome
+     * @param {number} since The handler's end.
+     * @returns {Promise<HandlerOutcome | null>} Null: the call did not settle in time, the run no longer owns its job,
+     *     or the runner closed meanwhile: no end is written, and the stall recovery takes the job.
+     */
+    async function afterForward(job, outcome, since) {
+        const call = job.forward;
+
+        if (call === null) {
+            return outcome;
+        }
+
+        if (call.state === 'pending') {
+            // Unref'd: the run's lease timer keeps the process alive while it matters
+            await waitAtMost(call.settled, since + t.maxFinalizingMs - Date.now(), { ref: false });
+
+            if (call.state === 'pending') {
+                // As a write of the result that fails until maxFinalizingMs: the lease ends
+                reportError('write_result', new Error(`sqlane: the forwardReply() of job "${job.claimed.id}" did not `
+                    + `settle within ${t.maxFinalizingMs} ms`));
+
+                return null;
+            }
+
+            if (job.released || job.leaseLost || state() === 'closed') {
+                return null;
+            }
+        }
+
+        return call.state === 'rejected' && outcome.error === null ? { error: call.error, value: undefined } : outcome;
+    }
+
+    /**
+     * @param {RunningJob} job
+     * @param {HandlerOutcome} outcome
      * @returns {Promise<void>}
      */
-    async function finalize(job, error) {
+    async function finalize(job, outcome) {
+        // One budget of maxFinalizingMs for the wait for a forward and the end's write
+        const since = Date.now();
+        const settled = await afterForward(job, outcome, since);
+
+        if (settled === null) {
+            return;
+        }
+
+        const { error, value } = settled;
         const { claimed } = job;
         const base = {
             jobId: claimed.id, lane: claimed.lane, attempt: claimed.attempts + 1, fairGroup: claimed.fairGroup,
@@ -213,16 +417,32 @@ export function createJobRuns({
         const durationMs = Date.now() - job.startedAt;
 
         if (error === null && !job.timedOut) {
+            const { reply, invalid } = completionReplyOf(job, value);
+            const finished = reply === null ? claimed : { ...claimed, reply };
+
             await writeResult(job, async () => {
-                job.completionConfirmed = await completeJob(claimed);
-            });
+                const { confirmed, replyResult } = await completeJob(finished);
+
+                job.completionConfirmed = confirmed;
+
+                // The database locked the address: the job completed with the InvalidResultError as its lastError
+                if (replyResult !== null && reply?.outcome.outcome === 'error') {
+                    logger?.warn(
+                        { error: invalid, jobId: claimed.id, lane: claimed.lane, replyLane: replyResult.replyLane },
+                        'sqlane: the handler returned an invalid result; the job completes, its reply is an '
+                        + 'InvalidResultError',
+                    );
+                }
+
+                reportReply(base, replyResult);
+            }, since);
             counts.completed++;
             emit({ type: 'completed', ...base, durationMs });
 
             return;
         }
 
-        if (error instanceof RateLimitedError && await waitForRate(job, error, durationMs)) {
+        if (error instanceof RateLimitedError && await waitForRate(job, error, durationMs, since)) {
             return;
         }
 
@@ -232,24 +452,25 @@ export function createJobRuns({
         if (!fatal && attemptsLeft) {
             const delayMs = retryDelayMs(job, error);
 
-            await writeResult(job, () => store.retryJob(claimed, { delayMs, error: toErrorJson(error) }));
+            await writeResult(job, () => store.retryJob(claimed, { delayMs, error: errorJsonOf(job, error) }), since);
             counts.retried++;
             emit({ type: 'retried', ...base, durationMs, delayMs, error });
 
             return;
         }
 
-        await failForGood(job, { error, errorJson: toErrorJson(error), attemptUsed: true, durationMs });
+        await failForGood(job, { error, errorJson: errorJsonOf(job, error), attemptUsed: true, durationMs, since });
     }
 
     /**
-     * The job fails for good, with its failure job: by the definition of its lane in this process.
+     * The job fails for good, with its failure job: by the definition of its lane in this process; and with its reply,
+     * when the run holds an address.
      * @param {RunningJob} job
      * @param {{ error: unknown, errorJson: import('./error_json.js').ErrorJson, attemptUsed: boolean,
-     *     durationMs: number }} params
+     *     durationMs: number, since: number }} params since: when the run's end began, for writeResult.
      * @returns {Promise<void>}
      */
-    async function failForGood(job, { error, errorJson, attemptUsed, durationMs }) {
+    async function failForGood(job, { error, errorJson, attemptUsed, durationMs, since }) {
         const { claimed } = job;
         const base = {
             jobId: claimed.id, lane: claimed.lane, attempt: claimed.attempts + 1, fairGroup: claimed.fairGroup,
@@ -257,18 +478,43 @@ export function createJobRuns({
 
         logger?.error({ error, jobId: claimed.id, lane: claimed.lane }, 'sqlane: job failed');
         await writeResult(job, async () => {
-            const { failureResult } = await store.failJob(claimed, {
+            const { failureResult, replyResult } = await store.failJob(claimed, {
                 error: errorJson,
                 failureJob: failureLanes.builderOf(job.entry.definition),
                 attemptUsed,
+                reply: job.replyLane === null ? null : { error: errorJson },
             });
 
             failureLanes.report({
                 id: claimed.id, lane: claimed.lane, attempt: base.attempt, fairGroup: claimed.fairGroup,
             }, failureResult);
-        });
+            reportReply(base, replyResult);
+        }, since);
         counts.failed++;
         emit({ type: 'failed', ...base, durationMs, error });
+    }
+
+    /**
+     * An added reply job wakes its lane here and in the other processes; one that the database refused is a warning,
+     * an `error` event (operation `reply_job`) and a `reply_not_added` event.
+     * @param {{ jobId: string, lane: string, attempt: number, fairGroup: string | null }} base
+     * @param {import('./reply_payload.js').ReplyWriteResult | null} result
+     */
+    function reportReply(base, result) {
+        if (result === null) {
+            return;
+        }
+
+        if (result.added) {
+            onReplyAdded(result.replyLane);
+
+            return;
+        }
+
+        warn('reply_job', result.error, 'the reply job was not added', {
+            jobId: base.jobId, lane: base.lane, replyLane: result.replyLane,
+        });
+        emit({ type: 'reply_not_added', ...base, replyLane: result.replyLane, error: result.error });
     }
 
     /**
@@ -299,9 +545,10 @@ export function createJobRuns({
      * @param {RunningJob} job
      * @param {RateLimitedError} error
      * @param {number} durationMs
+     * @param {number} since When the run's end began, for writeResult.
      * @returns {Promise<boolean>} False: `limit` is not a rate limit of the job, or it has none.
      */
-    async function waitForRate(job, error, durationMs) {
+    async function waitForRate(job, error, durationMs, since) {
         const { claimed, entry } = job;
         const key = error.limit === undefined ? null : rateKeyOf(error.limit);
         const globalLimits = claimed.rateLimits.filter(limit => key === null || limit.key === key);
@@ -335,9 +582,9 @@ export function createJobRuns({
                     armRateWake(globalLimits[0].key, result.delayMs);
                     waitMs = Math.max(waitMs, result.delayMs);
                 }
-            });
+            }, since);
         } else {
-            await writeResult(job, () => store.releaseJob(claimed, { delayMs: 0, lingerMs: 0 }));
+            await writeResult(job, () => store.releaseJob(claimed, { delayMs: 0, lingerMs: 0 }), since);
             // The other processes may run it now
             hintChannel.publish(claimed.lane);
         }
@@ -373,52 +620,52 @@ export function createJobRuns({
                 errorJson: STALLED_ERROR,
                 attemptUsed: false,
                 durationMs: 0,
+                since: Date.now(),
             });
 
             return;
         }
 
+        /** @type {unknown} */
+        let value;
+
         if (!payload.found) {
-            if (Date.now() - claimed.enqueuedAt.getTime() < t.missingPayloadGraceMs) {
-                // Its payload can still be on the way (an enqueue outside a transaction)
-                job.settled = true;
-                await writeResult(job, () => store.releaseJob(claimed, { delayMs: 1000, lingerMs: 0 }));
-
-                return;
-            }
-
+            // A job commits with its payload (an enqueue runs in a transaction): a hand edit. It fails at once.
             error = new MissingPayloadError(`The payload of job "${claimed.id}" is missing`);
         } else if (claimed.limits.length && entry.timeoutMs === null) {
             error = new FatalJobError(
                 'A job with global concurrency limits needs a timeout: set one in the definition or "defaults"',
             );
         } else {
-            error = await runHandler(job, payload.payload);
+            ({ error, value } = await runHandler(job, payload.payload));
         }
 
         job.settled = true;
+        // Its last value is not written: the end hides it anyway
+        progressWriter.drop(job);
 
         if (job.released || job.leaseLost) {
             return;
         }
 
-        await finalize(job, error);
+        await finalize(job, { error, value });
     }
 
     /**
      * @param {RunningJob} job
      * @param {unknown} payload
-     * @returns {Promise<unknown>} The error, or null.
+     * @returns {Promise<HandlerOutcome>}
      */
     async function runHandler(job, payload) {
         const { entry } = job;
+        /** @type {Promise<HandlerOutcome>} */
         const handlerDone = (async () => {
             try {
-                await entry.handler({ ...contextOf(job), payload });
+                const context = contextOf(job, progress, createForwardReply(job, forwards));
 
-                return null;
+                return { error: null, value: await entry.handler({ ...context, payload }) };
             } catch (error) {
-                return error ?? new Error('The handler threw no error object');
+                return { error: error ?? new Error('The handler threw no error object'), value: undefined };
             }
         })();
 
@@ -428,6 +675,7 @@ export function createJobRuns({
 
         /** @type {NodeJS.Timeout | undefined} */
         let timer;
+        /** @type {Promise<'timeout'>} */
         const timedOut = new Promise((resolve) => {
             timer = setTimeout(() => resolve('timeout'), entry.timeoutMs ?? 0);
         });
@@ -461,7 +709,7 @@ export function createJobRuns({
         // The job keeps its keys and its slot until the handler settles, at most one more lease
         await waitAtMost(handlerDone, t.leaseMs, { ref: false });
 
-        return timeoutError;
+        return { error: timeoutError, value: undefined };
     }
 
     return { runJob };

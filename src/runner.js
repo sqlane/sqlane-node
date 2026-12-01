@@ -1,7 +1,7 @@
 // The runner of an instance: start(), drain() and close(), and the slot of each job that runs in this process. It
 // connects the parts: the dispatcher loop (dispatcher.js), the runs of the jobs and their results (job_runs.js), the
 // leases (leases.js), the unblocks of keys (key_unblocks.js), the local limits (local_limits.js), the re-probes after
-// an enqueue (reprobes.js) and the periodic work (maintenance.js).
+// an enqueue (reprobes.js), the writes of the progress (progress.js) and the periodic work (maintenance.js).
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createDispatcher } from './dispatcher.js';
 import { parseDuration } from './duration.js';
@@ -14,6 +14,8 @@ import { createLeases } from './leases.js';
 import { createLocalRateWakes, limitRoom, ratesAdmitBefore } from './local_limits.js';
 import { nowUs, takeRate } from './local_rates.js';
 import { createMaintenance } from './maintenance.js';
+import { DEFAULT_MAX_PAYLOAD_BYTES, DEFAULT_MAX_PROGRESS_BYTES } from './payload.js';
+import { createProgressWriter } from './progress.js';
 import { createReprobes } from './reprobes.js';
 import { isTransientDbError } from './transient_error.js';
 
@@ -29,7 +31,7 @@ import { isTransientDbError } from './transient_error.js';
  * @property {number} cleanupIntervalMs
  * @property {number} pollIntervalMs
  * @property {number} maxFinalizingMs How long a failed write of a result is retried.
- * @property {number} missingPayloadGraceMs A job without its payload waits this long for it.
+ * @property {number} progressIntervalMs How often the progress of the runs is written.
  */
 
 /** @type {Timings} */
@@ -40,7 +42,7 @@ export const DEFAULT_TIMINGS = {
     cleanupIntervalMs: 300_000,
     pollIntervalMs: 5000,
     maxFinalizingMs: 600_000,
-    missingPayloadGraceMs: 60_000,
+    progressIntervalMs: 5000,
 };
 
 const RELEASE_EXTRA_DELAY_MS = 2000;
@@ -53,6 +55,10 @@ const RELEASE_EXTRA_DELAY_MS = 2000;
  * @property {import('./registry.js').Registry} registry
  * @property {number} localMaxConcurrency The runner's cap.
  * @property {import('./defaults.js').ResolvedDefaults} defaults
+ * @property {number} [maxPayloadBytes] Of the instance: the largest result of a run that holds a reply address.
+ *     Default: 256 KiB.
+ * @property {number} [maxProgressBytes] Of the instance: the largest progress value. Default: 4 KiB, or
+ *     `maxPayloadBytes` when smaller.
  * @property {boolean} cleanup
  * @property {import('./types.js').Logger | undefined} logger
  * @property {((event: import('./types.js').SqlaneEvent) => void) | undefined} onEvent
@@ -61,8 +67,6 @@ const RELEASE_EXTRA_DELAY_MS = 2000;
  *     at once, with no re-probes.
  * @property {Partial<Timings>} [timings] For tests.
  * @property {() => number} [random] For tests: the random start of the tie pointer.
- * @property {() => boolean} [fairGroupsReady] The schema has `0011_fair_groups`: the claims read the groups, the lanes
- *     with `fairGroup` are claimed by group, the failure jobs keep their group. Default: it has.
  */
 
 /**
@@ -107,6 +111,8 @@ export function createRunner({
     registry,
     localMaxConcurrency,
     defaults,
+    maxPayloadBytes = DEFAULT_MAX_PAYLOAD_BYTES,
+    maxProgressBytes = Math.min(DEFAULT_MAX_PROGRESS_BYTES, maxPayloadBytes),
     cleanup,
     logger,
     onEvent,
@@ -114,7 +120,6 @@ export function createRunner({
     hintsAfterCommit,
     timings = {},
     random = Math.random,
-    fairGroupsReady = () => true,
 }) {
     const t = { ...DEFAULT_TIMINGS, ...timings };
     /** @type {RunnerState} */
@@ -189,16 +194,17 @@ export function createRunner({
         clearTimer,
         wake: lanes => wakeUp(lanes, { speculative: true }),
     });
-    const failureLanes = createFailureLanes({
-        defaults,
-        emit,
-        reportError,
-        onAdded: (lane) => {
-            onEnqueued([lane]);
-            hintChannel.publish(lane);
-        },
-        fairGroupsReady,
-    });
+    /**
+     * A job that this process added at an end (a failure job, a reply job): its commit is to come. It wakes its lane
+     * here and in the other processes.
+     * @param {string} lane
+     */
+    function onAdded(lane) {
+        onEnqueued([lane]);
+        hintChannel.publish(lane);
+    }
+
+    const failureLanes = createFailureLanes({ defaults, emit, reportError, onAdded });
     const { keepRenewing: keepRenewingLeases } = createLeases({
         store,
         running,
@@ -220,7 +226,13 @@ export function createRunner({
         armRateWake,
         wake: wakeUp,
         hintChannel,
-        fairGroupsReady,
+    });
+    const progressWriter = createProgressWriter({
+        store,
+        intervalMs: t.progressIntervalMs,
+        reportError,
+        setTimer,
+        clearTimer,
     });
     const { runJob } = createJobRuns({
         store,
@@ -228,6 +240,15 @@ export function createRunner({
         logger,
         emit,
         reportError,
+        onReplyAdded: onAdded,
+        onForwarded: (lane) => {
+            // Committed: claimed at once here, and in the other processes
+            onCommitted([lane]);
+            hintChannel.publish(lane);
+        },
+        maxPayloadBytes,
+        maxProgressBytes,
+        progressWriter,
         counts,
         timings: t,
         state: () => state,
@@ -257,7 +278,6 @@ export function createRunner({
         unblockKeys,
         armRateWake,
         wakeAfterRates,
-        fairGroupsReady,
         // Once per lane and claim: the running jobs of the lane, by group
         groupRunningOf: (lane) => {
             /** @type {Map<string | null, number>} */
@@ -313,6 +333,9 @@ export function createRunner({
             completionConfirmed: false,
             leaseEndsAt: Date.now() + t.leaseMs,
             startedAt: Date.now(),
+            progressJson: null,
+            replyLane: claimed.replyLane,
+            forward: null,
         };
 
         entry.running++;
@@ -676,6 +699,7 @@ export function createRunner({
         await waitAtMost(unblocks.settled(), deadline - Date.now());
         unblocks.clear();
         clearLocalRateWakes();
+        progressWriter.stop();
 
         for (const timer of timers) {
             clearTimeout(timer);

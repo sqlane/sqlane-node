@@ -471,7 +471,7 @@ async function startJobs(executor, p, { ids, holds, nowMs, lockToken, lockedBy, 
  * @returns {Promise<import('./store.js').ClaimResult>}
  */
 export async function claim(executor, p, {
-    candidateIds, fullIds, lockToken, lockedBy, leaseMs, pick, pausedLanes = null, withFairGroups = false,
+    candidateIds, fullIds, lockToken, lockedBy, leaseMs, pick, pausedLanes = null,
 }) {
     const ids = [...candidateIds, ...fullIds];
 
@@ -484,8 +484,7 @@ export async function claim(executor, p, {
                CAST(${unlessStalledOut('limit_maxes')} AS CHAR) AS limit_maxes,
                CAST(${unlessStalledOut('rate_limits')} AS CHAR) AS rate_limits, attempts, max_attempts, stalls, max_stalls,
                ${epochMs('created_at')} AS created_at_ms, ${epochMs('run_at')} AS run_at_ms,
-               TIMESTAMPDIFF(MICROSECOND, run_at, ${NOW}) DIV 1000 AS waited_ms, ${epochMs(NOW)} AS nowms${
-                    withFairGroups ? ', fair_group' : ''}
+               TIMESTAMPDIFF(MICROSECOND, run_at, ${NOW}) DIV 1000 AS waited_ms, ${epochMs(NOW)} AS nowms, reply_lane, fair_group
           FROM ${p}jobs j
          WHERE j.id IN (${placeholders(ids.length)}) AND j.status = 'pending' AND j.run_at <= ${NOW}
            AND ${notPaused(p, 'j.lane')}
@@ -513,6 +512,7 @@ export async function claim(executor, p, {
             waitedMs: Number(row.waited_ms),
             lockToken,
             fairGroup: (row.fair_group ?? null) === null ? null : String(row.fair_group),
+            replyLane: (row.reply_lane ?? null) === null ? null : String(row.reply_lane),
         },
     }));
     const keys = [...new Set(locked.flatMap(({ job }) => job.limits.map(limit => limit.key)))];
@@ -663,21 +663,20 @@ function dueBranches(p, requests) {
  * @returns {Promise<import('./store.js').ClaimDueResult>} The jobs in the order of run_at.
  */
 export async function claimDue(executor, p, {
-    requests, free, lockToken, lockedBy, leaseMs, choose, withFairGroups = false,
+    requests, free, lockToken, lockedBy, leaseMs, choose,
 }, { snapshotIsolationOff = true } = {}) {
     if (!requests.length || free <= 0) {
         return { jobs: [], next: [], limited: [] };
     }
 
     const prefix = snapshotIsolationOff ? SNAPSHOT_ISOLATION_OFF : '';
-    const withGroups = withFairGroups || requests.some(request => request.groups);
     const branches = dueBranches(p, requests);
     const locked = (await executor.query(prefix + branches.map(branch => `(
         SELECT j.id, j.lane, ${epochMs('j.run_at')} AS run_at_ms, j.attempts, j.max_attempts, j.stalls,
                j.max_stalls, ${epochMs('j.created_at')} AS created_at_ms, ${LIMITED} AS has_limits,
-               TIMESTAMPDIFF(MICROSECOND, j.run_at, ${NOW}) DIV 1000 AS waited_ms, ${epochMs(NOW)} AS nowms,
+               TIMESTAMPDIFF(MICROSECOND, j.run_at, ${NOW}) DIV 1000 AS waited_ms, ${epochMs(NOW)} AS nowms, j.reply_lane,
                -- A subquery, not a join: MariaDB has no FOR UPDATE OF, so a join would lock the payload row too
-               (SELECT CAST(pl.payload AS CHAR) FROM ${p}payloads pl WHERE pl.id = j.id) AS payload${withGroups ? ', j.fair_group' : ''}
+               (SELECT CAST(pl.payload AS CHAR) FROM ${p}payloads pl WHERE pl.id = j.id) AS payload, j.fair_group
           FROM ${p}jobs j FORCE INDEX (${branch.index})
          WHERE j.status = 'pending' AND j.lane = ?${branch.where} AND j.run_at <= ${NOW} AND ${notPaused(p, '?')}
          ORDER BY ${branch.order} LIMIT ?
@@ -703,6 +702,7 @@ export async function claimDue(executor, p, {
                 waitedMs: Number(row.waited_ms),
                 lockToken,
                 fairGroup: (row.fair_group ?? null) === null ? null : String(row.fair_group),
+                replyLane: (row.reply_lane ?? null) === null ? null : String(row.reply_lane),
                 // payload is NOT NULL: a null is a missing payload row
                 payload: row.payload !== null
                     ? { found: true, payload: JSON.parse(String(row.payload)) }

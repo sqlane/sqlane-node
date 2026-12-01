@@ -304,6 +304,7 @@ function runnerWithHeldJobs(withKeys, {
         waitedMs: 0, runAt: new Date(0), startedAt: new Date(0),
         lockToken: `token-${index + 1}`,
         fairGroup: null,
+        replyLane: null,
         payload: { found: true, payload: null },
     }));
     const template = pending[0];
@@ -364,7 +365,10 @@ function runnerWithHeldJobs(withKeys, {
         },
         claim: async () => ({ jobs: pending.splice(0, 1), blockedKeys: [], blockedLanes: [], rateWaits: [] }),
         readPayloads: async (/** @type {string[]} */ ids) => new Map(ids.map(id => [id, null])),
-        completeJobs: async (/** @type {unknown[]} */ jobs) => completeCount ?? jobs.length,
+        completeJobs: async (/** @type {unknown[]} */ jobs) => ({
+            changed: completeCount ?? jobs.length,
+            replies: new Map(),
+        }),
         renewLeases: async (/** @type {import('./store/store.js').OwnedJob[]} */ jobs) => (
             new Set(jobs.map(job => job.id))
         ),
@@ -649,6 +653,7 @@ async function runnerWithLease(renewLeases, { start = true, handlerMs } = {}) {
         waitedMs: 0, runAt: new Date(0), startedAt: new Date(0),
         lockToken: 'token-1',
         fairGroup: null,
+        replyLane: null,
         payload: { found: true, payload: null },
     };
     const store = /** @type {import('./store/store.js').Store} */ (/** @type {unknown} */ ({
@@ -666,7 +671,7 @@ async function runnerWithLease(renewLeases, { start = true, handlerMs } = {}) {
             return renewLeases(jobs);
         },
         releaseJob: async () => true,
-        completeJobs: async (/** @type {unknown[]} */ jobs) => jobs.length,
+        completeJobs: async (/** @type {unknown[]} */ jobs) => ({ changed: jobs.length, replies: new Map() }),
         findRecoveryWork: async () => NO_RECOVERY_WORK,
     }));
 
@@ -999,6 +1004,7 @@ function dueJobOf(name) {
         waitedMs: 0, runAt: new Date(0), startedAt: new Date(0),
         lockToken: `token-${name}`,
         fairGroup: null,
+        replyLane: null,
         payload: { found: true, payload: null },
     };
 }
@@ -1033,7 +1039,7 @@ function storeOfDueNames(names) {
 
             return { jobs, next: jobs.length >= processMax ? null : stillDue(requests) };
         },
-        completeJobs: async (/** @type {unknown[]} */ jobs) => jobs.length,
+        completeJobs: async (/** @type {unknown[]} */ jobs) => ({ changed: jobs.length, replies: new Map() }),
         renewLeases: async (/** @type {import('./store/store.js').OwnedJob[]} */ jobs) => (
             new Set(jobs.map(job => job.id))
         ),
@@ -1243,6 +1249,7 @@ function groupRunner({ maxConcurrency = 4, random = () => 0, groupCap = 2 } = {}
             rateLimits: [],
             lockToken: 't',
             fairGroup: null,
+            replyLane: null,
             payload: { found: true, payload: {} },
         };
     };
@@ -1284,7 +1291,7 @@ function groupRunner({ maxConcurrency = 4, random = () => 0, groupCap = 2 } = {}
         }),
         unblock: async () => [],
         readPayloads: async (/** @type {string[]} */ ids) => new Map(ids.map(jobId => [jobId, {}])),
-        completeJobs: async (/** @type {unknown[]} */ jobs) => jobs.length,
+        completeJobs: async (/** @type {unknown[]} */ jobs) => ({ changed: jobs.length, replies: new Map() }),
         findRecoveryWork: async () => NO_RECOVERY_WORK,
         renewLeases: async () => new Set(),
         namesWaitingFor: async () => [],
@@ -1759,6 +1766,7 @@ function dueJob(id, name) {
         waitedMs: 0, runAt: new Date(0), startedAt: new Date(0),
         lockToken: 'token',
         fairGroup: null,
+        replyLane: null,
         payload: { found: true, payload: null },
     };
 }
@@ -1774,7 +1782,7 @@ function dueJob(id, name) {
 function runnerOf(registry, store, localMaxConcurrency, events = []) {
     return createRunner({
         store: /** @type {import('./store/store.js').Store} */ ({
-            completeJobs: async (/** @type {unknown[]} */ jobs) => jobs.length,
+            completeJobs: async (/** @type {unknown[]} */ jobs) => ({ changed: jobs.length, replies: new Map() }),
             renewLeases: async (/** @type {import('./store/store.js').OwnedJob[]} */ jobs) => (
                 new Set(jobs.map(job => job.id))
             ),
@@ -1907,7 +1915,7 @@ test('a job past its maxStalls fails at its claim, as fatal: no handler, no atte
         failJob: async (job, params) => {
             fails.push({ id: job.id, params });
 
-            return { changed: true, failureResult: null };
+            return { changed: true, failureResult: null, replyResult: null };
         },
     }, 10, events);
 
@@ -1944,7 +1952,7 @@ test('a job that fails: its failure job by the definition of this process, and t
         failJob: async (_job, params) => {
             fails.push(params);
 
-            return { changed: true, failureResult: null };
+            return { changed: true, failureResult: null, replyResult: null };
         },
     }, 10);
 
@@ -2004,7 +2012,7 @@ test('a job past its maxStalls: a close() in release mode during the write of it
             failing = true;
             await failWrite.promise;
 
-            return { changed: true, failureResult: null };
+            return { changed: true, failureResult: null, replyResult: null };
         },
         releaseJob: async (job) => {
             released.push(job.id);

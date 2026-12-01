@@ -5,7 +5,7 @@ import { ClosedError, ConfigError } from './errors.js';
 import { createGlobalPauses } from './global_pauses.js';
 import { dropTables, rollbackMigrations, runMigrations } from './migrations.js';
 import { findSchemaProblems, getMigrationStatus } from './schema_status.js';
-import { DEFAULT_MAX_PAYLOAD_BYTES } from './payload.js';
+import { DEFAULT_MAX_PAYLOAD_BYTES, DEFAULT_MAX_PROGRESS_BYTES } from './payload.js';
 import { createRunSlot } from './run_slot.js';
 import { listSchedules } from './schedule_list.js';
 import { checkServer } from './server_check.js';
@@ -17,7 +17,7 @@ import { checkDuration, checkInteger, checkObject, checkTablePrefix, isPlainObje
 
 const OPTION_NAMES = [
     'adapter', 'defaults', 'hint', 'logger', 'onEvent', 'tablePrefix', 'pollInterval', 'maxPayloadBytes', 'cleanup',
-    'timings', 'installedVersion',
+    'progressInterval', 'maxProgressBytes', 'timings', 'installedVersion',
 ];
 
 /**
@@ -79,6 +79,14 @@ export function createSqlane(options) {
     }
 
     const pollIntervalMs = checkDuration(options.pollInterval ?? '5s', '"pollInterval"', scope, true);
+    const progressIntervalMs = checkDuration(options.progressInterval ?? '5s', '"progressInterval"', scope, true);
+    const maxProgressBytes = options.maxProgressBytes ?? Math.min(DEFAULT_MAX_PROGRESS_BYTES, maxPayloadBytes);
+
+    if (!Number.isSafeInteger(maxProgressBytes) || maxProgressBytes < 1 || maxProgressBytes > maxPayloadBytes) {
+        throw new ConfigError(`createSqlane: "maxProgressBytes" must be an integer from 1 to "maxPayloadBytes" (${
+            maxPayloadBytes}), got ${JSON.stringify(options.maxProgressBytes)}`);
+    }
+
     const defaults = resolveDefaults(options.defaults);
     const hint = resolveHint(adapter, options.hint);
     const { logger, onEvent } = options;
@@ -248,6 +256,8 @@ export function createSqlane(options) {
         defaults,
         maxPayloadBytes,
         pollIntervalMs,
+        progressIntervalMs,
+        maxProgressBytes,
         cleanup,
         testTimings,
         logger,
@@ -342,6 +352,7 @@ export function createSqlane(options) {
             unblockKeys,
             emit,
             reportError,
+            logger,
             notifyChannel,
         })),
         schedules: Object.freeze({
