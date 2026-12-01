@@ -1,5 +1,61 @@
 # @sqlane/core
 
+## 11.0.0
+
+### Major Changes
+
+- [#170](https://github.com/sqlane/sqlane-node/pull/170) [`f3ff51d`](https://github.com/sqlane/sqlane-node/commit/f3ff51d23a2aa13b2bfa639e3634f1617f8dced6) - Completed jobs keep their payload until cleanup or `jobs.remove`: `jobs.get` and
+  `jobs.list(filter, { includePayload: true })` return it.
+
+    What breaks:
+
+    - An absent `payload` no longer means that the job completed: read `status`.
+    - The payloads of the completed jobs are stored for `retention.completed` (default `'1h'`); lower it if your payloads
+      are large.
+    - With `createSqlane({ cleanup: false })`, or your own SQL that deletes job rows, the payloads stay until you delete
+      them.
+    - `0011_fair_groups` (10.1.0) is now required: on a database that lacks it, run `schema.migrate()` before the
+      deploy. `schema.getMigrationStatus().ok` and `findSchemaProblems().ok` are `false` until it runs.
+
+    New: [`jobs.rerun`](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanejobsrerun) runs completed jobs
+    again: each becomes `pending` in place, with the same id, payload and dedupe key, and attempts back to 0. A job
+    completed before 11.0 has no payload, so `jobs.rerun` ignores it. `jobs.retry` does not change: it retries failed jobs
+    only.
+
+    On MySQL and MariaDB, a completion write (a batch of up to 100 jobs) runs one statement fewer. See the
+    [migration guide](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/11.md).
+
+- [#173](https://github.com/sqlane/sqlane-node/pull/173) [`f29c154`](https://github.com/sqlane/sqlane-node/commit/f29c1549edb421644c6d5ad04ee25f06cd4ec0be) - Jobs can reply and report progress: a job enqueued with `replyTo` adds a reply job on a lane of your choice when it
+  ends, in the transaction that ends it, and a handler reports its progress with `setProgress`.
+
+    - `sqlane.enqueue` and `enqueueMany` take `replyTo: { lane, correlation }`. When the job completes, fails for good,
+      or is cancelled, or removed while `pending` or `blocked`, a job on the reply lane gets its result or error and the
+      `correlation`.
+    - `defineLane<P, R>` types the result too: the reply handler receives a typed `ReplyPayload`.
+    - `forwardReply` hands the reply on to the next step of a pipeline: it enqueues the next job and moves the address to
+      it in one transaction, so only the last step replies.
+    - `setProgress(value)` stores a JSON value that `jobs.get` and `jobs.list` return as `progress`.
+    - `jobs.list` and the bulk methods filter by `replyLane`. `JobRecord` has `replyTo` and `progress`; `JobError` has
+      `details` (from `FatalJobError.details`).
+    - New errors: `InvalidResultError`, `JobRemovedError`; new event `reply_not_added`.
+
+    What breaks:
+
+    - **No rolling deploy from 10.x.** Stop every 10.x process, run `schema.migrate()`, then deploy 11.0. The migrations
+      `0012_replies` and `0013_progress` are required, as is `0011_fair_groups` (10.1.0): without them `runner.start()`
+      rejects with `ConfigError`, `schema.getMigrationStatus().ok` and `findSchemaProblems().ok` are `false`; an enqueue
+      with `replyTo` and `sqlane.jobs` fail with a database error.
+    - **Connections.** A `connection` passed to any call (`enqueue`, `enqueueMany`, the bulk methods of `sqlane.jobs`, the
+      pauses, `schedules.runSlot`, `schedules.remove`) must be a pool, an ORM instance, or a client in a transaction. A raw
+      driver client outside a transaction is no longer supported: pass the pool, or begin a transaction first.
+    - **A claimed job without its payload** fails at once with `MissingPayloadError`, without the 60 s wait of 10.x.
+    - **TypeScript.** The handler context has `setProgress` and `forwardReply`, so a context built by hand (as in a test)
+      needs both. A generic wrapper that defines its own handler over a generic lane type no longer compiles: type the
+      wrapped function as `Handler<HandlerPayload<J>>`.
+
+    See [Replies and progress](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#replies-and-progress) and the
+    [migration guide](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/11.md).
+
 ## 10.1.2
 
 ### Patch Changes
