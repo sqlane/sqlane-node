@@ -1,6 +1,6 @@
 {
     "name": "@sqlane/core",
-    "version": "10.1.2",
+    "version": "11.0.0",
     "description": "Transactional job queue for Node.js on MySQL, MariaDB and PostgreSQL",
     "keywords": [
         "background-jobs",
