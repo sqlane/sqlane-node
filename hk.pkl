@@ -22,6 +22,12 @@ steps {
         check = "tsc -p test/types/tsconfig.exact_optional.json"
         depends = List("types")
     }
+    // Exported definitions of a service package, with `declaration`: their inferred types named from '@sqlane/core'
+    ["declaration_emit"] {
+        glob = List("types/**", "test/types/declaration_types.ts", "scripts/check_declaration_emit.js", "package.json")
+        check = "node scripts/check_declaration_emit.js"
+        depends = List("types")
+    }
     // The package that npm would publish: exports, files; TypeScript finds the declarations of each export (Are the
     // Types Wrong). One step: both pack the package, in the same place.
     ["publint"] {
