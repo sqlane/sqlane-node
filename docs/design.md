@@ -111,14 +111,21 @@ reasons behind the shape of the API.
   every job, and the job waits without using an attempt. A retry would use attempts for an error that is not the
   job's, and the other jobs of the key would each get their own 429.
 - **Handlers own their transactions.** sqlane does not wrap a handler in a transaction or any other app wrapper. It
-  stores no result.
+  stores no result, except as the payload of a reply job.
+- **A reply is a job.** A job with `replyTo` reports its end as a job on the client's reply lane, in the transaction
+  that ends it. The client gets its result with the delivery, retries and transactions of any job, and needs no
+  listener, no polling and no result table. The client decides where its replies go; the service declares only its
+  result type (`defineLane<P, R>`), so a client's types check the reply against it.
+- **Forwarding instead of workflows.** A pipeline step moves its reply address to the next step (`forwardReply`), in
+  one transaction with the next job. The client sees one reply per request, from the last step, without knowing the
+  steps. sqlane has no parent/child state or DAG to keep.
 - **AbortSignal** for timeouts and close, instead of a hidden race. The lease is renewed while the handler runs, so a
   long job needs no timeout. A job with global limits needs one (see [Global limits](#global-limits)).
 - **No implicit work.** `createSqlane` connects, migrates and starts nothing.
 
 ## Data
 
-Each table prefix (default `sqlane_`) has seven tables: the six tables below and `sqlane_migrations`. The names of
+Each table prefix (default `sqlane_`) has nine tables: the eight tables below and `sqlane_migrations`. The names of
 the tables and columns use snake_case. All times come from the database clock (`UTC_TIMESTAMP(3)` on MySQL,
 `clock_timestamp()` on PostgreSQL), so clock skew between processes does not matter. Schedules compute their slots in
 the process, but they decide each slot with the database clock ([Schedules](#schedules)).
@@ -143,6 +150,7 @@ not depend on the `timezone` or `dateStrings` settings of the pool.
 | `rate_limits`                                                         | json null         | The rate keys with their settings, `[{ key, max, per_us, burst, cost }]`, frozen at enqueue, sorted by key.        |
 | `blocked_on`                                                          | varchar(255) null | The full key, or the rate key, of a `blocked` job.                                                                 |
 | `fair_group`                                                          | varchar(255) null | The fair group, from the lane's `fairGroup` at enqueue. Since `0011_fair_groups`; written only when a job has one. |
+| `reply_lane`                                                          | varchar(128) null | The lane of the reply address that the job holds now. Since `0012_replies`; see [Replies](#replies).               |
 | `enqueue_token`                                                       | varchar(26)       | Per enqueue call: tells created rows from duplicates.                                                              |
 | `lock_token`                                                          | varchar(26) null  | Set by the claim. Every final write checks it.                                                                     |
 | `locked_by`                                                           | varchar(255) null | `<host>:<pid>:<ULID>`.                                                                                             |
@@ -183,7 +191,7 @@ completion leaves it, so `jobs.get` and `jobs.list` with `includePayload` show t
 is deleted. The cost is the payload rows of the completed jobs within their retention; in return, the completion on
 MySQL and MariaDB runs one statement fewer.
 
-The keys are columns of the job row: they commit with the job even in autocommit, and a duplicate cannot add keys to
+The keys are columns of the job row: they commit with the job, in its statement, and a duplicate cannot add keys to
 an existing job.
 
 ### `sqlane_concurrency_slots`
@@ -204,6 +212,36 @@ recovery deletes them in batches, with SKIP LOCKED: the keys of a limit per clie
 
 `lane` (PK; the type and the collation of `sqlane_jobs.lane`), `paused_at` (`ts(3)`). One row per globally paused lane
 ([Global pauses](#global-pauses)); no row: not paused. The claims read it by its primary key.
+
+### `sqlane_replies`
+
+One row per job that ever held a reply address (`0012_replies`), also after it forwarded it. Apart from the hot table,
+as the payloads: a job without an address pays one NULL column, `jobs.reply_lane`.
+
+| Column                                          | Type              | Notes                                                                                       |
+| ----------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------- |
+| `id`                                            | varchar(255), PK  | The job id.                                                                                 |
+| `reply_lane`                                    | varchar(128)      | The reply lane. Never changes; `JobRecord.replyTo.lane` and the `replyLane` filter read it. |
+| `correlation`                                   | json              | JSON `null` when not given; at most 4 KiB, checked in JS.                                   |
+| `request_job_id`, `request_lane`                | varchar           | The job that the client enqueued; a forward copies them.                                    |
+| `reply_count`                                   | int               | The replies added so far: the next `replyNumber` is `reply_count + 1`. A forward copies it. |
+| `max_attempts`, `max_stalls`                    | int               | Of the reply job, resolved at the request's enqueue from the reply lane and the `defaults`. |
+| `completed_retention_ms`, `failed_retention_ms` | bigint            | The same.                                                                                   |
+| `forwarded_to_job_id`                           | varchar(255) null | The next step that took the address over.                                                   |
+| `last_reply_job_id`                             | varchar(255) null | The last reply job added.                                                                   |
+| `created_at`                                    | ts(3)             | Equal to the job's `created_at`, copied, never taken again: the order of `jobs.list`.       |
+
+The index `(reply_lane, created_at, id)` serves `jobs.list({ replyLane })` without a lane. It lives on this table, not
+on the jobs: MySQL and MariaDB have no partial index, so on the jobs it would cost every job an entry.
+
+Every join of an address to its job is on `id` and `created_at`. An orphan row, left by a job deleted by hand, never
+matches a later job with the same id, and every insert is an upsert, so an orphan never blocks one.
+
+### `sqlane_progress`
+
+`id` (PK, the job id), `lock_token`, `value` (json), `updated_at` (`ts(3)`); no secondary index (`0013_progress`). One
+row per job whose run wrote progress. A read shows it only while the job is `running` with the same `lock_token`
+([Progress](#progress)).
 
 ### `sqlane_schedules`
 
@@ -245,6 +283,8 @@ it).
 | `0009_lanes`              | 9.0.0      | 9.0.0  | 9.0.0   |
 | `0010_pause`              | 10.0.0     | 10.0.0 | 10.0.0  |
 | `0011_fair_groups`        | 10.1.0     | 10.1.0 | 10.1.0  |
+| `0012_replies`            | 11.0.0     | 11.0.0 | 11.0.0  |
+| `0013_progress`           | 11.0.0     | 11.0.0 | 11.0.0  |
 
 A migration merged before its release is tagged with the version that its changeset gives: the next minor, or the next
 major. If the release turns out higher, because a major is cut after it, the tag stays lower than the real release.
@@ -369,13 +409,19 @@ so on a large table build it `CONCURRENTLY` beforehand, under its name. MySQL ru
 catalog lacks its part (a new kind of step, `unlessIndexExists`): the column first (a nullable column at the end:
 INSTANT), then the index (in place: the table stays writable); one `ALTER` with both would rebuild the table. MariaDB
 has `IF NOT EXISTS`. The down drops the index, then the column, and the groups with it. It is optional in 10.x. From
-11.0 the status reads (`getMigrationStatus`, `findSchemaProblems`) require it, but the runner does not: a
-runner reads its record with the check of `0010_pause`, and without it claims its lanes with `fairGroup` FIFO, adds
-its own jobs (failure jobs, slots) without a group and reads no group in its claims. While it lacks it and has a lane, a
-schedule or a failure lane with `fairGroup`, it reads the records again at `start()`, `drain()` and each poll interval,
-so a later `schema.migrate()` takes effect without a restart. An enqueue with a group on a schema without it, and
-`lanes.groupStats()`, are a `ConfigError` (a missing column: `42703`, `1054`); an enqueue without a group writes no
-`fair_group` column, with the statement of 10.0.
+11.0 it is required: the status reads (`getMigrationStatus`, `findSchemaProblems`) require it, and the runner does
+too, through `0012_replies`, which comes after it: its claims, failure jobs and slots of schedules always read and
+write the groups. An enqueue with a group on a schema without it, and `lanes.groupStats()`, are a `ConfigError` (a
+missing column: `42703`, `1054`); an enqueue without a group writes no `fair_group` column, with the statement of 10.0.
+
+`0012_replies` adds `<prefix>jobs.reply_lane` (nullable, no default: metadata only) and creates `<prefix>replies` with
+its index. PostgreSQL runs all three in the transaction of the migration. MySQL creates the table, then adds the
+column in a step of its own that runs only while the catalog lacks it (a nullable column at the end: INSTANT);
+MariaDB has `IF NOT EXISTS`. `0013_progress` creates `<prefix>progress`. Both are required in 11.0: every process that
+ends, cancels or removes a job writes its reply, and every claim reads `reply_lane`. `runner.start()` and
+`runner.drain()` reject without them, with the check of `0010_pause`; an enqueue and `sqlane.jobs` do not check, and
+fail on the missing table or column. The downs drop the tables and the column, and the addresses and progress with
+them: a job then never replies, and its progress is gone.
 
 ### Versions
 
@@ -386,9 +432,7 @@ sqlane follows semantic versioning, and its schema follows these rules.
 - To upgrade within a major, run `schema.migrate()` before or after the deploy.
 - To upgrade to a new major, stop the processes of the old major, run `schema.migrate()`, then deploy. 8.0 is an
   exception: it changes no table. Once `schema.migrate()` has run (it adds `0008_job_list` where a 7.0.x database lacks
-  it), 7.x and 8.0 processes can share a prefix during a rolling deploy. 11.0 is one too: it changes no table. Once
-  `schema.migrate()` has run (it adds `0011_fair_groups` where the database lacks it), 10.x and 11.0 processes
-  can share a prefix during a rolling deploy.
+  it), 7.x and 8.0 processes can share a prefix during a rolling deploy.
 - Run `schema.rollback()` only when no process of a newer version uses the prefix.
 - One place runs `schema.migrate()` for a prefix. The processes on one prefix run the same major.
 
@@ -409,6 +453,10 @@ blocked ◀─claim: a full key, no quota── pending ──claim──▶ run
 ```
 
 `jobs.remove` deletes a job in any status but `running`.
+
+A job that holds a reply address adds a reply job at each end: completed, failed (by any path), cancelled, or removed
+while `pending` or `blocked`. A retry, a release, a stall and a rate limit are no end, and add none. See
+[Replies](#replies).
 
 A stall past `maxStalls` goes back to `pending` as any stall (running → pending), with its due time kept; its next
 claim fails it at once, without a run (pending → running → failed, with its failure job; see
@@ -431,8 +479,15 @@ In the caller's transaction, with its connection (with a pool: in a transaction 
    row means a duplicate. In this case, the enqueue returns `{ id, created: false }` and changes nothing, so it also
    skips the payload. Deduplication lasts while the row exists, in any state, so the retention is the deduplication
    window. After cleanup has deleted the row, the same `dedupeKey` adds a new job. On PostgreSQL, all of this is one
-   statement (a CTE), which is atomic even outside a transaction.
-4. PostgreSQL with the NOTIFY hint: `pg_notify` in the same transaction, delivered on commit.
+   statement (a CTE).
+4. With `replyTo`: the address row, with the job's `created_at`, for the created jobs only. On PostgreSQL, one more CTE
+   of the same statement; on MySQL and MariaDB, one more `INSERT` in the same transaction. A call without `replyTo`
+   runs the statements of 10.x.
+5. PostgreSQL with the NOTIFY hint: `pg_notify` in the same transaction, delivered on commit.
+
+A `connection` is a pool, an ORM instance, or a client in a transaction (the contract of every call that takes one,
+from 11.0). With a pool, sqlane runs the statements in a transaction of its own, so the job and its payload and
+address always commit together.
 
 Frozen in the row at enqueue: `maxAttempts`, `maxStalls`, both retentions, the keys and their maxes, the rate keys and
 their settings. Any process can then retry or stall the job without its definition. Read from the worker's definition
@@ -646,10 +701,10 @@ So one turn of a process makes 2 round trips to the database on PostgreSQL: the 
 MySQL with the mysql2 adapter, it makes 6 round trips: the probe, and 5 for the claim transaction (the isolation level, `BEGIN`, the locking
 read, the `UPDATE` and `COMMIT`).
 
-**Lanes with fair groups.** A lane whose runner definition has `fairGroup` (with `0011_fair_groups`, and no job of it
-with global limits) is a plain lane whose rows come in the order of its groups: the share between lanes, the caps and
-the tie pointer of the lanes are those of the plain claim. Before the claim, one statement reads its groups with pending
-jobs and the first due time of each: on PostgreSQL a recursive CTE skips from one group to the next on the index of the
+**Lanes with fair groups.** A lane whose runner definition has `fairGroup` (and no job of it with global limits) is a
+plain lane whose rows come in the order of its groups: the share between lanes, the caps and the tie pointer of the
+lanes are those of the plain claim. Before the claim, one statement reads its groups with pending jobs and the first due
+time of each: on PostgreSQL a recursive CTE skips from one group to the next on the index of the
 groups (`min(fair_group) > the last one`), plus the null group; on MySQL and MariaDB a loose index scan, `GROUP BY
 status, lane, fair_group`. A lane with no due group leaves the claim (with only delayed groups, its next due time is
 scheduled). `fair_groups.js` ranks the due groups: the fewest jobs running in this runner first, then the rotation of
@@ -714,9 +769,13 @@ primary key: one row per hold, and no lock waits on the slots of other jobs. Its
 those of the join: with the utf8mb4 of a bare parameter, the join cannot use a key on the derived table and reads it
 once per job, and MariaDB 11.8 fails on the collation mix.
 
-Then the handlers start. A job without its payload (a broken enqueue outside a transaction, a manual change) goes back
-to `pending` with a 1 s delay and no attempt used, while it is younger than 60 s (its payload can still be on the way).
-After that it fails for good with a `MissingPayloadError`, without retries; its failure job runs.
+Every claim statement also returns `reply_lane`, so the runner knows whether the run holds a reply address without a
+statement, row or block more. The address cannot change under a running job but by the run's own forward: cancel and
+remove skip `running`, and an enqueue that finds the job ignores its `replyTo`.
+
+Then the handlers start. A job commits with its payload, since every enqueue runs in a transaction. A job without its
+payload (a manual change) fails for good at once with a `MissingPayloadError`, without retries; its failure job runs,
+and its reply.
 
 ### Leases and stalls
 
@@ -756,6 +815,8 @@ A lease is the time for which a process owns a running job. A lease lasts 4 minu
 - So after a crash, the leases of the process end within 4 minutes. Another process finds the jobs within about 30 s,
   and it runs them again 30 s later. A job with global limits waits one more lease (4 minutes).
 - When a database write of a result fails, the process retries it for up to 10 minutes and renews the lease meanwhile.
+  The wait for a pending `forwardReply` shares these 10 minutes, counted from the handler's end. When they pass, the
+  process gives the run up: it stops renewing the lease, and the stall recovery takes the job.
 
 ### Global limits
 
@@ -896,6 +957,116 @@ handler uses the definition of that handler.
   `defineLane` and `runner.mount()` refuse a failure lane that has a `failureLane` of its own (`ConfigError`). It has
   no failure job of its own (no chains).
 - A replayed fail (lost acknowledgment) or a lost lease adds no second failure job.
+- A job that holds a reply address adds its reply in the same transaction, after the failure job: the fail, the failure
+  job, then the reply ([Replies](#replies)). A refused failure job does not keep the reply from being added, nor the
+  reverse.
+
+### Replies
+
+A job enqueued with `replyTo` holds a reply address: `jobs.reply_lane` and its row in `sqlane_replies`, written with
+the job ([Enqueue](#enqueue)). Each end of the job adds one reply job to the reply lane, in the transaction of the end
+(`src/reply_payload.js`, SQL in `src/store/*_replies.js`).
+
+**The reply job.** A new ULID id (no dedupe key: a replayed end fails its `lock_token` check, so it cannot add a second
+reply), `pending`, due now by the database clock, with `max_attempts`, `max_stalls` and the retentions of the address
+row; no limits, no group, no address. Its payload, a `ReplyPayload`, is built in JS from the address row and the end:
+the `result` is the handler's JSON text, spliced in; an `error` has no `stack`. No JSON function of a database builds
+it, so MariaDB's quoting of nested JSON text does not matter. `maxPayloadBytes` does not apply.
+
+**One sequence for every end.** The completion, the fail, `jobs.cancel`, `jobs.remove` and the forward add three
+parts around their own write, which stays as in 10.x, and only when a job of the write holds an address:
+
+1. **Lock the addresses.** The only read of `sqlane_replies`: from the job rows by primary key, locked, with the
+   address joined by primary key (`id` and `created_at`), and filtered by the end's own condition (the lock token of
+   the run, or the statuses that the bulk method changes) and `reply_lane IS NOT NULL`. The database decides which
+   jobs reply: the runner's copy of `reply_lane` only says whether to call it.
+2. **The end's write**, unchanged. Every path runs in a transaction (the runner's on the queue's pool, a bulk call's
+   own, or the caller's), so the rows of step 1 stay locked, and the write changes all of them.
+3. **Insert the reply jobs** of the rows of step 1, sorted by id, with `replyNumber` = `reply_count + 1`, and add 1 to
+   `reply_count` and set `last_reply_job_id` (not for a remove, which deletes the address). PostgreSQL: one statement,
+   with CTEs for the jobs, the payloads and the addresses. MySQL and MariaDB: three statements, in chunks of 500 rows
+   and 4 MiB of payloads.
+
+Why step 1 is current, at any isolation level: every write of `sqlane_replies` changes its job row in the same
+transaction, so that the job no longer passes a step-1 filter (an end clears `lock_token` and leaves the status; a
+forward clears `reply_lane`). A row that step 1 returns thus has an address that no committed writer changed after it,
+also on PostgreSQL, where `FOR UPDATE OF j` checks the job row again after a wait but keeps the snapshot's address
+row. The job row is locked before step 1 (fail, forward, cancel, remove) or by it (completion). On MySQL and MariaDB,
+the locking read of step 1 is current in a caller's REPEATABLE READ transaction too; MariaDB 11.8 fails it with 1020
+for a job row changed after the caller's snapshot, as the lock of the bulk methods already does.
+
+**The completion** of a batch with an address: in a transaction (on PostgreSQL, the completion without one is one
+statement on the pool): lock the addresses by id and lock token, the completion of 10.x, the `last_error` of the
+invalid results among them, then the reply jobs. A job that step 1 does not return (its address moved by a forward
+whose acknowledgment was lost, or its lease lost) completes without a reply.
+
+**The value.** Only for a run that holds an address and did not forward: the handler's return value must be JSON within
+`maxPayloadBytes` of the runner's instance (`undefined` is `null`), and a `ForwardedReply` must come from this run's
+own move. Else the job still completes: the work is done, and a retry would not fix the value. Its reply and its
+`last_error` are an `InvalidResultError`, with a warning; no failure job. A run without an address never looks at the
+value.
+
+**A refused reply.** A non-transient error of step 3 (a deadlock or a serialization failure stays transient: the
+whole write runs again):
+
+- PostgreSQL, the runner's completion: no savepoint up front, since it is hot for request/reply lanes. The error rolls
+  the transaction back, and the batch runs again with a savepoint per reply (step 1 locks again).
+- PostgreSQL, any other transaction: the batch under a savepoint; on an error, back to it, then each reply under a
+  savepoint of its own. The postgres.js adapter runs them through `sql.savepoint` (`src/store/savepoint.js`), because
+  postgres.js fails a transaction for any failed statement in it.
+- MySQL and MariaDB: no savepoints (Prisma prepares every statement, and MySQL cannot prepare `SAVEPOINT`). The failed
+  statement rolls back alone; sqlane deletes the reply rows of the batch by their ids and enqueue token, then adds
+  each reply alone, with the same clean-up. The address update is the last statement, so it never needs one.
+- The job still ends. sqlane logs a warning at once; the `error` (`reply_job`) and `reply_not_added` events come
+  after the runner's write, or after the commit of a bulk call's own transaction, and not in the caller's.
+
+**`replyNumber`** is unique and grows per address: every write that adds a reply holds the job row's lock, and
+`retry` and `rerun` keep the row. Reply jobs retry, so they may run out of order: a client keeps the highest number
+per request.
+
+**Forwarding** (`src/forward_reply.js`). `forwardReply()` builds the next job at once, with the dedupe key `fwd:` +
+base64url(SHA-256 of the job's id and `enqueuedAt`), 47 characters, so its checks throw synchronously. Then one short
+transaction on the queue's pool, in this lock order (job row, then address):
+
+1. Lock the job by id and lock token; none: `LeaseLostError`.
+2. Holding an address: lock it (step 1 above). The next job gets a copy of the address row (lane, correlation,
+   request job, `reply_count`, reply job settings) and is inserted with the enqueue's SQL. If it was created,
+   `reply_lane` of this job becomes NULL and its address row gets `forwarded_to_job_id`. If a job with the derived id
+   exists without the address, the call fails (only a hand-made job can be one).
+3. Not holding one (none given, or moved by an earlier run): a plain insert with the derived key; an existing job is
+   the earlier forward, `created: false`.
+4. An address row that is missing (a hand edit): a plain insert, `reply_lane` cleared, and a refused reply.
+5. Before the commit, an aborted `signal` rolls it back.
+
+The runner keeps the call's promise, with a handler attached at once, so a rejection that the handler never awaits is
+no `unhandledRejection`. It writes the run's end only after the call settles (within the 10 minutes of the end's
+write, [Leases and stalls](#leases-and-stalls)); a rejected call fails the attempt. Then it reads whether the run still
+holds an address: a forwarded run neither replies nor has its value checked. The forward's lock of the job row
+serializes it with any end of the job. A transient error runs the forward again, while the signal holds and within
+the 10 minutes.
+
+**Reads.** `jobs.get` and `jobs.list` join the address by primary key. `jobs.list({ replyLane })` with a lane adds that
+join to the lane's walk; without a lane, it walks the index `(reply_lane, created_at, id)` of `sqlane_replies` and
+joins each job by primary key (MySQL and MariaDB force the order). Both orders are those of `jobs.list`, since the
+address has the job's `created_at`. Without a lane, a page reads the reply lane's kept jobs until it fills, so a
+`status` filter that few of them pass reads them all. The bulk methods read a filter the same way.
+
+### Progress
+
+`setProgress()` keeps the latest value of a run in memory (checked as a payload, at most `maxProgressBytes`). A timer
+of the runner, armed while some run has a value not written yet, writes the latest values of all such runs every
+`progressInterval`, in one write, one write at a time (`src/progress.js`). A failed write leaves the runs to write at
+the next interval, unless a newer value came.
+
+The write inserts or updates the row of each job, only where the job is `running` with the run's lock token: a stale
+run cannot overwrite a newer one, and a write for a deleted job adds no row. PostgreSQL: one statement on the pool;
+MySQL and MariaDB: one `INSERT … SELECT … ON DUPLICATE KEY UPDATE` per chunk of 500 runs and 4 MiB of values, in a READ
+COMMITTED transaction.
+
+Nothing clears a row. A read shows it only while the job is `running` with the same lock token, so any end, stall,
+release or new claim hides it at no cost. The end of a run does not wait for a write in flight: one that lands after
+the end matches no running job with that token. The next run's first write replaces a stale row; the job's deletion
+(cleanup, `jobs.remove`) deletes it. A run that never calls `setProgress()` writes nothing.
 
 ### Close
 
@@ -1079,12 +1250,16 @@ run in one transaction: sqlane's own on the queue's pool (READ COMMITTED), sqlan
    again in the condition: in READ COMMITTED, a row changed meanwhile is evaluated again, and a row in another status is
    not locked. MySQL and MariaDB force the primary key, so the locks follow the id order. An id read but not locked
    changed meanwhile: it is ignored with its new status.
-3. **Write**, guarded by the status in the condition: outside a transaction, where the locks of step 2 ended with their
-   statement, a job claimed in between is not changed. A remove on MySQL and MariaDB deletes only the payloads whose job
-   is gone. PostgreSQL returns the changed ids; MySQL and MariaDB count the changed rows.
-4. **After the commit** of a transaction that sqlane owns: the `cancelled` events, the wakes and hints of the retried
-   or rerun lanes, and the unblock of the concurrency keys of the cancelled or removed pending jobs. In the caller's
-   transaction: no event, and the rest at the adapter's after-commit hook, else at once.
+3. **Write**, guarded by the status in the condition (the rows are locked by step 2; the guard is a defense). A
+   remove on MySQL and MariaDB deletes the payloads, addresses and progress of its jobs by id; on PostgreSQL, CTEs of
+   the delete do it. PostgreSQL returns the changed ids; MySQL and MariaDB count the changed rows.
+4. **Replies** of `cancel`, and of `remove` for `pending` and `blocked` jobs: between steps 2 and 3, the addresses of
+   the locked jobs that hold one are locked and read; after step 3, the reply jobs are inserted
+   ([Replies](#replies)). A remove does not update the address rows, which it deletes.
+5. **After the commit** of a transaction that sqlane owns: the `cancelled` and `reply_not_added` events, the wakes and
+   hints of the retried or rerun lanes and of the reply lanes, and the unblock of the concurrency keys of the
+   cancelled or removed pending jobs. In the caller's transaction: no event, and the rest at the adapter's
+   after-commit hook, else at once. A refused reply logs its warning at once, in either case.
 
 A retry or a rerun is due at `GREATEST(now, MAX(held_until))` of the job's slots, so it does not start beside a
 handler that may still run. A completed job too may keep the lingering slots of an earlier run (a stall, or a release
@@ -1097,13 +1272,15 @@ over the index of `0008_job_list`, a transaction per batch of 1000, so each job 
 ### Cleanup
 
 Cleanup is built in, so you need no external cron job. Every 5 minutes, each process deletes the completed and failed
-jobs whose retention has ended, with their payloads. It deletes them in batches of 1000 with SKIP LOCKED, so the
-processes share the work. `cleanup: false` turns it off.
+jobs whose retention has ended, with their payloads, reply addresses and progress. It deletes them in batches of 1000
+with SKIP LOCKED, so the processes share the work. A deleted job adds no reply. `cleanup: false` turns it off.
 
 ### Connections
 
-- `enqueue` uses the caller's connection or transaction.
-- All other queue work uses the adapter's pool, which should be small. The queue's transactions on this pool use
+- `enqueue` uses the caller's connection or transaction. A connection is a pool, an ORM instance, or a client in a
+  transaction, for every call that takes one: MySQL cannot detect a transaction safely, so sqlane does not check.
+- All other queue work uses the adapter's pool, which should be small. `forwardReply` runs a short transaction on it
+  per call, so the forwards of a runner's handlers count toward its size. The queue's transactions on this pool use
   `READ COMMITTED`. `schema.migrate()` also runs on a connection of this pool.
 - Handlers use whatever connections they open. The `localMaxConcurrency` of the runner limits the running handlers of a process, so they
   cannot exhaust the app's pool.
@@ -1153,6 +1330,8 @@ The table lists each guarantee and the mechanism that keeps it.
 | Any window of length `per` sees at most `max + burst − 1` starts of a key of a global rate limit, counted by cost, while its jobs carry one setting of the key.                                                                    | The row of the key in `sqlane_rate_limits`, locked by the claim, whose `tat` moves in the transaction of the claim.                                                                                                      |
 | A job blocked on a rate key is due again once the key allows its start.                                                                                                                                                            | The timer of the process that blocked it, and the sweep of the stall recovery (up to about 30 s later if that process stopped).                                                                                          |
 | A job that fails for good adds its failure job, if the database accepts it.                                                                                                                                                        | The INSERT of the failure job runs in the transaction of the fail.                                                                                                                                                       |
+| A job that ends while holding a reply address adds one reply job per end, if the database accepts it.                                                                                                                              | Each end locks the address with the job row, and inserts the reply job in the transaction of the end. A replayed end fails its `lock_token` check.                                                                       |
+| A forward moves the reply address atomically with the next job.                                                                                                                                                                    | The next job's insert and the move commit in one transaction, after a lock of the job row by its lock token.                                                                                                             |
 | In one runner with one slot and no other process on the lane's rows, between two starts of a fair group of a lane, every other group of the lane that was due gets one turn (a start, or a claim that fails or puts back its job). | The claim locks the oldest due jobs of the groups that `fair_groups.js` ranks (fewest running here, then the rotation from the last tie winner), and ranks them as `fill()` over the groups; a property test replays it. |
 | A lost hint does not lose a job.                                                                                                                                                                                                   | Hints only wake processes, and the database keeps the jobs.                                                                                                                                                              |
 | Each slot of a schedule adds at most one job, ever.                                                                                                                                                                                | The cursor in `sqlane_schedules`, locked and moved in the transaction of the enqueue.                                                                                                                                    |
@@ -1164,9 +1343,11 @@ The table lists each guarantee and the mechanism that keeps it.
   logger. Without a logger, it writes no logs.
 - **Events.** `onEvent(event)` receives the events of the job lifecycle. The event is a typed union, and its `type` is
   one of `claimed`, `completed`, `retried`, `failed`, `rate_limited`, `timed_out`, `stalled`, `released`,
-  `lease_lost`, `failure_job_not_added`, `schedule_fired` and `error`. The app maps the events to its metrics.
+  `lease_lost`, `failure_job_not_added`, `reply_not_added`, `cancelled`, `schedule_fired` and `error`. The app maps the events to its metrics.
   `schedule_fired` comes once per decided slot in the cluster, from the process that decided it. `rate_limited` comes
   each time a handler's `RateLimitedError` makes its job wait. New event types may come in minor versions.
+- **Progress.** `JobRecord.progress` shows the latest progress of a running job, and `jobs.list({ replyLane, status:
+  'running' })` that of every running step of a client's requests.
 - **Schedules.** `schedules.list()` gives the next slot, the last slot and the last job of each schedule, from the
   table and from this process.
 - **Gauges.** For each lane, `lanes.stats()` returns the number of pending, blocked, due, running, stuck, failed
@@ -1239,7 +1420,11 @@ The source files in `src/` have snake_case names. These are the main ones:
   keys, with the timer of the rate keys. `local_limits.js` holds the rooms of the local limits, and the wake timer of
   the local rate limits. `reprobes.js` re-probes after an enqueue. `maintenance.js` recovers stalled jobs, sweeps the
   slots and runs the cleanup.
-- `enqueue.js` implements `enqueue` and `enqueueMany`.
+- `enqueue.js` implements `enqueue` and `enqueueMany`; `reply_to.js` checks their `replyTo`.
+- `reply_payload.js` holds the reply sequence shared by the dialects ([Replies](#replies)) and builds the payload of a
+  reply job; `store/*_replies.js` holds its SQL. `forward_reply.js` implements `forwardReply()`, and
+  `forwarded_reply.js` registers the `ForwardedReply` values it makes. `progress.js` writes the progress of the runs;
+  `store/*_progress.js` holds its SQL. `store/savepoint.js` runs a savepoint by SQL or by the driver.
 - `hint_channel.js` sends and receives the hints.
 - `migrations.js` implements `schema.migrate()`, `schema.rollback()` and `schema.drop()`; `schema_status.js` implements
   `schema.getMigrationStatus()` and `schema.findSchemaProblems()`; `version.js` reads the installed version and
