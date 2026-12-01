@@ -1520,6 +1520,7 @@ const HOT_PATHS = {
     global_rate_limits:
         'A job with one of 100 keys of a global rate limit of 1/s: its enqueue, claim, run and completion',
     schedule: 'A schedule firing, one of 1000 `every: \'10s\'` schedules',
+    reply: 'A job enqueued with `replyTo` and its reply job: the enqueue, the claims, runs and completions of both',
 };
 
 /**
@@ -1565,8 +1566,10 @@ function backends() {
         const when = regression.date ? `, ${day(regression.date)}` : '';
         const on = regression.machine ? `, on ${article(regression.machine)} ${regression.machine}` : '';
         const user = regression.kernelCounted === false ? ', user space only' : '';
+        // A scenario newer than the run: its row shows —
+        const missing = rows.some(row => row.includes('—')) ? '; —: not measured yet' : '';
 
-        source += `${when}${on}${user}.`;
+        source += `${when}${on}${user}${missing}.`;
     } else {
         source += '; —: not measured yet.';
     }

@@ -1,11 +1,11 @@
 // The A/B performance regression check: `pnpm bench:regression [--ref main] [--db postgres|mysql|mariadb]… [--scenario
 // <name>]… [--window 15] [--warmup 5] [--out <dir>] [--save <file>]`. Compares the working tree with a git ref on
 // PostgreSQL, MySQL and MariaDB of this host (started from their binaries: --pg-bin, --mysql-bin, --mariadb-bin,
-// defaults: the PG_BIN, MYSQL_BIN and MARIADB_BIN variables, else Homebrew's), in seven scenarios under steady load.
+// defaults: the PG_BIN, MYSQL_BIN and MARIADB_BIN variables, else Homebrew's), in eight scenarios under steady load.
 // Each scenario runs its sqlane processes (app.mjs) on a fresh database, and measures a window: the CPU instructions
 // per operation of these processes and of the database server (with its descendants), and the statements per operation
 // (the server's statistics, db_stats.mjs). A scenario of a feature that the baseline lacks (`global_rate_limits`
-// against a ref without `defineRateLimit`) is skipped: n/a, not a failure.
+// against a ref without `defineRateLimit`, `reply` against one without replies) is skipped: n/a, not a failure.
 //
 // `--ref .`: the baseline is the working tree itself, without git (a copy with no .git, as on the Linux machine of the
 // published numbers: `bench/run_linux.sh regression --ref . --save bench/regression/results.json`). Every verdict
@@ -16,7 +16,7 @@
 // A difference beyond ±5% in instructions, or ±3% in statements, reruns the pair in the other order; only a difference
 // of both runs, in the same direction, counts. Exit code 1: a confirmed regression (more instructions or statements);
 // 2: a run failed. The baseline and the working tree run on the same server instance; the databases run in parallel,
-// one lane each, their scenarios one after the other. About 7 minutes with the defaults, more with reruns.
+// one lane each, their scenarios one after the other. About 8 minutes with the defaults, more with reruns.
 //
 // Four more scenarios run only when named with --scenario (`--seed <n>`: another trace): `contention` and
 // `contention_stress` replay a trace of jobs with concurrency and rate limits (trace.mjs: a realistic profile, and a
@@ -89,8 +89,9 @@ const TRACE_MARGIN_S = 30;
  * @property {string} op The same, short (`--save`).
  * @property {{ role: 'producer' | 'worker' | 'scheduler', label?: string, args?: string[] }[]} processes Started in
  *     this order. `label`: the name of its counters and its log, if not its role.
- * @property {'ops' | 'completed' | 'fired' | 'seconds'} per The operations: the producer's calls, the worker's
- *     completed jobs, the scheduler's fired slots, or the seconds of the window.
+ * @property {'ops' | 'completed' | 'replied' | 'fired' | 'seconds'} per The operations: the producer's calls, the
+ *     worker's completed jobs, its completed reply jobs (`--replies`), the scheduler's fired slots, or the seconds of
+ *     the window.
  * @property {'none' | 'poll' | 'slot'} align
  * @property {string} [requires] The export of sqlane that the scenario needs: without it in the baseline (a version
  *     before it), the scenario is skipped, n/a.
@@ -203,6 +204,21 @@ const SCENARIOS = [
         per: 'completed',
         align: 'poll',
         requires: 'defineRateLimit',
+    },
+    {
+        // The `run` of a job with a reply address: its end adds a reply job, which the worker runs too. Per reply job
+        // completed: the job, its address and its reply job
+        name: 'reply',
+        unit: 'job enqueued with `replyTo`, run and completed, and its reply job run (20/s, 1000 added lanes)',
+        op: 'job with its reply',
+        processes: [
+            { role: 'worker', args: ['--replies'] },
+            { role: 'producer', args: ['--op', 'enqueue', '--rate', '20', '--replies'] },
+        ],
+        per: 'replied',
+        align: 'poll',
+        // An export of 11.0, as replies
+        requires: 'JobRemovedError',
     },
     {
         name: 'contention',

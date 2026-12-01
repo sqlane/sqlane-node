@@ -6,16 +6,19 @@ database, and to compare sqlane with other job queues for the [performance page]
 | Command                    | What it does                                                                                    | Time       |
 | -------------------------- | ----------------------------------------------------------------------------------------------- | ---------- |
 | `pnpm bench:statements`    | Statements, rows and blocks of sqlane's hot paths on each supported version, against a snapshot | 2 min (CI) |
-| `pnpm bench:regression`    | CPU instructions and statements per operation: the working tree against `main`                  | 6–7 min    |
+| `pnpm bench:regression`    | CPU instructions and statements per operation: the working tree against `main`                  | 7–8 min    |
 | `pnpm bench:vs-other-libs` | sqlane and seven other queues on PostgreSQL ([bench/compare](../../bench/compare/README.md))    | 19 min     |
 | `pnpm bench:generate-docs` | The charts and the generated blocks of the performance page and the README, from the results    | a second   |
 
 ## Regressions
 
-The seven hot paths: `enqueue` in a transaction of its own, `enqueueMany` of 100, a job claimed, run and completed over
+The eight hot paths: `enqueue` in a transaction of its own, `enqueueMany` of 100, a job claimed, run and completed over
 1000 lanes, idle with 1000 lanes, a schedule firing (1000 schedules), a job with keys of global concurrency
-limits, and a job with a key of a global rate limit (`global_rate_limits`). The rate limit has quota to spare, so no job waits:
-the counts are what each job with a rate key pays, not the timer that unblocks the jobs over the limit.
+limits, a job with a key of a global rate limit (`global_rate_limits`), and a job enqueued with `replyTo` whose end adds
+a reply job that runs too (`reply`, per job with its reply). The rate limit has quota to spare, so no job waits:
+the counts are what each job with a rate key pays, not the timer that unblocks the jobs over the limit. Progress has no
+scenario: how many writes `setProgress` makes depends on a timer (`progressInterval`); a job that does not call it
+sends no statement more, which `run` checks.
 
 **`pnpm bench:statements`** runs them as fixed sequences of public calls (`bench/regression/scenarios.mjs`) on each
 supported version in a container, and counts the statements, the rows and the blocks from the database's own
@@ -32,7 +35,7 @@ PostgreSQL, MySQL and MariaDB from binaries, for the working tree and a baseline
 the working tree itself). Per operation it reports the CPU instructions of the sqlane processes and the database
 server, and the statements. A difference beyond ±5% in instructions or ±3% in statements reruns that pair once, and only
 a confirmed slowdown fails. A scenario that the baseline cannot run, `global_rate_limits` against a ref without
-`defineRateLimit`, shows n/a and does not fail. Each run starts on a fresh database; after its setup, the server
+`defineRateLimit` or `reply` against a ref before 11.0, shows n/a and does not fail. Each run starts on a fresh database; after its setup, the server
 restarts cleanly (InnoDB with a slow shutdown), so no background work of the migrations falls in the window.
 Before the window, the sqlane processes run a minor GC, so a GC in the window comes from its own allocations, not from
 a start-up that differs between the versions. `--db`, `--scenario` and `--window` narrow a run; `--save <file>` writes the numbers.
