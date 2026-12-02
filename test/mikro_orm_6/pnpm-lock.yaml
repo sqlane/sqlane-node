@@ -13,13 +13,13 @@ importers:
         version: 6.6.17
       '@mikro-orm/mariadb':
         specifier: 6.6.17
-        version: 6.6.17(@mikro-orm/core@6.6.17)(mysql2@3.20.0(@types/node@24.19.2))(pg@8.20.0)
+        version: 6.6.17(@mikro-orm/core@6.6.17)(mysql2@3.20.0(@types/node@24.19.4))(pg@8.20.0)
       '@mikro-orm/mysql':
         specifier: 6.6.17
-        version: 6.6.17(@mikro-orm/core@6.6.17)(@types/node@24.19.2)(mariadb@3.4.5)(pg@8.20.0)
+        version: 6.6.17(@mikro-orm/core@6.6.17)(@types/node@24.19.4)(mariadb@3.4.5)(pg@8.20.0)
       '@mikro-orm/postgresql':
         specifier: 6.6.17
-        version: 6.6.17(@mikro-orm/core@6.6.17)(mariadb@3.4.5)(mysql2@3.20.0(@types/node@24.19.2))
+        version: 6.6.17(@mikro-orm/core@6.6.17)(mariadb@3.4.5)(mysql2@3.20.0(@types/node@24.19.4))
 
 packages:
 
@@ -76,8 +76,8 @@ packages:
   '@types/geojson@7946.0.16':
     resolution: {integrity: sha512-6C8nqWur3j98U6+lXDfTUWIfgvZU+EumvpHKcYjujKH7woYyLj2sUmff0tRhrqM7BohUw7Pz3ZB1jj2gW9Fvmg==}
 
-  '@types/node@24.19.2':
-    resolution: {integrity: sha512-93d49wCWJkCyN87MxLpNN6KXPCwFw7bVUg79mGUV1OS40JGWwVCr8n61DXCSqz7CV6/VfPkb7xec7uP2M+QHWQ==}
+  '@types/node@24.19.4':
+    resolution: {integrity: sha512-s04odlR3ksJrLu7QLi+pddkWLD0RmSbcP9KuWn2/ozQKAp/YgwBC/6x9kJj8yAzZnGPfxePm7zm7nysVPCRagw==}
 
   array-union@2.1.0:
     resolution: {integrity: sha512-HGyxoOTYUyCM6stUe6EJgnd4EoewAI7zMdfqO+kGjnlZmBDz/cR5pf8r/cR4Wq60sL/p0IkcjUEEPwS3GFrIyw==}
@@ -175,8 +175,8 @@ packages:
     resolution: {integrity: sha512-jhIXaOzy1sb8IyocaruWSn1TjmnBVs8Ayhcy83rmxNJ8q2uWKCAj3CnJY+KpGSXCueAPc0i05kVvVKtP1t9S3g==}
     engines: {node: '>=10'}
 
-  graceful-fs@4.2.11:
-    resolution: {integrity: sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ==}
+  graceful-fs@4.2.12:
+    resolution: {integrity: sha512-iuyGF2E4oafQfPsRrG2wtY2ILupMhvtdrhzrxB+0VcjsPpSPttpfYdjnGFGsTi5MaJFjI1jOKHPQ6UTbTj9TAw==}
 
   hasown@2.0.4:
     resolution: {integrity: sha512-T2UbfbBEF32wiepXIsMlTW9+dDYC6wMh/t/vYA4tuOMKqWz/n3vr1NFSxQiyP+zk2mXsoMA/i/7qV6LKut1t1A==}
@@ -406,8 +406,8 @@ packages:
     resolution: {integrity: sha512-UcjcJOWknrNkF6PLX83qcHM6KHgVKNkV62Y8a5uYDVv9ydGQVwAHMKqHdJje1VTWpljG0WYpCDhrCdAOYH4TWg==}
     engines: {node: '>= 10.x'}
 
-  sql-escaper@1.5.2:
-    resolution: {integrity: sha512-6CKD38c31SENivxOADeMNLdukOnUxUcflKtzVWzace7Riv1v7cAEym5Cx9Q7gYZ3ezIJI7ZpqecQq8cqNeSSFg==}
+  sql-escaper@1.10.1:
+    resolution: {integrity: sha512-NEyIQEAoIx5y2g5dsNvGdiVGpZce6PlGKusOF4dEYEZhZCLNrrKTBOFdUBLufCiun7mXwgyUd65jwsj1NRHBDg==}
     engines: {bun: '>=1.0.0', deno: '>=2.0.0', node: '>=12.0.0'}
 
   sqlstring@2.3.3:
@@ -453,11 +453,11 @@ snapshots:
       mikro-orm: 6.6.17
       reflect-metadata: 0.2.2
 
-  '@mikro-orm/knex@6.6.17(@mikro-orm/core@6.6.17)(mariadb@3.4.5)(mysql2@3.20.0(@types/node@24.19.2))(pg@8.20.0)':
+  '@mikro-orm/knex@6.6.17(@mikro-orm/core@6.6.17)(mariadb@3.4.5)(mysql2@3.20.0(@types/node@24.19.4))(pg@8.20.0)':
     dependencies:
       '@mikro-orm/core': 6.6.17
       fs-extra: 11.3.3
-      knex: 3.2.10(mysql2@3.20.0(@types/node@24.19.2))(pg@8.20.0)
+      knex: 3.2.10(mysql2@3.20.0(@types/node@24.19.4))(pg@8.20.0)
       sqlstring: 2.3.3
     optionalDependencies:
       mariadb: 3.4.5
@@ -471,10 +471,10 @@ snapshots:
       - supports-color
       - tedious
 
-  '@mikro-orm/mariadb@6.6.17(@mikro-orm/core@6.6.17)(mysql2@3.20.0(@types/node@24.19.2))(pg@8.20.0)':
+  '@mikro-orm/mariadb@6.6.17(@mikro-orm/core@6.6.17)(mysql2@3.20.0(@types/node@24.19.4))(pg@8.20.0)':
     dependencies:
       '@mikro-orm/core': 6.6.17
-      '@mikro-orm/knex': 6.6.17(@mikro-orm/core@6.6.17)(mariadb@3.4.5)(mysql2@3.20.0(@types/node@24.19.2))(pg@8.20.0)
+      '@mikro-orm/knex': 6.6.17(@mikro-orm/core@6.6.17)(mariadb@3.4.5)(mysql2@3.20.0(@types/node@24.19.4))(pg@8.20.0)
       mariadb: 3.4.5
     transitivePeerDependencies:
       - better-sqlite3
@@ -488,11 +488,11 @@ snapshots:
       - supports-color
       - tedious
 
-  '@mikro-orm/mysql@6.6.17(@mikro-orm/core@6.6.17)(@types/node@24.19.2)(mariadb@3.4.5)(pg@8.20.0)':
+  '@mikro-orm/mysql@6.6.17(@mikro-orm/core@6.6.17)(@types/node@24.19.4)(mariadb@3.4.5)(pg@8.20.0)':
     dependencies:
       '@mikro-orm/core': 6.6.17
-      '@mikro-orm/knex': 6.6.17(@mikro-orm/core@6.6.17)(mariadb@3.4.5)(mysql2@3.20.0(@types/node@24.19.2))(pg@8.20.0)
-      mysql2: 3.20.0(@types/node@24.19.2)
+      '@mikro-orm/knex': 6.6.17(@mikro-orm/core@6.6.17)(mariadb@3.4.5)(mysql2@3.20.0(@types/node@24.19.4))(pg@8.20.0)
+      mysql2: 3.20.0(@types/node@24.19.4)
     transitivePeerDependencies:
       - '@types/node'
       - better-sqlite3
@@ -506,10 +506,10 @@ snapshots:
       - supports-color
       - tedious
 
-  '@mikro-orm/postgresql@6.6.17(@mikro-orm/core@6.6.17)(mariadb@3.4.5)(mysql2@3.20.0(@types/node@24.19.2))':
+  '@mikro-orm/postgresql@6.6.17(@mikro-orm/core@6.6.17)(mariadb@3.4.5)(mysql2@3.20.0(@types/node@24.19.4))':
     dependencies:
       '@mikro-orm/core': 6.6.17
-      '@mikro-orm/knex': 6.6.17(@mikro-orm/core@6.6.17)(mariadb@3.4.5)(mysql2@3.20.0(@types/node@24.19.2))(pg@8.20.0)
+      '@mikro-orm/knex': 6.6.17(@mikro-orm/core@6.6.17)(mariadb@3.4.5)(mysql2@3.20.0(@types/node@24.19.4))(pg@8.20.0)
       pg: 8.20.0
       postgres-array: 3.0.4
       postgres-date: 2.1.0
@@ -540,7 +540,7 @@ snapshots:
 
   '@types/geojson@7946.0.16': {}
 
-  '@types/node@24.19.2':
+  '@types/node@24.19.4':
     dependencies:
       undici-types: 7.24.6
 
@@ -596,7 +596,7 @@ snapshots:
 
   fs-extra@11.3.3:
     dependencies:
-      graceful-fs: 4.2.11
+      graceful-fs: 4.2.12
       jsonfile: 6.2.1
       universalify: 2.0.1
 
@@ -623,7 +623,7 @@ snapshots:
       merge2: 1.4.1
       slash: 3.0.0
 
-  graceful-fs@4.2.11: {}
+  graceful-fs@4.2.12: {}
 
   hasown@2.0.4:
     dependencies:
@@ -659,9 +659,9 @@ snapshots:
     dependencies:
       universalify: 2.0.1
     optionalDependencies:
-      graceful-fs: 4.2.11
+      graceful-fs: 4.2.12
 
-  knex@3.2.10(mysql2@3.20.0(@types/node@24.19.2))(pg@8.20.0):
+  knex@3.2.10(mysql2@3.20.0(@types/node@24.19.4))(pg@8.20.0):
     dependencies:
       colorette: 2.0.19
       commander: 10.0.1
@@ -678,7 +678,7 @@ snapshots:
       tarn: 3.1.2
       tildify: 2.0.0
     optionalDependencies:
-      mysql2: 3.20.0(@types/node@24.19.2)
+      mysql2: 3.20.0(@types/node@24.19.4)
       pg: 8.20.0
     transitivePeerDependencies:
       - supports-color
@@ -694,7 +694,7 @@ snapshots:
   mariadb@3.4.5:
     dependencies:
       '@types/geojson': 7946.0.16
-      '@types/node': 24.19.2
+      '@types/node': 24.19.4
       denque: 2.1.0
       iconv-lite: 0.6.3
       lru-cache: 10.4.3
@@ -710,9 +710,9 @@ snapshots:
 
   ms@2.1.2: {}
 
-  mysql2@3.20.0(@types/node@24.19.2):
+  mysql2@3.20.0(@types/node@24.19.4):
     dependencies:
-      '@types/node': 24.19.2
+      '@types/node': 24.19.4
       aws-ssl-profiles: 1.1.2
       denque: 2.1.0
       generate-function: 2.3.1
@@ -720,7 +720,7 @@ snapshots:
       long: 5.3.2
       lru.min: 1.1.5
       named-placeholders: 1.1.6
-      sql-escaper: 1.5.2
+      sql-escaper: 1.10.1
 
   named-placeholders@1.1.6:
     dependencies:
@@ -814,7 +814,7 @@ snapshots:
 
   split2@4.2.0: {}
 
-  sql-escaper@1.5.2: {}
+  sql-escaper@1.10.1: {}
 
   sqlstring@2.3.3: {}
 
