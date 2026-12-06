@@ -114,7 +114,6 @@ export function createScheduleFiring({
     let timer = null;
     /** The local time of the next read */
     let nextReadAt = Infinity;
-    /** The local time of one more read after a write whose commit this process cannot see */
     /** @type {number[]} The times of the reads again after uncommitted wakes, soonest first */
     let wakeAgainAt = [];
     /** A wake came during the read that runs: one more read after it */
@@ -285,22 +284,33 @@ export function createScheduleFiring({
 
         if (!locked && exclude.length) {
             // Its due rows are those that this process waits for: the next try of one, or the next poll for the others
-            const at = Math.min(...exclude.map(id => notAdded.get(id)?.at ?? Infinity), now() + readIntervalMs);
+            let at = now() + readIntervalMs;
+
+            for (const id of exclude) {
+                at = Math.min(at, notAdded.get(id)?.at ?? Infinity);
+            }
 
             laneRetries.set(lane, { at, delayMs: 0 });
         }
 
-        if (unreadable.length) {
-            // A row of a later version: this one leaves it to the runners that read it
-            logger?.warn({ lane, ids: unreadable.slice(0, 10) },
-                'sqlane: database-defined schedules whose timing this version cannot read');
+        // A row of a later version's timing form: this process leaves it out of its locks (as a job that it cannot
+        // build), 5 s doubling to 60 s, so that it neither delays nor starves the rows after it; the runners of the
+        // later version fire it
+        const fresh = unreadable.filter(id => !notAdded.has(id));
 
-            if (unreadable.length === locked) {
-                backOffLane(lane);
-            }
+        for (const id of unreadable) {
+            const known = notAdded.get(id);
+            const delayMs = known ? Math.min(known.delayMs * 2, t.maxRetryMs) : t.retryMs;
+
+            notAdded.set(id, { lane, at: now() + delayMs, delayMs });
         }
 
-        return locked - unreadable.length;
+        if (fresh.length) {
+            logger?.warn({ lane, ids: fresh.slice(0, 10) },
+                'sqlane: database-defined schedules whose timing this version cannot read');
+        }
+
+        return locked;
     }
 
     /**

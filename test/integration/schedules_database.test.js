@@ -25,6 +25,7 @@ import { handle, runnerOf, testLane } from '../support/runners.js';
 const dialect = inject('databaseDialect');
 const isPostgres = dialect === 'postgres';
 const report = testLane('report');
+const AN_HOUR = isPostgres ? `interval '1 hour'` : 'INTERVAL 1 HOUR';
 
 /** @type {import('../support/test_database.js').TestDatabaseConnection} */
 let database;
@@ -379,7 +380,7 @@ describe('create and createMany', () => {
         const many = Array.from({ length: 1001 }, (_, index) => item(`k${index}`));
 
         await expect(sqlane.schedules.createMany({ connection: testAdapter.pool, schedules: many }))
-            .rejects.toThrow('schedules.createMany takes 1 to 1000 schedules, got 1001: write them in chunks of 1000');
+            .rejects.toThrow('schedules.createMany: "schedules" takes 1 to 1000 schedules, got 1001: write them in chunks of 1000');
         await expect(sqlane.schedules.create(/** @type {any} */ ({ schedule: item('a') })))
             .rejects.toThrow(InvalidOptionsError);
         await expect(sqlane.schedules.create(/** @type {any} */ ({ connection: undefined, schedule: item('a') })))
@@ -726,6 +727,32 @@ describe('the fire of database-defined schedules', () => {
             lane: 'report', scheduleKey: 'bad', failedTriesInARow: 1, error: { name: 'InvalidOptionsError' },
         });
     });
+
+    test('rows of a timing that this version cannot read: left out of its locks; the rows after them fire', async () => {
+        const { sqlane, p, events } = await freshSqlane();
+        const runner = runnerOf(sqlane);
+        const unreadable = Array.from({ length: 150 }, (_, index) => `report:k${index}`);
+
+        // 300 rows due an hour ago, created before; the first 150, of a later timing form (no column this version
+        // reads), due earlier: more than a batch of the fire
+        await insertDatabaseRows(p, 'report', 300, 300);
+        await query(`UPDATE ${p}schedules SET created_at = created_at - ${AN_HOUR} - ${AN_HOUR}`);
+        await query(`UPDATE ${p}schedules SET timing_every_ms = NULL, every_from = NULL,
+            fire_at = fire_at - ${AN_HOUR}
+            WHERE id IN (${unreadable.map(() => '?').join(', ')})`, unreadable);
+
+        const before = await query(`SELECT ${epochMs('fire_at')} AS fire_ms FROM ${p}schedules
+            WHERE id IN (${unreadable.map(() => '?').join(', ')}) ORDER BY id`, unreadable);
+
+        runner.mount([defineScheduleFiring(report)]);
+        await runner.start();
+        await waitFor(() => firedKeys(events).length === 150, 15_000);
+        expect(firedKeys(events).filter(key => Number(key.slice(1)) < 150)).toStrictEqual([]);
+        await expect(query(`SELECT ${epochMs('fire_at')} AS fire_ms FROM ${p}schedules
+            WHERE id IN (${unreadable.map(() => '?').join(', ')}) ORDER BY id`, unreadable)).resolves
+            .toStrictEqual(before);
+        expect(errorOperations(events)).toStrictEqual([]);
+    }, 20_000);
 });
 
 const ANALYZE = isPostgres ? 'ANALYZE' : 'ANALYZE TABLE';

@@ -242,6 +242,11 @@ export {
 /** @typedef {import('./types.js').ScheduleWriteResult} ScheduleWriteResult */
 /** @typedef {import('./types.js').ScheduleScope} ScheduleScope */
 /**
+ * @typedef {import('./types.js').InTransaction<C>} InTransaction
+ * @template [C=any]
+ */
+/** @typedef {import('./types.js').InBatches} InBatches */
+/**
  * @typedef {import('./types.js').ScheduleTargets<C>} ScheduleTargets
  * @template [C=any]
  */

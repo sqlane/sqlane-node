@@ -369,7 +369,7 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  * A pino-compatible logger.
  * @typedef {object} Logger
  * @property {LogFn} debug Transient errors that sqlane retried at once.
- * @property {LogFn} info Recoveries, such as schedules that enqueue their slots again.
+ * @property {LogFn} info Recoveries, such as schedules that add their jobs again after a database error.
  * @property {LogFn} warn What sqlane works around: a clock skew, a server below the supported version.
  * @property {LogFn} error Failed operations, such as a failed job; also an `error` event.
  */

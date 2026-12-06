@@ -3,13 +3,10 @@
 // a concurrent insert of a key waits for its commit, then reads as existing). See docs/design.md › Schedules.
 import { labelsOfJson, pausesOfJson } from './schedule_labels.js';
 import { runScheduleWrite } from './schedule_writes.js';
+import { epochMs as sqlEpochMs } from './schedule_sql.js';
 
 const NOW_MS = 'floor(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint';
-/**
- * @param {string} column
- * @returns {string}
- */
-const epochMs = column => `floor(EXTRACT(EPOCH FROM ${column}) * 1000)::bigint`;
+const epochMs = (/** @type {string} */ column) => sqlEpochMs('postgres', column);
 /** The columns of a stored row, as storedOf reads them */
 export const STORED_COLUMNS = `s.id, s.lane, s.key, s.defined_in, s.timing_cron, s.timing_time_zone,
     s.timing_every_ms, ${epochMs('s.every_from')} AS every_from_ms, s.payload::text AS payload_json, s.catch_up,

@@ -478,7 +478,13 @@ export async function readRecoveryWork(executor, p, limit) {
                      ) AS orphans,
                      EXISTS (SELECT 1 FROM ${p}jobs FORCE INDEX (${p}jobs_blocked) WHERE status = 'blocked') AS blocked,
                      EXISTS (SELECT 1 FROM ${p}rate_limits WHERE tat < ${NOW_US}) AS idle_rate_keys,
-                     EXISTS (SELECT 1 FROM ${p}schedule_job_ends) AS job_ends
+                     EXISTS (
+                         -- Ends to fold, or orphans a day old to delete: young orphans (a schedule removed while its
+                         -- job ended) wait without a sweep
+                         SELECT 1 FROM ${p}schedule_job_ends e
+                          WHERE e.ended_at < UTC_TIMESTAMP(3) - INTERVAL 1 DAY
+                             OR EXISTS (SELECT 1 FROM ${p}schedules s WHERE s.lane = e.lane AND s.\`key\` = e.schedule_key)
+                     ) AS job_ends
           ) AS parts
           LEFT JOIN (
               SELECT id, lane, locked_until, fair_group FROM ${p}jobs FORCE INDEX (${p}jobs_status_lane_run_at)

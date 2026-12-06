@@ -727,7 +727,7 @@ const UNFINISHED_OF_TEN_X = TEN_X_JOBS.slice(0, 2).toSorted().map(([jobId]) => (
 }));
 
 test('a database of 11.0 before 0014: the rows of 10.x convert, keyless rows go, unfinished jobs are found; '
-    + 'rollback brings the spec back', async () => {
+    + 'rollback brings the spec back and deletes the database-defined schedules', async () => {
     const tablePrefix = nextPrefix();
     const sqlane = sqlaneOf(tablePrefix, '11.0.0');
 
@@ -752,6 +752,9 @@ test('a database of 11.0 before 0014: the rows of 10.x convert, keyless rows go,
     });
     await expect(sqlane.schedules.get({ schedule: { lane: 'tick', key: 'a:b' } }))
         .resolves.toMatchObject({ paused: false, pauses: [] });
+    // A database-defined schedule, with a label: 10.x cannot have it
+    await sqlane.schedules.create({ connection: testAdapter.pool, schedule: { lane: testLane('digest'), key: 'u1',
+        timing: { every: '1h' }, payload: { userId: 1 }, labels: { tenant: '1' } } });
 
     await expect(sqlane.schema.rollback({ targetVersion: '10.1.0' }))
         .resolves.toStrictEqual({ reverted: REPLIES_REVERTED });
@@ -766,6 +769,8 @@ test('a database of 11.0 before 0014: the rows of 10.x convert, keyless rows go,
     await expect(listTables(tablePrefix)).resolves.not.toContain(`${tablePrefix}schedule_coverage`);
     await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: REPLIES });
     await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual(NO_PROBLEM);
+    // Migrated again: no code-defined row in its place
+    await expect(sqlane.schedules.get({ schedule: { lane: 'digest', key: 'u1' } })).resolves.toBeNull();
 });
 
 test.runIf(isMysqlFamily)('0014 cut after each of its steps (no record): migrate() runs it again, the rows convert '

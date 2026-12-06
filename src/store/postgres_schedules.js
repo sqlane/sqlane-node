@@ -4,14 +4,11 @@ import { runDatabaseFire, runFire } from './fire_slots.js';
 import { fairGroupColumn, toJobInput } from './postgres_enqueue.js';
 import { hasLabels, rebuildLabels } from './schedule_labels.js';
 import { copyColumns, definitionOf, runRegister } from './schedule_rows.js';
+import { epochMs as sqlEpochMs, msOrNull } from './schedule_sql.js';
 
 const NOW_MS = 'floor(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint';
 const NOW = 'date_trunc(\'milliseconds\', clock_timestamp())';
-/**
- * @param {string} column
- * @returns {string} Its epoch ms.
- */
-const epochMs = column => `floor(EXTRACT(EPOCH FROM ${column}) * 1000)::bigint`;
+const epochMs = (/** @type {string} */ column) => sqlEpochMs('postgres', column);
 /** The columns of a row, as toScheduleRow reads them */
 const ROW_COLUMNS = `s.id, s.lane, s.key, s.defined_in, s.last_job_id, s.definition_hash,
     ${epochMs('s.last_slot_at')} AS last_slot_ms, ${epochMs('s.created_at')} AS created_at_ms,
@@ -29,12 +26,6 @@ const COPY_RECORD = `timing_cron text, timing_time_zone text, timing_every_ms bi
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('./fire_slots.js').ScheduleRow} ScheduleRow */
-
-/**
- * @param {unknown} value
- * @returns {number | null}
- */
-const msOrNull = value => (value === null || value === undefined ? null : Number(value));
 
 /**
  * @param {Record<string, unknown>} row

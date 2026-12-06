@@ -10,7 +10,7 @@ import { parseTiming } from './schedule_timing.js';
 import { isPlainObject, NAME_REGEXP } from './validate.js';
 
 /** The most items of one call */
-export const MAX_ITEMS = 1000;
+const MAX_ITEMS = 1000;
 const ITEM_FIELDS = ['lane', 'key', 'timing', 'payload', 'labels', 'catchUp', 'overlap', 'jitter'];
 
 /** @typedef {import('./types.js').InvalidScheduleField} InvalidScheduleField */
@@ -79,7 +79,7 @@ export function checkItemsShape(given, where, label) {
     }
 
     if (given.length < 1 || given.length > MAX_ITEMS) {
-        throw new InvalidOptionsError(`${where} takes 1 to ${MAX_ITEMS} schedules, got ${given.length}: write them in `
+        throw new InvalidOptionsError(`${where}: "${label}" takes 1 to ${MAX_ITEMS} schedules, got ${given.length}: write them in `
             + `chunks of ${MAX_ITEMS}`);
     }
 

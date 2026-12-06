@@ -216,7 +216,8 @@ async function completeOwned(executor, p, jobs, ends) {
 /**
  * The ends of the jobs of scheduled times that the completion completes (schedule_ends.js), in its statement: the
  * schedules' rows that no other transaction holds are locked `SKIP LOCKED` and written (the streak resets, the last
- * job's end is kept); the ends of the others go to `<p>schedule_job_ends`, for the sweep. Never a wait on a row.
+ * job's end is kept); the ends of the others that have a row go to `<p>schedule_job_ends`, for the sweep. Never a wait
+ * on a row.
  * @param {string} p
  * @param {number} first The index of the first of its five array parameters: schedule ids, lanes, keys, job ids,
  *     scheduled times.
@@ -256,6 +257,7 @@ function endsOf(p, first) {
             INSERT INTO ${p}schedule_job_ends (lane, schedule_key, job_id, scheduled_at, outcome, ended_at, error)
             SELECT e.lane, e.schedule_key, e.job_id, e.scheduled_at, 'completed', e.finished_at, e.last_error
               FROM ended e WHERE NOT EXISTS (SELECT 1 FROM locked l WHERE l.id = e.schedule_id)
+               AND EXISTS (SELECT 1 FROM ${p}schedules s WHERE s.id = e.schedule_id)
             RETURNING 1
         )`;
 }
@@ -572,7 +574,13 @@ export async function readRecoveryWork(executor, p, limit) {
                      )::int AS orphans,
                      EXISTS (SELECT 1 FROM ${p}jobs WHERE status = 'blocked')::int AS blocked,
                      EXISTS (SELECT 1 FROM ${p}rate_limits WHERE tat < statement_timestamp())::int AS idle_rate_keys,
-                     EXISTS (SELECT 1 FROM ${p}schedule_job_ends)::int AS job_ends
+                     EXISTS (
+                         -- Ends to fold, or orphans a day old to delete: young orphans (a schedule removed while its
+                         -- job ended) wait without a sweep
+                         SELECT 1 FROM ${p}schedule_job_ends e
+                          WHERE e.ended_at < statement_timestamp() - interval '1 day'
+                             OR EXISTS (SELECT 1 FROM ${p}schedules s WHERE s.lane = e.lane AND s."key" = e.schedule_key)
+                     )::int AS job_ends
           ) AS parts
           LEFT JOIN (
               SELECT id, lane, locked_until, fair_group FROM ${p}jobs

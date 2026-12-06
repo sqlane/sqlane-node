@@ -131,7 +131,8 @@ test('a lane\'s first schedule: its coverage starts when this process began to r
     const [first] = covers;
 
     expect(first.insert).toStrictEqual(['l']);
-    // The first read of the lane, in database time
-    expect(first.since.get('l')).toBeGreaterThanOrEqual(startedAt + 1000);
+    // The first read of the lane, in database time; the offset is 999 when a millisecond passes between the clock of
+    // the read above and that of the process
+    expect(first.since.get('l')).toBeGreaterThanOrEqual(startedAt + 999);
     expect(first.since.get('l')).toBeLessThan(startedAt + 1000 + 100);
 });

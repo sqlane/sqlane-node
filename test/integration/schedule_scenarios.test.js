@@ -1,5 +1,4 @@
-// The acceptance tests of the scenarios and tricky questions of the schedules stored as data
-// (docs/proposals/recurring_schedules/final/implementation_plan.md › Ownership): one describe per item, named by it.
+// The acceptance tests of the schedules stored as data: one describe per user scenario (S…) or tricky question (Q…).
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, describe, expect, inject, test, vi } from 'vitest';
 import {

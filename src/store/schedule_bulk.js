@@ -4,6 +4,7 @@
 // covers a key range or a missing key (no gap lock: a concurrent create of another schedule never waits). The steps
 // are schedules_bulk.js. See docs/design.md › Schedules.
 import { labelsOfJson, pausesOfJson } from './schedule_labels.js';
+import { epochMs, msOrNull, timeOf } from './schedule_sql.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {'mysql' | 'postgres'} Family */
@@ -11,18 +12,6 @@ import { labelsOfJson, pausesOfJson } from './schedule_labels.js';
 
 /** Rows per locking read, delete or update */
 const CHUNK = 1000;
-const MYSQL_EPOCH = '\'1970-01-01\'';
-
-/**
- * @param {Family} family
- * @param {string} column
- * @returns {string} Its milliseconds since the epoch.
- */
-function epochMs(family, column) {
-    return family === 'postgres'
-        ? `floor(EXTRACT(EPOCH FROM ${column}) * 1000)::bigint`
-        : `TIMESTAMPDIFF(MICROSECOND, ${MYSQL_EPOCH}, ${column}) DIV 1000`;
-}
 
 /**
  * @param {Family} family
@@ -55,27 +44,6 @@ function chunksOf(items) {
  * @returns {string}
  */
 const marks = count => Array.from({ length: count }, () => '?').join(', ');
-
-/**
- * @param {unknown} ms
- * @returns {number | null}
- */
-const msOrNull = ms => (ms === null || ms === undefined ? null : Number(ms));
-
-/**
- * @param {Family} family
- * @param {number | null} ms
- * @returns {string | null} As timestamptz or DATETIME(3) (UTC) reads it.
- */
-function timeOf(family, ms) {
-    if (ms === null) {
-        return null;
-    }
-
-    const iso = new Date(ms).toISOString();
-
-    return family === 'postgres' ? iso : iso.replace('T', ' ').replace('Z', '');
-}
 
 /**
  * A schedule's row, locked.

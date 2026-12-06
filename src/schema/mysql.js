@@ -459,6 +459,13 @@ export function mysqlMigrations(p) {
                 },
             ],
             down: [
+                // 10.x has no database-defined schedule: its rows would come back as code-defined ones that no code
+                // defines. Their labels, ends and coverage go with the tables below; jobs already added stay. A cut
+                // run runs again: the column may be gone
+                {
+                    ifColumnExists: [`${p}schedules`, 'defined_in'],
+                    sql: `DELETE FROM ${p}schedules WHERE defined_in = 'database'`,
+                },
                 {
                     ifIndexExists: [`${p}schedules`, `${p}schedules_failed`],
                     sql: `ALTER TABLE ${p}schedules DROP KEY ${p}schedules_failed, DROP KEY ${p}schedules_problem,

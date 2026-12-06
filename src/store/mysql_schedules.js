@@ -6,14 +6,10 @@ import { insertJobsMysql } from './mysql_enqueue.js';
 import { hasLabels, rebuildLabels } from './schedule_labels.js';
 import { copyColumns, definitionOf, runRegister } from './schedule_rows.js';
 import { problemOf } from './postgres_schedules.js';
+import { epochMs as sqlEpochMs, msOrNull } from './schedule_sql.js';
 
-const EPOCH = '\'1970-01-01\'';
-const NOW_MS = `TIMESTAMPDIFF(MICROSECOND, ${EPOCH}, UTC_TIMESTAMP(3)) DIV 1000`;
-/**
- * @param {string} column
- * @returns {string} Its epoch ms.
- */
-const epochMs = column => `TIMESTAMPDIFF(MICROSECOND, ${EPOCH}, ${column}) DIV 1000`;
+const NOW_MS = sqlEpochMs('mysql', 'UTC_TIMESTAMP(3)');
+const epochMs = (/** @type {string} */ column) => sqlEpochMs('mysql', column);
 /** The columns of a row, as toScheduleRow reads them */
 const ROW_COLUMNS = `s.id, s.lane, s.\`key\`, s.defined_in, s.last_job_id, s.definition_hash,
     ${epochMs('s.last_slot_at')} AS last_slot_ms, ${epochMs('s.created_at')} AS created_at_ms,
@@ -44,12 +40,6 @@ export function toUtcDatetime(ms) {
  * @returns {string}
  */
 const placeholders = values => values.map(() => '?').join(', ');
-
-/**
- * @param {unknown} value
- * @returns {number | null}
- */
-const msOrNull = value => (value === null || value === undefined ? null : Number(value));
 
 /**
  * @param {Record<string, unknown>} row

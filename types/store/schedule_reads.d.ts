@@ -24,8 +24,6 @@ export type FamilySql = {
      */
     time: (ms: number) => string;
 };
-/** A schedule shows `no_runner` when no runner that fires it stamped its coverage for this long */
-export declare const NO_RUNNER_MS = 120000;
 /**
  * One schedule, with its payload. Null: none.
  * @param {Executor} executor

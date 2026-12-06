@@ -4,6 +4,7 @@
 // holds (a fire, an app's write) gets the end in `<p>schedule_job_ends` instead, which a sweep folds into the row
 // under its lock, in the order of the ends. Nothing here waits on a schedule's row. See docs/design.md › Schedules.
 import { parseScheduleJobId } from '../schedule_ids.js';
+import { msOrNull, timeOf } from './schedule_sql.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {'mysql' | 'postgres'} Family */
@@ -59,8 +60,8 @@ import { parseScheduleJobId } from '../schedule_ids.js';
 
 /** The status that a schedule's `lastJob` keeps of an end */
 const STATUS_OF = /** @type {const} */ ({ completed: 'completed', failed: 'failed', cancelled: 'failed', removed: 'removed' });
-/** An end without its schedule's row (removed, moved): deleted after this long */
-export const ORPHAN_END_MS = 24 * 60 * 60 * 1000;
+/** An end without its schedule's row (removed, moved): deleted after this long; the recovery checks (*_final.js) too */
+const ORPHAN_END_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The jobs of scheduled times among some jobs: no run-now job, no job without a schedule.
@@ -168,27 +169,6 @@ const SQL = {
 };
 
 /**
- * @param {number | null} ms
- * @param {Family} family
- * @returns {string | null} As the family's time column reads it.
- */
-function timeOf(ms, family) {
-    if (ms === null) {
-        return null;
-    }
-
-    const iso = new Date(ms).toISOString();
-
-    return family === 'postgres' ? iso : iso.replace('T', ' ').replace('Z', '');
-}
-
-/**
- * @param {unknown} value
- * @returns {number | null}
- */
-const msOrNull = value => (value === null || value === undefined ? null : Number(value));
-
-/**
  * The rows of schedules with their end columns: locked `SKIP LOCKED` (in id order), or a plain read.
  * @param {Db} db
  * @param {readonly string[]} ids Distinct.
@@ -254,18 +234,30 @@ async function readStoredEnds({ executor, family, p }, schedules) {
 }
 
 /**
- * Inserts ends into `<p>schedule_job_ends`: no lock of a schedule's row.
+ * Inserts ends into `<p>schedule_job_ends`, of the schedules that have a row: no lock of a schedule's row. The rows
+ * come from a plain read, which sees this transaction's own deletes and takes no lock in REPEATABLE READ: the end of a
+ * removed or moved schedule would only wait for the orphan sweep, a day.
  * @param {Db} db
- * @param {readonly (Omit<JobEnd, 'endedAtMs'> & { endedAtMs: number | null })[]} ends `endedAtMs` null: the
+ * @param {readonly (Omit<JobEnd, 'endedAtMs'> & { endedAtMs: number | null })[]} all `endedAtMs` null: the
  *     `finished_at` of the job, or now (a removed job).
- * @returns {Promise<void>}
+ * @returns {Promise<number>} The ends inserted.
  */
-export async function insertEnds({ executor, family, p }, ends) {
-    if (!ends.length) {
-        return;
+async function insertEnds({ executor, family, p }, all) {
+    if (!all.length) {
+        return 0;
     }
 
     const sql = SQL[family];
+    const ids = [...new Set(all.map(end => `${end.lane}:${end.key}`))];
+    const rows = family === 'postgres'
+        ? await executor.query(`SELECT id FROM ${p}schedules WHERE id = ANY($1::text[])`, [ids])
+        : await executor.query(`SELECT id FROM ${p}schedules WHERE id IN (${ids.map(() => '?').join(', ')})`, ids);
+    const existing = new Set(rows.map(row => String(row.id)));
+    const ends = all.filter(end => existing.has(`${end.lane}:${end.key}`));
+
+    if (!ends.length) {
+        return 0;
+    }
 
     if (family === 'postgres') {
         await executor.run(`
@@ -280,14 +272,14 @@ export async function insertEnds({ executor, family, p }, ends) {
             lane: end.lane,
             schedule_key: end.key,
             job_id: end.jobId,
-            scheduled_at: timeOf(end.scheduledAtMs, family),
+            scheduled_at: timeOf(family, end.scheduledAtMs),
             outcome: end.outcome,
-            ended_at: timeOf(end.endedAtMs, family),
+            ended_at: timeOf(family, end.endedAtMs),
             error: end.errorJson,
             error_from_job: end.errorFromJob === true,
         })))]);
 
-        return;
+        return ends.length;
     }
 
     // The error of a completion: its job's, by a subquery (READ COMMITTED: a plain read)
@@ -299,8 +291,10 @@ export async function insertEnds({ executor, family, p }, ends) {
         INSERT INTO ${p}schedule_job_ends (lane, schedule_key, job_id, scheduled_at, outcome, ended_at, error)
         VALUES ${ends.map(end => `(?, ?, ?, ?, ?, COALESCE(?, (SELECT j.finished_at FROM ${p}jobs j WHERE j.id = ?),
             ${sql.now}), ${errorOf(end)})`).join(', ')}
-    `, ends.flatMap(end => [end.lane, end.key, end.jobId, timeOf(end.scheduledAtMs, family), end.outcome,
-        timeOf(end.endedAtMs, family), end.jobId, end.errorFromJob ? end.jobId : end.errorJson]));
+    `, ends.flatMap(end => [end.lane, end.key, end.jobId, timeOf(family, end.scheduledAtMs), end.outcome,
+        timeOf(family, end.endedAtMs), end.jobId, end.errorFromJob ? end.jobId : end.errorJson]));
+
+    return ends.length;
 }
 
 /**
@@ -356,10 +350,10 @@ async function updateRows({ executor, family, p }, updates) {
         `, [JSON.stringify(updates.map(update => ({
             id: update.id,
             failed: update.failed,
-            last_end_at: timeOf(update.lastEndAtMs, family),
+            last_end_at: timeOf(family, update.lastEndAtMs),
             set_last: update.lastJob !== null,
             status: update.lastJob?.status ?? null,
-            finished_at: timeOf(update.lastJob?.finishedAtMs ?? null, family),
+            finished_at: timeOf(family, update.lastJob?.finishedAtMs ?? null),
             error: update.lastJob?.errorJson ?? null,
             error_from_job: update.lastJob?.errorFromJob ?? false,
         })))]);
@@ -384,11 +378,11 @@ async function updateRows({ executor, family, p }, updates) {
             ELSE last_job_finished_at END`,
         params: withLast.flatMap(update => [update.id, update.lastJob?.status === 'removed'
             ? null
-            : timeOf(update.lastJob?.finishedAtMs ?? null, family)]),
+            : timeOf(family, update.lastJob?.finishedAtMs ?? null)]),
     };
     const parts = [
         caseOf('failed_jobs_in_a_row', updates, update => update.failed),
-        caseOf('last_end_at', updates, update => timeOf(update.lastEndAtMs, family)),
+        caseOf('last_end_at', updates, update => timeOf(family, update.lastEndAtMs)),
         ...withLast.length
             ? [
                     caseOf('last_job_status', withLast, update => update.lastJob?.status),
@@ -486,10 +480,10 @@ export async function writeEnds(db, jobs, { exact }) {
         return { deferred: 0, failed };
     }
 
-    await insertEnds(db, deferred.map(job => ({ ...job, endedAtMs: null })));
+    const inserted = await insertEnds(db, deferred.map(job => ({ ...job, endedAtMs: null })));
 
-    if (!exact) {
-        return { deferred: deferred.length, failed };
+    if (!exact || !inserted) {
+        return { deferred: inserted, failed };
     }
 
     // The streak of a row that another transaction holds: its stored count and ends, then these
@@ -506,7 +500,7 @@ export async function writeEnds(db, jobs, { exact }) {
         failed.set(id, applyEnds(state, plainStored.get(id) ?? []).failed);
     }
 
-    return { deferred: deferred.length, failed };
+    return { deferred: inserted, failed };
 }
 
 /**
@@ -620,12 +614,9 @@ export async function endFailed(db, jobId, error) {
  * @param {Db} db
  * @param {readonly string[]} jobIds
  * @param {{ outcome: 'cancelled' | 'removed', errorJson: string | null }} end
- * @returns {Promise<number>} The ends stored: none without a job of a scheduled time.
+ * @returns {Promise<number>} The ends stored: none without a job of a scheduled time, or without its schedule's row.
  */
 export async function storeEnds(db, jobIds, { outcome, errorJson }) {
-    const scheduled = scheduledJobsOf(jobIds);
-
-    await insertEnds(db, scheduled.map(job => ({ ...job, outcome, errorJson, endedAtMs: null })));
-
-    return scheduled.length;
+    return insertEnds(db, scheduledJobsOf(jobIds).map(job => Object.assign(job, { outcome, errorJson,
+        endedAtMs: null })));
 }

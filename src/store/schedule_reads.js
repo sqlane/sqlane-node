@@ -42,7 +42,7 @@ const SQL = {
 };
 
 /** A schedule shows `no_runner` when no runner that fires it stamped its coverage for this long */
-export const NO_RUNNER_MS = 120_000;
+const NO_RUNNER_MS = 120_000;
 
 /**
  * @param {Family} family
@@ -388,8 +388,12 @@ async function readPage({ executor, family, p }, params, { phase, after, limit }
         index = 'schedules_failed';
     } else if (minOverdueMs !== null) {
         index = lanes ? 'schedules_firing' : 'schedules_next';
-    } else if (phase) {
+    } else if (phase || paused === true) {
+        // A paused schedule has no next time: its rows are the null entries of the order by next time
         index = oneLane ? 'schedules_lane_next' : 'schedules_next';
+    } else if (definedIn === 'code') {
+        // The few code-defined rows, by `(defined_in, lane, fire_at)`, sorted: not a scan of every row's `(lane, key)`
+        index = 'schedules_firing';
     }
 
     const forced = (/** @type {string} */ name) => (mysql ? ` FORCE INDEX (${p}${name})` : '');
@@ -438,6 +442,11 @@ async function readPage({ executor, family, p }, params, { phase, after, limit }
 
     if (paused !== null) {
         conditions.push(`s.paused_at IS ${paused ? 'NOT ' : ''}NULL`);
+    }
+
+    if (paused === true && phase !== 2) {
+        // Paused: no next time (the index bound of the read; phase 2 has it below)
+        conditions.push('s.next_scheduled_at IS NULL');
     }
 
     if (minFailedJobsInARow !== null) {
@@ -560,8 +569,9 @@ async function noRunnerScopes({ executor, family, p }, { lanes, definedIn }) {
                  WHERE EXISTS (SELECT 1 FROM ${p}schedules s${forced('schedules_firing')}
                                 WHERE s.defined_in = 'database' AND s.lane = l.lane)`;
         } else if (mysql) {
-            lanesWithRows = `SELECT DISTINCT s.lane FROM ${p}schedules s${forced('schedules_firing')}
-                 WHERE s.defined_in = 'database'`;
+            // GROUP BY the prefix of the index: a loose index scan (a DISTINCT reads every entry on MySQL 8.4)
+            lanesWithRows = `SELECT s.lane FROM ${p}schedules s${forced('schedules_firing')}
+                 WHERE s.defined_in = 'database' GROUP BY s.defined_in, s.lane`;
         } else {
             recursive = `WITH RECURSIVE d(lane) AS (
                 (SELECT s.lane FROM ${p}schedules s WHERE s.defined_in = 'database' ORDER BY s.lane LIMIT 1)
@@ -617,8 +627,10 @@ async function readNoRunnerPage({ executor, family, p }, params, { databaseLanes
     const forced = (/** @type {string} */ name) => (mysql ? ` FORCE INDEX (${name === 'PRIMARY' ? name : `${p}${name}`})` : '');
     const key = `s.${sql.key}`;
     const order = phase === 1 ? `s.next_scheduled_at, s.lane, ${key}` : `s.lane, ${key}`;
-    // A database-defined lane's rows share their coverage, stale: only their own times count
-    const common = (/** @type {boolean} */ byLane) => {
+    // A database-defined lane's rows share their coverage, stale: only their own times count. `lane`: the lane of a
+    // part; its keyset is on the key alone (PostgreSQL estimates a row comparison by its first column: a lane after
+    // the cursor's lane, none, so a plan of one estimated row could read the whole lane), and none after its lane.
+    const common = (/** @type {boolean} */ byLane, /** @type {string | null} */ lane = null) => {
         const conditions = [byLane
             ? `s.paused_at IS NULL AND GREATEST(s.created_at, COALESCE(s.resumed_at, s.created_at)) < ${
                 sql.before(String(NO_RUNNER_MS))}`
@@ -632,7 +644,11 @@ async function readNoRunnerPage({ executor, family, p }, params, { databaseLanes
             conditions.push('s.paused_at IS NULL');
         }
 
-        if (after) {
+        if (after && lane !== null && phase !== 1) {
+            if (lane === after.lane) {
+                conditions.push(`${key} > ${param(after.key)}`);
+            }
+        } else if (after) {
             conditions.push(keysetOf(family, { phase, after, lane: 's.lane', key }, param));
         }
 
@@ -642,7 +658,7 @@ async function readNoRunnerPage({ executor, family, p }, params, { databaseLanes
     const lanes = phase === 1 || !after ? databaseLanes : databaseLanes.filter(lane => lane >= after.lane);
     const laneIndex = phase === 1 ? 'schedules_lane_next' : 'schedules_lane_key';
     const parts = lanes.map(lane => `(SELECT s.* FROM ${p}schedules s${forced(laneIndex)}
-         WHERE s.lane = ${param(lane)} AND s.defined_in = 'database' AND ${common(true)}
+         WHERE s.lane = ${param(lane)} AND s.defined_in = 'database' AND ${common(true, lane)}
          ORDER BY ${order} LIMIT ${Number(limit)})`);
 
     if (codeIds.length) {

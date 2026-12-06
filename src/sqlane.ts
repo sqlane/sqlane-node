@@ -174,7 +174,7 @@ export interface SqlaneLanes<C = any> {
 export interface SqlaneJobs<C = any> {
     /**
      * Reads one job, with its payload.
-     * @param jobId The full id, as `enqueue` returns it: `<lane>:<dedupeKey>`, a slot id, or a ULID.
+     * @param jobId The full id, as `enqueue` returns it: `<lane>:<dedupeKey>`, a schedule's job id, or a ULID.
      * @returns The job. Null: no job has this id, or the string cannot be a job id.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanejobsget | jobs.get}
      */
@@ -490,7 +490,7 @@ export interface Sqlane<C> {
     /** The jobs in the database: read them; retry, rerun, cancel or remove them in bulk. */
     readonly jobs: SqlaneJobs<C>;
 
-    /** The schedules: list them; run a slot by hand; pause, resume or remove one in every process. */
+    /** The schedules: create, change, list, pause, resume, remove, run now and move them. */
     readonly schedules: SqlaneSchedules<C>;
 
     /** The `sqlane_*` tables: create, update, roll back or drop them; check them. */

@@ -12,12 +12,10 @@ import {
 import { withSchemaError } from './global_pauses.js';
 import { shown } from './jobs_api.js';
 import { checkItems, checkItemShape, checkItemsShape, invalidScheduleError } from './schedule_fields.js';
-import { underSavepoint } from './store/savepoint.js';
-import { isQuickRetryError } from './transient_error.js';
+import { inScheduleTransaction } from './schedule_transaction.js';
 import { checkConnection, checkObject } from './validate.js';
 
 /** Tries of a write in a transaction of sqlane's own, on a deadlock or a serialization failure */
-const MAX_OWN_TRIES = 3;
 
 /** @typedef {import('./types.js').ScheduleWriteResult} ScheduleWriteResult */
 /** @typedef {import('./types.js').InvalidScheduleField} InvalidScheduleField */
@@ -335,47 +333,7 @@ export function createScheduleWrites({
         const run = async (executor) => {
             await store.writeSchedules(executor, call);
         };
-        const isRefusal = (/** @type {unknown} */ error) => error === decided.error;
-        let owned = false;
-
-        await withSchemaError(where, async () => {
-            for (let tries = 1; ; tries++) {
-                const ownRun = adapter.poolTransaction?.(connection, run) ?? null;
-
-                if (!ownRun) {
-                    break;
-                }
-
-                owned = true;
-
-                try {
-                    // oxlint-disable-next-line no-await-in-loop -- one try after the other
-                    await ownRun;
-
-                    return;
-                } catch (error) {
-                    if (isRefusal(error) || !isQuickRetryError(error) || tries >= MAX_OWN_TRIES) {
-                        throw error;
-                    }
-                }
-            }
-
-            // The caller's transaction. MySQL and MariaDB: no savepoint (a driver may refuse SAVEPOINT); a refusal is
-            // decided before any change is written, and the write deletes the rows it inserted. PostgreSQL: under a
-            // savepoint, as a failed statement aborts the transaction
-            if (adapter.dialect !== 'postgres') {
-                await adapter.inTransaction(connection, run);
-
-                return;
-            }
-
-            const error = await adapter.inTransaction(connection, executor => underSavepoint(executor, 'sqlane_schedules',
-                run));
-
-            if (error) {
-                throw error;
-            }
-        });
+        const { owned } = await withSchemaError(where, () => inScheduleTransaction(adapter, connection, run));
 
         if (decided.changed) {
             wake(connection, checked.lane, owned);
