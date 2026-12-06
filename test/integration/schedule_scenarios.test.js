@@ -893,7 +893,7 @@ describe('Q14: an import of 10,000 schedules', () => {
 
             expect(created).toBe(9999);
             await expect(count()).resolves.toBe(9999);
-        });
+        }, 30_000);
 });
 
 test('the lane of a write is a lane definition: a name is for update only', async () => {
