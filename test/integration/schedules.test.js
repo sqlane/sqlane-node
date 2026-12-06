@@ -1250,6 +1250,16 @@ describe('overlap: prevent', () => {
     });
 });
 
+/**
+ * @param {string} sql
+ * @param {string} p
+ * @returns {boolean} The read of the soonest `fire_at` of the database-defined schedules of a runner's lanes (R3): a
+ *     SELECT of the schedules, of no other table of them.
+ */
+function isLaneRead(sql, p) {
+    return /^\s*SELECT\b[\s\S]*\bfire_at\b/.test(sql) && !sql.includes(`${p}schedule_`);
+}
+
 describe('schedules end to end', () => {
     test('4 instances, every 1s: one job per time, one event per job', async () => {
         const { p } = await freshSqlane();
@@ -1534,7 +1544,7 @@ describe('schedules end to end', () => {
         await expect(readJobs(p)).resolves.toStrictEqual([]);
     });
 
-    test('without schedules: no statement on the tables of the schedules', async () => {
+    test('without schedules: the read of the database-defined ones per poll only (R3); no job writes them', async () => {
         const { p } = await freshSqlane();
         /** @type {string[]} */
         const statements = [];
@@ -1559,7 +1569,13 @@ describe('schedules end to end', () => {
         await sqlane.close({ deadline: 0 });
 
         expect(statements.length).toBeGreaterThan(0);
-        expect(statements.filter(sql => sql.includes(`${p}schedule`))).toStrictEqual([]);
+
+        const onSchedules = statements.filter(sql => sql.includes(`${p}schedule`));
+
+        // A runner reads its lanes' database-defined schedules at each poll: one SELECT, nothing else (no coverage,
+        // no unfinished rows: the job of the enqueue is no scheduled job)
+        expect(onSchedules.length).toBeGreaterThan(0);
+        expect(onSchedules.filter(sql => !isLaneRead(sql, p))).toStrictEqual([]);
     });
 });
 

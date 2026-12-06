@@ -260,10 +260,12 @@ row per job whose run wrote progress. A read shows it only while the job is `run
 | `last_job_id`, `last_job_scheduled_at`, `last_job_late` | null               | The job of the latest handled time that added one.                                     |
 | `created_at`, `updated_at`                              | ts(3)              | Times at or before `created_at` never get a job.                                       |
 | `paused_at`                                             | ts(3) null         | The global pause: no process fires it.                                                 |
+| `write_token`                                           | varchar(26) null   | MySQL and MariaDB: marks the rows that a `sqlane.schedules` write inserted.            |
 
-Each fire reads and writes by primary key; the reads (`schedules.get`, `list`) seek `(lane, key)`. An app without
-schedules never touches it. sqlane deletes a row only at `schedules.remove()`: services that share the table each know
-only their own schedules.
+Each fire of a code-defined schedule reads and writes by primary key; the reads (`schedules.get`, `list`) seek
+`(lane, key)`. The database-defined ones are found by `(defined_in, lane, fire_at)` (`schedules_firing`): a runner
+reads the soonest `fire_at` of its lanes once per poll, one index descent per lane, also when they have none. sqlane
+deletes a row only at `schedules.remove()`: services that share the table each know only their own schedules.
 
 ### `sqlane_schedule_unfinished_jobs`
 
@@ -443,7 +445,8 @@ fail on the missing table or column. The downs drop the tables and the column, a
 them: a job then never replies, and its progress is gone.
 
 `0014_schedules_as_data` adds the definition columns of `<prefix>schedules` and `(lane, key)` unique, makes
-`last_slot_at` nullable, drops `spec`, and creates `<prefix>schedule_unfinished_jobs` and `<prefix>schedule_coverage`.
+`last_slot_at` nullable, drops `spec`, adds the index `schedules_firing` `(defined_in, lane, fire_at)` and, on MySQL
+and MariaDB, the column `write_token`, and creates `<prefix>schedule_unfinished_jobs` and `<prefix>schedule_coverage`.
 It converts the rows of 10.x in place: `key` from the id (a row without `:`, of 9.x, is deleted), the timing from
 `spec` (`unknown` gives a null timing), and a row of each unfinished job whose id has the schedule form. Each step runs
 again without change (`WHERE key IS NULL`, `ON CONFLICT DO NOTHING` / `INSERT IGNORE`, guards on the catalog on MySQL).
@@ -1172,6 +1175,51 @@ schedules ([`store/fire_slots.js`](../src/store/fire_slots.js), the SQL of each 
 A row that another process holds is skipped, never waited for: it is **busy**. About 1 s later, the process reads the
 row with one plain `SELECT`. If it moved, the time is taken. If not, the process fires again, with a backoff of up to
 60 s. A missing row (after `schedules.remove()`) is inserted again, created just before the time, so the time fires.
+
+**Database-defined schedules.** `sqlane.schedules.create`, `upsert` and `update` (and their `…Many`) write rows with
+`defined_in = 'database'` ([`schedules_api.js`](../src/schedules_api.js), the steps in
+[`store/schedule_writes.js`](../src/store/schedule_writes.js)):
+
+1. The call is checked whole before any statement: its shape (1–1000 items, one lane, distinct keys:
+   `InvalidOptionsError`), then every field of every item (`schedule_fields.js`). The payload is checked as an enqueue
+   would build the job: with a lane definition, its `fairGroup` and limit functions run on it.
+2. In the caller's transaction, or in a pool transaction of sqlane (retried on a deadlock or a serialization
+   failure). The refusal is decided after the rows are locked and compared, before any change is written. PostgreSQL
+   runs the call under a savepoint, as an error aborts the transaction. MySQL and MariaDB use none (Prisma prepares
+   every statement, and MySQL cannot prepare `SAVEPOINT`): a refusal deletes the rows that the call inserted, by its
+   token. Either way nothing is written and the transaction stays usable; on MySQL and MariaDB, a client outside a
+   transaction commits each statement on its own.
+3. One read of the database clock first; the next time and `every_from` are computed in JS from it, so an `every`
+   counts from the write and a cron's first time is the first after it.
+4. The existing rows are locked and compared in JS with the given fields (`schedule_changes.js`): an omitted field
+   keeps its value and is not compared; the payload compares as canonical JSON. Only rows with a change are written,
+   in one `UPDATE`; a changed timing restarts its next time from the write, a changed jitter moves `fire_at` only.
+5. A created or changed row wakes the runners: the local one directly (after the commit when the adapter can tell),
+   the others by `NOTIFY` `s:<lane>` on PostgreSQL (with the commit), else the hint. A hint (or a local wake) that may
+   come before the commit reads again after 250 ms, 1 s and 3 s; a wake during a read reads once more after it.
+
+**PostgreSQL** locks the existing rows (`FOR UPDATE`, with the clock in the same statement), inserts the new ones with
+`ON CONFLICT DO NOTHING`, and locks those that a concurrent insert won. **MySQL and MariaDB** never read a missing
+key with a lock: under the caller's REPEATABLE READ, it takes a gap lock, and two such writers deadlock at their
+inserts. Create and upsert insert every row with a no-op `ON DUPLICATE KEY UPDATE write_token = write_token`: an
+existing row gets an exclusive record lock and no write, an inserted one the call's token. A locking read of the rows,
+which all exist now, reads them as they are and tells the inserted ones by the token. Update locks only the ids that a
+plain read found. An unchanged row is not written (no row version, no binlog event). The SQL is the same on both: no
+`VALUES()` or row alias. No column records what changed: the comparison is in JS.
+
+**Their fire** (R3). A runner fires the database-defined schedules of the lanes it mounts a handler or a
+`defineScheduleFiring` of ([`schedule_firing.js`](../src/schedule_firing.js)). At each poll, on a wake, and at the
+soonest known `fire_at`, one read gives the soonest `fire_at` per lane (PostgreSQL: one index descent per lane;
+MySQL and MariaDB: `GROUP BY defined_in, lane`, a loose index scan; MariaDB 500 lanes per statement, below its
+`in_predicate_conversion_threshold`, which turns a longer `IN` list into a join over every database-defined row).
+Lanes without rows cost nothing more. The lanes
+with rows get the coverage of the scope `''` (inserted once per process, stamped as above); each due lane is fired in
+transactions of up to 100 rows: `… WHERE defined_in = 'database' AND lane = ? AND fire_at <= now ORDER BY fire_at
+FOR UPDATE SKIP LOCKED` (PostgreSQL: `now` is `(SELECT clock_timestamp())`, an index bound, not a filter), then the decision and the writes of the code-defined fire, with the payload and settings of
+the locked row. Every decided row moves `next_scheduled_at` and `fire_at`, so a lost or skipped time never stays due. A
+job that the runner's lane definition cannot build backs its row off (`fire_at` = now + 5 s, doubling to 60 s), with
+an `error` event `schedule_fire`. `drain()` fires nothing. A write and a fire of one row wait for each other on its
+lock: the job has the old payload or the new one.
 
 **Why at most one job per time.** A time is decided only while the transaction holds the row lock. The row and the
 jobs commit together. `last_slot_at` outlives the job's retention, so the dedupe is permanent. The job id

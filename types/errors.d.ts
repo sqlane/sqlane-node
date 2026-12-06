@@ -236,3 +236,69 @@ export declare class InvalidScheduleError extends SqlaneError {
         invalidFields: readonly import('./types.js').InvalidScheduleField[];
     });
 }
+/**
+ * `sqlane.schedules.create()` or `createMany()` with `ifExists: 'throw'` found schedules with the keys: `schedules`
+ * lists each, with where it is defined. Nothing was written.
+ */
+export declare class ScheduleAlreadyExistsError extends SqlaneError {
+    /** @readonly */
+    schedules: readonly {
+        lane: string;
+        key: string;
+        definedIn: 'code' | 'database';
+    }[];
+    /**
+     * @param {string} message
+     * @param {ErrorOptions & { schedules: readonly { lane: string, key: string, definedIn: 'code' | 'database' }[] }}
+     *     options
+     */
+    constructor(message: string, options: ErrorOptions & {
+        schedules: readonly {
+            lane: string;
+            key: string;
+            definedIn: 'code' | 'database';
+        }[];
+    });
+}
+/**
+ * A call named schedules that do not exist, without `ifNotFound: 'report'`: `schedules` lists them. Nothing was
+ * written.
+ */
+export declare class ScheduleNotFoundError extends SqlaneError {
+    /** @readonly */
+    schedules: readonly {
+        lane: string;
+        key: string;
+    }[];
+    /**
+     * @param {string} message
+     * @param {ErrorOptions & { schedules: readonly { lane: string, key: string }[] }} options
+     */
+    constructor(message: string, options: ErrorOptions & {
+        schedules: readonly {
+            lane: string;
+            key: string;
+        }[];
+    });
+}
+/**
+ * A write of a definition (`upsert`, `update`) named a code-defined schedule: `schedules` lists them. Nothing was
+ * written. A code-defined schedule changes with a deploy.
+ */
+export declare class ScheduleDefinedInCodeError extends SqlaneError {
+    /** @readonly */
+    schedules: readonly {
+        lane: string;
+        key: string;
+    }[];
+    /**
+     * @param {string} message
+     * @param {ErrorOptions & { schedules: readonly { lane: string, key: string }[] }} options
+     */
+    constructor(message: string, options: ErrorOptions & {
+        schedules: readonly {
+            lane: string;
+            key: string;
+        }[];
+    });
+}

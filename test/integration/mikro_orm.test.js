@@ -14,6 +14,7 @@ import { createSqlane, defineConcurrencyLimit, defineLane } from '../../src/inde
 import { poolTransactionIsolation, readCommitted, readsAcrossCommit } from './helpers/isolation.js';
 import { preparedAfterAJob } from './helpers/prepared_statements.js';
 import { checkJobsBulk } from './helpers/jobs_bulk_checks.js';
+import { checkScheduleWrites } from './helpers/schedule_write_checks.js';
 import { checkJobsRead } from './helpers/jobs_read_checks.js';
 import { checkForwardAndProgress, checkReplyEnd, checkReplyEnqueue } from './helpers/reply_checks.js';
 import { checkSchemaChanges, SCHEMA_CHANGES } from './helpers/schema_checks.js';
@@ -191,6 +192,16 @@ describe.each([
         const { sqlane } = await freshSqlane();
 
         await expect(checkJobsBulk(
+            sqlane,
+            orm.em,
+            func => orm.em.transactional((/** @type {any} */ em) => func(em)),
+        )).resolves.toBeUndefined();
+    });
+
+    test('sqlane.schedules: writes through the adapter; a refusal in its transaction leaves it usable', async () => {
+        const { sqlane } = await freshSqlane();
+
+        await expect(checkScheduleWrites(
             sqlane,
             orm.em,
             func => orm.em.transactional((/** @type {any} */ em) => func(em)),

@@ -9,6 +9,7 @@ import { createSqlane, defineConcurrencyLimit, defineLane } from '../../src/inde
 import { poolTransactionIsolation, readCommitted, readsAcrossCommit } from './helpers/isolation.js';
 import { dialectOptions } from './helpers/test_adapter.js';
 import { checkJobsBulk } from './helpers/jobs_bulk_checks.js';
+import { checkScheduleWrites } from './helpers/schedule_write_checks.js';
 import { checkJobsRead } from './helpers/jobs_read_checks.js';
 import { checkForwardAndProgress, checkReplyEnd, checkReplyEnqueue } from './helpers/reply_checks.js';
 import { checkSchemaChanges, SCHEMA_CHANGES } from './helpers/schema_checks.js';
@@ -179,6 +180,16 @@ describe.each([
         const { sqlane } = await freshSqlane();
 
         await expect(checkJobsBulk(
+            sqlane,
+            dataSource,
+            func => dataSource.transaction((/** @type {any} */ manager) => func(manager)),
+        )).resolves.toBeUndefined();
+    });
+
+    test('sqlane.schedules: writes through the adapter; a refusal in its transaction leaves it usable', async () => {
+        const { sqlane } = await freshSqlane();
+
+        await expect(checkScheduleWrites(
             sqlane,
             dataSource,
             func => dataSource.transaction((/** @type {any} */ manager) => func(manager)),

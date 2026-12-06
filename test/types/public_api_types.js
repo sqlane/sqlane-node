@@ -10,14 +10,19 @@ import {
     defineLane,
     defineRateLimit,
     defineSchedule,
+    defineScheduleFiring,
     FatalJobError,
     IgnoredJobsError,
     InvalidResultError,
+    InvalidScheduleError,
     JobCancelledError,
     JobRemovedError,
     nextScheduledTimes,
     RateLimitedError,
     RetryJobError,
+    ScheduleAlreadyExistsError,
+    ScheduleDefinedInCodeError,
+    ScheduleNotFoundError,
 } from '@sqlane/core';
 import knex from 'knex';
 import { drizzleAdapter } from '@sqlane/core/adapter-drizzle';
@@ -498,6 +503,58 @@ export async function publicApiTypes() {
     expectTypeOf(schedule.paused).toBeBoolean();
     // @ts-expect-error the fields of 10.x are gone
     void schedule.lastJobId;
+
+    // The writes of database-defined schedules: one params object, `connection` required (a connection of the adapter)
+    const created = await schedules.create({
+        connection,
+        schedule: { lane: syncOrder, key: 'user:5', timing: { cron: '0 8 * * *', timeZone: 'Asia/Kolkata' },
+            payload: { orderId: 5 }, jitter: '1m', catchUp: 'none', overlap: 'prevent', labels: { team: 'x' } },
+        ifExists: 'keep',
+    });
+
+    expectTypeOf(created).toEqualTypeOf(/** @type {import('@sqlane/core').ScheduleWriteResult} */ (anyValue()));
+    expectTypeOf(created.outcome).toEqualTypeOf(/** @type {import('@sqlane/core').ScheduleWriteOutcome} */ ('created'));
+    expectTypeOf(created.changedFields)
+        .toEqualTypeOf(/** @type {import('@sqlane/core').ScheduleField[]} */ ([]));
+    expectTypeOf(created.nextScheduledAt).toEqualTypeOf(/** @type {Date | null} */ (null));
+    expectTypeOf(await schedules.createMany({ connection: mysqlPool, ifInvalid: 'report',
+        schedules: [{ lane: syncOrder, key: 'a', timing: { every: '1h' }, payload: { orderId: 1 } }] }))
+        .toEqualTypeOf(/** @type {import('@sqlane/core').ScheduleWriteResult[]} */ ([]));
+    await schedules.upsert({ connection, schedule: { lane: job, key: 'a', timing: { every: '1h' }, payload: {} } });
+    await schedules.upsertMany({ connection, schedules: [{ lane: job, key: 'a', timing: { every: '1h' }, payload: {} }] });
+    // update: a lane name or definition; only the fields to change
+    await schedules.update({ connection, schedule: { lane: 'build_report', key: 'a', payload: { any: 1 } },
+        ifNotFound: 'report' });
+    await schedules.update({ connection, schedule: { lane: syncOrder, key: 'a', payload: { orderId: 2 } } });
+    await schedules.updateMany({ connection, schedules: [{ lane: syncOrder, key: 'a', jitter: null }],
+        ifNotFound: 'report', ifInvalid: 'report' });
+    // @ts-expect-error the connection is required
+    await schedules.create({ schedule: { lane: job, key: 'a', timing: { every: '1h' }, payload: {} } });
+    // @ts-expect-error a pg pool is not a connection of the mysql2 adapter
+    await sqlane.schedules.create({ connection: pgPool, schedule: { lane: job, key: 'a', timing: { every: '1h' }, payload: {} } });
+    // @ts-expect-error create takes a lane definition, not a name
+    await schedules.create({ connection, schedule: { lane: 'build_report', key: 'a', timing: { every: '1h' }, payload: {} } });
+    // @ts-expect-error the payload of the lane
+    await schedules.create({ connection, schedule: { lane: syncOrder, key: 'a', timing: { every: '1h' }, payload: {} } });
+    // @ts-expect-error create needs a timing
+    await schedules.create({ connection, schedule: { lane: job, key: 'a', payload: {} } });
+    // @ts-expect-error not a choice of create
+    await schedules.create({ connection, schedule: { lane: job, key: 'a', timing: { every: '1h' }, payload: {} }, ifExists: 'replace' });
+    // @ts-expect-error upsert has no ifExists
+    await schedules.upsert({ connection, schedule: { lane: job, key: 'a', timing: { every: '1h' }, payload: {} }, ifExists: 'keep' });
+    // The errors of the writes: the schedules they refer to
+    /** @type {readonly { lane: string, key: string }[]} */
+    const refs = [];
+
+    expectTypeOf(new ScheduleAlreadyExistsError('', { schedules: [] }).schedules)
+        .toEqualTypeOf(/** @type {readonly { lane: string, key: string, definedIn: 'code' | 'database' }[]} */ ([]));
+    expectTypeOf(new ScheduleNotFoundError('', { schedules: refs }).schedules).toEqualTypeOf(refs);
+    expectTypeOf(new ScheduleDefinedInCodeError('', { schedules: refs }).schedules).toEqualTypeOf(refs);
+    expectTypeOf(new InvalidScheduleError('', { invalidFields: [] }).invalidFields)
+        .toEqualTypeOf(/** @type {readonly import('@sqlane/core').InvalidScheduleField[]} */ ([]));
+    // defineScheduleFiring: a part of a mount
+    runner.mount([defineScheduleFiring(job)]);
+    expectTypeOf(runner.getStatus(job).firesDatabaseSchedules).toBeBoolean();
 
     // get: by lane and key, or by definition; the payload type of a lane definition
     const one = await schedules.get({ schedule: { lane: syncOrder, key: 'a' } });

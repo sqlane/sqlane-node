@@ -29,6 +29,11 @@ export type AttachedRunner = {
      * Its schedules, by id.
      */
     schedules: () => ReadonlyMap<string, import('./schedule.js').ScheduleEntry>;
+    /**
+     * A write of the database-defined schedules of
+     * the lane: committed, or its commit is to come.
+     */
+    onScheduleWrite: (lane: string, committed: boolean) => void;
 };
 export type SqlaneInternals = {
     adapter: import('./types.js').Adapter<any>;

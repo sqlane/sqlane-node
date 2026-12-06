@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 /**
  * @typedef {object} Context
  * @property {any} lib The module of sqlane: `createSqlane`, `createRunner`, `defineLane`, `defineHandler`,
- *     `defineSchedule`.
+ *     `defineSchedule`, `defineScheduleFiring`.
  * @property {(options?: Record<string, unknown>) => any} create A sqlane instance on the scenario's database, with
  *     these options on top of its adapter.
  * @property {(sqlane: any, options?: Record<string, unknown>) => any} createRunner The runner of an instance:
@@ -30,6 +30,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
  */
 
 const NAMES = 1000;
+/** The stall recovery and the cleanup: off, so that a window holds the work of the scenario only */
+const QUIET = { recoveryIntervalMs: 2_000_000_000, cleanupIntervalMs: 2_000_000_000 };
+/** The reads of the idle scenario */
+const IDLE_READS = 10;
 /** The statement that looks for the lanes with due jobs: the same `delay_ms` column in every dialect */
 const ROUNDS = /\bdelay_ms\b/;
 const JOBS = 200;
@@ -407,6 +411,89 @@ export const SCENARIOS = [
             await sqlane.close();
 
             return { operations: NAMES, stats };
+        },
+    },
+    {
+        name: 'schedule_database',
+        unit: 'time of 1000 database-defined `every: \'10s\'` schedules of one lane, fired by a defineScheduleFiring',
+        async run({ lib, create, createRunner, pool, measure }) {
+            const lane = lib.defineLane({ name: 'digest' });
+            let fired = 0;
+            const sqlane = create({
+                timings: QUIET,
+                onEvent: (/** @type {{ type: string }} */ event) => {
+                    if (event.type === 'schedule_fired') {
+                        fired++;
+                    }
+                },
+            });
+            const runner = createRunner(sqlane);
+
+            await sqlane.schema.migrate();
+
+            // One write: their times are the same, 10 s apart from the write on
+            const [first] = await sqlane.schedules.createMany({
+                connection: pool,
+                schedules: Array.from({ length: NAMES }, (_, index) => ({
+                    lane,
+                    key: `user:${String(index).padStart(4, '0')}`,
+                    timing: { every: '10s' },
+                    payload: { user: index },
+                })),
+            });
+
+            runner.mount([lib.defineScheduleFiring(lane)]);
+            await runner.start();
+
+            // The second time, from 2 s before it: the first one covers the lane
+            const time = first.nextScheduledAt.getTime() + 10_000;
+
+            await sleep(time - 2000 - Date.now());
+
+            const stats = await measure(async () => {
+                fired = 0;
+                await waitUntil(() => fired >= NAMES, 20_000,
+                    () => `schedule_database: ${fired} of ${NAMES} times fired`);
+            });
+
+            await sqlane.close();
+
+            return { operations: NAMES, stats };
+        },
+    },
+    {
+        name: 'idle_poll',
+        unit: 'read of a started runner with handlers of 1000 lanes and no database-defined schedule: one per poll',
+        // The polls for due jobs: their count depends on timing
+        timing: ROUNDS,
+        async run({ lib, create, createRunner, measure }) {
+            const jobs = definitions(lib, NAMES);
+            let reads = 0;
+            const sqlane = create({
+                pollInterval: '200ms',
+                timings: { ...QUIET, scheduleFiring: { onWake: () => {
+                    reads++;
+                } } },
+            });
+            const runner = createRunner(sqlane);
+
+            handleAll(lib, runner, jobs);
+            await sqlane.schema.migrate();
+            await runner.start();
+            // After a read and its statement: the window starts and ends between two reads, 200 ms apart
+            reads = 0;
+            await waitUntil(() => reads > 0, 5000, () => 'idle_poll: no read');
+            await sleep(50);
+
+            const stats = await measure(async () => {
+                reads = 0;
+                await waitUntil(() => reads >= IDLE_READS, 10_000, () => `idle_poll: ${reads} reads`);
+                await sleep(50);
+            });
+
+            await sqlane.close();
+
+            return { operations: IDLE_READS, stats };
         },
     },
 ];

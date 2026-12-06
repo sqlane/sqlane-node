@@ -8,6 +8,7 @@ import { dropTables, rollbackMigrations, runMigrations } from './migrations.js';
 import { findSchemaProblems, getMigrationStatus } from './schema_status.js';
 import { DEFAULT_MAX_PAYLOAD_BYTES, DEFAULT_MAX_PROGRESS_BYTES } from './payload.js';
 import { createScheduleReads } from './schedule_reads.js';
+import { createScheduleWrites } from './schedules_api.js';
 import { checkServer } from './server_check.js';
 import { createJobsApi } from './jobs_api.js';
 import { createBulk } from './jobs_bulk.js';
@@ -350,6 +351,16 @@ export function createSqlane(options) {
         })),
         schedules: Object.freeze({
             ...createScheduleReads({ store }),
+            ...createScheduleWrites({
+                store,
+                adapter,
+                defaults,
+                maxPayloadBytes,
+                notifyChannel,
+                hintChannel,
+                attached: () => attached,
+                reportError,
+            }),
             ...pauses.schedules,
         }),
     };

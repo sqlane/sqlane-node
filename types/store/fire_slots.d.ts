@@ -32,6 +32,10 @@ export type SlotCandidate = {
      * The row is missing (after a recheck): insert it first, so this time fires.
      */
     insertMissing?: boolean;
+    /**
+     * A database-defined schedule: the payload of its row, read under its lock.
+     */
+    payloadJson?: string;
 };
 export type ScheduleRow = {
     id: string;
@@ -58,6 +62,18 @@ export type ScheduleRow = {
         coveredSinceMs: number;
         lastFiredMs: number | null;
     } | null;
+};
+export type DueRow = ScheduleRow & DefinitionColumns;
+export type DefinitionColumns = {
+    cron: string | null;
+    timeZone: string | null;
+    everyMs: number | null;
+    everyFromMs: number | null;
+    payloadJson: string | null;
+    catchUp: 'latest' | 'none';
+    overlap: 'allow' | 'prevent';
+    jitterMs: number | null;
+    offsetMs: number;
 };
 export type ClockSample = {
     dbNowMs: number;
@@ -97,6 +113,25 @@ export type FireResult = {
      * The ids whose due time is ahead of the database clock.
      */
     deferred: string[];
+    /**
+     * A
+     * database-defined schedule whose job could not be built: its row waits for `retryDelayMs`, its time not handled.
+     */
+    failed?: {
+        id: string;
+        lane: string;
+        key: string;
+        slot: number;
+        error: unknown;
+    }[];
+    /**
+     * A database-defined schedule whose timing this version cannot read: not written.
+     */
+    unreadable?: string[];
+    /**
+     * The rows that the lock pass got.
+     */
+    locked?: number;
 };
 export type FireParams = {
     /**
@@ -111,6 +146,31 @@ export type FireParams = {
     /**
      * The clock of the process, for the samples.
      */
+    now: () => number;
+    limits: import('../schedule_decision.js').DecisionLimits;
+    /**
+     * For tests.
+     */
+    hooks?: {
+        afterLock?: () => Promise<void>;
+        afterInsert?: () => Promise<void>;
+    };
+};
+export type DatabaseFireParams = {
+    lane: string;
+    /**
+     * The most rows of the pass.
+     */
+    limit: number;
+    /**
+     * Throws: the row waits, see `retryDelayMs`.
+     */
+    buildJob: (candidate: SlotCandidate, late: boolean) => NewJob;
+    /**
+     * The wait of a row whose job could not be built.
+     */
+    retryDelayMs: (id: string) => number;
+    notifyChannel: string | null;
     now: () => number;
     limits: import('../schedule_decision.js').DecisionLimits;
     /**
@@ -168,6 +228,14 @@ export type FireStatements = {
      * Sorted by id.
      */
     updateRows: (executor: Executor, p: string, writes: RowWrite[]) => Promise<void>;
+    /**
+     * The due database-defined rows of a lane, the soonest first, `FOR UPDATE SKIP
+     * LOCKED`, with the coverage of the lane's scope `''` (not locked).
+     */
+    lockDue?: (executor: Executor, p: string, lane: string, limit: number) => Promise<{
+        dbNowMs: number | null;
+        rows: DueRow[];
+    }>;
 };
 export type Executor = import('../types.js').Executor;
 export type NewJob = import('../new_job.js').NewJob;
@@ -189,3 +257,26 @@ export type LockedRows = {
  * @returns {Promise<FireResult>}
  */
 export declare function runFire(executor: import('../types.js').Executor, p: string, statements: FireStatements, params: FireParams): Promise<FireResult>;
+/**
+ * Fires the due database-defined schedules of a lane: locks its due rows (the soonest first, `SKIP LOCKED`), then
+ * decides the latest due time of each, as `runFire` does for code-defined ones. The payload comes from the locked row:
+ * a job never mixes two versions of a schedule. Call it in a queue transaction.
+ * @param {import('../types.js').Executor} executor
+ * @param {string} p
+ * @param {FireStatements} statements With `lockDue`.
+ * @param {DatabaseFireParams} params
+ * @returns {Promise<FireResult>}
+ */
+export declare function runDatabaseFire(executor: import('../types.js').Executor, p: string, statements: FireStatements, params: DatabaseFireParams): Promise<FireResult>;
+export type LockedState = {
+    statements: FireStatements;
+    clock: ClockSample | null;
+    candidates: SlotCandidate[];
+    rowsById: Map<string, ScheduleRow>;
+    /**
+     * Database: every decided time moves the row's next time (its `fire_at` would
+     * stay due), and a job that cannot be built waits.
+     */
+    kind: 'code' | 'database';
+    retryDelayMs: ((id: string) => number) | null;
+};

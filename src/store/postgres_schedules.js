@@ -1,8 +1,8 @@
 // The schedules on PostgreSQL: their rows, their coverage, and the fire of their scheduled times. See docs/design.md ›
 // Schedules.
-import { runFire } from './fire_slots.js';
+import { runDatabaseFire, runFire } from './fire_slots.js';
 import { fairGroupColumn, toJobInput } from './postgres_enqueue.js';
-import { copyColumns, runRegister } from './schedule_rows.js';
+import { copyColumns, definitionOf, runRegister } from './schedule_rows.js';
 
 const NOW_MS = 'floor(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint';
 const NOW = 'date_trunc(\'milliseconds\', clock_timestamp())';
@@ -15,6 +15,9 @@ const epochMs = column => `floor(EXTRACT(EPOCH FROM ${column}) * 1000)::bigint`;
 const ROW_COLUMNS = `s.id, s.lane, s.key, s.defined_in, s.last_job_id, s.definition_hash,
     ${epochMs('s.last_slot_at')} AS last_slot_ms, ${epochMs('s.created_at')} AS created_at_ms,
     ${epochMs('s.paused_at')} AS paused_at_ms, ${epochMs('s.next_scheduled_at')} AS next_ms`;
+/** The definition of a database-defined row, as toDueRow reads it */
+const DEFINITION_COLUMNS = `s.timing_cron, s.timing_time_zone, s.timing_every_ms, ${epochMs('s.every_from')} AS every_from_ms,
+    s.payload::text AS payload_json, s.catch_up, s.overlap, s.jitter_ms, s.jitter_offset_ms`;
 /** The definition copy, as jsonb_to_recordset reads copyColumns() */
 const COPY_RECORD = `timing_cron text, timing_time_zone text, timing_every_ms bigint, every_from timestamptz,
     payload text, catch_up text, overlap text, jitter_ms bigint, jitter_offset_ms bigint, definition_hash text`;
@@ -214,6 +217,23 @@ const FIRE_STATEMENTS = {
 
         return new Set(rows.map(row => `${row.lane}:${row.schedule_key}`));
     },
+    lockDue: async (executor, p, lane, limit) => {
+        // On the index (defined_in, lane, fire_at), bounded by the time (an InitPlan: clock_timestamp() alone is a
+        // filter, which reads every row of the lane); the coverage of the lane's scope '' is read, not locked
+        const rows = await executor.query(`
+            SELECT ${ROW_COLUMNS}, ${DEFINITION_COLUMNS}, ${epochMs('c.covered_since')} AS covered_since_ms,
+                   ${epochMs('c.last_fired_at')} AS last_fired_ms, ${NOW_MS} AS db_now_ms
+              FROM ${p}schedules AS s
+              LEFT JOIN ${p}schedule_coverage AS c ON c.lane = s.lane AND c.scope = ''
+             WHERE s.defined_in = 'database' AND s.lane = $1 AND s.fire_at <= (SELECT clock_timestamp())
+             ORDER BY s.fire_at LIMIT $2 FOR UPDATE OF s SKIP LOCKED
+        `, [lane, limit]);
+
+        return {
+            dbNowMs: rows.length ? Number(rows[0].db_now_ms) : null,
+            rows: rows.map(row => Object.assign(toScheduleRow(row), definitionOf(row))),
+        };
+    },
     insertJobs: insertScheduledJobsPostgres,
     updateRows: async (executor, p, writes) => {
         await executor.query(`
@@ -320,4 +340,55 @@ export async function stampCoverage(executor, p, scopes, { gapMs, minAgeMs }) {
  */
 export function fireSlots(executor, p, params) {
     return runFire(executor, p, FIRE_STATEMENTS, params);
+}
+
+/**
+ * @param {Executor} executor In a queue transaction.
+ * @param {string} p
+ * @param {import('./fire_slots.js').DatabaseFireParams} params
+ * @returns {Promise<import('./fire_slots.js').FireResult>}
+ */
+export function fireDatabaseSlots(executor, p, params) {
+    return runDatabaseFire(executor, p, FIRE_STATEMENTS, params);
+}
+
+/**
+ * The soonest `fire_at` of the database-defined schedules of each lane: one index descent per lane. The lanes without
+ * a row that fires (none, or all paused) are left out.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {string[]} lanes
+ * @returns {Promise<{ dbNowMs: number | null, lanes: { lane: string, fireAtMs: number }[] }>}
+ */
+export async function readDatabaseLanes(executor, p, lanes) {
+    const rows = await executor.query(`
+        SELECT l.lane, f.fire_at_ms, ${NOW_MS} AS db_now_ms
+          FROM unnest($1::text[]) AS l(lane)
+         CROSS JOIN LATERAL (
+              SELECT ${epochMs('s.fire_at')} AS fire_at_ms FROM ${p}schedules AS s
+               WHERE s.defined_in = 'database' AND s.lane = l.lane AND s.fire_at IS NOT NULL
+               ORDER BY s.fire_at LIMIT 1
+         ) AS f
+    `, [lanes]);
+
+    return {
+        dbNowMs: rows.length ? Number(rows[0].db_now_ms) : null,
+        lanes: rows.map(row => ({ lane: String(row.lane), fireAtMs: Number(row.fire_at_ms) })),
+    };
+}
+
+/**
+ * Inserts the missing coverage rows of scopes, covered from the database time.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {{ lane: string, scope: string }[]} scopes
+ * @returns {Promise<void>}
+ */
+export async function insertCoverage(executor, p, scopes) {
+    await executor.query(`
+        INSERT INTO ${p}schedule_coverage (lane, scope, covered_since, last_fired_at)
+        SELECT i.lane, i.scope, ${NOW}, ${NOW}
+          FROM unnest($1::text[], $2::text[]) AS i(lane, scope) ORDER BY i.lane, i.scope
+        ON CONFLICT DO NOTHING
+    `, [scopes.map(({ lane }) => lane), scopes.map(({ scope }) => scope)]);
 }

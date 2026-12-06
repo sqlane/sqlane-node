@@ -47,6 +47,31 @@ const CHUNK_SIZE = 500;
  */
 
 /**
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+const numberOrNull = value => (value === null || value === undefined ? null : Number(value));
+
+/**
+ * @param {Record<string, unknown>} row The definition columns of a row (`<dialect>_schedules.js`), `payload` as
+ *     `payload_json` text.
+ * @returns {import('./fire_slots.js').DefinitionColumns}
+ */
+export function definitionOf(row) {
+    return {
+        cron: row.timing_cron === null ? null : String(row.timing_cron),
+        timeZone: row.timing_time_zone === null ? null : String(row.timing_time_zone),
+        everyMs: numberOrNull(row.timing_every_ms),
+        everyFromMs: numberOrNull(row.every_from_ms),
+        payloadJson: row.payload_json === null || row.payload_json === undefined ? null : String(row.payload_json),
+        catchUp: row.catch_up === 'none' ? 'none' : 'latest',
+        overlap: row.overlap === 'prevent' ? 'prevent' : 'allow',
+        jitterMs: numberOrNull(row.jitter_ms),
+        offsetMs: Number(row.jitter_offset_ms ?? 0),
+    };
+}
+
+/**
  * @param {ScheduleCopy} copy
  * @returns {Record<string, unknown>} The columns of the definition copy, by name.
  */

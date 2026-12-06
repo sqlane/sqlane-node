@@ -18,6 +18,9 @@ import {
     PayloadTooLargeError,
     RateLimitedError,
     RetryJobError,
+    ScheduleAlreadyExistsError,
+    ScheduleDefinedInCodeError,
+    ScheduleNotFoundError,
     ShutdownError,
     SqlaneError,
 } from './errors.js';
@@ -121,4 +124,16 @@ test.each([
 ])('RateLimitedError throws an InvalidRateLimitError for %s', (_, options, message) => {
     expect(() => new RateLimitedError(/** @type {any} */ (options))).toThrow(InvalidRateLimitError);
     expect(() => new RateLimitedError(/** @type {any} */ (options))).toThrow(message);
+});
+
+test.each([
+    [ScheduleAlreadyExistsError, 'SCHEDULE_ALREADY_EXISTS', [{ lane: 'a', key: 'k', definedIn: 'code' }]],
+    [ScheduleNotFoundError, 'SCHEDULE_NOT_FOUND', [{ lane: 'a', key: 'k' }]],
+    [ScheduleDefinedInCodeError, 'SCHEDULE_DEFINED_IN_CODE', [{ lane: 'a', key: 'k' }]],
+])('%o has its name, code and schedules, and extends SqlaneError', (ErrorClass, code, schedules) => {
+    const error = new ErrorClass('message', /** @type {any} */ ({ schedules }));
+
+    expect(error).toBeInstanceOf(SqlaneError);
+    expect({ name: error.name, code: error.code, schedules: error.schedules })
+        .toStrictEqual({ name: ErrorClass.name, code, schedules });
 });

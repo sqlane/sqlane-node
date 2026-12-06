@@ -9,6 +9,7 @@ import { prismaAdapter } from '../../src/adapters/prisma.js';
 import { createSqlane, defineConcurrencyLimit, defineLane, MigrationLockTimeoutError } from '../../src/index.js';
 import { poolTransactionIsolation, readCommitted, readsAcrossCommit } from './helpers/isolation.js';
 import { checkJobsBulk } from './helpers/jobs_bulk_checks.js';
+import { checkScheduleWrites } from './helpers/schedule_write_checks.js';
 import { checkJobsRead } from './helpers/jobs_read_checks.js';
 import { checkForwardAndProgress, checkReplyEnd, checkReplyEnqueue } from './helpers/reply_checks.js';
 import { checkSchemaChanges, SCHEMA_CHANGES } from './helpers/schema_checks.js';
@@ -224,6 +225,16 @@ test('sqlane.jobs: retry, cancel and remove through the adapter', async () => {
     const { sqlane } = await freshSqlane();
 
     await expect(checkJobsBulk(
+        sqlane,
+        prisma,
+        func => prisma.$transaction((/** @type {any} */ tx) => func(tx)),
+    )).resolves.toBeUndefined();
+});
+
+test('sqlane.schedules: writes through the adapter; a refusal in its transaction leaves it usable', async () => {
+    const { sqlane } = await freshSqlane();
+
+    await expect(checkScheduleWrites(
         sqlane,
         prisma,
         func => prisma.$transaction((/** @type {any} */ tx) => func(tx)),

@@ -412,5 +412,6 @@ test('sqlane.lanes and sqlane.schedules have the methods of the pauses; frozen',
     expect(Object.keys(sqlane.lanes).toSorted())
         .toStrictEqual(['groupStats', 'pauseGlobally', 'resumeGlobally', 'stats']);
     expect(Object.keys(sqlane.schedules).toSorted())
-        .toStrictEqual(['get', 'list', 'pauseGlobally', 'remove', 'resumeGlobally']);
+        .toStrictEqual(['create', 'createMany', 'get', 'list', 'pauseGlobally', 'remove', 'resumeGlobally', 'update',
+            'updateMany', 'upsert', 'upsertMany']);
 });

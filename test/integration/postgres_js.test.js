@@ -7,6 +7,7 @@ import { postgresJsAdapter } from '../../src/adapters/postgres_js.js';
 import { poolTransactionIsolation, readCommitted } from './helpers/isolation.js';
 import { createSqlane, defineConcurrencyLimit, defineLane } from '../../src/index.js';
 import { checkJobsBulk } from './helpers/jobs_bulk_checks.js';
+import { checkScheduleWrites } from './helpers/schedule_write_checks.js';
 import { checkJobsRead } from './helpers/jobs_read_checks.js';
 import { checkForwardAndProgress, checkReplyEnd, checkReplyEnqueue } from './helpers/reply_checks.js';
 import { checkSchemaChanges, SCHEMA_CHANGES } from './helpers/schema_checks.js';
@@ -164,6 +165,16 @@ describe.runIf(inject('databaseDialect') === 'postgres').each([
         const { sqlane } = await freshSqlane();
 
         await expect(checkJobsBulk(
+            sqlane,
+            sql,
+            func => sql.begin((/** @type {any} */ tx) => func(tx)),
+        )).resolves.toBeUndefined();
+    });
+
+    test('sqlane.schedules: writes through the adapter; a refusal in its transaction leaves it usable', async () => {
+        const { sqlane } = await freshSqlane();
+
+        await expect(checkScheduleWrites(
             sqlane,
             sql,
             func => sql.begin((/** @type {any} */ tx) => func(tx)),

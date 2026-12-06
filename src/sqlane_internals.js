@@ -14,6 +14,8 @@ import { ConfigError } from './errors.js';
  * @property {() => boolean} isBusy Started, starting, draining or closing: its queries run.
  * @property {(options?: import('./types.js').CloseOptions) => Promise<void>} close
  * @property {() => ReadonlyMap<string, import('./schedule.js').ScheduleEntry>} schedules Its schedules, by id.
+ * @property {(lane: string, committed: boolean) => void} onScheduleWrite A write of the database-defined schedules of
+ *     the lane: committed, or its commit is to come.
  */
 
 /**

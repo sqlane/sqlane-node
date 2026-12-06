@@ -45,6 +45,11 @@ export type TimeCandidate = {
 };
 export type RowState = {
     definedIn: 'code' | 'database';
+    /**
+     * The kind of schedule that the process fires: a code-defined candidate
+     * whose row is database-defined is not this process's to fire. Default: `'code'`.
+     */
+    firedAs?: 'code' | 'database';
     paused: boolean;
     /**
      * Times at or before it are handled or before the schedule: never added.
@@ -73,6 +78,8 @@ export type Decision = 'deferred' | 'defined_in_database' | 'paused' | 'lost' | 
  * The row of the schedule, under its lock.
  * @typedef {object} RowState
  * @property {'code' | 'database'} definedIn
+ * @property {'code' | 'database'} [firedAs] The kind of schedule that the process fires: a code-defined candidate
+ *     whose row is database-defined is not this process's to fire. Default: `'code'`.
  * @property {boolean} paused
  * @property {number} floorMs Times at or before it are handled or before the schedule: never added.
  * @property {number | null} coveredSinceMs The start of the current continuous firing of its scope; null: no runner

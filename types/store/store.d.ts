@@ -467,6 +467,38 @@ export type StoreMethods = {
      * In a queue transaction of its own.
      */
     fireSlots: (params: import('./fire_slots.js').FireParams) => Promise<import('./fire_slots.js').FireResult>;
+    /**
+     * One
+     * statement on the queue's pool, no lock: the soonest `fire_at` of the database-defined schedules of each lane
+     * that has one.
+     */
+    readDatabaseLanes: (lanes: string[]) => Promise<{
+        dbNowMs: number | null;
+        lanes: {
+            lane: string;
+            fireAtMs: number;
+        }[];
+    }>;
+    /**
+     * The coverage of the scope `''` of lanes, in a queue transaction of its own: inserts
+     * the missing rows of `insert`, stamps `stamp` (SKIP LOCKED).
+     */
+    coverLanes: (lanes: {
+        insert: string[];
+        stamp: string[];
+    }, limits: {
+        gapMs: number;
+        minAgeMs: number;
+    }) => Promise<void>;
+    /**
+     * In a queue transaction of its own.
+     */
+    fireDatabaseSlots: (params: import('./fire_slots.js').DatabaseFireParams) => Promise<import('./fire_slots.js').FireResult>;
+    /**
+     * In the transaction of the
+     * executor.
+     */
+    writeSchedules: (executor: import('../types.js').Executor, call: import('./schedule_writes.js').WriteCall) => ReturnType<typeof import('./schedule_writes.js').runScheduleWrite>;
 };
 export type ScheduleRead = {
     clock: import('./fire_slots.js').ClockSample;
@@ -798,6 +830,18 @@ export type SweepResult = {
  *     => Promise<void>} stampCoverage In a queue transaction of its own: SKIP LOCKED.
  * @property {(params: import('./fire_slots.js').FireParams) => Promise<import('./fire_slots.js').FireResult>}
  *     fireSlots In a queue transaction of its own.
+ * @property {(lanes: string[])
+ *     => Promise<{ dbNowMs: number | null, lanes: { lane: string, fireAtMs: number }[] }>} readDatabaseLanes One
+ *     statement on the queue's pool, no lock: the soonest `fire_at` of the database-defined schedules of each lane
+ *     that has one.
+ * @property {(lanes: { insert: string[], stamp: string[] }, limits: { gapMs: number, minAgeMs: number })
+ *     => Promise<void>} coverLanes The coverage of the scope `''` of lanes, in a queue transaction of its own: inserts
+ *     the missing rows of `insert`, stamps `stamp` (SKIP LOCKED).
+ * @property {(params: import('./fire_slots.js').DatabaseFireParams)
+ *     => Promise<import('./fire_slots.js').FireResult>} fireDatabaseSlots In a queue transaction of its own.
+ * @property {(executor: import('../types.js').Executor, call: import('./schedule_writes.js').WriteCall)
+ *     => ReturnType<typeof import('./schedule_writes.js').runScheduleWrite>} writeSchedules In the transaction of the
+ *     executor.
  */
 /**
  * @typedef {{ clock: import('./fire_slots.js').ClockSample, rows: import('./fire_slots.js').ScheduleRow[] }}

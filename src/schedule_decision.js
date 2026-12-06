@@ -32,6 +32,8 @@ export const DEFAULT_DECISION_LIMITS = { futureMs: 1000, lateMs: 60_000, gapMs: 
  * The row of the schedule, under its lock.
  * @typedef {object} RowState
  * @property {'code' | 'database'} definedIn
+ * @property {'code' | 'database'} [firedAs] The kind of schedule that the process fires: a code-defined candidate
+ *     whose row is database-defined is not this process's to fire. Default: `'code'`.
  * @property {boolean} paused
  * @property {number} floorMs Times at or before it are handled or before the schedule: never added.
  * @property {number | null} coveredSinceMs The start of the current continuous firing of its scope; null: no runner
@@ -161,7 +163,7 @@ export function decideScheduledTime(candidate, row, nowMs, limits = DEFAULT_DECI
         return { decision: 'deferred', late: false };
     }
 
-    if (row.definedIn !== 'code') {
+    if (row.definedIn !== (row.firedAs ?? 'code')) {
         return { decision: 'defined_in_database', late };
     }
 

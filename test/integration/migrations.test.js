@@ -411,10 +411,12 @@ function schedulesProblems(p, required) {
             found: 'not null',
             required,
         },
-        ...SCHEDULE_COLUMNS_OF_14.map(column => ({
+        // MySQL and MariaDB: the token of the writes of sqlane.schedules (store/mysql_schedule_writes.js)
+        ...[...SCHEDULE_COLUMNS_OF_14, ...isMysqlFamily ? ['write_token'] : []].map(column => ({
             table: `${p}schedules`, column, issue: /** @type {const} */ ('missing_column'), required,
         })),
         { table: `${p}schedules`, index: `${p}schedules_lane_key`, issue: 'missing_index', required },
+        { table: `${p}schedules`, index: `${p}schedules_firing`, issue: 'missing_index', required },
         { table: `${p}schedule_unfinished_jobs`, issue: 'missing_table', required },
         { table: `${p}schedule_coverage`, issue: 'missing_table', required },
     ];

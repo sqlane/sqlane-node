@@ -386,8 +386,26 @@ export function mysqlMigrations(p) {
                     AND LEFT(id, CHAR_LENGTH(lane) + 10) = CONCAT(lane, ':schedule:')
                     AND CHAR_LENGTH(id) > CHAR_LENGTH(lane) + 35
                     AND id REGEXP ':[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'`,
+                // The token of the last write of a row by sqlane.schedules: the write reads back its own rows. And
+                // the fire of the database-defined schedules of a lane: its due rows, the soonest first
+                {
+                    unlessColumnExists: [`${p}schedules`, 'write_token'],
+                    sql: `ALTER TABLE ${p}schedules ADD COLUMN write_token VARCHAR(26) ${ASCII} NULL`,
+                },
+                {
+                    unlessIndexExists: [`${p}schedules`, `${p}schedules_firing`],
+                    sql: `ALTER TABLE ${p}schedules ADD KEY ${p}schedules_firing (defined_in, lane, fire_at)`,
+                },
             ],
             down: [
+                {
+                    ifIndexExists: [`${p}schedules`, `${p}schedules_firing`],
+                    sql: `ALTER TABLE ${p}schedules DROP KEY ${p}schedules_firing`,
+                },
+                {
+                    ifColumnExists: [`${p}schedules`, 'write_token'],
+                    sql: `ALTER TABLE ${p}schedules DROP COLUMN write_token`,
+                },
                 `DROP TABLE IF EXISTS ${p}schedule_coverage`,
                 `DROP TABLE IF EXISTS ${p}schedule_unfinished_jobs`,
                 {
