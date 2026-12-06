@@ -91,6 +91,7 @@
         "test": "pnpm prisma:generate && vitest run",
         "test:unit": "vitest run --project unit",
         "test:integration": "pnpm prisma:generate && vitest run --project 'integration:*'",
+        "test:scale": "SQLANE_SCALE=1 vitest run --no-file-parallelism --project 'scale:*'",
         "test:watch": "vitest",
         "test:coverage": "pnpm prisma:generate && vitest run --coverage",
         "check": "hk check --all",

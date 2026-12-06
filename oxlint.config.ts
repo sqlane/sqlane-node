@@ -256,6 +256,17 @@ export default defineConfig({
             rules: { 'import/no-default-export': 'off' },
         },
         {
+            // A measurement by hand (pnpm test:scale): its steps go one after the other, it reads its size from the
+            // env and prints its results
+            files: ['test/scale/**'],
+            rules: {
+                'no-console': 'off',
+                'no-await-in-loop': 'off',
+                'node/no-process-env': 'off',
+                'vitest/no-conditional-in-test': 'off',
+            },
+        },
+        {
             // An app: it prints, reads its env and awaits at the top level
             files: ['examples/**', 'test/package_smoke/**'],
             rules: { 'no-console': 'off', 'node/no-top-level-await': 'off', 'node/no-process-env': 'off' },

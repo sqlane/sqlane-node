@@ -1,6 +1,9 @@
 import { defineConfig } from 'vitest/config';
 import { TEST_DATABASES } from './test/support/databases.js';
 
+// oxlint-disable-next-line node/no-process-env -- the opt-in of the scale tests, and their databases
+const { SQLANE_SCALE, SQLANE_SCALE_DATABASES } = process.env;
+
 export default defineConfig({
     test: {
         passWithNoTests: true,
@@ -28,6 +31,24 @@ export default defineConfig({
                     hookTimeout: 30_000,
                 },
             })),
+            // The scale tests (test/scale): a million schedules on each database, by hand before a release
+            // (`pnpm test:scale`), never in `pnpm test` or CI. One database after the other (`--no-file-parallelism`),
+            // or those of SQLANE_SCALE_DATABASES (`postgres-18,mysql-8.4`). The data on disk: it does not fit a tmpfs.
+            ...SQLANE_SCALE === '1'
+                ? TEST_DATABASES.filter(({ name }) => !SQLANE_SCALE_DATABASES
+                    || SQLANE_SCALE_DATABASES.split(',').includes(name)).map(({ name, dialect }) => ({
+                        extends: true,
+                        test: {
+                            name: `scale:${name}`,
+                            include: ['test/scale/**/*.test.js'],
+                            globalSetup: ['test/support/global_setup.js'],
+                            provide: { databaseName: name, databaseDialect: dialect, databaseInMemory: false },
+                            hookTimeout: 600_000,
+                            // A hang fails in 30 minutes; each test takes a few at 1M rows
+                            testTimeout: 30 * 60_000,
+                        },
+                    }))
+                : [],
         ],
     },
 });
