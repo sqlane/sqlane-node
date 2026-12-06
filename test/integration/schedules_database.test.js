@@ -706,7 +706,7 @@ describe('the fire of database-defined schedules', () => {
         expect((await jobIds(p))).toHaveLength(fired.length);
     });
 
-    test('a job that cannot be built: an error, operation schedule_fire; the row waits, the others fire', async () => {
+    test('a job that cannot be built: schedule_job_not_added, no error; the row waits, the others fire', async () => {
         const { sqlane, events } = await freshSqlane();
         const strict = defineLane({ name: 'report', fairGroup: (/** @type {any} */ { payload }) => payload.group });
         const runner = runnerOf(sqlane);
@@ -719,8 +719,12 @@ describe('the fire of database-defined schedules', () => {
         runner.mount([handle(strict, async () => {})]);
         await runner.start();
         await waitFor(() => firedKeys(events).length > 0);
-        await waitFor(() => errorOperations(events).includes('schedule_fire'));
+        await waitFor(() => events.some(({ type }) => type === 'schedule_job_not_added'));
         expect(new Set(firedKeys(events))).toStrictEqual(new Set(['good']));
+        expect(errorOperations(events)).toStrictEqual([]);
+        expect(events.find(({ type }) => type === 'schedule_job_not_added')).toMatchObject({
+            lane: 'report', scheduleKey: 'bad', failedTriesInARow: 1, error: { name: 'InvalidOptionsError' },
+        });
     });
 });
 

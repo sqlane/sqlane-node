@@ -3,6 +3,7 @@ import { readGroupStats } from './group_stats.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { getJob, listJobs } from './job_reads.js';
 import { getSchedule, listSchedules } from './schedule_reads.js';
+import { deleteOrphanEnds, foldEnds } from './schedule_ends.js';
 import { keyStats } from './key_stats.js';
 import * as mariadbFinal from './mariadb_final.js';
 import * as mariadbProgress from './mariadb_progress.js';
@@ -230,6 +231,9 @@ const ALL_SWEEP_PARTS = { lingers: true, orphans: true, blocked: true };
  * @property {FailureJobResult | null} failureResult
  * @property {import('../reply_payload.js').ReplyWriteResult | null} replyResult Null: no reply (the job holds no
  *     address, or `reply` was null).
+ * @property {number | null} [failedJobsInARow] The job of a scheduled time: its schedule's failures in a row after it.
+ *     Null: another job, or its schedule has no row.
+ * @property {boolean} [endDeferred] The end of the job of a scheduled time was stored for the sweep.
  */
 
 /**
@@ -298,6 +302,12 @@ const ALL_SWEEP_PARTS = { lingers: true, orphans: true, blocked: true };
  * @property {(limit: number) => Promise<number>} deleteIdleRateKeys Deletes a batch of rows of rate keys whose tat
  *     passed: the same as no row. SKIP LOCKED.
  * @property {(limit: number) => Promise<number>} deleteExpiredJobs
+ * @property {(limit: number, after: { lane: string, key: string } | null) => Promise<{ folded: number,
+ *     waiting: number, last: { lane: string, key: string } | null }>} foldEnds Folds the ends of jobs of scheduled
+ *     times stored for the sweep into their schedules (store/schedule_ends.js), at most `limit` schedules after
+ *     `after`, in a queue transaction.
+ * @property {(limit: number) => Promise<number>} deleteOrphanEnds Deletes stored ends of removed or moved schedules,
+ *     a day old, in a queue transaction of its own.
  * @property {(lanes: string[]) => Promise<void>} makeDue For drain({ includeDelayed }).
  * @property {() => Promise<LaneCounts[]>} getStats The counts of each lane with jobs.
  * @property {(id: string) => Promise<import('../types.js').JobRecord | null>} getJob A plain read, no lock.
@@ -324,9 +334,10 @@ const ALL_SWEEP_PARTS = { lingers: true, orphans: true, blocked: true };
  *     => Promise<{ dbNowMs: number | null, lanes: { lane: string, fireAtMs: number }[] }>} readDatabaseLanes One
  *     statement on the queue's pool, no lock: the soonest `fire_at` of the database-defined schedules of each lane
  *     that has one.
- * @property {(lanes: { insert: string[], stamp: string[] }, limits: { gapMs: number, minAgeMs: number })
- *     => Promise<void>} coverLanes The coverage of the scope `''` of lanes, in a queue transaction of its own: inserts
- *     the missing rows of `insert`, stamps `stamp` (SKIP LOCKED).
+ * @property {(lanes: { insert: string[], stamp: string[], since?: Map<string, number> },
+ *     limits: { gapMs: number, minAgeMs: number }) => Promise<void>} coverLanes The coverage of the scope `''` of
+ *     lanes, in a queue transaction of its own: inserts the missing rows of `insert`, stamps `stamp` (SKIP LOCKED). A
+ *     coverage that starts (again) starts at `since` of its lane (database time), not after now.
  * @property {(params: import('./fire_slots.js').DatabaseFireParams)
  *     => Promise<import('./fire_slots.js').FireResult>} fireDatabaseSlots In a queue transaction of its own.
  * @property {(executor: import('../types.js').Executor, call: import('./schedule_writes.js').WriteCall)
@@ -367,10 +378,20 @@ const ALL_SWEEP_PARTS = { lingers: true, orphans: true, blocked: true };
  */
 
 /**
+ * @param {readonly string[]} lanes
+ * @param {Map<string, number> | undefined} since
+ * @returns {{ lane: string, scope: string, sinceMs?: number }[]} The scopes `''` of the lanes, with the start of
+ *     their coverage when given.
+ */
+function laneScopes(lanes, since) {
+    return lanes.map(lane => ({ lane, scope: '', ...since?.has(lane) && { sinceMs: since.get(lane) } }));
+}
+
+/**
  * The work of a stall recovery, as one read found it.
- * @typedef {SweepParts & { stale: { id: string, lane: string, fairGroup: string | null }[], idleRateKeys: boolean }}
- *     RecoveryWork stale: the
- *     running jobs whose lease ended, the oldest first. idleRateKeys: rows of rate keys whose tat passed.
+ * @typedef {SweepParts & { stale: { id: string, lane: string, fairGroup: string | null }[], idleRateKeys: boolean,
+ *     jobEnds: boolean }} RecoveryWork stale: the running jobs whose lease ended, the oldest first. idleRateKeys: rows
+ *     of rate keys whose tat passed. jobEnds: ends of jobs of scheduled times stored for the sweep.
  */
 
 /**
@@ -607,6 +628,7 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
                 orphans: Number(parts.orphans) > 0,
                 blocked: Number(parts.blocked) > 0,
                 idleRateKeys: Number(parts.idle_rate_keys) > 0,
+                jobEnds: Number(parts.job_ends) > 0,
             };
         },
         recoverStaleJob: (id, params) => inQueue(executor => final.recoverStaleJob(executor, p, id, params)),
@@ -642,6 +664,8 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
         sweepSlots: (limit, parts = ALL_SWEEP_PARTS) => sweepSlots(limit, parts),
         deleteIdleRateKeys: limit => inQueue(executor => final.deleteIdleRateKeys(executor, p, limit)),
         deleteExpiredJobs: limit => inQueue(executor => final.deleteExpiredJobs(executor, p, limit)),
+        foldEnds: (limit, after) => inQueue(executor => foldEnds({ executor, family, p }, { limit, after })),
+        deleteOrphanEnds: limit => inQueue(executor => deleteOrphanEnds({ executor, family, p }, { limit })),
         makeDue: lanes => inQueue(executor => final.makeDue(executor, p, lanes)),
         groupStats: params => readGroupStats(adapter.queue, family, p, params),
         getStats: () => final.getStats(adapter.queue, p),
@@ -659,13 +683,13 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
         stampCoverage: (scopes, limits) => inQueue(executor => schedules.stampCoverage(executor, p, scopes, limits)),
         fireSlots: params => inQueue(executor => schedules.fireSlots(executor, p, params)),
         readDatabaseLanes: lanes => schedules.readDatabaseLanes(adapter.queue, p, lanes),
-        coverLanes: ({ insert, stamp }, limits) => inQueue(async (executor) => {
+        coverLanes: ({ insert, stamp, since }, limits) => inQueue(async (executor) => {
             if (insert.length) {
-                await schedules.insertCoverage(executor, p, insert.map(lane => ({ lane, scope: '' })));
+                await schedules.insertCoverage(executor, p, laneScopes(insert, since));
             }
 
             if (stamp.length) {
-                await schedules.stampCoverage(executor, p, stamp.map(lane => ({ lane, scope: '' })), limits);
+                await schedules.stampCoverage(executor, p, laneScopes(stamp, since), limits);
             }
         }),
         fireDatabaseSlots: params => inQueue(executor => schedules.fireDatabaseSlots(executor, p, params)),

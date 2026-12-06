@@ -4,7 +4,7 @@ export type FiringTimings = {
      */
     batch: number;
     /**
-     * The first wait of a row whose job cannot be built, and of a failed pass; doubles.
+     * The first wait of a row whose job cannot be built here, and of a failed pass; doubles.
      */
     retryMs: number;
     maxRetryMs: number;
@@ -21,6 +21,11 @@ export type FiringTimings = {
      * The coverage of the lanes with rows: stamped at least this often.
      */
     stampEveryMs: number;
+    /**
+     * The lanes are read at least this often, whatever the poll interval: their coverage
+     * stays younger than the 2 minutes after which a schedule shows `no_runner`.
+     */
+    readEveryMs: number;
     /**
      * Not more often than this; and before a fire, when older.
      */
@@ -45,12 +50,14 @@ export type FiringTimings = {
 /**
  * @typedef {object} FiringTimings
  * @property {number} batch The most rows of a lane per transaction.
- * @property {number} retryMs The first wait of a row whose job cannot be built, and of a failed pass; doubles.
+ * @property {number} retryMs The first wait of a row whose job cannot be built here, and of a failed pass; doubles.
  * @property {number} maxRetryMs
  * @property {number} recheckMs The wait after a pass that locked nothing: another runner holds the due rows.
  * @property {number[]} wakeAgainMs After a wake whose write may not have committed yet (a hint sent before the
  *     commit): the reads again, this long after it. A commit within the last one is seen.
  * @property {number} stampEveryMs The coverage of the lanes with rows: stamped at least this often.
+ * @property {number} readEveryMs The lanes are read at least this often, whatever the poll interval: their coverage
+ *     stays younger than the 2 minutes after which a schedule shows `no_runner`.
  * @property {number} stampMinAgeMs Not more often than this; and before a fire, when older.
  * @property {number} gapMs
  * @property {number} lateMs

@@ -205,6 +205,7 @@ export {
  * @template [C=any]
  */
 /** @typedef {import('./types.js').ScheduleFiredEvent} ScheduleFiredEvent */
+/** @typedef {import('./types.js').ScheduleJobNotAddedEvent} ScheduleJobNotAddedEvent */
 /**
  * @typedef {import('./types.js').ScheduleDefinition<P>} ScheduleDefinition
  * @template [P=any]

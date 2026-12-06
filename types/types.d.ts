@@ -686,6 +686,7 @@ export type JobEventFields = JobEventBase & ({
     durationMs: number;
     error: unknown;
     fairGroup: string | null;
+    failedJobsInARow: number | null;
 } | {
     type: 'rate_limited';
     durationMs: number;
@@ -741,8 +742,34 @@ export type ErrorEvent = {
      */
     error: unknown;
 };
-export type SqlaneEvent = (JobEventFields & JobEventScheduleFields) | ScheduleFiredEvent | ErrorEvent;
-export type EmittedEvent = JobEventFields | ScheduleFiredEvent | ErrorEvent;
+export type SqlaneEvent = (JobEventFields & JobEventScheduleFields) | ScheduleFiredEvent | ScheduleJobNotAddedEvent | ErrorEvent;
+export type EmittedEvent = JobEventFields | ScheduleFiredEvent | ScheduleJobNotAddedEvent | ErrorEvent;
+export type ScheduleJobNotAddedEvent = {
+    /**
+     * The event type.
+     */
+    type: 'schedule_job_not_added';
+    /**
+     * The lane of the schedule.
+     */
+    lane: string;
+    /**
+     * The key of the schedule.
+     */
+    scheduleKey: string;
+    /**
+     * The scheduled time whose job was refused.
+     */
+    scheduledAt: Date;
+    /**
+     * The refused tries of the runners in a row, this one included.
+     */
+    failedTriesInARow: number;
+    /**
+     * Why sqlane refused the job.
+     */
+    error: JobError;
+};
 export type ScheduleFiredEvent = {
     /**
      * The event type.
@@ -1047,15 +1074,16 @@ export type ScheduleLastJob = {
      */
     late: boolean;
     /**
-     * Live while the job exists; `'removed'`: the job is gone.
+     * Live while the job exists; after cleanup, the status it ended with;
+     * `'removed'`: deleted unfinished. A cancelled job is `'failed'` with `error.name` `'JobCancelledError'`.
      */
     status: JobStatus | 'removed';
     /**
-     * When it completed or failed for good, while the job exists.
+     * When it completed or failed for good; kept after cleanup.
      */
     finishedAt: Date | null;
     /**
-     * The job's last error, while the job exists.
+     * The job's last error (also while it waits for a retry); kept after cleanup.
      */
     error: JobError | null;
 };
@@ -1120,7 +1148,8 @@ export type ScheduleRecord<P = any> = {
      */
     nextScheduledAt: Date | null;
     /**
-     * Database time minus the next due time, once positive; else null.
+     * Database time minus the next due time (scheduled time + jitter offset), once
+     * positive; else and while paused null. A few seconds is normal.
      */
     overdueMs: number | null;
     /**
@@ -1133,11 +1162,14 @@ export type ScheduleRecord<P = any> = {
      */
     lastJob: ScheduleLastJob | null;
     /**
-     * Jobs of scheduled times that failed for good since the last one that completed.
+     * Jobs of scheduled times (not run-now jobs) that failed for good since the last
+     * one that completed, in the order they ended. A cancelled job does not count. Settles within seconds of a job's
+     * end.
      */
     failedJobsInARow: number;
     /**
-     * Why runners do not add its jobs now; null while they can.
+     * Why runners do not add its jobs now; null while they can, and while
+     * paused.
      */
     firingProblem: FiringProblem | null;
     /**
@@ -1163,7 +1195,7 @@ export type ScheduleFilter = {
      */
     paused?: boolean | undefined;
     /**
-     * 1: the latest ended scheduled job failed.
+     * An integer from 1. 1: the latest ended scheduled job failed.
      */
     minFailedJobsInARow?: number | undefined;
     /**
@@ -1190,7 +1222,8 @@ export type ListSchedulesOptions = {
     cursor?: string | null | undefined;
     /**
      * Default `'laneAndKey'`: each schedule exactly
-     * once while you page. `'nextScheduledAt'` is not supported yet: `InvalidOptionsError`.
+     * once while you page. `'nextScheduledAt'`: the soonest first, then those without a next time (paused) by lane
+     * and key; a schedule whose next time moves while you page can show twice or not at all.
      */
     orderBy?: 'laneAndKey' | 'nextScheduledAt' | undefined;
     /**
@@ -2037,7 +2070,8 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  *     | { type: 'claimed', runAt: Date, enqueuedAt: Date, startedAt: Date, fairGroup: string | null }
  *     | { type: 'completed', durationMs: number, fairGroup: string | null }
  *     | { type: 'retried', durationMs: number, delayMs: number, error: unknown, fairGroup: string | null }
- *     | { type: 'failed', durationMs: number, error: unknown, fairGroup: string | null }
+ *     | { type: 'failed', durationMs: number, error: unknown, fairGroup: string | null,
+ *         failedJobsInARow: number | null }
  *     | { type: 'rate_limited', durationMs: number, limit: string, key: string | null, scope: 'global' | 'local',
  *         retryAt: Date, error: unknown, fairGroup: string | null }
  *     | { type: 'timed_out', durationMs: number, fairGroup: string | null }
@@ -2055,7 +2089,8 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * @property {JobSchedule | null} schedule The schedule that added the job. Null: not a job of a schedule.
  */
 /**
- * An `error` event: an operation failed. Schedules: `schedule_fire` (a database error while firing; retried),
+ * An `error` event: an operation failed. Schedules: `schedule_fire` (a database error while firing; retried; a job
+ * that sqlane refuses is a `schedule_job_not_added` event),
  * `schedule_defined_in_database` (a mounted code-defined schedule's lane and key belong to a database-defined one: not
  * fired).
  * @typedef {object} ErrorEvent
@@ -2065,11 +2100,24 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  */
 /**
  * An event, by `type`: of a job, of a schedule, or an error.
- * @typedef {(JobEventFields & JobEventScheduleFields) | ScheduleFiredEvent | ErrorEvent} SqlaneEvent
+ * @typedef {(JobEventFields & JobEventScheduleFields) | ScheduleFiredEvent | ScheduleJobNotAddedEvent | ErrorEvent}
+ *     SqlaneEvent
  */
 /**
  * An event as sqlane builds it, before `onEvent`: a job event without its `schedule`.
- * @typedef {JobEventFields | ScheduleFiredEvent | ErrorEvent} EmittedEvent
+ * @typedef {JobEventFields | ScheduleFiredEvent | ScheduleJobNotAddedEvent | ErrorEvent} EmittedEvent
+ */
+/**
+ * A runner could not add the job of a scheduled time: sqlane refused it (a payload over `maxPayloadBytes`, a lane's
+ * `fairGroup` or limit function that threw). The runner tries again, 5 s backing off to 60 s; the schedule shows
+ * `firingProblem: 'job_not_added'` until a job is added.
+ * @typedef {object} ScheduleJobNotAddedEvent
+ * @property {'schedule_job_not_added'} type The event type.
+ * @property {string} lane The lane of the schedule.
+ * @property {string} scheduleKey The key of the schedule.
+ * @property {Date} scheduledAt The scheduled time whose job was refused.
+ * @property {number} failedTriesInARow The refused tries of the runners in a row, this one included.
+ * @property {JobError} error Why sqlane refused the job.
  */
 /**
  * A scheduled time was handled: once in the cluster, by the process that decided it.
@@ -2317,9 +2365,10 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * @property {string} id The job id.
  * @property {Date} scheduledAt Its scheduled time.
  * @property {boolean} late Added more than 1 minute after its due time (scheduled time + jitter offset).
- * @property {JobStatus | 'removed'} status Live while the job exists; `'removed'`: the job is gone.
- * @property {Date | null} finishedAt When it completed or failed for good, while the job exists.
- * @property {JobError | null} error The job's last error, while the job exists.
+ * @property {JobStatus | 'removed'} status Live while the job exists; after cleanup, the status it ended with;
+ *     `'removed'`: deleted unfinished. A cancelled job is `'failed'` with `error.name` `'JobCancelledError'`.
+ * @property {Date | null} finishedAt When it completed or failed for good; kept after cleanup.
+ * @property {JobError | null} error The job's last error (also while it waits for a retry); kept after cleanup.
  */
 /**
  * Why runners do not add the schedule's jobs now. May gain members.
@@ -2344,23 +2393,26 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * @property {boolean} paused `pauses.length > 0`.
  * @property {readonly SchedulePause[]} pauses Oldest first.
  * @property {Date | null} nextScheduledAt The next scheduled time (without the jitter offset); null while paused.
- * @property {number | null} overdueMs Database time minus the next due time, once positive; else null.
+ * @property {number | null} overdueMs Database time minus the next due time (scheduled time + jitter offset), once
+ *     positive; else and while paused null. A few seconds is normal.
  * @property {Date | null} lastScheduledAt The latest scheduled time that runners handled (added its job, or dropped it
  *     for `overlap`).
  * @property {ScheduleLastJob | null} lastJob The job of the latest handled time that added one.
- * @property {number} failedJobsInARow Jobs of scheduled times that failed for good since the last one that completed.
- * @property {FiringProblem | null} firingProblem Why runners do not add its jobs now; null while they can.
+ * @property {number} failedJobsInARow Jobs of scheduled times (not run-now jobs) that failed for good since the last
+ *     one that completed, in the order they ended. A cancelled job does not count. Settles within seconds of a job's
+ *     end.
+ * @property {FiringProblem | null} firingProblem Why runners do not add its jobs now; null while they can, and while
+ *     paused.
  * @property {Date} createdAt When its row was created.
  */
 /**
- * Which schedules `sqlane.schedules.list()` reads. `minFailedJobsInARow`, `minOverdue` and `firingProblem` are not
- * supported yet: `InvalidOptionsError`.
+ * Which schedules `sqlane.schedules.list()` reads: those that match every field given.
  * @typedef {object} ScheduleFilter
  * @property {LaneDefinition | string | readonly (LaneDefinition | string)[] | undefined} [lane] One lane or several.
  * @property {Readonly<Record<string, string>> | undefined} [labels] Schedules with all these labels.
  * @property {DefinedIn | undefined} [definedIn] Only the schedules defined there.
  * @property {boolean | undefined} [paused] Only the paused schedules, or only those not paused.
- * @property {number | undefined} [minFailedJobsInARow] 1: the latest ended scheduled job failed.
+ * @property {number | undefined} [minFailedJobsInARow] An integer from 1. 1: the latest ended scheduled job failed.
  * @property {Duration | undefined} [minOverdue] Schedules overdue by at least this.
  * @property {FiringProblem['reason'] | undefined} [firingProblem] Schedules with this firing problem.
  */
@@ -2371,7 +2423,8 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * @property {number | undefined} [limit] 1 to 1000. Default: 100.
  * @property {string | null | undefined} [cursor] The `nextCursor` of the previous page.
  * @property {'laneAndKey' | 'nextScheduledAt' | undefined} [orderBy] Default `'laneAndKey'`: each schedule exactly
- *     once while you page. `'nextScheduledAt'` is not supported yet: `InvalidOptionsError`.
+ *     once while you page. `'nextScheduledAt'`: the soonest first, then those without a next time (paused) by lane
+ *     and key; a schedule whose next time moves while you page can show twice or not at all.
  * @property {boolean | undefined} [includePayload] Default: `false`.
  */
 /**

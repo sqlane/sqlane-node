@@ -209,6 +209,8 @@ export async function jobEndsOf(row, reply, lockAddresses) {
  *     committed.
  * @property {Map<string, ReplyWriteResult>} replies By job id: the jobs with a `reply` that still held an address
  *     and were completed by this call. Empty without replies.
+ * @property {number} [deferredEnds] The ends of jobs of scheduled times stored for the sweep: their schedule's row
+ *     was held (store/schedule_ends.js).
  */
 
 /**

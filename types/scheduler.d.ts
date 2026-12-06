@@ -202,6 +202,11 @@ export type FireOutcome = {
     deferred: string[];
     failed: SlotCandidate[];
     /**
+     * Times whose job sqlane refused: the row records the
+     * firing problem; the entry backs off as after a failure.
+     */
+    notAdded: import('./store/fire_slots.js').NotAdded[];
+    /**
      * Of the last fire that read it.
      */
     dbNowMs: number | null;
@@ -254,6 +259,8 @@ export type FireOutcome = {
  * @property {string[]} busy
  * @property {string[]} deferred
  * @property {SlotCandidate[]} failed
+ * @property {import('./store/fire_slots.js').NotAdded[]} notAdded Times whose job sqlane refused: the row records the
+ *     firing problem; the entry backs off as after a failure.
  * @property {number | null} dbNowMs Of the last fire that read it.
  */
 /**

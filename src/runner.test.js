@@ -25,7 +25,9 @@ function addLane(registry, lane, handler, settings = {}) {
 }
 
 /** A stall recovery that finds no work: no stale job, nothing to sweep */
-const NO_RECOVERY_WORK = { stale: [], lingers: false, orphans: false, blocked: false, idleRateKeys: false };
+const NO_RECOVERY_WORK = {
+    stale: [], lingers: false, orphans: false, blocked: false, idleRateKeys: false, jobEnds: false,
+};
 
 /**
  * A runner over a store of no jobs, whose makeDue() fails as given, call after call.
@@ -896,16 +898,16 @@ test('stall recovery: the stalled event has the attempt of the run that stalled'
 });
 
 test.each([
-    { label: 'no work', work: NO_RECOVERY_WORK, deletes: 0 },
-    { label: 'idle rate keys', work: { ...NO_RECOVERY_WORK, idleRateKeys: true }, deletes: 1 },
-])('stall recovery with $label: the sweep gets the parts of the read, the idle rate keys go if any', async ({
-    work,
-    deletes,
-}) => {
+    { label: 'no work', work: NO_RECOVERY_WORK, deletes: 0, folds: 0 },
+    { label: 'idle rate keys', work: { ...NO_RECOVERY_WORK, idleRateKeys: true }, deletes: 1, folds: 0 },
+    { label: 'stored job ends', work: { ...NO_RECOVERY_WORK, jobEnds: true }, deletes: 0, folds: 1 },
+])('stall recovery with $label: the sweep gets the parts of the read, the idle rate keys go and the stored job ends '
+    + 'fold if any', async ({ work, deletes, folds }) => {
     const registry = createRegistry({ defaultTimeoutMs: null });
     /** @type {unknown[]} */
     const sweeps = [];
     let deleted = 0;
+    let folded = 0;
     const store = /** @type {import('./store/store.js').Store} */ (/** @type {unknown} */ ({
         probe: async () => [],
         findRecoveryWork: async () => work,
@@ -919,6 +921,12 @@ test.each([
 
             return 0;
         },
+        foldEnds: async () => {
+            folded++;
+
+            return { folded: 1, waiting: 0, last: null };
+        },
+        deleteOrphanEnds: async () => 0,
     }));
 
     addLane(registry, 'ping', () => {});
@@ -942,6 +950,70 @@ test.each([
     await runner.close({ deadline: 0 });
     expect(sweeps[0]).toBe(work);
     expect(Math.min(deleted, 1)).toBe(deletes);
+    expect(Math.min(folded, 1)).toBe(folds);
+});
+
+/**
+ * A batch of the fold whose rows are all held: two full batches, then the last one.
+ * @param {number} limit
+ * @param {{ lane: string, key: string } | null} after
+ * @returns {{ folded: number, waiting: number, last: { lane: string, key: string } | null }}
+ */
+function heldBatch(limit, after) {
+    const batch = after ? Number(after.key) + 1 : 0;
+
+    return { folded: 0, waiting: limit, last: batch < 2 ? { lane: 'l', key: String(batch) } : null };
+}
+
+test('stored job ends whose rows are held: one pass over the schedules, each batch after the last, then a fold '
+    + 'again in foldEndsMs; no tight loop', async () => {
+    const registry = createRegistry({ defaultTimeoutMs: null });
+    /** @type {({ lane: string, key: string } | null)[]} */
+    const afters = [];
+    let orphanDeletes = 0;
+    let recoveries = 0;
+    const store = /** @type {import('./store/store.js').Store} */ (/** @type {unknown} */ ({
+        probe: async () => [],
+        // Stored ends at the first recovery only
+        findRecoveryWork: async () => ({ ...NO_RECOVERY_WORK, jobEnds: recoveries++ === 0 }),
+        sweepSlots: async () => ({ lingers: 0, orphans: 0, unblocked: 0, rateWaits: [] }),
+        foldEnds: async (/** @type {number} */ limit, /** @type {{ lane: string, key: string } | null} */ after) => {
+            afters.push(after);
+
+            return heldBatch(limit, after);
+        },
+        deleteOrphanEnds: async () => {
+            orphanDeletes++;
+
+            return 0;
+        },
+    }));
+
+    addLane(registry, 'ping', () => {});
+
+    const runner = createRunner({
+        store,
+        registry,
+        localMaxConcurrency: 10,
+        defaults: resolveDefaults(),
+        cleanup: false,
+        logger: undefined,
+        onEvent: () => {},
+        hintChannel: createHintChannel({ hint: null, channel: 'c', reportError: () => {} }),
+        hintsAfterCommit: false,
+        timings: { recoveryIntervalMs: 20, foldEndsMs: 300 },
+    });
+
+    await runner.start();
+    await waitFor(() => afters.length >= 3, 1000);
+    // The pass of the recovery: 3 batches; nothing more before foldEndsMs
+    await sleep(100);
+    expect(afters).toStrictEqual([null, { lane: 'l', key: '0' }, { lane: 'l', key: '1' }]);
+    expect(orphanDeletes).toBe(1);
+    // The held rows: one more pass, in foldEndsMs
+    await waitFor(() => afters.length >= 6, 1000);
+    await runner.close({ deadline: 0 });
+    expect(afters.length).toBeLessThanOrEqual(9);
 });
 
 /** A log function that drops its message. */

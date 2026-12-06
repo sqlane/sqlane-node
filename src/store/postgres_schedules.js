@@ -16,7 +16,9 @@ const epochMs = column => `floor(EXTRACT(EPOCH FROM ${column}) * 1000)::bigint`;
 const ROW_COLUMNS = `s.id, s.lane, s.key, s.defined_in, s.last_job_id, s.definition_hash,
     ${epochMs('s.last_slot_at')} AS last_slot_ms, ${epochMs('s.created_at')} AS created_at_ms,
     ${epochMs('s.paused_at')} AS paused_at_ms, ${epochMs('s.next_scheduled_at')} AS next_ms,
-    ${epochMs('s.resumed_at')} AS resumed_at_ms, s.labels::text AS labels_json`;
+    ${epochMs('s.resumed_at')} AS resumed_at_ms, s.labels::text AS labels_json, s.firing_problem_reason,
+    ${epochMs('s.firing_problem_since')} AS problem_since_ms, s.firing_problem_tries,
+    s.firing_problem_scheduled_at >= s.next_scheduled_at AS problem_current`;
 /** The definition of a database-defined row, as toDueRow reads it */
 const DEFINITION_COLUMNS = `s.timing_cron, s.timing_time_zone, s.timing_every_ms, ${epochMs('s.every_from')} AS every_from_ms,
     s.payload::text AS payload_json, s.catch_up, s.overlap, s.jitter_ms, s.jitter_offset_ms`;
@@ -52,12 +54,30 @@ export function toScheduleRow(row) {
         labelsJson: row.labels_json === null || row.labels_json === undefined ? null : String(row.labels_json),
         definitionHash: row.definition_hash === null ? null : String(row.definition_hash),
         nextMs: msOrNull(row.next_ms),
+        problem: problemOf(row),
         ...(row.covered_since_ms !== undefined && {
             coverage: row.covered_since_ms === null
                 ? null
                 : { coveredSinceMs: Number(row.covered_since_ms), lastFiredMs: msOrNull(row.last_fired_ms) },
         }),
     };
+}
+
+/**
+ * @param {Record<string, unknown>} row
+ * @returns {ScheduleRow['problem']} The stored firing problem; null: none, or not read.
+ */
+export function problemOf(row) {
+    // A problem of a time before the row's next one is over: a resume or a write moved the times past it
+    const current = row.problem_current === true || Number(row.problem_current) === 1;
+
+    return row.firing_problem_reason === null || row.firing_problem_reason === undefined || !current
+        ? null
+        : {
+                reason: String(row.firing_problem_reason),
+                sinceMs: msOrNull(row.problem_since_ms),
+                tries: Number(row.firing_problem_tries ?? 0),
+            };
 }
 
 /**
@@ -227,17 +247,19 @@ const FIRE_STATEMENTS = {
 
         return new Set(rows.map(row => `${row.lane}:${row.schedule_key}`));
     },
-    lockDue: async (executor, p, lane, limit) => {
+    lockDue: async (executor, p, lane, { limit, exclude }) => {
         // On the index (defined_in, lane, fire_at), bounded by the time (an InitPlan: clock_timestamp() alone is a
-        // filter, which reads every row of the lane); the coverage of the lane's scope '' is read, not locked
+        // filter, which reads every row of the lane); the coverage of the lane's scope '' is read, not locked. The
+        // rows whose job this process could not build wait here, not in the others
+        const excluded = exclude.length ? ' AND s.id <> ALL($3::text[])' : '';
         const rows = await executor.query(`
             SELECT ${ROW_COLUMNS}, ${DEFINITION_COLUMNS}, ${epochMs('c.covered_since')} AS covered_since_ms,
                    ${epochMs('c.last_fired_at')} AS last_fired_ms, ${NOW_MS} AS db_now_ms
               FROM ${p}schedules AS s
               LEFT JOIN ${p}schedule_coverage AS c ON c.lane = s.lane AND c.scope = ''
-             WHERE s.defined_in = 'database' AND s.lane = $1 AND s.fire_at <= (SELECT clock_timestamp())
+             WHERE s.defined_in = 'database' AND s.lane = $1 AND s.fire_at <= (SELECT clock_timestamp())${excluded}
              ORDER BY s.fire_at LIMIT $2 FOR UPDATE OF s SKIP LOCKED
-        `, [lane, limit]);
+        `, exclude.length ? [lane, limit, exclude] : [lane, limit]);
 
         return {
             dbNowMs: rows.length ? Number(rows[0].db_now_ms) : null,
@@ -249,13 +271,45 @@ const FIRE_STATEMENTS = {
         await executor.query(`
             UPDATE ${p}schedules AS s
                SET last_slot_at = COALESCE(w.slot_at, s.last_slot_at),
-                   next_scheduled_at = w.next_at, fire_at = w.fire_at,
+                   next_scheduled_at = CASE WHEN w.keep_times THEN s.next_scheduled_at ELSE w.next_at END,
+                   fire_at = CASE WHEN w.keep_times THEN s.fire_at ELSE w.fire_at END,
                    last_job_id = COALESCE(w.job_id, s.last_job_id),
                    last_job_scheduled_at = CASE WHEN w.job_id IS NULL THEN s.last_job_scheduled_at ELSE w.slot_at END,
                    last_job_late = CASE WHEN w.job_id IS NULL THEN s.last_job_late ELSE w.job_late END,
+                   -- A new last job: its end is to come
+                   last_job_status = CASE WHEN w.job_id IS NULL THEN s.last_job_status END,
+                   last_job_finished_at = CASE WHEN w.job_id IS NULL THEN s.last_job_finished_at END,
+                   last_job_error = CASE WHEN w.job_id IS NULL THEN s.last_job_error END,
+                   firing_problem_reason = CASE
+                       WHEN w.problem_tries IS NOT NULL THEN 'job_not_added'
+                       WHEN w.clear_problem THEN NULL
+                       ELSE s.firing_problem_reason
+                   END,
+                   firing_problem_since = CASE
+                       WHEN w.problem_tries IS NOT NULL THEN w.problem_since
+                       WHEN w.clear_problem THEN NULL
+                       ELSE s.firing_problem_since
+                   END,
+                   firing_problem_scheduled_at = CASE
+                       WHEN w.problem_tries IS NOT NULL THEN w.problem_scheduled_at
+                       WHEN w.clear_problem THEN NULL
+                       ELSE s.firing_problem_scheduled_at
+                   END,
+                   firing_problem_tries = CASE
+                       WHEN w.problem_tries IS NOT NULL THEN w.problem_tries
+                       WHEN w.clear_problem THEN NULL
+                       ELSE s.firing_problem_tries
+                   END,
+                   firing_problem_error = CASE
+                       WHEN w.problem_tries IS NOT NULL THEN w.problem_error::jsonb
+                       WHEN w.clear_problem THEN NULL
+                       ELSE s.firing_problem_error
+                   END,
                    updated_at = clock_timestamp()
               FROM jsonb_to_recordset($1::text::jsonb) AS w(id text, slot_at timestamptz, next_at timestamptz,
-                   fire_at timestamptz, job_id text, job_late boolean)
+                   fire_at timestamptz, job_id text, job_late boolean, keep_times boolean, clear_problem boolean,
+                   problem_since timestamptz,
+                   problem_scheduled_at timestamptz, problem_tries integer, problem_error text)
              WHERE s.id = w.id
         `, [JSON.stringify(writes.map(write => ({
             id: write.id,
@@ -264,6 +318,14 @@ const FIRE_STATEMENTS = {
             fire_at: isoOrNull(write.fireAtMs),
             job_id: write.job?.id ?? null,
             job_late: write.job?.late ?? null,
+            keep_times: write.keepTimes === true,
+            clear_problem: write.clearProblem === true,
+            ...write.problem && {
+                problem_since: isoOrNull(write.problem.sinceMs),
+                problem_scheduled_at: isoOrNull(write.problem.scheduledAtMs),
+                problem_tries: write.problem.tries,
+                problem_error: write.problem.errorJson,
+            },
         })))]);
 
         const copies = writes.filter(write => write.copy !== null);
@@ -321,11 +383,19 @@ export function registerSchedules({ executor, p, inTransaction }, entries, now) 
  * stamped in the last `minAgeMs`. A row last stamped more than `gapMs` ago starts a new continuous coverage.
  * @param {Executor} executor In a queue transaction.
  * @param {string} p
- * @param {{ lane: string, scope: string }[]} scopes
+ * @param {{ lane: string, scope: string, sinceMs?: number }[]} scopes `sinceMs`: a row that starts a new coverage
+ *     starts there (not after now).
  * @param {{ gapMs: number, minAgeMs: number }} limits
  * @returns {Promise<void>}
  */
 export async function stampCoverage(executor, p, scopes, { gapMs, minAgeMs }) {
+    const withSince = scopes.some(scope => scope.sinceMs !== undefined);
+    // A coverage that starts again: from `sinceMs` when given (the runner read the scope at every poll since then)
+    const since = withSince
+        ? `LEAST(COALESCE((SELECT i.since FROM unnest($1::text[], $2::text[], $5::timestamptz[]) AS i(lane, scope, since)
+                            WHERE i.lane = c.lane AND i.scope = c.scope), ${NOW}), ${NOW})`
+        : NOW;
+
     await executor.query(`
         WITH locked AS (
             SELECT c.lane, c.scope FROM ${p}schedule_coverage AS c
@@ -336,11 +406,13 @@ export async function stampCoverage(executor, p, scopes, { gapMs, minAgeMs }) {
         UPDATE ${p}schedule_coverage AS c
            SET covered_since = CASE
                    WHEN c.last_fired_at IS NULL OR c.last_fired_at < clock_timestamp() - $3 * interval '1 millisecond'
-                   THEN ${NOW} ELSE c.covered_since
+                   THEN ${since} ELSE c.covered_since
                END,
                last_fired_at = ${NOW}
           FROM locked WHERE c.lane = locked.lane AND c.scope = locked.scope
-    `, [scopes.map(({ lane }) => lane), scopes.map(({ scope }) => scope), gapMs, minAgeMs]);
+    `, [scopes.map(({ lane }) => lane), scopes.map(({ scope }) => scope), gapMs, minAgeMs, ...withSince
+        ? [scopes.map(scope => isoOrNull(scope.sinceMs ?? null))]
+        : []]);
 }
 
 /**
@@ -389,17 +461,18 @@ export async function readDatabaseLanes(executor, p, lanes) {
 }
 
 /**
- * Inserts the missing coverage rows of scopes, covered from the database time.
+ * Inserts the missing coverage rows of scopes, covered from the database time, or from `sinceMs` when given.
  * @param {Executor} executor
  * @param {string} p
- * @param {{ lane: string, scope: string }[]} scopes
+ * @param {{ lane: string, scope: string, sinceMs?: number }[]} scopes
  * @returns {Promise<void>}
  */
 export async function insertCoverage(executor, p, scopes) {
     await executor.query(`
         INSERT INTO ${p}schedule_coverage (lane, scope, covered_since, last_fired_at)
-        SELECT i.lane, i.scope, ${NOW}, ${NOW}
-          FROM unnest($1::text[], $2::text[]) AS i(lane, scope) ORDER BY i.lane, i.scope
+        SELECT i.lane, i.scope, LEAST(COALESCE(i.since, ${NOW}), ${NOW}), ${NOW}
+          FROM unnest($1::text[], $2::text[], $3::timestamptz[]) AS i(lane, scope, since) ORDER BY i.lane, i.scope
         ON CONFLICT DO NOTHING
-    `, [scopes.map(({ lane }) => lane), scopes.map(({ scope }) => scope)]);
+    `, [scopes.map(({ lane }) => lane), scopes.map(({ scope }) => scope),
+        scopes.map(scope => isoOrNull(scope.sinceMs ?? null))]);
 }

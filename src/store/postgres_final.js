@@ -14,6 +14,7 @@ import { arrayParam, rateLimitsOf } from './postgres_worker.js';
 import { underSavepoint } from './savepoint.js';
 import { deleteEndedUnfinished } from './schedule_unfinished.js';
 import { scheduleJobsOf } from '../schedule_ids.js';
+import { endFailed, scheduledJobsOf } from './schedule_ends.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('./store.js').OwnedJob} OwnedJob */
@@ -155,11 +156,14 @@ async function completeJob(executor, p, job) {
  * @param {Executor} executor
  * @param {string} p
  * @param {import('./store.js').FinishedJob[]} jobs
+ * @param {{ deferred: number }} ends Counts the ends of jobs of scheduled times stored for the sweep.
  * @returns {Promise<number>} The jobs that this call completed: the others lost their lease, or an earlier try
  *     committed.
  */
-async function completeOwned(executor, p, jobs) {
-    if (jobs.length === 1) {
+async function completeOwned(executor, p, jobs, ends) {
+    const scheduled = scheduledJobsOf(jobs.map(job => job.id));
+
+    if (jobs.length === 1 && !scheduled.length) {
         return completeJob(executor, p, jobs[0]);
     }
 
@@ -185,17 +189,75 @@ async function completeOwned(executor, p, jobs) {
                    expires_at = ${NOW} + completed_retention_ms * ${MS}, ${CLEAR_LOCK}, updated_at = ${NOW}
               FROM owned
              WHERE j.id = owned.id AND j.lock_token = owned.lock_token
-            RETURNING j.id
+            RETURNING j.id${scheduled.length ? ', j.finished_at, j.last_error' : ''}
         ),
         holds AS (
             DELETE FROM ${p}concurrency_slots s USING owned WHERE s.job_id = owned.id AND s.lock_token = owned.lock_token
-        )${unfinished}
-        SELECT count(*)::integer AS changed FROM done
+        )${unfinished}${scheduled.length ? endsOf(p, schedules.length ? 6 : 3) : ''}
+        SELECT count(*)::integer AS changed${scheduled.length ? ', (SELECT count(*)::integer FROM deferred) AS deferred' : ''}
+          FROM done
     `, [jobs.map(job => job.id), jobs.map(job => job.lockToken), ...(schedules.length
         ? [schedules.map(found => found.lane), schedules.map(found => found.key), schedules.map(found => found.jobId)]
+        : []), ...(scheduled.length
+        ? [
+                scheduled.map(found => found.scheduleId),
+                scheduled.map(found => found.lane),
+                scheduled.map(found => found.key),
+                scheduled.map(found => found.jobId),
+                scheduled.map(found => new Date(found.scheduledAtMs).toISOString()),
+            ]
         : [])]);
 
+    ends.deferred += Number(row?.deferred ?? 0);
+
     return Number(row?.changed ?? 0);
+}
+
+/**
+ * The ends of the jobs of scheduled times that the completion completes (schedule_ends.js), in its statement: the
+ * schedules' rows that no other transaction holds are locked `SKIP LOCKED` and written (the streak resets, the last
+ * job's end is kept); the ends of the others go to `<p>schedule_job_ends`, for the sweep. Never a wait on a row.
+ * @param {string} p
+ * @param {number} first The index of the first of its five array parameters: schedule ids, lanes, keys, job ids,
+ *     scheduled times.
+ * @returns {string} CTEs after `done` (with `finished_at` and `last_error`); `deferred`: the ends stored.
+ */
+function endsOf(p, first) {
+    return `,
+        ended AS (
+            SELECT e.schedule_id, e.lane, e.schedule_key, e.job_id, e.scheduled_at, d.finished_at, d.last_error
+              FROM unnest(${arrayParam(first, 'text')}, ${arrayParam(first + 1, 'text')}, ${arrayParam(first + 2, 'text')},
+                   ${arrayParam(first + 3, 'text')}, ${arrayParam(first + 4, 'timestamptz')})
+                   AS e(schedule_id, lane, schedule_key, job_id, scheduled_at)
+              JOIN done d ON d.id = e.job_id
+        ),
+        locked AS (
+            SELECT s.id, s.last_job_id, s.created_at FROM ${p}schedules s
+             WHERE s.id IN (SELECT schedule_id FROM ended) ORDER BY s.id FOR UPDATE SKIP LOCKED
+        ),
+        applied AS (
+            UPDATE ${p}schedules s
+               SET failed_jobs_in_a_row = CASE
+                       WHEN s.last_end_at IS NULL OR s.last_end_at <= a.ended_at THEN 0 ELSE s.failed_jobs_in_a_row
+                   END,
+                   last_end_at = GREATEST(s.last_end_at, a.ended_at),
+                   last_job_status = CASE WHEN a.last_finished_at IS NULL THEN s.last_job_status ELSE 'completed' END,
+                   last_job_finished_at = COALESCE(a.last_finished_at, s.last_job_finished_at),
+                   last_job_error = CASE WHEN a.last_finished_at IS NULL THEN s.last_job_error ELSE a.last_error END
+              FROM (SELECT l.id, max(e.finished_at) AS ended_at,
+                           max(e.finished_at) FILTER (WHERE e.job_id = l.last_job_id) AS last_finished_at,
+                           (array_agg(e.last_error) FILTER (WHERE e.job_id = l.last_job_id))[1] AS last_error
+                      FROM locked l JOIN ended e ON e.schedule_id = l.id
+                       AND (e.scheduled_at >= l.created_at OR e.job_id = l.last_job_id)
+                     GROUP BY l.id) AS a
+             WHERE s.id = a.id
+        ),
+        deferred AS (
+            INSERT INTO ${p}schedule_job_ends (lane, schedule_key, job_id, scheduled_at, outcome, ended_at, error)
+            SELECT e.lane, e.schedule_key, e.job_id, e.scheduled_at, 'completed', e.finished_at, e.last_error
+              FROM ended e WHERE NOT EXISTS (SELECT 1 FROM locked l WHERE l.id = e.schedule_id)
+            RETURNING 1
+        )`;
 }
 
 /**
@@ -224,13 +286,17 @@ export class RepliesRefusedError extends Error {
  * @returns {Promise<import('../reply_payload.js').CompleteResult>}
  */
 export async function completeJobs(executor, p, jobs, { savepoints = 'none' } = {}) {
+    const ends = { deferred: 0 };
+
     if (!jobs.some(job => job.reply)) {
-        return { changed: await completeOwned(executor, p, jobs), replies: new Map() };
+        const changed = await completeOwned(executor, p, jobs, ends);
+
+        return { changed, replies: new Map(), ...ends.deferred && { deferredEnds: ends.deferred } };
     }
 
-    return completeWithReplies(jobs, {
+    const result = await completeWithReplies(jobs, {
         lockAddresses: filter => lockAddresses(executor, p, filter),
-        complete: owned => completeOwned(executor, p, owned),
+        complete: owned => completeOwned(executor, p, owned, ends),
         setLastErrors: async (errors) => {
             await executor.run(`
                 UPDATE ${p}jobs j SET last_error = e.error::jsonb
@@ -249,6 +315,8 @@ export async function completeJobs(executor, p, jobs, { savepoints = 'none' } = 
         },
         newId: replyJobId,
     });
+
+    return { ...result, ...ends.deferred && { deferredEnds: ends.deferred } };
 }
 
 /**
@@ -357,6 +425,8 @@ export async function failJob(executor, p, job, params) {
     await deleteHolds(executor, p, job);
     await deleteEndedUnfinished(executor, 'postgres', p, [job.id]);
 
+    const { failedJobsInARow, deferred: endDeferred } = await endFailed(
+        { executor, family: 'postgres', p }, job.id, params.error);
     const failureResult = await addFailureJob(executor, p, row, params);
     const replies = await addReplies(
         ends,
@@ -364,7 +434,8 @@ export async function failJob(executor, p, job, params) {
         replyJobId,
     );
 
-    return { changed: true, failureResult, replyResult: replies.get(job.id) ?? null };
+    return { changed: true, failureResult, replyResult: replies.get(job.id) ?? null,
+        ...failedJobsInARow !== null && { failedJobsInARow }, ...endDeferred && { endDeferred } };
 }
 
 /**
@@ -483,7 +554,7 @@ export async function rateLimited(executor, p, job, { limits, retryAfterMs, erro
  * @param {string} p
  * @param {number} limit Of the stale jobs.
  * @returns {Promise<readonly Record<string, unknown>[]>} id, lane, fair_group, and the parts:
- *     lingers, orphans, blocked, idle_rate_keys (0 or 1).
+ *     lingers, orphans, blocked, idle_rate_keys, job_ends (0 or 1).
  */
 export async function readRecoveryWork(executor, p, limit) {
     return executor.query(`
@@ -500,7 +571,8 @@ export async function readRecoveryWork(executor, p, limit) {
                           )
                      )::int AS orphans,
                      EXISTS (SELECT 1 FROM ${p}jobs WHERE status = 'blocked')::int AS blocked,
-                     EXISTS (SELECT 1 FROM ${p}rate_limits WHERE tat < statement_timestamp())::int AS idle_rate_keys
+                     EXISTS (SELECT 1 FROM ${p}rate_limits WHERE tat < statement_timestamp())::int AS idle_rate_keys,
+                     EXISTS (SELECT 1 FROM ${p}schedule_job_ends)::int AS job_ends
           ) AS parts
           LEFT JOIN (
               SELECT id, lane, locked_until, fair_group FROM ${p}jobs

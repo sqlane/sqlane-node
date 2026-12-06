@@ -85,6 +85,7 @@ export type ReplyTo<R, Correlation = null, V = Correlation> = import('./types.js
 export type Retention = import('./types.js').Retention;
 export type RetryParams<C = any> = import('./types.js').RetryParams<C>;
 export type ScheduleFiredEvent = import('./types.js').ScheduleFiredEvent;
+export type ScheduleJobNotAddedEvent = import('./types.js').ScheduleJobNotAddedEvent;
 export type ScheduleDefinition<P = any> = import('./types.js').ScheduleDefinition<P>;
 export type ScheduleOptions<J, P = any> = import('./types.js').ScheduleOptions<J, P>;
 export type ScheduleSettings = import('./types.js').ScheduleSettings;
@@ -291,6 +292,7 @@ export type SqlaneEvent = import('./types.js').SqlaneEvent;
  * @template [C=any]
  */
 /** @typedef {import('./types.js').ScheduleFiredEvent} ScheduleFiredEvent */
+/** @typedef {import('./types.js').ScheduleJobNotAddedEvent} ScheduleJobNotAddedEvent */
 /**
  * @typedef {import('./types.js').ScheduleDefinition<P>} ScheduleDefinition
  * @template [P=any]

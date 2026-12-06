@@ -6,6 +6,11 @@ export type ScheduleRow = import('./fire_slots.js').ScheduleRow;
  */
 export declare function toScheduleRow(row: Record<string, unknown>): ScheduleRow;
 /**
+ * @param {Record<string, unknown>} row
+ * @returns {ScheduleRow['problem']} The stored firing problem; null: none, or not read.
+ */
+export declare function problemOf(row: Record<string, unknown>): ScheduleRow['problem'];
+/**
  * Inserts the jobs of scheduled times of several lanes, in one statement, with the rows of their unfinished jobs and
  * one NOTIFY per lane that got a job. The CTE of `insertJobsPostgres` with more steps: the enqueue statement stays as
  * it is.
@@ -51,13 +56,15 @@ export declare function registerSchedules({ executor, p, inTransaction }: {
  * stamped in the last `minAgeMs`. A row last stamped more than `gapMs` ago starts a new continuous coverage.
  * @param {Executor} executor In a queue transaction.
  * @param {string} p
- * @param {{ lane: string, scope: string }[]} scopes
+ * @param {{ lane: string, scope: string, sinceMs?: number }[]} scopes `sinceMs`: a row that starts a new coverage
+ *     starts there (not after now).
  * @param {{ gapMs: number, minAgeMs: number }} limits
  * @returns {Promise<void>}
  */
 export declare function stampCoverage(executor: Executor, p: string, scopes: {
     lane: string;
     scope: string;
+    sinceMs?: number;
 }[], { gapMs, minAgeMs }: {
     gapMs: number;
     minAgeMs: number;
@@ -92,13 +99,14 @@ export declare function readDatabaseLanes(executor: Executor, p: string, lanes: 
     }[];
 }>;
 /**
- * Inserts the missing coverage rows of scopes, covered from the database time.
+ * Inserts the missing coverage rows of scopes, covered from the database time, or from `sinceMs` when given.
  * @param {Executor} executor
  * @param {string} p
- * @param {{ lane: string, scope: string }[]} scopes
+ * @param {{ lane: string, scope: string, sinceMs?: number }[]} scopes
  * @returns {Promise<void>}
  */
 export declare function insertCoverage(executor: Executor, p: string, scopes: {
     lane: string;
     scope: string;
+    sinceMs?: number;
 }[]): Promise<void>;

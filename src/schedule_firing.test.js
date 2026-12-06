@@ -4,11 +4,12 @@ import { createScheduleFiring } from './schedule_firing.js';
 
 /**
  * A firing of the lane `l` on a fake store: `rows` are its database-defined rows; a fire takes them.
- * @param {{ blockRead?: number }} [options] The read of this number waits for `release`.
+ * @param {{ blockRead?: number, pollIntervalMs?: number, timings?: Record<string, unknown> }} [options]
+ *     `blockRead`: the read of this number waits for `release`.
  * @returns {{ firing: ReturnType<typeof createScheduleFiring>, state: { reads: number, fires: number,
  *     rows: { lane: string, fireAtMs: number }[] }, release: () => void }}
  */
-function fakeFiring({ blockRead = 0 } = {}) {
+function fakeFiring({ blockRead = 0, pollIntervalMs = 60_000, timings = {} } = {}) {
     const state = { reads: 0, fires: 0, rows: /** @type {{ lane: string, fireAtMs: number }[]} */ ([]) };
     const { promise: released, resolve } = Promise.withResolvers();
     const store = {
@@ -36,11 +37,11 @@ function fakeFiring({ blockRead = 0 } = {}) {
         defaults: /** @type {any} */ ({}),
         maxPayloadBytes: 1000,
         notifyChannel: null,
-        pollIntervalMs: 60_000,
+        pollIntervalMs,
         onCreated: () => {},
         emit: () => {},
         logger: undefined,
-        timings: { wakeAgainMs: [100, 300] },
+        timings: { wakeAgainMs: [100, 300], ...timings },
     });
 
     firing.add(/** @type {any} */ ({ name: 'l' }));
@@ -83,4 +84,54 @@ describe('the wakes of the firing', () => {
         // The start, the wake, its reads again at 100 and 300 ms, and the read after the fire
         expect(state.reads).toBe(5);
     });
+});
+
+test('a poll interval over readEveryMs: the lanes are read every readEveryMs, so their coverage never looks like no '
+    + 'runner', async () => {
+    const { firing, state } = fakeFiring({ pollIntervalMs: 300_000, timings: { readEveryMs: 100 } });
+
+    state.rows = [{ lane: 'l', fireAtMs: Date.now() + 3_600_000 }];
+    firing.start();
+    await sleep(450);
+    await firing.stop();
+    expect(state.reads).toBeGreaterThanOrEqual(4);
+    expect(state.reads).toBeLessThanOrEqual(6);
+});
+
+test('a lane\'s first schedule: its coverage starts when this process began to read the lane, not at the read that '
+    + 'finds the row (a time between them is not taken for one with no runner)', async () => {
+    /** @type {{ insert: string[], since: Map<string, number> }[]} */
+    const covers = [];
+    const state = { rows: /** @type {{ lane: string, fireAtMs: number }[]} */ ([]) };
+    const store = {
+        // The database's clock is 1000 ms ahead
+        readDatabaseLanes: async () => ({ dbNowMs: Date.now() + 1000, lanes: state.rows }),
+        coverLanes: async (/** @type {any} */ { insert, since }) => {
+            covers.push({ insert, since });
+        },
+        fireDatabaseSlots: async () => ({ clock: null, decided: [], busy: [], deferred: [], failed: [], unreadable: [],
+            locked: 0 }),
+    };
+    const firing = createScheduleFiring({
+        store: /** @type {any} */ (store), defaults: /** @type {any} */ ({}), maxPayloadBytes: 1000,
+        notifyChannel: null, pollIntervalMs: 50, onCreated: () => {}, emit: () => {}, logger: undefined,
+    });
+
+    firing.add(/** @type {any} */ ({ name: 'l' }));
+
+    const startedAt = Date.now();
+
+    firing.start();
+    await sleep(200);
+    // The lane's first schedule commits
+    state.rows = [{ lane: 'l', fireAtMs: Date.now() + 3_600_000 }];
+    await sleep(200);
+    await firing.stop();
+
+    const [first] = covers;
+
+    expect(first.insert).toStrictEqual(['l']);
+    // The first read of the lane, in database time
+    expect(first.since.get('l')).toBeGreaterThanOrEqual(startedAt + 1000);
+    expect(first.since.get('l')).toBeLessThan(startedAt + 1000 + 100);
 });

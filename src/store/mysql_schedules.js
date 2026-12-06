@@ -5,6 +5,7 @@ import { runDatabaseFire, runFire } from './fire_slots.js';
 import { insertJobsMysql } from './mysql_enqueue.js';
 import { hasLabels, rebuildLabels } from './schedule_labels.js';
 import { copyColumns, definitionOf, runRegister } from './schedule_rows.js';
+import { problemOf } from './postgres_schedules.js';
 
 const EPOCH = '\'1970-01-01\'';
 const NOW_MS = `TIMESTAMPDIFF(MICROSECOND, ${EPOCH}, UTC_TIMESTAMP(3)) DIV 1000`;
@@ -17,7 +18,9 @@ const epochMs = column => `TIMESTAMPDIFF(MICROSECOND, ${EPOCH}, ${column}) DIV 1
 const ROW_COLUMNS = `s.id, s.lane, s.\`key\`, s.defined_in, s.last_job_id, s.definition_hash,
     ${epochMs('s.last_slot_at')} AS last_slot_ms, ${epochMs('s.created_at')} AS created_at_ms,
     ${epochMs('s.paused_at')} AS paused_at_ms, ${epochMs('s.next_scheduled_at')} AS next_ms,
-    ${epochMs('s.resumed_at')} AS resumed_at_ms, CAST(s.labels AS CHAR) AS labels_json`;
+    ${epochMs('s.resumed_at')} AS resumed_at_ms, CAST(s.labels AS CHAR) AS labels_json, s.firing_problem_reason,
+    ${epochMs('s.firing_problem_since')} AS problem_since_ms, s.firing_problem_tries,
+    s.firing_problem_scheduled_at >= s.next_scheduled_at AS problem_current`;
 /** The definition of a database-defined row, as definitionOf reads it */
 const DEFINITION_COLUMNS = `s.timing_cron, s.timing_time_zone, s.timing_every_ms, ${epochMs('s.every_from')} AS every_from_ms,
     CAST(s.payload AS CHAR) AS payload_json, s.catch_up, s.overlap, s.jitter_ms, s.jitter_offset_ms`;
@@ -26,6 +29,7 @@ const COPY_NAMES = ['timing_cron', 'timing_time_zone', 'timing_every_ms', 'every
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('./fire_slots.js').ScheduleRow} ScheduleRow */
+/** @typedef {import('./fire_slots.js').ProblemWrite} ProblemWrite */
 
 /**
  * @param {number | null} ms
@@ -65,6 +69,7 @@ function toScheduleRow(row) {
         labelsJson: row.labels_json === null || row.labels_json === undefined ? null : String(row.labels_json),
         definitionHash: row.definition_hash === null ? null : String(row.definition_hash),
         nextMs: msOrNull(row.next_ms),
+        problem: problemOf(row),
     };
 }
 
@@ -213,14 +218,16 @@ const FIRE_STATEMENTS = {
 
         return new Set(rows.map(row => `${row.lane}:${row.schedule_key}`));
     },
-    lockDue: async (executor, p, lane, limit) => {
-        // On the index (defined_in, lane, fire_at): the rows that it locks are the ones it returns
+    lockDue: async (executor, p, lane, { limit, exclude }) => {
+        // On the index (defined_in, lane, fire_at): the rows that it locks are the ones it returns. The rows whose job
+        // this process could not build wait here, not in the others
+        const excluded = exclude.length ? ` AND s.id NOT IN (${placeholders(exclude)})` : '';
         const rows = await executor.query(`
             SELECT ${ROW_COLUMNS}, ${DEFINITION_COLUMNS}, ${NOW_MS} AS db_now_ms
               FROM ${p}schedules s FORCE INDEX (${p}schedules_firing)
-             WHERE s.defined_in = 'database' AND s.lane = ? AND s.fire_at <= UTC_TIMESTAMP(3)
+             WHERE s.defined_in = 'database' AND s.lane = ? AND s.fire_at <= UTC_TIMESTAMP(3)${excluded}
              ORDER BY s.fire_at LIMIT ${Number(limit)} FOR UPDATE SKIP LOCKED
-        `, [lane]);
+        `, [lane, ...exclude]);
 
         if (!rows.length) {
             return { dbNowMs: null, rows: [] };
@@ -244,19 +251,40 @@ const FIRE_STATEMENTS = {
     updateRows: async (executor, p, writes) => {
         const handled = writes.filter(write => write.slot !== null);
         const withJob = writes.filter(write => write.job !== null);
+        const timed = writes.filter(write => !write.keepTimes);
+        const problems = writes.filter(write => write.problem);
+        const cleared = writes.filter(write => write.clearProblem);
+        /** @type {[string, (problem: ProblemWrite) => unknown][]} */
+        const problemColumns = [
+            ['firing_problem_reason', () => 'job_not_added'],
+            ['firing_problem_since', problem => toUtcDatetime(problem.sinceMs)],
+            ['firing_problem_scheduled_at', problem => toUtcDatetime(problem.scheduledAtMs)],
+            ['firing_problem_tries', problem => problem.tries],
+            ['firing_problem_error', problem => problem.errorJson],
+        ];
         const parts = [
             ...handled.length ? [caseOf('last_slot_at', handled, write => toUtcDatetime(write.slot), 'last_slot_at')] : [],
-            caseOf('next_scheduled_at', writes, write => toUtcDatetime(write.nextMs), 'next_scheduled_at'),
-            caseOf('fire_at', writes, write => toUtcDatetime(write.fireAtMs), 'fire_at'),
+            ...timed.length
+                ? [
+                        caseOf('next_scheduled_at', timed, write => toUtcDatetime(write.nextMs), 'next_scheduled_at'),
+                        caseOf('fire_at', timed, write => toUtcDatetime(write.fireAtMs), 'fire_at'),
+                    ]
+                : [],
             ...withJob.length
                 ? [
                         caseOf('last_job_id', withJob, write => write.job.id, 'last_job_id'),
                         caseOf('last_job_scheduled_at', withJob, write => toUtcDatetime(write.slot),
                             'last_job_scheduled_at'),
                         caseOf('last_job_late', withJob, write => write.job.late, 'last_job_late'),
+                        // A new last job: its end is to come
+                        caseOf('last_job_status', withJob, () => null, 'last_job_status'),
+                        caseOf('last_job_finished_at', withJob, () => null, 'last_job_finished_at'),
+                        caseOf('last_job_error', withJob, () => null, 'last_job_error'),
                     ]
                 : [],
-        ];
+            ...problemColumns.map(([column, value]) => caseOf(column, [...problems, ...cleared],
+                write => (write.problem ? value(write.problem) : null), column)),
+        ].filter(part => part.params.length);
 
         await executor.query(`
             UPDATE ${p}schedules FORCE INDEX (PRIMARY)
@@ -319,7 +347,8 @@ export function registerSchedules({ executor, p, inTransaction }, entries, now) 
  * stamped in the last `minAgeMs`. A row last stamped more than `gapMs` ago starts a new continuous coverage.
  * @param {Executor} executor In a queue transaction.
  * @param {string} p
- * @param {{ lane: string, scope: string }[]} scopes
+ * @param {{ lane: string, scope: string, sinceMs?: number }[]} scopes `sinceMs`: a coverage that starts (again)
+ *     starts there.
  * @param {{ gapMs: number, minAgeMs: number }} limits
  * @returns {Promise<void>}
  */
@@ -335,15 +364,23 @@ export async function stampCoverage(executor, p, scopes, { gapMs, minAgeMs }) {
         return;
     }
 
+    // A coverage that starts again: from `sinceMs` when given (the runner read the scope at every poll since then)
+    const withSince = scopes.filter(scope => scope.sinceMs !== undefined);
+    const since = withSince.length
+        ? `LEAST(COALESCE(CASE ${withSince.map(() => 'WHEN lane = ? AND scope = ? THEN ?').join(' ')} END,
+              UTC_TIMESTAMP(3)), UTC_TIMESTAMP(3))`
+        : 'UTC_TIMESTAMP(3)';
+
     await executor.query(`
         UPDATE ${p}schedule_coverage
            SET covered_since = CASE
                    WHEN last_fired_at IS NULL OR last_fired_at < TIMESTAMPADD(MICROSECOND, ? * -1000, UTC_TIMESTAMP(3))
-                   THEN UTC_TIMESTAMP(3) ELSE covered_since
+                   THEN ${since} ELSE covered_since
                END,
                last_fired_at = UTC_TIMESTAMP(3)
          WHERE (lane, scope) IN (${locked.map(() => '(?, ?)').join(', ')})
-    `, [gapMs, ...locked.flatMap(row => [row.lane, row.scope])]);
+    `, [gapMs, ...withSince.flatMap(scope => [scope.lane, scope.scope, toUtcDatetime(scope.sinceMs ?? null)]),
+        ...locked.flatMap(row => [row.lane, row.scope])]);
 }
 
 /**
@@ -468,7 +505,8 @@ export const readDatabaseLanes = readDatabaseLanesBy(Infinity);
  * Inserts the missing coverage rows of scopes, covered from the database time.
  * @param {Executor} executor
  * @param {string} p
- * @param {{ lane: string, scope: string }[]} scopes
+ * @param {{ lane: string, scope: string, sinceMs?: number }[]} scopes `sinceMs`: a coverage that starts (again)
+ *     starts there.
  * @returns {Promise<void>}
  */
 export async function insertCoverage(executor, p, scopes) {
@@ -476,7 +514,8 @@ export async function insertCoverage(executor, p, scopes) {
 
     await executor.query(`
         INSERT INTO ${p}schedule_coverage (lane, scope, covered_since, last_fired_at)
-        VALUES ${sorted.map(() => '(?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))').join(', ')}
+        VALUES ${sorted.map(() => '(?, ?, LEAST(COALESCE(?, UTC_TIMESTAMP(3)), UTC_TIMESTAMP(3)), UTC_TIMESTAMP(3))')
+            .join(', ')}
         ON DUPLICATE KEY UPDATE lane = lane
-    `, sorted.flatMap(({ lane, scope }) => [lane, scope]));
+    `, sorted.flatMap(({ lane, scope, sinceMs }) => [lane, scope, toUtcDatetime(sinceMs ?? null)]));
 }

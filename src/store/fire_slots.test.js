@@ -94,14 +94,39 @@ function stubStatements(rows, unfinished = []) {
 }
 
 /**
+ * @param {SlotCandidate} time
+ * @param {boolean} late
+ * @returns {any} A job with an id of the time.
+ */
+function jobOf(time, late) {
+    return { id: `${time.id}:${late ? 'late' : 'on_time'}` };
+}
+
+/**
+ * @param {string} refusedKey
+ * @param {unknown} error
+ * @returns {(time: SlotCandidate, late: boolean) => any} A build of the jobs that throws `error` for one key.
+ */
+function refusing(refusedKey, error) {
+    return (time, late) => {
+        if (time.key === refusedKey) {
+            throw error;
+        }
+
+        return jobOf(time, late);
+    };
+}
+
+/**
  * @param {import('./fire_slots.js').FireStatements} statements
  * @param {SlotCandidate[]} candidates
+ * @param {(time: SlotCandidate, late: boolean) => any} [buildJob]
  * @returns {Promise<import('./fire_slots.js').FireResult>}
  */
-function fire(statements, candidates) {
+function fire(statements, candidates, buildJob = jobOf) {
     return runFire(/** @type {any} */ ({}), 'q_', statements, {
         candidates,
-        buildJob: (time, late) => /** @type {any} */ ({ id: `${time.id}:${late ? 'late' : 'on_time'}` }),
+        buildJob,
         notifyChannel: null,
         now: () => 0,
         limits: DEFAULT_DECISION_LIMITS,
@@ -109,6 +134,43 @@ function fire(statements, candidates) {
 }
 
 describe('runFire', () => {
+    test('a job that sqlane refuses: the time not handled, the row keeps its times and records job_not_added', async () => {
+        const { statements, calls } = stubStatements([row({ key: 'a' }), row({ key: 'b' })]);
+        const refusal = new Error('too large');
+        const result = await fire(statements, [candidate({ key: 'a' }), candidate({ key: 'b' })],
+            refusing('a', refusal));
+
+        expect(calls.insertJobs).toStrictEqual([['report:b:on_time']]);
+        expect(calls.updateRows[0]).toStrictEqual([
+            {
+                id: 'report:a', slot: null, nextMs: null, fireAtMs: null, job: null, copy: null, keepTimes: true,
+                problem: {
+                    sinceMs: NOW, scheduledAtMs: NOW - 1000, tries: 1,
+                    errorJson: JSON.stringify({ name: 'Error', message: 'too large', stack: refusal.stack }),
+                },
+            },
+            expect.objectContaining({ id: 'report:b', slot: NOW - 1000 }),
+        ]);
+        expect(result.failed).toStrictEqual([
+            { id: 'report:a', lane: 'report', key: 'a', slot: NOW - 1000, error: refusal, failedTriesInARow: 1 },
+        ]);
+        expect(result.decided.map(({ id }) => id)).toStrictEqual(['report:b']);
+    });
+
+    test('a refusal again: the tries add up across the runners, since stays; a handled time clears it', async () => {
+        const problem = { reason: 'job_not_added', sinceMs: NOW - 60_000, tries: 4 };
+        const refused = stubStatements([row({ problem })]);
+        const result = await fire(refused.statements, [candidate()], refusing('k', new Error('no')));
+
+        expect(result.failed?.[0].failedTriesInARow).toBe(5);
+        expect(refused.calls.updateRows[0]).toMatchObject([{ problem: { sinceMs: NOW - 60_000, tries: 5 } }]);
+
+        const handled = stubStatements([row({ problem })]);
+
+        await fire(handled.statements, [candidate()]);
+        expect(handled.calls.updateRows[0]).toMatchObject([{ id: 'report:k', clearProblem: true }]);
+    });
+
     test('one lock pass, one insert, one update by id; the lost and missing write nothing', async () => {
         const { statements, calls } = stubStatements([
             row({ key: 'b' }),

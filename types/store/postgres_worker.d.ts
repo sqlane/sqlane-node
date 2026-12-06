@@ -17,10 +17,10 @@ export declare const LIMIT_WINDOW_SIZE = 500;
  * which counts them, costs less with fewer, so each execution was planned again (planning took several times the
  * execution). With the count hidden from both, the generic plan wins, and is planned once per connection.
  * @param {number} position The parameter's position, from 1.
- * @param {'text' | 'integer' | 'bigint'} type The type of its elements.
+ * @param {'text' | 'integer' | 'bigint' | 'timestamptz'} type The type of its elements.
  * @returns {string}
  */
-export declare const arrayParam: (position: number, type: 'text' | 'integer' | 'bigint') => string;
+export declare const arrayParam: (position: number, type: 'text' | 'integer' | 'bigint' | 'timestamptz') => string;
 /**
  * The settings of the rate keys of a JSON array (`rate_limits`), with the increment of a start and the allowance of
  * the key in µs, as gcra.js computes them. Bigints: cost × per_us is at most 6 × 10^17.

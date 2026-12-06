@@ -14,6 +14,7 @@ import { insertReplyJobs, lockAddresses, moveAddress } from './mariadb_replies.j
 import { addReplies, completeWithReplies, forwardWithAddress, jobEndsOf } from '../reply_payload.js';
 import { rateLimitsTable } from './mariadb_worker.js';
 import { deleteEndedUnfinished } from './schedule_unfinished.js';
+import { endFailed, scheduledJobsOf, writeEnds } from './schedule_ends.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('./store.js').OwnedJob} OwnedJob */
@@ -114,14 +115,48 @@ async function lingerHolds(executor, p, job, lingerMs) {
 }
 
 /**
+ * The ends of the jobs of scheduled times among the completed ones (schedule_ends.js): their schedules' rows locked
+ * `SKIP LOCKED` and written, the others stored for the sweep. Jobs without a scheduled time: no statement.
+ * @param {Executor} executor In the transaction of the completion.
+ * @param {string} p
+ * @param {string[]} ids The ids of the completion.
+ * @param {number} changed The jobs that it completed: all of them, or a lease was lost (then only the jobs completed
+ *     now have an end: a completion again is the same end).
+ * @returns {Promise<number>} The ends stored for the sweep.
+ */
+async function endCompleted(executor, p, ids, changed) {
+    let scheduled = scheduledJobsOf(ids);
+
+    if (!scheduled.length) {
+        return 0;
+    }
+
+    if (changed < ids.length) {
+        const rows = await executor.query(`
+            SELECT id FROM ${p}jobs WHERE id IN (${placeholders(scheduled.length)}) AND status = 'completed'
+        `, scheduled.map(job => job.jobId));
+        const completed = new Set(rows.map(row => String(row.id)));
+
+        scheduled = scheduled.filter(job => completed.has(job.jobId));
+    }
+
+    const { deferred } = await writeEnds({ executor, family: 'mysql', p }, scheduled.map(job => Object.assign(job, {
+        outcome: /** @type {const} */ ('completed'), errorJson: null, errorFromJob: true,
+    })), { exact: false });
+
+    return deferred;
+}
+
+/**
  * The jobs are done: completed until their retention ends, with their payloads; their keys are freed.
  * @param {Executor} executor
  * @param {string} p
  * @param {import('./store.js').FinishedJob[]} jobs
+ * @param {{ deferred: number }} ends Counts the ends of jobs of scheduled times stored for the sweep.
  * @returns {Promise<number>} The jobs that this call completed: the others lost their lease, or an earlier try
  *     committed.
  */
-async function completeOwned(executor, p, jobs) {
+async function completeOwned(executor, p, jobs, ends) {
     const ids = jobs.map(job => job.id);
     // `id IN`: the range on the primary key; the pairs check the lock tokens
     const changed = await executor.run(`
@@ -134,6 +169,8 @@ async function completeOwned(executor, p, jobs) {
 
     // A job of a schedule: its row of an unfinished job goes
     await deleteEndedUnfinished(executor, 'mysql', p, ids);
+    // A job of a scheduled time: its end, to its schedule's row unless another transaction holds it
+    ends.deferred += await endCompleted(executor, p, ids, changed);
 
     const withKeys = jobs.filter(job => job.limits?.length);
 
@@ -158,13 +195,17 @@ async function completeOwned(executor, p, jobs) {
  * @returns {Promise<import('../reply_payload.js').CompleteResult>}
  */
 export async function completeJobs(executor, p, jobs) {
+    const ends = { deferred: 0 };
+
     if (!jobs.some(job => job.reply)) {
-        return { changed: await completeOwned(executor, p, jobs), replies: new Map() };
+        const changed = await completeOwned(executor, p, jobs, ends);
+
+        return { changed, replies: new Map(), ...ends.deferred && { deferredEnds: ends.deferred } };
     }
 
-    return completeWithReplies(jobs, {
+    const result = await completeWithReplies(jobs, {
         lockAddresses: filter => lockAddresses(executor, p, filter),
-        complete: owned => completeOwned(executor, p, owned),
+        complete: owned => completeOwned(executor, p, owned, ends),
         setLastErrors: async (errors) => {
             await executor.run(`
                 UPDATE ${p}jobs FORCE INDEX (PRIMARY)
@@ -175,6 +216,8 @@ export async function completeJobs(executor, p, jobs) {
         insert: replies => insertReplyJobs(executor, p, replies, { enqueueToken: enqueueToken(), updateAddress: true }),
         newId: replyJobId,
     });
+
+    return { ...result, ...ends.deferred && { deferredEnds: ends.deferred } };
 }
 
 /**
@@ -298,6 +341,8 @@ export async function failJob(executor, p, job, params) {
     await deleteHolds(executor, p, job);
     await deleteEndedUnfinished(executor, 'mysql', p, [job.id]);
 
+    const { failedJobsInARow, deferred: endDeferred } = await endFailed(
+        { executor, family: 'mysql', p }, job.id, params.error);
     const failureResult = await addFailureJob(executor, p, row, params);
     const replies = await addReplies(
         ends,
@@ -305,7 +350,8 @@ export async function failJob(executor, p, job, params) {
         replyJobId,
     );
 
-    return { changed: true, failureResult, replyResult: replies.get(job.id) ?? null };
+    return { changed: true, failureResult, replyResult: replies.get(job.id) ?? null,
+        ...failedJobsInARow !== null && { failedJobsInARow }, ...endDeferred && { endDeferred } };
 }
 
 /**
@@ -416,7 +462,7 @@ export async function rateLimited(executor, p, job, { limits, retryAfterMs, erro
  * @param {string} p
  * @param {number} limit Of the stale jobs.
  * @returns {Promise<readonly Record<string, unknown>[]>} id, lane, fair_group, and the parts:
- *     lingers, orphans, blocked, idle_rate_keys (0 or 1).
+ *     lingers, orphans, blocked, idle_rate_keys, job_ends (0 or 1).
  */
 export async function readRecoveryWork(executor, p, limit) {
     return executor.query(`
@@ -431,7 +477,8 @@ export async function readRecoveryWork(executor, p, limit) {
                           )
                      ) AS orphans,
                      EXISTS (SELECT 1 FROM ${p}jobs FORCE INDEX (${p}jobs_blocked) WHERE status = 'blocked') AS blocked,
-                     EXISTS (SELECT 1 FROM ${p}rate_limits WHERE tat < ${NOW_US}) AS idle_rate_keys
+                     EXISTS (SELECT 1 FROM ${p}rate_limits WHERE tat < ${NOW_US}) AS idle_rate_keys,
+                     EXISTS (SELECT 1 FROM ${p}schedule_job_ends) AS job_ends
           ) AS parts
           LEFT JOIN (
               SELECT id, lane, locked_until, fair_group FROM ${p}jobs FORCE INDEX (${p}jobs_status_lane_run_at)

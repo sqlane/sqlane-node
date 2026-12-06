@@ -831,7 +831,8 @@ describe('the cost of the reads by labels and lane', () => {
             // The 20 schedules of the tenant and their index entries, never the rows of the other tenants
             await expect(rowsReadBy(database, /** @type {any} */ (byLabel))).resolves.toBeLessThan(200);
             await expect(rowsReadBy(database, /** @type {any} */ (byLane))).resolves.toBeLessThan(50);
-            await expect(rowsReadBy(database, /** @type {any} */ (byList))).resolves.toBeLessThan(200);
+            // The list also joins the coverage and the last job of each schedule of its page
+            await expect(rowsReadBy(database, /** @type {any} */ (byList))).resolves.toBeLessThan(300);
 
             // A page after the first, of a label of every schedule: from the cursor on, not every row before it
             /** @type {{ sql: string, params: unknown[] }[]} */
@@ -846,10 +847,12 @@ describe('the cost of the reads by labels and lane', () => {
             const scope = { lane: null, labels: { region: 'eu' }, definedIn: null };
 
             await readScope({ executor, family: database.family, p }, scope, { after, limit: 5 });
-            await listSchedules(executor, database.family, p, { lanes: null, definedIn: null, labels: { region: 'eu' },
-                paused: null, limit: 5, after, includePayload: false });
-            await listSchedules(executor, database.family, p, { lanes: null, definedIn: null, labels: null,
-                paused: null, limit: 5, after, includePayload: false });
+            const unfiltered = { lanes: null, definedIn: null, labels: null, paused: null, minFailedJobsInARow: null,
+                minOverdueMs: null, firingProblem: null, orderBy: /** @type {const} */ ('laneAndKey'), limit: 5, after,
+                includePayload: false };
+
+            await listSchedules(executor, database.family, p, { ...unfiltered, labels: { region: 'eu' } });
+            await listSchedules(executor, database.family, p, unfiltered);
 
             for (const statement of captured) {
                 // oxlint-disable-next-line no-await-in-loop -- one after the other

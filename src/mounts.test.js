@@ -14,7 +14,9 @@ import { createRunner } from './runner.js';
 import { createScheduler } from './scheduler.js';
 
 /** A stall recovery that finds no work */
-const NO_RECOVERY_WORK = { stale: [], lingers: false, orphans: false, blocked: false, idleRateKeys: false };
+const NO_RECOVERY_WORK = {
+    stale: [], lingers: false, orphans: false, blocked: false, idleRateKeys: false, jobEnds: false,
+};
 
 /**
  * @typedef {import('./store/store.js').ClaimedJob & { payload: { found: boolean, payload: unknown } }} FakeJob

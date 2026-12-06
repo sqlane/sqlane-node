@@ -1,13 +1,24 @@
 // The periodic work of a started process: the stall recovery with the sweep of the slots and of the rate keys, about
-// every 30 s, and the cleanup of the finished jobs, every 5 minutes. See docs/design.md › Leases and stalls, Cleanup.
+// every 30 s, and the cleanup of the finished jobs, every 5 minutes. The ends of jobs of scheduled times stored for
+// the sweep are folded into their schedules 5 s after this process stored some, and at a recovery that sees some
+// (store/schedule_ends.js). See docs/design.md › Leases and stalls, Cleanup, Schedules.
 import { ANY_LANE } from './hint_channel.js';
 
 const BATCH = 1000;
+/** The schedules of one fold of their stored ends */
+const FOLD_BATCH = 100;
 
 /**
  * @typedef {object} Maintenance
  * @property {() => void} start Arms the timers of the stall recovery and of the cleanup (with `cleanup`). Each runs
  *     again after it settles, while the runner is started, at a random time of its first interval.
+ * @property {() => void} foldEndsSoon This process stored ends of jobs of scheduled times: their fold runs after
+ *     `foldEndsMs`, once for all that come meanwhile.
+ */
+
+/**
+ * @typedef {{ leaseMs: number, recoveryIntervalMs: number, cleanupIntervalMs: number, foldEndsMs: number }}
+ *     MaintenanceTimings
  */
 
 /**
@@ -15,7 +26,7 @@ const BATCH = 1000;
  * @param {import('./store/store.js').Store} params.store
  * @param {ReadonlyMap<string, import('./job_runs.js').RunningJob>} params.running The jobs that run in this process:
  *     never recovered here.
- * @param {{ leaseMs: number, recoveryIntervalMs: number, cleanupIntervalMs: number }} params.timings
+ * @param {MaintenanceTimings} params.timings
  * @param {boolean} params.cleanup
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {(func: () => void, delayMs: number) => NodeJS.Timeout} params.setTimer An unref'd timer.
@@ -101,6 +112,67 @@ export function createMaintenance({
             // oxlint-disable-next-line no-await-in-loop -- batches one after the other
             deleted = await store.deleteIdleRateKeys(BATCH);
         }
+
+        // Ends that another process stored, and did not fold (closed, or the rows were held)
+        if (work.jobEnds) {
+            await foldEnds();
+        }
+    }
+
+    /** A fold of the ends is armed */
+    let foldArmed = false;
+
+    /**
+     * Folds the stored ends of jobs of scheduled times, a batch of schedules at a time, each batch after the last
+     * (schedules whose row another transaction held are not read again: they wait for a fold in `foldEndsMs`); then
+     * deletes the ends of removed schedules, a day old.
+     * @returns {Promise<void>}
+     */
+    async function foldEnds() {
+        let waiting = 0;
+        /** @type {{ lane: string, key: string } | null} */
+        let after = null;
+
+        // oxlint-disable-next-line no-unmodified-loop-condition -- close() changes state
+        while (state() === 'started') {
+            // oxlint-disable-next-line no-await-in-loop -- batches one after the other
+            const result = await store.foldEnds(FOLD_BATCH, after);
+
+            waiting += result.waiting;
+            after = result.last;
+
+            if (!after) {
+                break;
+            }
+        }
+
+        // oxlint-disable-next-line no-unmodified-loop-condition -- close() changes state
+        for (let deleted = BATCH; deleted >= BATCH && state() === 'started';) {
+            // oxlint-disable-next-line no-await-in-loop -- batches one after the other
+            deleted = await store.deleteOrphanEnds(BATCH);
+        }
+
+        if (waiting) {
+            foldEndsSoon();
+        }
+    }
+
+    function foldEndsSoon() {
+        if (foldArmed || state() !== 'started') {
+            return;
+        }
+
+        foldArmed = true;
+        setTimer(async () => {
+            foldArmed = false;
+
+            try {
+                await foldEnds();
+            } catch (error) {
+                reportError('fold_schedule_ends', error);
+                foldEndsSoon();
+            }
+        }, t.foldEndsMs);
     }
 
     async function deleteExpiredJobs() {
@@ -119,5 +191,6 @@ export function createMaintenance({
                 every('delete_expired_jobs', deleteExpiredJobs, t.cleanupIntervalMs);
             }
         },
+        foldEndsSoon,
     };
 }

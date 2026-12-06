@@ -388,7 +388,8 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  *     | { type: 'claimed', runAt: Date, enqueuedAt: Date, startedAt: Date, fairGroup: string | null }
  *     | { type: 'completed', durationMs: number, fairGroup: string | null }
  *     | { type: 'retried', durationMs: number, delayMs: number, error: unknown, fairGroup: string | null }
- *     | { type: 'failed', durationMs: number, error: unknown, fairGroup: string | null }
+ *     | { type: 'failed', durationMs: number, error: unknown, fairGroup: string | null,
+ *         failedJobsInARow: number | null }
  *     | { type: 'rate_limited', durationMs: number, limit: string, key: string | null, scope: 'global' | 'local',
  *         retryAt: Date, error: unknown, fairGroup: string | null }
  *     | { type: 'timed_out', durationMs: number, fairGroup: string | null }
@@ -408,7 +409,8 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * An `error` event: an operation failed. Schedules: `schedule_fire` (a database error while firing; retried),
+ * An `error` event: an operation failed. Schedules: `schedule_fire` (a database error while firing; retried; a job
+ * that sqlane refuses is a `schedule_job_not_added` event),
  * `schedule_defined_in_database` (a mounted code-defined schedule's lane and key belong to a database-defined one: not
  * fired).
  * @typedef {object} ErrorEvent
@@ -419,12 +421,26 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
 
 /**
  * An event, by `type`: of a job, of a schedule, or an error.
- * @typedef {(JobEventFields & JobEventScheduleFields) | ScheduleFiredEvent | ErrorEvent} SqlaneEvent
+ * @typedef {(JobEventFields & JobEventScheduleFields) | ScheduleFiredEvent | ScheduleJobNotAddedEvent | ErrorEvent}
+ *     SqlaneEvent
  */
 
 /**
  * An event as sqlane builds it, before `onEvent`: a job event without its `schedule`.
- * @typedef {JobEventFields | ScheduleFiredEvent | ErrorEvent} EmittedEvent
+ * @typedef {JobEventFields | ScheduleFiredEvent | ScheduleJobNotAddedEvent | ErrorEvent} EmittedEvent
+ */
+
+/**
+ * A runner could not add the job of a scheduled time: sqlane refused it (a payload over `maxPayloadBytes`, a lane's
+ * `fairGroup` or limit function that threw). The runner tries again, 5 s backing off to 60 s; the schedule shows
+ * `firingProblem: 'job_not_added'` until a job is added.
+ * @typedef {object} ScheduleJobNotAddedEvent
+ * @property {'schedule_job_not_added'} type The event type.
+ * @property {string} lane The lane of the schedule.
+ * @property {string} scheduleKey The key of the schedule.
+ * @property {Date} scheduledAt The scheduled time whose job was refused.
+ * @property {number} failedTriesInARow The refused tries of the runners in a row, this one included.
+ * @property {JobError} error Why sqlane refused the job.
  */
 
 /**
@@ -704,9 +720,10 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  * @property {string} id The job id.
  * @property {Date} scheduledAt Its scheduled time.
  * @property {boolean} late Added more than 1 minute after its due time (scheduled time + jitter offset).
- * @property {JobStatus | 'removed'} status Live while the job exists; `'removed'`: the job is gone.
- * @property {Date | null} finishedAt When it completed or failed for good, while the job exists.
- * @property {JobError | null} error The job's last error, while the job exists.
+ * @property {JobStatus | 'removed'} status Live while the job exists; after cleanup, the status it ended with;
+ *     `'removed'`: deleted unfinished. A cancelled job is `'failed'` with `error.name` `'JobCancelledError'`.
+ * @property {Date | null} finishedAt When it completed or failed for good; kept after cleanup.
+ * @property {JobError | null} error The job's last error (also while it waits for a retry); kept after cleanup.
  */
 
 /**
@@ -733,24 +750,27 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  * @property {boolean} paused `pauses.length > 0`.
  * @property {readonly SchedulePause[]} pauses Oldest first.
  * @property {Date | null} nextScheduledAt The next scheduled time (without the jitter offset); null while paused.
- * @property {number | null} overdueMs Database time minus the next due time, once positive; else null.
+ * @property {number | null} overdueMs Database time minus the next due time (scheduled time + jitter offset), once
+ *     positive; else and while paused null. A few seconds is normal.
  * @property {Date | null} lastScheduledAt The latest scheduled time that runners handled (added its job, or dropped it
  *     for `overlap`).
  * @property {ScheduleLastJob | null} lastJob The job of the latest handled time that added one.
- * @property {number} failedJobsInARow Jobs of scheduled times that failed for good since the last one that completed.
- * @property {FiringProblem | null} firingProblem Why runners do not add its jobs now; null while they can.
+ * @property {number} failedJobsInARow Jobs of scheduled times (not run-now jobs) that failed for good since the last
+ *     one that completed, in the order they ended. A cancelled job does not count. Settles within seconds of a job's
+ *     end.
+ * @property {FiringProblem | null} firingProblem Why runners do not add its jobs now; null while they can, and while
+ *     paused.
  * @property {Date} createdAt When its row was created.
  */
 
 /**
- * Which schedules `sqlane.schedules.list()` reads. `minFailedJobsInARow`, `minOverdue` and `firingProblem` are not
- * supported yet: `InvalidOptionsError`.
+ * Which schedules `sqlane.schedules.list()` reads: those that match every field given.
  * @typedef {object} ScheduleFilter
  * @property {LaneDefinition | string | readonly (LaneDefinition | string)[] | undefined} [lane] One lane or several.
  * @property {Readonly<Record<string, string>> | undefined} [labels] Schedules with all these labels.
  * @property {DefinedIn | undefined} [definedIn] Only the schedules defined there.
  * @property {boolean | undefined} [paused] Only the paused schedules, or only those not paused.
- * @property {number | undefined} [minFailedJobsInARow] 1: the latest ended scheduled job failed.
+ * @property {number | undefined} [minFailedJobsInARow] An integer from 1. 1: the latest ended scheduled job failed.
  * @property {Duration | undefined} [minOverdue] Schedules overdue by at least this.
  * @property {FiringProblem['reason'] | undefined} [firingProblem] Schedules with this firing problem.
  */
@@ -762,7 +782,8 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  * @property {number | undefined} [limit] 1 to 1000. Default: 100.
  * @property {string | null | undefined} [cursor] The `nextCursor` of the previous page.
  * @property {'laneAndKey' | 'nextScheduledAt' | undefined} [orderBy] Default `'laneAndKey'`: each schedule exactly
- *     once while you page. `'nextScheduledAt'` is not supported yet: `InvalidOptionsError`.
+ *     once while you page. `'nextScheduledAt'`: the soonest first, then those without a next time (paused) by lane
+ *     and key; a schedule whose next time moves while you page can show twice or not at all.
  * @property {boolean | undefined} [includePayload] Default: `false`.
  */
 
