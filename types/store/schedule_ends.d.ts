@@ -57,8 +57,6 @@ export type LastJobEnd = {
      */
     errorFromJob: boolean;
 };
-/** An end without its schedule's row (removed, moved): deleted after this long */
-export declare const ORPHAN_END_MS: number;
 /**
  * The jobs of scheduled times among some jobs: no run-now job, no job without a schedule.
  * @param {readonly string[]} jobIds
@@ -92,16 +90,6 @@ export type FamilySql = {
      */
     json: (column: string) => string;
 };
-/**
- * Inserts ends into `<p>schedule_job_ends`: no lock of a schedule's row.
- * @param {Db} db
- * @param {readonly (Omit<JobEnd, 'endedAtMs'> & { endedAtMs: number | null })[]} ends `endedAtMs` null: the
- *     `finished_at` of the job, or now (a removed job).
- * @returns {Promise<void>}
- */
-export declare function insertEnds({ executor, family, p }: Db, ends: readonly (Omit<JobEnd, 'endedAtMs'> & {
-    endedAtMs: number | null;
-})[]): Promise<void>;
 export type RowUpdate = {
     id: string;
     failed: number;
@@ -176,7 +164,7 @@ export declare function endFailed(db: Db, jobId: string, error: import('../error
  * @param {Db} db
  * @param {readonly string[]} jobIds
  * @param {{ outcome: 'cancelled' | 'removed', errorJson: string | null }} end
- * @returns {Promise<number>} The ends stored: none without a job of a scheduled time.
+ * @returns {Promise<number>} The ends stored: none without a job of a scheduled time, or without its schedule's row.
  */
 export declare function storeEnds(db: Db, jobIds: readonly string[], { outcome, errorJson }: {
     outcome: 'cancelled' | 'removed';

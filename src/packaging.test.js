@@ -65,7 +65,8 @@ test('the core, src/create_sqlane.js, reaches only the modules of the allowlist:
         'gcra.js', 'global_pauses.js', 'hint_channel.js', 'jobs_api.js', 'jobs_bulk.js', 'lane_names.js',
         'local_settings.js', 'migrations.js', 'new_job.js', 'payload.js', 'rate_keys.js', 'rate_limit_shape.js', 'reply_payload.js',
         'reply_to.js', 'schedule.js', 'schedule_changes.js', 'schedule_decision.js', 'schedule_fields.js',
-        'schedule_ids.js', 'schedule_reads.js', 'schedule_targets.js', 'schedule_timing.js', 'schedules_api.js',
+        'schedule_ids.js', 'schedule_reads.js', 'schedule_targets.js', 'schedule_timing.js', 'schedule_transaction.js',
+        'schedules_api.js',
         'schedules_bulk.js',
         'schema/expected.js', 'schema/mariadb.js', 'schema/mysql.js', 'schema/postgres.js', 'schema_status.js',
         'server_check.js', 'sqlane_internals.js', 'store/fire_slots.js', 'store/group_stats.js', 'store/job_reads.js',
@@ -78,7 +79,8 @@ test('the core, src/create_sqlane.js, reaches only the modules of the allowlist:
         'store/postgres_progress.js', 'store/postgres_replies.js', 'store/postgres_schedule_writes.js',
         'store/postgres_schedules.js', 'store/postgres_worker.js', 'store/savepoint.js', 'store/schedule_bulk.js',
         'store/schedule_ends.js',
-        'store/schedule_labels.js', 'store/schedule_reads.js', 'store/schedule_rows.js', 'store/schedule_unfinished.js', 'store/schedule_writes.js', 'store/schema_reads.js', 'store/store.js',
+        'store/schedule_labels.js', 'store/schedule_reads.js', 'store/schedule_rows.js', 'store/schedule_sql.js',
+        'store/schedule_unfinished.js', 'store/schedule_writes.js', 'store/schema_reads.js', 'store/store.js',
         'time_zone.js', 'transient_error.js', 'ulid.js', 'validate.js', 'version.js',
     ]);
 });

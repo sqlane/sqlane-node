@@ -1,5 +1,7 @@
 export type Executor = import('../types.js').Executor;
 export type ScheduleRow = import('./fire_slots.js').ScheduleRow;
+/** @typedef {import('../types.js').Executor} Executor */
+/** @typedef {import('./fire_slots.js').ScheduleRow} ScheduleRow */
 /**
  * @param {Record<string, unknown>} row
  * @returns {ScheduleRow}

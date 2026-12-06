@@ -13,7 +13,6 @@ import { timingOfStored } from './schedule_timing.js';
 import { insertJobsMariadb } from './store/mariadb_enqueue.js';
 import { insertJobsMysql } from './store/mysql_enqueue.js';
 import { insertJobsPostgres } from './store/postgres_enqueue.js';
-import { underSavepoint } from './store/savepoint.js';
 import {
     deleteSchedules,
     lockSchedules,
@@ -29,7 +28,7 @@ import {
 } from './store/schedule_bulk.js';
 import { deleteLabels, moveLabels } from './store/schedule_labels.js';
 import { insertUnfinished } from './store/schedule_unfinished.js';
-import { isQuickRetryError } from './transient_error.js';
+import { inScheduleTransaction } from './schedule_transaction.js';
 import { createMonotonicUlid, ulidAt } from './ulid.js';
 
 /** Rows per page of a `matching` read, and per transaction of `'batches'` */
@@ -37,7 +36,6 @@ const PAGE = 1000;
 /** Keys of `conflictingKeys` */
 const MAX_CONFLICTING_KEYS = 1000;
 /** Tries of a transaction of sqlane's own, on a deadlock or a serialization failure */
-const MAX_OWN_TRIES = 3;
 const enqueueToken = createMonotonicUlid();
 
 /** @typedef {import('./types.js').Executor} Executor */
@@ -108,13 +106,23 @@ function nextOf(row, afterMs) {
 const scopeOf = call => /** @type {import('./store/schedule_bulk.js').Scope} */ (call.scope);
 
 /**
+ * @param {readonly { lane: string, key: string }[]} schedules At least one.
+ * @returns {string} The first 3 as `<lane>:<key>`, then how many more: the error's `schedules` has them all.
+ */
+function idsShown(schedules) {
+    const shown = schedules.slice(0, 3).map(({ lane, key }) => `${lane}:${key}`).join(', ');
+
+    return `${shown}${schedules.length > 3 ? ` (and ${schedules.length - 3} more)` : ''}`;
+}
+
+/**
  * @param {import('./schedule_targets.js').TargetCall} call A remove without allowCodeDefined.
  * @param {readonly { id: string, lane: string, key: string }[]} inCode Its code-defined schedules.
  * @throws {ScheduleDefinedInCodeError} When there is one.
  */
 function refuseInCode(call, inCode) {
     if (inCode.length) {
-        throw new ScheduleDefinedInCodeError(`${call.where}: ${inCode.map(row => row.id).join(', ')} ${
+        throw new ScheduleDefinedInCodeError(`${call.where}: ${idsShown(inCode)} ${
             inCode.length === 1 ? 'is' : 'are'} defined in code: removed only with allowCodeDefined: true`, {
             schedules: inCode.map(({ lane, key }) => ({ lane, key })),
         });
@@ -144,54 +152,12 @@ export function createScheduleBulk({
     const db = executor => ({ executor, family, p });
 
     /**
-     * Runs a step in a transaction: sqlane's own on a pool (again after a deadlock), else the caller's (PostgreSQL:
-     * under a savepoint, so that a failed statement leaves the transaction usable; MySQL and MariaDB: none, as a
-     * refusal is decided before any write).
      * @template T
      * @param {unknown} connection Undefined: the queue's pool.
      * @param {(executor: Executor) => Promise<T>} step
      * @returns {Promise<{ result: T, owned: boolean }>}
      */
-    async function inTransaction(connection, step) {
-        for (let tries = 1; ; tries++) {
-            const ownRun = connection === undefined
-                ? adapter.queueTransaction(step)
-                : adapter.poolTransaction?.(/** @type {any} */ (connection), step) ?? null;
-
-            if (!ownRun) {
-                break;
-            }
-
-            try {
-                // oxlint-disable-next-line no-await-in-loop -- one try after the other
-                return { result: await ownRun, owned: true };
-            } catch (error) {
-                if (!isQuickRetryError(error) || tries >= MAX_OWN_TRIES) {
-                    throw error;
-                }
-            }
-        }
-
-        if (family !== 'postgres') {
-            return { result: await adapter.inTransaction(/** @type {any} */ (connection), step), owned: false };
-        }
-
-        /** @type {{ value: T }} */
-        let done = /** @type {any} */ (null);
-        const error = await adapter.inTransaction(/** @type {any} */ (connection), executor => underSavepoint(
-            executor,
-            'sqlane_schedules',
-            async (inner) => {
-                done = { value: await step(inner) };
-            },
-        ));
-
-        if (error) {
-            throw error;
-        }
-
-        return { result: done.value, owned: false };
-    }
+    const inTransaction = (connection, step) => inScheduleTransaction(adapter, connection, step);
 
     /**
      * The rows of a call in one transaction, locked: the named ones that exist, or the matching ones (all of them, or
@@ -212,8 +178,8 @@ export function createScheduleBulk({
             const notFound = call.named.filter(ref => !locked.has(ref.id)).map(({ lane, key }) => ({ lane, key }));
 
             if (notFound.length && call.ifNotFound === 'throw') {
-                throw new ScheduleNotFoundError(`${call.where}: no schedule ${notFound.map(ref => `${ref.lane}:${
-                    ref.key}`).join(', ')}`, { schedules: notFound });
+                throw new ScheduleNotFoundError(`${call.where}: no schedule ${idsShown(notFound)}`,
+                    { schedules: notFound });
             }
 
             return { dbNowMs, rows, notFound, last: null, pageSize: 0 };
@@ -266,15 +232,17 @@ export function createScheduleBulk({
                 refuseInCode(call, rows.filter(row => row.definedIn === 'code'));
             }
 
-            if (call.cancelWaitingJobs) {
-                // Schedule rows, then jobs: the lock order of the fires
-                const jobIds = await readUnfinishedJobs(db(executor), rows);
-
-                outcome.cancelled = jobIds.length ? await cancels.cancelWaiting(executor, jobIds) : null;
-            }
+            const jobIds = call.cancelWaitingJobs ? await readUnfinishedJobs(db(executor), rows) : [];
 
             await deleteLabels(db(executor), rows);
             await deleteSchedules(db(executor), rows.map(row => row.id));
+
+            // Schedule rows (locked above), then jobs: the lock order of the fires. After the deletes: the cancel
+            // stores no end for these schedules (their rows are gone in this transaction)
+            if (jobIds.length) {
+                outcome.cancelled = await cancels.cancelWaiting(executor, jobIds);
+            }
+
             outcome.affected = rows.length;
 
             return outcome;

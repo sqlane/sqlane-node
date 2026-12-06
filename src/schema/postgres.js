@@ -379,6 +379,9 @@ export function postgresMigrations(p) {
                 `CREATE INDEX IF NOT EXISTS ${p}schedules_lane_next ON ${p}schedules (lane, next_scheduled_at, key)`,
             ],
             down: [
+                // 10.x has no database-defined schedule: its rows would come back as code-defined ones that no code
+                // defines. Their labels, ends and coverage go with the tables below; jobs already added stay
+                `DELETE FROM ${p}schedules WHERE defined_in = 'database'`,
                 `DROP INDEX IF EXISTS ${p}schedules_lane_next`,
                 `DROP INDEX IF EXISTS ${p}schedules_next`,
                 `DROP INDEX IF EXISTS ${p}schedules_problem`,

@@ -1,13 +1,23 @@
 // Smoke test of the packed package on MySQL, installed as an app installs it (CI job package_smoke):
-// `docker compose up -d --wait mysql`, then `npm run mysql`. CI checks the output of steps 2 and 3.
+// `docker compose up -d --wait mysql`, then `npm run mysql`. CI checks the output of steps 2 to 4.
 // 1. A job commits with the business data, and runs right after the commit.
 // 2. A rollback removes the business data and the job.
 // 3. Jobs of one key of a global limit of 1 run one at a time; other keys run alongside.
+// 4. A schedule written in the database fires, then is removed.
 import { EventEmitter } from 'node:events';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import mysql from 'mysql2/promise';
-import { createRunner, createSqlane, defineConcurrencyLimit, defineHandler, defineLane } from '@sqlane/core';
+import {
+    createRunner,
+    createSqlane,
+    defineConcurrencyLimit,
+    defineHandler,
+    defineLane,
+    defineScheduleFiring,
+    nextScheduledTimes,
+    ScheduleNotFoundError,
+} from '@sqlane/core';
 import { mysql2Adapter } from '@sqlane/core/adapter-mysql2';
 
 const url = process.env.DATABASE_URL ?? 'mysql://root@127.0.0.1:13306/app';
@@ -22,6 +32,7 @@ const syncOrder = defineLane({
     globalConcurrencyLimits: ({ payload }) => [perOrder.key(payload.orderId)],
     timeout: '1m',
 });
+const sendDigest = defineLane({ name: 'send_digest' });
 
 const events = new EventEmitter();
 const sqlane = createSqlane({
@@ -50,6 +61,10 @@ runner.mount([
         await sleep(200, undefined, { signal }); // the work: stops when sqlane aborts the signal
         timeline.push({ order: payload.orderId, event: 'end', at: performance.now() - startedAt });
     }),
+    defineHandler(sendDigest, ({ payload, job }) => {
+        console.log(`   send_digest of user ${payload.userId} ran for ${job.schedule?.key}`);
+    }),
+    defineScheduleFiring(sendDigest), // the handler fires them too; a service without the handler needs this
 ]);
 await runner.start();
 
@@ -80,6 +95,31 @@ done = completions(4);
 await sqlane.enqueueMany(appPool, syncOrder, [1, 1, 1, 3].map(orderId => ({ payload: { orderId } })));
 await done;
 printTimeline();
+
+console.log('4. A schedule in the database: every second, then removed');
+done = completions(1);
+
+const digest = { lane: sendDigest, key: 'user-1' };
+const timing = { every: '1s' };
+
+let created = null;
+
+await transaction(async (connection) => {
+    created = await sqlane.schedules.create({ connection, schedule: { ...digest, timing, payload: { userId: 1 } } });
+});
+
+const record = await sqlane.schedules.get({ schedule: digest });
+const [then] = nextScheduledTimes({ timing: record.timing, after: created.nextScheduledAt });
+
+const apart = (then.getTime() - created.nextScheduledAt.getTime()) / 1000;
+
+console.log(`   ${record.definedIn}-defined; its times ${apart} s apart`);
+await done;
+
+const { affectedCount } = await sqlane.schedules.remove({ connection: appPool, schedule: digest });
+const again = await sqlane.schedules.remove({ connection: appPool, schedule: digest }).catch(error => error);
+
+console.log(`   removed ${affectedCount}; removed again: ${again instanceof ScheduleNotFoundError ? 'not found' : again}`);
 
 await sqlane.close();
 await appPool.end();

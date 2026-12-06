@@ -406,6 +406,13 @@ export function mariadbMigrations(p) {
                     ADD KEY IF NOT EXISTS ${p}schedules_lane_next (lane, next_scheduled_at, \`key\`)`,
             ],
             down: [
+                // 10.x has no database-defined schedule: its rows would come back as code-defined ones that no code
+                // defines. Their labels, ends and coverage go with the tables below; jobs already added stay. A cut
+                // run runs again: the column may be gone
+                {
+                    ifColumnExists: [`${p}schedules`, 'defined_in'],
+                    sql: `DELETE FROM ${p}schedules WHERE defined_in = 'database'`,
+                },
                 `ALTER TABLE ${p}schedules DROP KEY IF EXISTS ${p}schedules_failed, DROP KEY IF EXISTS ${p}schedules_problem,
                     DROP KEY IF EXISTS ${p}schedules_next, DROP KEY IF EXISTS ${p}schedules_lane_next`,
                 `DROP TABLE IF EXISTS ${p}schedule_job_ends`,

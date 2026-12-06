@@ -15,14 +15,14 @@ let container = null;
  * @returns {Promise<void>}
  */
 export async function setup(project) {
-    const { databaseName } = project.getProvidedContext();
+    const { databaseName, databaseInMemory = true } = project.getProvidedContext();
     const database = TEST_DATABASES.find(({ name }) => name === databaseName);
 
     if (!database) {
         throw new Error(`Unknown test database: ${databaseName}`);
     }
 
-    const startedContainer = await database.start();
+    const startedContainer = await database.start({ inMemory: databaseInMemory });
 
     container = startedContainer;
     // mariadb:// would make Sequelize pick its mariadb dialect: the tests reach MariaDB through mysql2, as MySQL

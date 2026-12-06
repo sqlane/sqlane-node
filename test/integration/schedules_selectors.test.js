@@ -644,11 +644,20 @@ describe('moveToLane', () => {
             await sqlane.schedules.create({ connection: creator.raw, schedule: { ...item('k'), lane: to } });
             await mover.begin();
 
-            const move = sqlane.schedules.moveToLane({ connection: mover.raw, from: report, to });
+            // Caught at once: the move can fail before the commit below (no unhandled rejection)
+            const move = (async () => {
+                try {
+                    await sqlane.schedules.moveToLane({ connection: mover.raw, from: report, to });
+
+                    return null;
+                } catch (error) {
+                    return error;
+                }
+            })();
 
             await sleep(300);
             await creator.commit();
-            thrown = await move.then(() => null, error => error);
+            thrown = await move;
             await mover.commit();
         } finally {
             creator.release();

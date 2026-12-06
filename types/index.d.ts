@@ -105,6 +105,8 @@ export type ScheduleField = import('./types.js').ScheduleField;
 export type ScheduleWriteOutcome = import('./types.js').ScheduleWriteOutcome;
 export type ScheduleWriteResult = import('./types.js').ScheduleWriteResult;
 export type ScheduleScope = import('./types.js').ScheduleScope;
+export type InTransaction<C = any> = import('./types.js').InTransaction<C>;
+export type InBatches = import('./types.js').InBatches;
 export type ScheduleTargets<C = any> = import('./types.js').ScheduleTargets<C>;
 export type SchedulePauseParams<C = any> = import('./types.js').SchedulePauseParams<C>;
 export type ScheduleRemoveParams<C = any> = import('./types.js').ScheduleRemoveParams<C>;
@@ -328,6 +330,11 @@ export type SqlaneEvent = import('./types.js').SqlaneEvent;
 /** @typedef {import('./types.js').ScheduleWriteOutcome} ScheduleWriteOutcome */
 /** @typedef {import('./types.js').ScheduleWriteResult} ScheduleWriteResult */
 /** @typedef {import('./types.js').ScheduleScope} ScheduleScope */
+/**
+ * @typedef {import('./types.js').InTransaction<C>} InTransaction
+ * @template [C=any]
+ */
+/** @typedef {import('./types.js').InBatches} InBatches */
 /**
  * @typedef {import('./types.js').ScheduleTargets<C>} ScheduleTargets
  * @template [C=any]

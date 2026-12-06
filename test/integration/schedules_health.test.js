@@ -475,6 +475,71 @@ describe('job ends', () => {
         await expect(storedEnds(p)).resolves.toStrictEqual([{ job_id: 'unc', outcome: 'cancelled' }]);
         await expect(recordOf(sqlane, 'unc', 'k0')).resolves.toMatchObject({ failedJobsInARow: 1 });
     });
+
+    test('no end of a schedule without a row: remove with cancelWaitingJobs, then jobs of removed and moved schedules '
+        + 'that complete or fail store none; a young orphan makes no sweep', async () => {
+        const { sqlane, p } = await freshSqlane();
+        const store = createStore(testAdapter.adapter, p);
+        const firing = runnerOf(sqlane);
+        const ids = ['orph:a', 'orph:b', 'orph:c', 'orph:e', 'orph2:d'];
+
+        await sqlane.schedules.createMany({ connection: testAdapter.pool, schedules: ['a', 'b', 'c', 'e']
+            .map(key => item('orph', key)) });
+        await sqlane.schedules.create({ connection: testAdapter.pool, schedule: item('orph2', 'd') });
+        firing.mount([defineScheduleFiring(testLane('orph')), defineScheduleFiring(testLane('orph2'))]);
+        await firing.start();
+
+        for (const id of ids) {
+            // oxlint-disable-next-line no-await-in-loop -- a few rows
+            await dueSoon(p, id);
+        }
+
+        await waitFor(async () => Number((await query(`SELECT COUNT(*) AS n FROM ${p}jobs`))[0].n) === ids.length);
+
+        // The waiting jobs of a and b, cancelled by their remove: the same transaction deletes the rows
+        await expect(sqlane.schedules.remove({ connection: testAdapter.pool, schedules: ['a', 'b']
+            .map(key => ({ lane: testLane('orph'), key })), cancelWaitingJobs: true })).resolves
+            .toMatchObject({ affectedCount: 2 });
+        const [cancelled] = await query(`SELECT COUNT(*) AS n FROM ${p}jobs WHERE status = 'failed'`);
+
+        expect(Number(cancelled.n)).toBe(2);
+        await expect(storedEnds(p)).resolves.toStrictEqual([]);
+
+        // c removed, d moved to another lane; then the jobs of c and e fail, d's completes
+        await sqlane.schedules.remove({ connection: testAdapter.pool, schedule: { lane: testLane('orph'), key: 'c' } });
+        await sqlane.schedules.moveToLane({ connection: testAdapter.pool, from: testLane('orph2'),
+            to: testLane('orph2_moved') });
+
+        const { sqlane: worker } = instanceOn(p);
+        const running = runnerOf(worker);
+        /** @type {string[]} */
+        const ran = [];
+
+        running.mount([
+            handle('orph', (/** @type {any} */ { job }) => {
+                ran.push(job.id);
+
+                throw new FatalJobError('broken');
+            }),
+            handle('orph2', (/** @type {any} */ { job }) => {
+                ran.push(job.id);
+            }),
+        ]);
+        await running.start();
+        await waitFor(async () => (await recordOf(sqlane, 'orph', 'e')).lastJob?.status === 'failed');
+        await waitFor(() => ran.length === 3);
+        await expect(storedEnds(p)).resolves.toStrictEqual([]);
+
+        // An orphan end a day old makes the recovery sweep; a younger one does not, an end of a row does
+        await storeEnds(p, [{ key: 'gone', jobId: 'young', daysAgo: 0 }]);
+        await expect(store.findRecoveryWork(100)).resolves.toMatchObject({ jobEnds: false });
+        await sqlane.schedules.create({ connection: testAdapter.pool, schedule: item('unc', 'k0') });
+        await storeEnds(p, [{ key: 'k0', jobId: 'of_a_row', daysAgo: 0 }]);
+        await expect(store.findRecoveryWork(100)).resolves.toMatchObject({ jobEnds: true });
+        await query(`DELETE FROM ${p}schedule_job_ends WHERE job_id = 'of_a_row'`);
+        await storeEnds(p, [{ key: 'gone', jobId: 'old', daysAgo: 2 }]);
+        await expect(store.findRecoveryWork(100)).resolves.toMatchObject({ jobEnds: true });
+    });
 });
 
 describe('firing problems', () => {
@@ -886,6 +951,7 @@ describe('the cost of the reads', () => {
             { options: { orderBy: 'nextScheduledAt', limit: 10 }, pages: 2 },
             { options: { orderBy: 'nextScheduledAt', filter: { lane: 'lane9' }, limit: 10 }, pages: 2 },
             { options: { limit: 10 }, pages: 2 },
+            { options: { filter: { paused: true }, limit: 2 }, pages: 2 },
         ];
 
         for (const { options, pages } of cases) {

@@ -10,14 +10,10 @@
 import { createMonotonicUlid } from '../ulid.js';
 import { storedOf } from './postgres_schedule_writes.js';
 import { runScheduleWrite } from './schedule_writes.js';
+import { epochMs as sqlEpochMs } from './schedule_sql.js';
 
-const EPOCH = '\'1970-01-01\'';
-const NOW_MS = `TIMESTAMPDIFF(MICROSECOND, ${EPOCH}, UTC_TIMESTAMP(3)) DIV 1000`;
-/**
- * @param {string} column
- * @returns {string}
- */
-const epochMs = column => `TIMESTAMPDIFF(MICROSECOND, ${EPOCH}, ${column}) DIV 1000`;
+const NOW_MS = sqlEpochMs('mysql', 'UTC_TIMESTAMP(3)');
+const epochMs = (/** @type {string} */ column) => sqlEpochMs('mysql', column);
 /** The columns of a stored row, as storedOf reads them */
 const STORED_COLUMNS = `s.id, s.lane, s.\`key\`, s.defined_in, s.timing_cron, s.timing_time_zone, s.timing_every_ms,
     ${epochMs('s.every_from')} AS every_from_ms, CAST(s.payload AS CHAR) AS payload_json, s.catch_up, s.overlap,

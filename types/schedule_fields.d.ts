@@ -1,6 +1,4 @@
 import { InvalidScheduleError } from './errors.js';
-/** The most items of one call */
-export declare const MAX_ITEMS = 1000;
 export type InvalidScheduleField = import('./types.js').InvalidScheduleField;
 export type Timing = import('./schedule_timing.js').Timing;
 export type CheckedItem = {

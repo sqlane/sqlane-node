@@ -381,8 +381,9 @@ export class ScheduleNotFoundError extends SqlaneError {
 }
 
 /**
- * A write of a definition (`upsert`, `update`) named a code-defined schedule: `schedules` lists them. Nothing was
- * written. A code-defined schedule changes with a deploy.
+ * A write of a definition (`upsert`, `update`) named a code-defined schedule, or a `remove` without
+ * `allowCodeDefined` named or matched one: `schedules` lists them. Nothing was written. A code-defined schedule changes
+ * with a deploy.
  */
 export class ScheduleDefinedInCodeError extends SqlaneError {
     /**

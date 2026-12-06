@@ -39,10 +39,10 @@ const problems = (fields, rules) => check([item(fields)], rules).invalid[0]
 describe('the shape of a call: InvalidOptionsError', () => {
     test('1 to 1000 items, with the documented message', () => {
         expect(() => checkItemsShape([], 'schedules.createMany', 'schedules')).toThrow(
-            new InvalidOptionsError('schedules.createMany takes 1 to 1000 schedules, got 0: write them in chunks of 1000'),
+            new InvalidOptionsError('schedules.createMany: "schedules" takes 1 to 1000 schedules, got 0: write them in chunks of 1000'),
         );
         expect(() => checkItemsShape(Array.from({ length: 52_000 }, () => item({})), 'schedules.createMany',
-            'schedules')).toThrow('schedules.createMany takes 1 to 1000 schedules, got 52000: write them in chunks of '
+            'schedules')).toThrow('schedules.createMany: "schedules" takes 1 to 1000 schedules, got 52000: write them in chunks of '
                 + '1000');
         expect(checkItemsShape(Array.from({ length: 1000 }, () => item({})), 'w', 'schedules')).toHaveLength(1000);
         expect(() => checkItemsShape('x', 'w', 'schedules')).toThrow(InvalidOptionsError);
