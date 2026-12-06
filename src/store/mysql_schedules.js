@@ -3,6 +3,7 @@
 import { scheduleJobsOf } from '../schedule_ids.js';
 import { runDatabaseFire, runFire } from './fire_slots.js';
 import { insertJobsMysql } from './mysql_enqueue.js';
+import { hasLabels, rebuildLabels } from './schedule_labels.js';
 import { copyColumns, definitionOf, runRegister } from './schedule_rows.js';
 
 const EPOCH = '\'1970-01-01\'';
@@ -15,12 +16,13 @@ const epochMs = column => `TIMESTAMPDIFF(MICROSECOND, ${EPOCH}, ${column}) DIV 1
 /** The columns of a row, as toScheduleRow reads them */
 const ROW_COLUMNS = `s.id, s.lane, s.\`key\`, s.defined_in, s.last_job_id, s.definition_hash,
     ${epochMs('s.last_slot_at')} AS last_slot_ms, ${epochMs('s.created_at')} AS created_at_ms,
-    ${epochMs('s.paused_at')} AS paused_at_ms, ${epochMs('s.next_scheduled_at')} AS next_ms`;
+    ${epochMs('s.paused_at')} AS paused_at_ms, ${epochMs('s.next_scheduled_at')} AS next_ms,
+    ${epochMs('s.resumed_at')} AS resumed_at_ms, CAST(s.labels AS CHAR) AS labels_json`;
 /** The definition of a database-defined row, as definitionOf reads it */
 const DEFINITION_COLUMNS = `s.timing_cron, s.timing_time_zone, s.timing_every_ms, ${epochMs('s.every_from')} AS every_from_ms,
     CAST(s.payload AS CHAR) AS payload_json, s.catch_up, s.overlap, s.jitter_ms, s.jitter_offset_ms`;
-const COPY_NAMES = ['timing_cron', 'timing_time_zone', 'timing_every_ms', 'every_from', 'payload', 'catch_up',
-    'overlap', 'jitter_ms', 'jitter_offset_ms', 'definition_hash'];
+const COPY_NAMES = ['timing_cron', 'timing_time_zone', 'timing_every_ms', 'every_from', 'payload', 'labels',
+    'catch_up', 'overlap', 'jitter_ms', 'jitter_offset_ms', 'definition_hash'];
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('./fire_slots.js').ScheduleRow} ScheduleRow */
@@ -59,6 +61,8 @@ function toScheduleRow(row) {
         createdAtMs: Number(row.created_at_ms),
         lastJobId: row.last_job_id === null ? null : String(row.last_job_id),
         pausedAtMs: msOrNull(row.paused_at_ms),
+        resumedAtMs: msOrNull(row.resumed_at_ms),
+        labelsJson: row.labels_json === null || row.labels_json === undefined ? null : String(row.labels_json),
         definitionHash: row.definition_hash === null ? null : String(row.definition_hash),
         nextMs: msOrNull(row.next_ms),
     };
@@ -121,6 +125,7 @@ const ROW_STATEMENTS = {
             ]);
         }
     },
+    rebuildLabels: (executor, p, rows) => rebuildLabels({ executor, family: 'mysql', p }, rows),
     insertCoverage: async (executor, p, scopes, nowMs) => {
         const sorted = scopes.toSorted((a, b) => {
             if (a.lane !== b.lane) {
@@ -155,16 +160,19 @@ function caseOf(column, rows, value, otherwise) {
 
 /** @type {Omit<import('./fire_slots.js').FireStatements, 'insertJobs'>} */
 const FIRE_STATEMENTS = {
-    insertMissing: (executor, p, candidates) => ROW_STATEMENTS.insertRows(executor, p, candidates.map(candidate => ({
-        id: candidate.id,
-        lane: candidate.lane,
-        key: candidate.key,
-        copy: candidate.copy,
-        nextMs: candidate.nextMs,
-        nextDueMs: candidate.nextDueMs,
-        // Created just before the time: it fires
-        createdAtMs: candidate.slot - 1,
-    }))),
+    insertMissing: async (executor, p, candidates) => {
+        await ROW_STATEMENTS.insertRows(executor, p, candidates.map(candidate => ({
+            id: candidate.id,
+            lane: candidate.lane,
+            key: candidate.key,
+            copy: candidate.copy,
+            nextMs: candidate.nextMs,
+            nextDueMs: candidate.nextDueMs,
+            // Created just before the time: it fires
+            createdAtMs: candidate.slot - 1,
+        })));
+        await rebuildLabels({ executor, family: 'mysql', p }, candidates.filter(candidate => hasLabels(candidate.copy.labelsJson)));
+    },
     lockRows: async (executor, p, ids) => {
         // FORCE INDEX: a locking read has no semi-consistent read, a scan would lock other rows
         const rows = await executor.query(`
@@ -266,6 +274,7 @@ const FIRE_STATEMENTS = {
                 nextDueMs: write.fireAtMs,
                 ifUnchanged: null,
             })));
+            await rebuildLabels({ executor, family: 'mysql', p }, copies.filter(write => write.labeled));
         }
     },
 };
@@ -295,14 +304,14 @@ export async function readSchedules(executor, p, ids, now) {
 }
 
 /**
- * @param {Executor} executor
- * @param {string} p
+ * @param {{ executor: Executor, p: string, inTransaction: <T>(func: (executor: Executor) => Promise<T>)
+ *     => Promise<T> }} db `executor`: the queue's pool; `inTransaction`: a queue transaction.
  * @param {import('../schedule.js').ScheduleEntry[]} entries
  * @param {() => number} now
  * @returns {Promise<{ clock: import('./fire_slots.js').ClockSample, rows: ScheduleRow[] }>}
  */
-export function registerSchedules(executor, p, entries, now) {
-    return runRegister({ executor, p, statements: ROW_STATEMENTS }, entries, now);
+export function registerSchedules({ executor, p, inTransaction }, entries, now) {
+    return runRegister({ executor, p, statements: ROW_STATEMENTS, inTransaction }, entries, now);
 }
 
 /**

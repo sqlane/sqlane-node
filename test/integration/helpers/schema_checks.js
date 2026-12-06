@@ -29,7 +29,7 @@ export const SCHEMA_CHANGES = {
     status: { ok: true, missingRequired: [], missingOptional: [], unknownApplied: [] },
     problems: { ok: true, problems: [] },
     dropped: [
-        'jobs', 'payloads', 'schedules', 'schedule_unfinished_jobs', 'schedule_coverage', 'concurrency_slots',
-        'rate_limits', 'paused_lanes', 'replies', 'progress', 'migrations',
+        'jobs', 'payloads', 'schedules', 'schedule_unfinished_jobs', 'schedule_coverage', 'schedule_labels',
+        'concurrency_slots', 'rate_limits', 'paused_lanes', 'replies', 'progress', 'migrations',
     ],
 };

@@ -83,12 +83,14 @@ export type NewJobParams = {
     options: import('./types.js').EnqueueOptions | undefined;
     maxPayloadBytes: number;
     /**
-     * The scheduled time of a schedule: the job gets its dedupe key,
-     * which an enqueue cannot give (its prefix is reserved). For the scheduler.
+     * The scheduled time of a schedule: the job gets its
+     * dedupe key, which an enqueue cannot give (its prefix is reserved). For the scheduler. `runNow`: the ULID of a
+     * run-now job instead (`schedules.runNow`).
      */
     slot?: {
         at: number;
         key: string;
+        runNow?: string;
     };
 };
 /**

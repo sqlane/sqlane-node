@@ -14,6 +14,7 @@ export type StoredSchedule = {
      * As the database gives it back.
      */
     payloadJson: string | null;
+    labels: Record<string, string>;
     catchUp: 'latest' | 'none';
     overlap: 'allow' | 'prevent';
     jitterMs: number | null;
@@ -21,6 +22,10 @@ export type StoredSchedule = {
     nextMs: number | null;
     fireAtMs: number | null;
     paused: boolean;
+    /**
+     * Oldest first.
+     */
+    pauses: import('./store/schedule_labels.js').StoredPause[];
 };
 export type RowValues = {
     cron: string | null;
@@ -28,6 +33,11 @@ export type RowValues = {
     everyMs: number | null;
     everyFromMs: number | null;
     payloadJson: string;
+    labels: Record<string, string>;
+    /**
+     * Canonical: `labelsJsonOf()`.
+     */
+    labelsJson: string;
     catchUp: 'latest' | 'none';
     overlap: 'allow' | 'prevent';
     jitterMs: number | null;

@@ -46,6 +46,8 @@ function row(fields = {}) {
         createdAtMs: 0,
         lastJobId: null,
         pausedAtMs: null,
+        resumedAtMs: null,
+        labelsJson: null,
         definitionHash: 'h1',
         nextMs: null,
         coverage: { coveredSinceMs: 0, lastFiredMs: NOW },

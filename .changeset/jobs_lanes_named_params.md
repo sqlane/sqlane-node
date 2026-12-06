@@ -25,7 +25,8 @@ What breaks:
 - A filter at the top level (`jobs.cancel({ lane })`) rejects with a hint to move it into `matching`.
 - The old forms, a missing `connection`, and an unknown parameter reject with `InvalidOptionsError` before any query.
 - Types: `JobSelector`, `BulkOptions` and `RetryOptions` are removed; new `JobScope`, `JobTargets`, `BulkParams`,
-  `RetryParams` and `LanePauseParams`. `PauseGloballyOptions` now types the options of `sqlane.schedules` only.
+  `RetryParams` and `LanePauseParams`. `PauseGloballyOptions` is removed too (see the schedule pauses).
 
-`enqueue`, `enqueueMany`, the reads and `sqlane.schedules` do not change. See the
+`enqueue`, `enqueueMany` and the reads do not change; the writes of `sqlane.schedules` change on their own (see the
+schedule changesets). See the
 [migration guide](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/11.md#jobs-and-lanes-writes).

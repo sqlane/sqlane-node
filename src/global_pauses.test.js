@@ -45,9 +45,6 @@ function fakeStore({ stats = [], paused = [], blockedKeys = [], wasPaused = true
             blockedKeysOfLane: record('blockedKeysOfLane', blockedKeys),
             unblockRates: record('unblockRates', { lanes: [], waits: [] }),
             getStats: async () => stats,
-            pauseSchedule: record('pauseSchedule', undefined),
-            resumeSchedule: record('resumeSchedule', true),
-            removeSchedule: record('removeSchedule', true),
         },
     };
 }
@@ -148,7 +145,7 @@ describe('the params of a pause', () => {
     });
 });
 
-describe('the schedule of a pause', () => {
+describe('the schedule of a read', () => {
     test('a definition: its id, lane and key', () => {
         expect(scheduleOf(daily, 'w')).toStrictEqual({ id: 'report:daily:eu', lane: 'report', key: 'daily:eu' });
     });
@@ -170,24 +167,8 @@ describe('the schedule of a pause', () => {
         ['an id string of 10.x', 'report:daily', 'must be an object'],
         ['a number', 7, 'must be an object'],
     ])('%s: an InvalidOptionsError', (_, schedule, message) => {
-        expect(() => scheduleOf(schedule, 'schedules.pauseGlobally()')).toThrow(InvalidOptionsError);
-        expect(() => scheduleOf(schedule, 'schedules.pauseGlobally()')).toThrow(message);
-    });
-
-    test('pause, resume and remove: by definition or reference, with the connection', async () => {
-        const { schedules, calls } = pausesOf();
-        const connection = { tx: 1 };
-
-        await schedules.pauseGlobally(daily, { connection });
-        await schedules.pauseGlobally({ lane: 'report', key: 'weekly' });
-        await schedules.resumeGlobally({ lane: report, key: 'daily:eu' }, { connection });
-        await schedules.remove(daily);
-        expect(calls).toStrictEqual([
-            ['pauseSchedule', { id: 'report:daily:eu', lane: 'report', key: 'daily:eu' }, connection],
-            ['pauseSchedule', { id: 'report:weekly', lane: 'report', key: 'weekly' }, undefined],
-            ['resumeSchedule', 'report:daily:eu', connection],
-            ['removeSchedule', 'report:daily:eu', undefined],
-        ]);
+        expect(() => scheduleOf(schedule, 'schedules.get')).toThrow(InvalidOptionsError);
+        expect(() => scheduleOf(schedule, 'schedules.get')).toThrow(message);
     });
 });
 
@@ -216,13 +197,11 @@ describe('a schema without 0010_pause', () => {
             throw Object.assign(new Error('missing'), cause);
         };
         const { store } = fakeStore();
-        const { lanes, schedules } = pausesOf({
+        const { lanes } = pausesOf({
             store: {
                 ...store,
                 pauseLane: failing,
                 readPausedLanes: failing,
-                pauseSchedule: failing,
-                removeSchedule: failing,
             },
         });
         const message = 'the schema is not migrated: run schema.migrate()';
@@ -232,8 +211,6 @@ describe('a schema without 0010_pause', () => {
             lane: report,
         })).rejects.toThrow(new ConfigError(`lanes.pauseGlobally(): ${message}`));
         await expect(lanes.stats()).rejects.toThrow(new ConfigError(`lanes.stats(): ${message}`));
-        await expect(schedules.pauseGlobally(daily)).rejects.toThrow(ConfigError);
-        await expect(schedules.remove(daily)).rejects.toThrow(ConfigError);
     });
 
     test('another error: as it is', async () => {
@@ -405,13 +382,14 @@ describe('lanes.resumeGlobally()', () => {
     });
 });
 
-test('sqlane.lanes and sqlane.schedules have the methods of the pauses; frozen', () => {
+test('sqlane.lanes has the methods of the pauses, sqlane.schedules its own; frozen', () => {
     const sqlane = createSqlane({ adapter: /** @type {any} */ ({ dialect: 'postgres' }) });
 
     expect(Object.isFrozen(sqlane.lanes)).toBe(true);
     expect(Object.keys(sqlane.lanes).toSorted())
         .toStrictEqual(['groupStats', 'pauseGlobally', 'resumeGlobally', 'stats']);
     expect(Object.keys(sqlane.schedules).toSorted())
-        .toStrictEqual(['create', 'createMany', 'get', 'list', 'pauseGlobally', 'remove', 'resumeGlobally', 'update',
-            'updateMany', 'upsert', 'upsertMany']);
+        .toStrictEqual(['create', 'createMany', 'get', 'list', 'moveToLane', 'pause', 'remove', 'resume', 'runNow',
+            'update', 'updateMany', 'upsert', 'upsertMany']);
+    expect(Object.isFrozen(sqlane.schedules)).toBe(true);
 });

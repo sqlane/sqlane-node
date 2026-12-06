@@ -111,8 +111,8 @@ function fakeStore(now) {
             if (!database.rows.has(row.id)) {
                 database.rows.set(row.id, {
                     id: row.id, lane: row.lane, key: row.key, definedIn: 'code', lastSlotMs: null,
-                    createdAtMs: row.createdAtMs, lastJobId: null, pausedAtMs: null, definitionHash: row.copy.hash,
-                    nextMs: row.nextMs,
+                    createdAtMs: row.createdAtMs, lastJobId: null, pausedAtMs: null, resumedAtMs: null,
+                    labelsJson: row.copy.labelsJson, definitionHash: row.copy.hash, nextMs: row.nextMs,
                 });
             }
         }
@@ -125,6 +125,7 @@ function fakeStore(now) {
                 .map(id => structuredClone(/** @type {ScheduleRow} */ (database.rows.get(id)))),
         }),
         insertRows: async (_, __, rows) => insertRows(rows),
+        rebuildLabels: async () => {},
         writeCopies: async (_, __, writes) => {
             for (const write of writes) {
                 const row = /** @type {ScheduleRow} */ (database.rows.get(write.id));
@@ -200,7 +201,12 @@ function fakeStore(now) {
                 throw database.failRead;
             }
 
-            return runRegister({ executor: /** @type {any} */ ({}), p: 'q_', statements: ROWS }, entries, now);
+            return runRegister({
+                executor: /** @type {any} */ ({}),
+                p: 'q_',
+                statements: ROWS,
+                inTransaction: func => func(/** @type {any} */ ({})),
+            }, entries, now);
         },
         readSchedules: async (/** @type {string[]} */ ids) => {
             database.reads.push(ids);
@@ -258,7 +264,8 @@ function seedRow(database, lane, fields, coverage = {}) {
 
     database.rows.set(`${lane}:k`, {
         id: `${lane}:k`, lane, key: 'k', definedIn: 'code', lastSlotMs: null, createdAtMs: 0, lastJobId: null,
-        pausedAtMs: null, definitionHash: entry.copy.hash, nextMs: null, ...fields,
+        pausedAtMs: null, resumedAtMs: null, labelsJson: null, definitionHash: entry.copy.hash, nextMs: null,
+        ...fields,
     });
     database.coverage.set(`${lane}:k`, { coveredSinceMs: 0, lastFiredMs: Date.now(), ...coverage });
 }

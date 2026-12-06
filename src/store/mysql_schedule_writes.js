@@ -22,7 +22,8 @@ const epochMs = column => `TIMESTAMPDIFF(MICROSECOND, ${EPOCH}, ${column}) DIV 1
 const STORED_COLUMNS = `s.id, s.lane, s.\`key\`, s.defined_in, s.timing_cron, s.timing_time_zone, s.timing_every_ms,
     ${epochMs('s.every_from')} AS every_from_ms, CAST(s.payload AS CHAR) AS payload_json, s.catch_up, s.overlap,
     s.jitter_ms, s.jitter_offset_ms, ${epochMs('s.next_scheduled_at')} AS next_ms, ${epochMs('s.fire_at')} AS fire_at_ms,
-    s.paused_at IS NOT NULL AS paused, s.write_token`;
+    s.paused_at IS NOT NULL AS paused, CAST(s.labels AS CHAR) AS labels_json, CAST(s.pauses AS CHAR) AS pauses_json,
+    s.write_token`;
 /** @type {[string, (values: import('../schedule_changes.js').RowValues) => unknown][]} The definition columns that a
  * change writes, with the value of each */
 const VALUE_COLUMNS = [
@@ -31,6 +32,7 @@ const VALUE_COLUMNS = [
     ['timing_every_ms', values => values.everyMs],
     ['every_from', values => toUtcDatetime(values.everyFromMs)],
     ['payload', values => values.payloadJson],
+    ['labels', values => values.labelsJson],
     ['catch_up', values => values.catchUp],
     ['overlap', values => values.overlap],
     ['jitter_ms', values => values.jitterMs],
@@ -78,10 +80,15 @@ async function lockRows(executor, p, ids) {
 
 /**
  * @param {string} inserted The token of the rows that the call inserts.
+ * @param {{ writing: boolean }} state
  * @returns {import('./schedule_writes.js').WriteStatements}
  */
-function statementsOf(inserted) {
+function statementsOf(inserted, state) {
     return {
+        family: 'mysql',
+        writing: () => {
+            state.writing = true;
+        },
         acquire: async (executor, p, call, valuesOf) => {
             const ids = call.items.map(item => item.id);
             /** @type {Map<string, StoredSchedule>} */
@@ -163,16 +170,26 @@ function statementsOf(inserted) {
  */
 export async function writeSchedules(executor, p, call) {
     const inserted = token();
+    const state = { writing: false };
 
     try {
-        return await runScheduleWrite(executor, p, statementsOf(inserted), call);
+        return await runScheduleWrite(executor, p, statementsOf(inserted, state), call);
     } catch (error) {
-        // A refusal, or a failure after the insert: the rows that the call inserted go. Changes are written last,
-        // in one statement. After a deadlock, the transaction is rolled back already: this deletes nothing
+        // A refusal, or a failure after the insert: the rows that the call inserted go, with their label rows if a
+        // change was written. Changes are written last. After a deadlock, the transaction is rolled back already:
+        // this deletes nothing
         if (call.mode !== 'update') {
             const ids = call.items.map(item => item.id);
 
             try {
+                if (state.writing) {
+                    await executor.query(`
+                        DELETE l FROM ${p}schedule_labels l
+                          JOIN ${p}schedules s FORCE INDEX (PRIMARY) ON l.lane = s.lane AND l.schedule_key = s.\`key\`
+                         WHERE s.id IN (${placeholders(ids)}) AND s.write_token = ?
+                    `, [...ids, inserted]);
+                }
+
                 await executor.query(`
                     DELETE FROM ${p}schedules WHERE id IN (${placeholders(ids)}) AND write_token = ?
                 `, [...ids, inserted]);

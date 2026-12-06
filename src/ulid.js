@@ -66,6 +66,25 @@ export function createMonotonicUlid({ now = () => Date.now(), random = () => ran
 }
 
 /**
+ * One ULID of a given time, its random part from crypto: not monotonic (a run-now job's id, by the database time).
+ * @param {number} ms
+ * @returns {string}
+ */
+export function ulidAt(ms) {
+    if (!Number.isInteger(ms) || ms < 0 || ms > MAX_TIME) {
+        throw new RangeError('ULID timestamp must be an integer between 0 and 2^48 - 1');
+    }
+
+    let suffix = 0n;
+
+    for (const byte of randomBytes(10)) {
+        suffix = (suffix << 8n) | BigInt(byte);
+    }
+
+    return encode(BigInt(ms), 10) + encode(suffix, 16);
+}
+
+/**
  * @param {string} ulid A 26-character ULID, uppercase.
  * @returns {number | null} The milliseconds of its time part. Null: not a ULID.
  */

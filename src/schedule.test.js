@@ -57,10 +57,11 @@ describe('definitionHashOf', () => {
     const hashOf = (/** @type {object} */ options) => scheduleEntryOf(checkSchedule(report, { ...base, ...options }),
         report).copy.hash;
 
-    test('the same for an equal definition: key order, a cron alias, the zone case, labels', () => {
+    test('the same for an equal definition: key order, a cron alias, the zone case, the order of the labels', () => {
         expect(hashOf({ payload: { b: [1, { d: 3, c: 2 }], a: 1 } })).toBe(hashOf({}));
         expect(hashOf({ timing: { cron: '0 3 * * *', timeZone: 'utc' } })).toBe(hashOf({}));
-        expect(hashOf({ labels: { team: 'x' } })).toBe(hashOf({}));
+        expect(hashOf({ labels: { team: 'x', tier: 'a' } })).toBe(hashOf({ labels: { tier: 'a', team: 'x' } }));
+        expect(hashOf({ labels: {} })).toBe(hashOf({}));
     });
 
     test('another for any change of timing, payload or setting', () => {
@@ -73,6 +74,8 @@ describe('definitionHashOf', () => {
             hashOf({ catchUp: 'none' }),
             hashOf({ overlap: 'prevent' }),
             hashOf({ jitter: '1m' }),
+            hashOf({ labels: { team: 'x' } }),
+            hashOf({ labels: { team: 'y' } }),
         ];
 
         expect(new Set(hashes).size).toBe(hashes.length);
@@ -80,8 +83,8 @@ describe('definitionHashOf', () => {
 
     test('canonicalJson sorts the keys of objects, keeps arrays', () => {
         expect(canonicalJson({ b: 1, a: [{ d: 1, c: null }] })).toBe('{"a":[{"c":null,"d":1}],"b":1}');
-        expect(definitionHashOf({ cron: null, timeZone: null, everyMs: 1000, payloadJson: '{}', catchUp: 'latest',
-            overlap: 'allow', jitterMs: null })).toMatch(/^[0-9a-f]{64}$/);
+        expect(definitionHashOf({ cron: null, timeZone: null, everyMs: 1000, payloadJson: '{}', labelsJson: '{}',
+            catchUp: 'latest', overlap: 'allow', jitterMs: null })).toMatch(/^[0-9a-f]{64}$/);
     });
 });
 

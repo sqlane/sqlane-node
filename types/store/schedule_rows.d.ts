@@ -53,6 +53,12 @@ export type RowStatements = {
         lane: string;
         scope: string;
     }[], nowMs: number) => Promise<void>;
+    /**
+     * The label rows of these schedules, from their rows: in the transaction that wrote them.
+     */
+    rebuildLabels: (executor: Executor, p: string, rows: {
+        id: string;
+    }[]) => Promise<void>;
 };
 /**
  * @param {Record<string, unknown>} row The definition columns of a row (`<dialect>_schedules.js`), `payload` as
@@ -68,16 +74,19 @@ export declare function copyColumns(copy: ScheduleCopy): Record<string, unknown>
 /**
  * Registers code-defined schedules, by chunks in id order: reads their rows and the database clock, inserts the
  * missing rows (created now: no earlier time fires), writes the copy of the rows whose definition differs (or that
- * have no next time), and inserts their missing coverage rows.
- * @param {{ executor: Executor, p: string, statements: RowStatements }} db
+ * have no next time), and inserts their missing coverage rows. A chunk whose writes change labels writes in one
+ * transaction: the label rows with their schedule's row.
+ * @param {{ executor: Executor, p: string, statements: RowStatements,
+ *     inTransaction: <T>(func: (executor: Executor) => Promise<T>) => Promise<T> }} db `executor`: the queue's pool.
  * @param {import('../schedule.js').ScheduleEntry[]} entries
  * @param {() => number} now The clock of the process.
  * @returns {Promise<{ clock: ClockSample, rows: ScheduleRow[] }>} The rows as they are after it.
  */
-export declare function runRegister({ executor, p, statements }: {
+export declare function runRegister({ executor, p, statements, inTransaction }: {
     executor: Executor;
     p: string;
     statements: RowStatements;
+    inTransaction: <T>(func: (executor: Executor) => Promise<T>) => Promise<T>;
 }, entries: import('../schedule.js').ScheduleEntry[], now: () => number): Promise<{
     clock: ClockSample;
     rows: ScheduleRow[];

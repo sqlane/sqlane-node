@@ -21,6 +21,10 @@ export type BulkCall = {
     includeAffectedJobIds: boolean;
     budget: 'reset' | 'one_more';
     connection: unknown;
+    /**
+     * Of a cancel: the `last_error` of the jobs.
+     */
+    error?: import('./error_json.js').ErrorJson;
 };
 /**
  * The arguments of a call, checked.
@@ -32,6 +36,7 @@ export type BulkCall = {
  * @property {boolean} includeAffectedJobIds
  * @property {'reset' | 'one_more'} budget
  * @property {unknown} connection
+ * @property {import('./error_json.js').ErrorJson} [error] Of a cancel: the `last_error` of the jobs.
  */
 /**
  * @param {Operation} operation
@@ -88,6 +93,15 @@ export type BulkDeps = {
     logger: import('./types.js').Logger | undefined;
     notifyChannel: string | null;
 };
+export type WaitingCancel = {
+    /**
+     * Locks the jobs that
+     * are pending or blocked, by primary key, and cancels them.
+     */
+    cancelWaiting: (executor: Executor, jobIds: readonly string[]) => Promise<Outcome>;
+    afterOwnedCommit: (outcome: Outcome) => void;
+    afterCallerCall: (connection: unknown, outcome: Outcome) => void;
+};
 /**
  * A reply that the database refused, for its events.
  * @typedef {object} RefusedReply
@@ -122,7 +136,16 @@ export type BulkDeps = {
  * @property {string | null} notifyChannel
  */
 /**
- * @param {BulkDeps} deps
- * @returns {(operation: Operation, params: unknown, extra: number) => Promise<BulkResult>}
+ * The cancel of the waiting jobs of removed schedules (`schedules.remove` with `cancelWaitingJobs`), as `jobs.cancel`
+ * does it, in the transaction of the remove; then the events, wakes and unblocks of its commit.
+ * @typedef {object} WaitingCancel
+ * @property {(executor: Executor, jobIds: readonly string[]) => Promise<Outcome>} cancelWaiting Locks the jobs that
+ *     are pending or blocked, by primary key, and cancels them.
+ * @property {(outcome: Outcome) => void} afterOwnedCommit
+ * @property {(connection: unknown, outcome: Outcome) => void} afterCallerCall
  */
-export declare function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit, reportError, logger, notifyChannel, }: BulkDeps): (operation: Operation, params: unknown, extra: number) => Promise<BulkResult>;
+/**
+ * @param {BulkDeps} deps
+ * @returns {((operation: Operation, params: unknown, extra: number) => Promise<BulkResult>) & WaitingCancel}
+ */
+export declare function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit, reportError, logger, notifyChannel, }: BulkDeps): ((operation: Operation, params: unknown, extra: number) => Promise<BulkResult>) & WaitingCancel;

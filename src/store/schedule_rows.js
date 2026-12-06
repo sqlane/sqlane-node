@@ -1,6 +1,8 @@
 // The rows of code-defined schedules: their registration when a runner starts or mounts them, the same steps on
 // every dialect. The SQL is in <dialect>_schedules.js. See docs/design.md › Schedules.
 import { nextAndDue } from '../schedule_decision.js';
+import { floorOf } from './fire_slots.js';
+import { hasLabels } from './schedule_labels.js';
 
 /** Rows per statement of the registration */
 const CHUNK_SIZE = 500;
@@ -44,6 +46,8 @@ const CHUNK_SIZE = 500;
  *     only; the next time only while not paused.
  * @property {(executor: Executor, p: string, scopes: { lane: string, scope: string }[], nowMs: number)
  *     => Promise<void>} insertCoverage The missing rows, covered from now.
+ * @property {(executor: Executor, p: string, rows: { id: string }[]) => Promise<void>}
+ *     rebuildLabels The label rows of these schedules, from their rows: in the transaction that wrote them.
  */
 
 /**
@@ -82,6 +86,7 @@ export function copyColumns(copy) {
         timing_every_ms: copy.everyMs,
         every_from: copy.everyFromMs === null ? null : new Date(copy.everyFromMs).toISOString(),
         payload: copy.payloadJson,
+        labels: copy.labelsJson,
         catch_up: copy.catchUp,
         overlap: copy.overlap,
         jitter_ms: copy.jitterMs,
@@ -93,13 +98,15 @@ export function copyColumns(copy) {
 /**
  * Registers code-defined schedules, by chunks in id order: reads their rows and the database clock, inserts the
  * missing rows (created now: no earlier time fires), writes the copy of the rows whose definition differs (or that
- * have no next time), and inserts their missing coverage rows.
- * @param {{ executor: Executor, p: string, statements: RowStatements }} db
+ * have no next time), and inserts their missing coverage rows. A chunk whose writes change labels writes in one
+ * transaction: the label rows with their schedule's row.
+ * @param {{ executor: Executor, p: string, statements: RowStatements,
+ *     inTransaction: <T>(func: (executor: Executor) => Promise<T>) => Promise<T> }} db `executor`: the queue's pool.
  * @param {import('../schedule.js').ScheduleEntry[]} entries
  * @param {() => number} now The clock of the process.
  * @returns {Promise<{ clock: ClockSample, rows: ScheduleRow[] }>} The rows as they are after it.
  */
-export async function runRegister({ executor, p, statements }, entries, now) {
+export async function runRegister({ executor, p, statements, inTransaction }, entries, now) {
     const sorted = entries.toSorted((a, b) => (a.id < b.id ? -1 : 1));
     /** @type {ScheduleRow[]} */
     const rows = [];
@@ -116,6 +123,8 @@ export async function runRegister({ executor, p, statements }, entries, now) {
         const missing = [];
         /** @type {CopyWrite[]} */
         const copies = [];
+        /** @type {{ id: string }[]} The rows whose label rows the chunk rebuilds */
+        const labeled = [];
 
         for (const entry of chunk) {
             const row = rowsById.get(entry.id);
@@ -140,6 +149,8 @@ export async function runRegister({ executor, p, statements }, entries, now) {
                     createdAtMs: dbNowMs,
                     lastJobId: null,
                     pausedAtMs: null,
+                    resumedAtMs: null,
+                    labelsJson: entry.copy.labelsJson,
                     definitionHash: entry.copy.hash,
                     nextMs: next.nextMs,
                 });
@@ -153,21 +164,42 @@ export async function runRegister({ executor, p, statements }, entries, now) {
                 copies.push({
                     id: entry.id,
                     copy: entry.copy,
-                    ...nextAndDue(entry.timing, entry.offsetMs, row.lastSlotMs ?? row.createdAtMs),
+                    ...nextAndDue(entry.timing, entry.offsetMs, floorOf(row)),
                     ifUnchanged: { lastSlotMs: row.lastSlotMs },
                 });
+
+                if (hasLabels(row.labelsJson) || hasLabels(entry.copy.labelsJson)) {
+                    labeled.push({ id: entry.id });
+                }
             }
         }
 
-        if (missing.length) {
-            // oxlint-disable-next-line no-await-in-loop -- one chunk after the other
-            await statements.insertRows(executor, p, missing);
+        for (const row of missing) {
+            if (hasLabels(row.copy.labelsJson)) {
+                labeled.push({ id: row.id });
+            }
         }
 
-        if (copies.length) {
-            // oxlint-disable-next-line no-await-in-loop -- one chunk after the other
-            await statements.writeCopies(executor, p, copies);
-        }
+        /**
+         * @param {Executor} on
+         * @returns {Promise<void>}
+         */
+        const write = async (on) => {
+            if (missing.length) {
+                await statements.insertRows(on, p, missing);
+            }
+
+            if (copies.length) {
+                await statements.writeCopies(on, p, copies);
+            }
+
+            if (labeled.length) {
+                await statements.rebuildLabels(on, p, labeled);
+            }
+        };
+
+        // oxlint-disable-next-line no-await-in-loop -- one chunk after the other
+        await (labeled.length ? inTransaction(write) : write(executor));
 
         // oxlint-disable-next-line no-await-in-loop -- one chunk after the other
         await statements.insertCoverage(executor, p, chunk.map(({ lane, key }) => ({ lane, scope: key })), dbNowMs);

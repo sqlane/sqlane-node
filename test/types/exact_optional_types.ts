@@ -65,6 +65,9 @@ export async function exactOptionalTypes() {
     nextScheduledTimes({ timing: tick.timing, count: undefined, after: undefined });
     await sqlane.schedules.list({ filter: undefined, limit: undefined, cursor: undefined, includePayload: undefined });
 
-    // The pauses of a schedule: a connection set to undefined counts as absent
-    await sqlane.schedules.remove(tick, { connection: undefined });
+    // The writes that select schedules: an option set to undefined counts as absent
+    await sqlane.schedules.remove({ mode: 'batches', connection: undefined, matching: { lane: 'tick', labels: undefined,
+        definedIn: undefined }, ifNotFound: undefined, allowCodeDefined: undefined, cancelWaitingJobs: undefined });
+    await sqlane.schedules.pause({ connection: pool, schedule: tick, schedules: undefined, matching: undefined,
+        ifNotFound: undefined, reason: 'ops' });
 }

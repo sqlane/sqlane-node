@@ -671,21 +671,57 @@ export async function publicApiTypes() {
     expectTypeOf(stats.oldestDueAgeMs).toEqualTypeOf(/** @type {number | null} */ (null));
     expectTypeOf(stats.pausedGlobally).toBeBoolean();
 
-    // The global pauses: a lane by definition or name, with a required connection; a schedule by definition or id
+    // The global pauses of lanes: by definition or name, with a required connection
     /** @type {import('@sqlane/core').LanePauseParams<import('mysql2/promise').Pool>} */
     const pauseParams = { connection: mysqlPool, lane: syncOrder };
-    /** @type {import('@sqlane/core').PauseGloballyOptions} */
-    const pauseOptions = { connection: undefined };
 
     expectTypeOf(await sqlane.lanes.pauseGlobally(pauseParams)).toBeVoid();
     expectTypeOf(await sqlane.lanes.resumeGlobally({ connection, lane: 'build_report' })).toBeVoid();
-    expectTypeOf(await sqlane.schedules.pauseGlobally({ lane: 'build_report', key: 'daily' }, pauseOptions)).toBeVoid();
-    expectTypeOf(await sqlane.schedules.resumeGlobally({ lane: job, key: 'daily' }, {})).toBeVoid();
-    // @ts-expect-error a schedule is its lane and key, or its definition: the id of 10.x is gone
-    await sqlane.schedules.pauseGlobally('build_report:daily');
-    expectTypeOf(await sqlane.schedules.remove({ lane: 'build_report', key: 'daily' })).toEqualTypeOf(/** @type {{ removed: boolean }} */ ({
-        removed: true,
-    }));
+
+    // The pauses of schedules: exactly one of schedule, schedules and matching; a reason
+    /** @type {import('@sqlane/core').SchedulePauseParams<import('mysql2/promise').Pool>} */
+    const schedulePause = { connection: mysqlPool, schedule: { lane: 'build_report', key: 'daily' }, reason: 'ops' };
+    /** @type {import('@sqlane/core').ScheduleScope} */
+    const tenant812 = { labels: { tenant: '812' }, definedIn: 'database' };
+
+    expectTypeOf(await sqlane.schedules.pause(schedulePause)).toEqualTypeOf(
+        /** @type {import('@sqlane/core').ScheduleBulkResult} */ (/** @type {any} */ (null)),
+    );
+    await sqlane.schedules.resume({ connection, schedules: [{ lane: job, key: 'daily' }], ifNotFound: 'report',
+        reason: 'ops' });
+    await sqlane.schedules.pause({ mode: 'batches', matching: { lane: job }, reason: 'incident' });
+    await sqlane.schedules.pause({ connection, matching: tenant812, reason: 'billing' });
+
+    const removed = await sqlane.schedules.remove({ connection, matching: tenant812, cancelWaitingJobs: true,
+        allowCodeDefined: false });
+
+    expectTypeOf(removed.cancelledJobCount).toBeNumber();
+    expectTypeOf(removed.notFound).toEqualTypeOf(/** @type {{ lane: string, key: string }[]} */ ([]));
+    // @ts-expect-error two selectors
+    await sqlane.schedules.pause({ connection, schedule: { lane: job, key: 'a' }, matching: { lane: job }, reason: 'r' });
+    // @ts-expect-error batches takes no connection
+    await sqlane.schedules.pause({ connection, mode: 'batches', matching: { lane: job }, reason: 'r' });
+    // @ts-expect-error a reason is required
+    await sqlane.schedules.pause({ connection, schedule: { lane: job, key: 'a' } });
+    // @ts-expect-error a schedule is its lane and key: the lane alone is "matching"
+    await sqlane.schedules.pause({ connection, schedule: { lane: job }, reason: 'r' });
+    // @ts-expect-error ifNotFound is for schedule and schedules
+    await sqlane.schedules.remove({ connection, matching: { lane: job }, ifNotFound: 'report' });
+    // @ts-expect-error matching needs lane or labels
+    await sqlane.schedules.remove({ connection, matching: { definedIn: 'code' } });
+    // @ts-expect-error the (schedule, options) form of 10.x is gone
+    await sqlane.schedules.remove({ lane: 'build_report', key: 'daily' }, { connection });
+
+    // runNow: a lane definition; moveToLane: to a definition
+    expectTypeOf(await sqlane.schedules.runNow({ connection, schedule: { lane: job, key: 'daily' } }))
+        .toEqualTypeOf(/** @type {{ jobId: string }} */ ({ jobId: '' }));
+    // @ts-expect-error runNow needs the lane definition: the job takes its options
+    await sqlane.schedules.runNow({ connection, schedule: { lane: 'build_report', key: 'daily' } });
+    expectTypeOf(await sqlane.schedules.moveToLane({ mode: 'batches', from: 'old_reports', to: job })).toEqualTypeOf(
+        /** @type {import('@sqlane/core').MoveToLaneResult} */ (/** @type {any} */ (null)),
+    );
+    // @ts-expect-error to is a lane definition
+    await sqlane.schedules.moveToLane({ connection, from: job, to: 'build_report' });
     // @ts-expect-error a lane is a definition or a name
     await sqlane.lanes.pauseGlobally({ connection, lane: 7 });
     // @ts-expect-error the connection is required

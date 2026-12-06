@@ -1,7 +1,6 @@
-// `sqlane.lanes.pauseGlobally()` / `resumeGlobally()`, `lanes.stats()`, and `sqlane.schedules.pauseGlobally()` /
-// `resumeGlobally()` / `remove()`: the pauses of every process, stored in the database. A runner reads them in its
-// claims (store/pauses.js) and its scheduler in the rows of the schedules. No runner needed. See docs/design.md ›
-// Global pauses.
+// `sqlane.lanes.pauseGlobally()` / `resumeGlobally()` and `lanes.stats()`: the pauses of lanes for every process,
+// stored in the database. A runner reads them in its claims (store/pauses.js). No runner needed. See docs/design.md ›
+// Global pauses. The pauses of schedules are schedules_bulk.js.
 import { isScheduleDefinition } from './define_schedule.js';
 import { ConfigError, InvalidOptionsError } from './errors.js';
 import { isLaneDefinition } from './local_settings.js';
@@ -45,20 +44,6 @@ export async function withSchemaError(where, func) {
 }
 
 /**
- * @param {unknown} options
- * @param {string} where
- * @returns {unknown} The connection, if given.
- */
-function connectionOf(options, where) {
-    const { connection } = checkObject(options ?? {}, ['connection'], 'options', {
-        where,
-        ErrorClass: InvalidOptionsError,
-    });
-
-    return connection;
-}
-
-/**
  * The params of `lanes.pauseGlobally()` and `resumeGlobally()`.
  * @param {unknown} params `{ connection, lane }`: both required.
  * @param {number} extra The count of the arguments after the params.
@@ -81,7 +66,7 @@ function laneParamsOf(params, extra, where) {
 }
 
 /**
- * A schedule given to a pause, a resume, a remove or a read: a definition, or its lane and key.
+ * A schedule given to a read: a definition, or its lane and key.
  * @param {unknown} schedule
  * @param {string} where
  * @returns {{ id: string, lane: string, key: string }} `id`: the primary key of its row, `<lane>:<key>`.
@@ -115,7 +100,6 @@ export function scheduleOf(schedule, where) {
  * @param {GlobalPausesParams} params
  * @returns {{
  *     lanes: Pick<import('./sqlane.js').SqlaneLanes, 'pauseGlobally' | 'resumeGlobally' | 'stats' | 'groupStats'>,
- *     schedules: Pick<import('./sqlane.js').SqlaneSchedules, 'pauseGlobally' | 'resumeGlobally' | 'remove'>,
  * }}
  */
 export function createGlobalPauses({ store, adapter, attached, hintChannel, unblockKeys, reportError, isClosed }) {
@@ -279,29 +263,6 @@ export function createGlobalPauses({ store, adapter, attached, hintChannel, unbl
 
                 return [...withPause, ...withoutJobs].toSorted((a, b) => (a.name < b.name ? -1 : 1));
             }),
-        },
-        schedules: {
-            pauseGlobally: async (schedule, options) => {
-                const where = 'schedules.pauseGlobally()';
-                const row = scheduleOf(schedule, where);
-                const connection = connectionOf(options, where);
-
-                await withSchemaError(where, () => store.pauseSchedule(row, connection));
-            },
-            resumeGlobally: async (schedule, options) => {
-                const where = 'schedules.resumeGlobally()';
-                const { id } = scheduleOf(schedule, where);
-                const connection = connectionOf(options, where);
-
-                await withSchemaError(where, () => store.resumeSchedule(id, connection));
-            },
-            remove: async (schedule, options) => {
-                const where = 'schedules.remove()';
-                const { id } = scheduleOf(schedule, where);
-                const connection = connectionOf(options, where);
-
-                return { removed: await withSchemaError(where, () => store.removeSchedule(id, connection)) };
-            },
         },
     };
 }

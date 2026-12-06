@@ -42,6 +42,8 @@ const BATCH_SIZE = 1000;
 const MAX_TRANSIENT_RETRIES = 3;
 /** The `last_error` of a cancelled job, and the error of its reply: no stack, the same for every job */
 const CANCEL_ERROR = noStack(toErrorJson(new JobCancelledError('Cancelled by jobs.cancel()')));
+/** The `last_error` of a waiting job of a removed schedule */
+const REMOVE_SCHEDULE_ERROR = noStack(toErrorJson(new JobCancelledError('Cancelled by schedules.remove()')));
 /** The error of the reply of a removed job */
 const REMOVE_ERROR = noStack(toErrorJson(new JobRemovedError('Removed by jobs.remove()')));
 
@@ -91,6 +93,7 @@ async function owned(transaction, func) {
  * @property {boolean} includeAffectedJobIds
  * @property {'reset' | 'one_more'} budget
  * @property {unknown} connection
+ * @property {import('./error_json.js').ErrorJson} [error] Of a cancel: the `last_error` of the jobs.
  */
 
 /**
@@ -264,8 +267,18 @@ function filterOf(operation, matching, where) {
  */
 
 /**
+ * The cancel of the waiting jobs of removed schedules (`schedules.remove` with `cancelWaitingJobs`), as `jobs.cancel`
+ * does it, in the transaction of the remove; then the events, wakes and unblocks of its commit.
+ * @typedef {object} WaitingCancel
+ * @property {(executor: Executor, jobIds: readonly string[]) => Promise<Outcome>} cancelWaiting Locks the jobs that
+ *     are pending or blocked, by primary key, and cancels them.
+ * @property {(outcome: Outcome) => void} afterOwnedCommit
+ * @property {(connection: unknown, outcome: Outcome) => void} afterCallerCall
+ */
+
+/**
  * @param {BulkDeps} deps
- * @returns {(operation: Operation, params: unknown, extra: number) => Promise<BulkResult>}
+ * @returns {((operation: Operation, params: unknown, extra: number) => Promise<BulkResult>) & WaitingCancel}
  */
 export function createBulk({
     adapter,
@@ -350,7 +363,7 @@ export function createBulk({
         }
 
         if (operation === 'cancel') {
-            return cancelJobs({ executor, family, dialect, p }, { jobs, statuses, error: CANCEL_ERROR });
+            return cancelJobs({ executor, family, dialect, p }, { jobs, statuses, error: call.error ?? CANCEL_ERROR });
         }
 
         return removeJobs({ executor, family, dialect, p }, { jobs, statuses, error: REMOVE_ERROR });
@@ -628,7 +641,23 @@ export function createBulk({
         return total;
     }
 
-    return async (operation, params, extra) => {
+    /** @type {BulkCall} The call of a cancel by `schedules.remove`: candidates given, no filter */
+    const removeCall = {
+        ids: null,
+        filter: null,
+        mode: 'atomic',
+        strict: false,
+        includeAffectedJobIds: false,
+        budget: 'reset',
+        connection: undefined,
+        error: REMOVE_SCHEDULE_ERROR,
+    };
+
+    return Object.assign(async (
+        /** @type {Operation} */ operation,
+        /** @type {unknown} */ params,
+        /** @type {number} */ extra,
+    ) => {
         const call = checkBulk(operation, params, extra);
         const outcome = call.mode === 'batches' ? await runBatches(operation, call) : await runAtomic(operation, call);
 
@@ -637,7 +666,16 @@ export function createBulk({
             ...(call.includeAffectedJobIds && { affectedJobIds: outcome.ids }),
             ignoredJobs: outcome.ignored,
         };
-    };
+    }, {
+        cancelWaiting: (/** @type {Executor} */ executor, /** @type {readonly string[]} */ jobIds) => apply(executor, {
+            operation: 'cancel',
+            call: removeCall,
+            candidates: [...jobIds],
+            ignored: [],
+        }),
+        afterOwnedCommit,
+        afterCallerCall,
+    });
 }
 
 /**

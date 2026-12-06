@@ -45,6 +45,7 @@ function storedOf(fields, atMs = WRITE_MS - HOUR_MS) {
         definedIn: 'database',
         ...values,
         paused: false,
+        pauses: [],
     };
 }
 
@@ -79,6 +80,23 @@ describe('rowChange: the given fields against the stored ones (N1)', () => {
         // Omitted fields are kept and not compared; the payload compared as JSON, whatever the order of its keys
         expect(rowChange(itemOf({ payload: { b: 2, a: 1 } }, false), stored, WRITE_MS).changedFields).toStrictEqual([]);
         expect(rowChange(itemOf({}, false), stored, WRITE_MS).changedFields).toStrictEqual([]);
+    });
+
+    test('labels: replaced whole when given, in any order; omitted, kept; the next time stays', () => {
+        const stored = storedOf({ ...daily, labels: { tenant: '812', tier: 'a' } });
+
+        expect(stored.labels).toStrictEqual({ tenant: '812', tier: 'a' });
+        expect(rowChange(itemOf({ labels: { tier: 'a', tenant: '812' } }, false), stored, WRITE_MS).changedFields)
+            .toStrictEqual([]);
+        expect(rowChange(itemOf({ payload: { a: 1, b: 2 } }, false), stored, WRITE_MS).values?.labels)
+            .toStrictEqual({ tenant: '812', tier: 'a' });
+
+        const change = rowChange(itemOf({ labels: { tenant: '812' } }, false), stored, WRITE_MS);
+
+        expect(change.changedFields).toStrictEqual(['labels']);
+        expect(change.values).toMatchObject({ labels: { tenant: '812' }, labelsJson: '{"tenant":"812"}',
+            nextMs: stored.nextMs });
+        expect(rowChange(itemOf({ labels: {} }, false), stored, WRITE_MS).changedFields).toStrictEqual(['labels']);
     });
 
     test('a payload change: replaced whole, never merged; the next time stays', () => {

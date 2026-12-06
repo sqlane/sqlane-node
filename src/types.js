@@ -611,17 +611,90 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * The options of `sqlane.schedules.pauseGlobally()`, `resumeGlobally()` and `remove()`.
+ * Which schedules `matching` selects: `lane` or `labels` (non-empty), or both. Code-defined schedules are included
+ * unless `definedIn` says otherwise.
+ * @typedef {{
+ *     lane: LaneDefinition | string,
+ *     labels?: Labels | undefined,
+ *     definedIn?: DefinedIn | undefined,
+ * } | {
+ *     labels: Labels,
+ *     lane?: LaneDefinition | string | undefined,
+ *     definedIn?: DefinedIn | undefined,
+ * }} ScheduleScope
+ */
+
+/**
+ * The schedules that `schedules.pause()`, `resume()` and `remove()` change, and where they write: exactly one of
+ * `schedule`, `schedules` (1 to 1000, any lanes) and `matching`. `schedule` and `schedules` in one transaction on
+ * `connection`, with `ifNotFound`: `'throw'` (default, `ScheduleNotFoundError`, nothing written) or `'report'` (listed
+ * in `notFound`). `matching`: in one transaction on `connection`, or, with `mode: 'batches'` and no `connection`, in
+ * transactions of 1000 on sqlane's own pool.
  * @template [C=any]
- * @typedef {object} PauseGloballyOptions
- * @property {C | undefined} [connection] Your transaction, or a connection in one, of the adapter's library; or a
- *     pool. Default: the queue's pool.
+ * @typedef {(InTransaction<C> & {
+ *     schedule: ScheduleRef,
+ *     schedules?: undefined,
+ *     matching?: undefined,
+ *     ifNotFound?: 'throw' | 'report' | undefined,
+ * }) | (InTransaction<C> & {
+ *     schedules: readonly ScheduleRef[],
+ *     schedule?: undefined,
+ *     matching?: undefined,
+ *     ifNotFound?: 'throw' | 'report' | undefined,
+ * }) | ((InTransaction<C> | InBatches) & {
+ *     matching: ScheduleScope,
+ *     schedule?: undefined,
+ *     schedules?: undefined,
+ *     ifNotFound?: undefined,
+ * })} ScheduleTargets
+ */
+
+/**
+ * The params of `schedules.pause()` and `resume()`.
+ * @template [C=any]
+ * @typedef {ScheduleTargets<C> & { reason: string }} SchedulePauseParams `reason`: 1 to 64 printable ASCII
+ *     characters, no space at either end. A schedule is paused while it has a reason; a resume removes one.
+ */
+
+/**
+ * The params of `schedules.remove()`.
+ * @template [C=any]
+ * @typedef {ScheduleTargets<C> & {
+ *     allowCodeDefined?: boolean | undefined,
+ *     cancelWaitingJobs?: boolean | undefined,
+ * }} ScheduleRemoveParams `allowCodeDefined`: lets the call remove code-defined schedules; without it, naming or
+ *     matching one throws `ScheduleDefinedInCodeError` and nothing is removed. `cancelWaitingJobs`: also cancel their
+ *     pending and blocked jobs (waiting for a retry included), as `jobs.cancel()` does, in the same transaction.
+ */
+
+/**
+ * The result of `schedules.pause()`, `resume()` and `remove()`.
+ * @typedef {object} ScheduleBulkResult
+ * @property {number} matchedCount The schedules named or matched that exist.
+ * @property {number} affectedCount Of those, the ones that the call changed (a pause with a reason already there
+ *     changes nothing).
+ * @property {{ lane: string, key: string }[]} notFound With `ifNotFound: 'report'`: the named schedules that do not
+ *     exist. Otherwise empty.
+ */
+
+/**
+ * The params of `schedules.moveToLane()`.
+ * @template [C=any]
+ * @typedef {(InTransaction<C> | InBatches) & { from: LaneDefinition | string, to: LaneDefinition }} MoveToLaneParams
+ */
+
+/**
+ * The result of `schedules.moveToLane()`.
+ * @typedef {object} MoveToLaneResult
+ * @property {number} movedCount The schedules moved.
+ * @property {string[]} conflictingKeys Keys left in `from` because `to` has them: the first 1000.
+ * @property {number} conflictingCount All the keys left in `from` because `to` has them.
  */
 
 /**
  * A pause of a schedule.
  * @typedef {object} SchedulePause
- * @property {string} reason Why: `'paused_globally'` from `schedules.pauseGlobally()`.
+ * @property {string} reason Why: the reason of `schedules.pause()`; `'paused_globally'` for a pause of 10.x.
  * @property {Date} pausedAt When.
  */
 
@@ -670,8 +743,8 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * Which schedules `sqlane.schedules.list()` reads. `labels`, `paused`, `minFailedJobsInARow`, `minOverdue` and
- * `firingProblem` are not supported yet: `InvalidOptionsError`.
+ * Which schedules `sqlane.schedules.list()` reads. `minFailedJobsInARow`, `minOverdue` and `firingProblem` are not
+ * supported yet: `InvalidOptionsError`.
  * @typedef {object} ScheduleFilter
  * @property {LaneDefinition | string | readonly (LaneDefinition | string)[] | undefined} [lane] One lane or several.
  * @property {Readonly<Record<string, string>> | undefined} [labels] Schedules with all these labels.

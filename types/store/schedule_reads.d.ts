@@ -33,6 +33,14 @@ export type ListSchedulesParams = {
      * Null: both.
      */
     definedIn: 'code' | 'database' | null;
+    /**
+     * Non-empty: the schedules with all of them. Null: any.
+     */
+    labels: Readonly<Record<string, string>> | null;
+    /**
+     * Null: both.
+     */
+    paused: boolean | null;
     limit: number;
     /**
      * The last schedule of the previous page.
@@ -57,6 +65,8 @@ export type SchedulesPage = {
  * @typedef {object} ListSchedulesParams
  * @property {readonly string[] | null} lanes Null: every lane.
  * @property {'code' | 'database' | null} definedIn Null: both.
+ * @property {Readonly<Record<string, string>> | null} labels Non-empty: the schedules with all of them. Null: any.
+ * @property {boolean | null} paused Null: both.
  * @property {number} limit
  * @property {{ lane: string, key: string } | null} after The last schedule of the previous page.
  * @property {boolean} includePayload
@@ -67,12 +77,16 @@ export type SchedulesPage = {
  * @property {{ lane: string, key: string } | null} last The last schedule of the page, when a next page may exist.
  */
 /**
- * A page of schedules by lane, then key: the unique index `(lane, key)`. One row more than the limit tells whether a
- * next page exists. The keyset is an OR, which every database turns into ranges of the index.
+ * A page of schedules by lane, then key: the unique index `(lane, key)`, or with labels the label index `(name, value,
+ * lane, key)` of one of them (the others joined by primary key), in the same order. One row more than the limit tells
+ * whether a next page exists. The keyset after the previous page: a row comparison on PostgreSQL (an index bound; an
+OR there is a filter, then a sequential scan and a sort on every page), with `lane >=` for the estimate of the rows
+(the planner reads the row comparison by its first column alone); an OR on MySQL and MariaDB (a range there; a row
+comparison is not one).
  * @param {Executor} executor
  * @param {Family} family
  * @param {string} p
  * @param {ListSchedulesParams} params
  * @returns {Promise<SchedulesPage>}
  */
-export declare function listSchedules(executor: Executor, family: Family, p: string, { lanes, definedIn, limit, after, includePayload }: ListSchedulesParams): Promise<SchedulesPage>;
+export declare function listSchedules(executor: Executor, family: Family, p: string, { lanes, definedIn, labels, paused, limit, after, includePayload, }: ListSchedulesParams): Promise<SchedulesPage>;

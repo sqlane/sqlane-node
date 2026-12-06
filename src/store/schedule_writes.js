@@ -3,6 +3,7 @@
 // or in a transaction of sqlane's own. The SQL is in <dialect>_schedule_writes.js; what
 // each item does to its row is schedule_changes.js. See docs/design.md › Schedules.
 import { newRowValues, rowChange } from '../schedule_changes.js';
+import { deleteLabels, insertLabels } from './schedule_labels.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('../schedule_fields.js').CheckedItem} CheckedItem */
@@ -29,6 +30,7 @@ import { newRowValues, rowChange } from '../schedule_changes.js';
 /**
  * The SQL of a dialect.
  * @typedef {object} WriteStatements
+ * @property {'mysql' | 'postgres'} family
  * @property {(executor: Executor, p: string, call: WriteCall, valuesOf: (dbNowMs: number) => Map<string, RowValues>)
  *     => Promise<Acquired>} acquire Reads the database time; create and upsert insert the missing rows with
  *     `valuesOf` (never a locking read of a missing key: no gap lock). Every row of the call that exists is then
@@ -36,6 +38,7 @@ import { newRowValues, rowChange } from '../schedule_changes.js';
  * @property {(executor: Executor, p: string, changes: { id: string, values: RowValues }[]) => Promise<void>} writeRows
  *     Sorted by id; their definition, next time and due time, and `updated_at`.
  * @property {(executor: Executor, channel: string, message: string) => Promise<void>} [notify]
+ * @property {() => void} [writing] Called before the first change is written (MySQL: what a failure undoes).
  */
 
 /**
@@ -79,12 +82,17 @@ export async function runScheduleWrite(executor, p, statements, call) {
     const outcomes = new Map();
     /** @type {{ id: string, values: RowValues }[]} */
     const changes = [];
+    /** @type {import('./schedule_labels.js').LabeledRow[]} The labels whose rows go */
+    const labelsGone = [];
+    /** @type {import('./schedule_labels.js').LabeledRow[]} The labels whose rows come */
+    const labelsAdded = [];
 
     for (const item of items) {
         const inserted = created.get(item.id);
         const stored = existing.get(item.id);
 
         if (inserted) {
+            labelsAdded.push({ lane: item.lane, key: item.key, labels: inserted.labels });
             outcomes.set(item.id, outcomeOf({ outcome: 'created', nextMs: inserted.nextMs, definedIn: 'database' }));
         } else if (!stored) {
             outcomes.set(item.id, outcomeOf({ outcome: 'missing' }));
@@ -99,6 +107,12 @@ export async function runScheduleWrite(executor, p, statements, call) {
                 outcomes.set(item.id, outcomeOf({ outcome: 'invalid', definedIn: 'database', problem: change.problem }));
             } else if (change.changedFields.length) {
                 changes.push({ id: item.id, values: change.values });
+
+                if (change.changedFields.includes('labels')) {
+                    labelsGone.push({ lane: item.lane, key: item.key, labels: stored.labels });
+                    labelsAdded.push({ lane: item.lane, key: item.key, labels: change.values.labels });
+                }
+
                 outcomes.set(item.id, outcomeOf({
                     outcome: 'updated',
                     changedFields: change.changedFields,
@@ -113,6 +127,14 @@ export async function runScheduleWrite(executor, p, statements, call) {
     }
 
     call.check?.(outcomes);
+    statements.writing?.();
+
+    // The label rows of the rows locked or inserted: by primary key, each known to exist or to be missing. Then the
+    // changes of the rows, in one statement
+    const db = { executor, family: statements.family, p };
+
+    await deleteLabels(db, labelsGone);
+    await insertLabels(db, labelsAdded);
 
     if (changes.length) {
         await statements.writeRows(executor, p, changes);

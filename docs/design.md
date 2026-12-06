@@ -259,13 +259,24 @@ row per job whose run wrote progress. A read shows it only while the job is `run
 | `next_scheduled_at`, `fire_at`                          | ts(3) null         | The next time and its due time (plus the offset). Null while paused.                   |
 | `last_job_id`, `last_job_scheduled_at`, `last_job_late` | null               | The job of the latest handled time that added one.                                     |
 | `created_at`, `updated_at`                              | ts(3)              | Times at or before `created_at` never get a job.                                       |
-| `paused_at`                                             | ts(3) null         | The global pause: no process fires it.                                                 |
+| `paused_at`                                             | ts(3) null         | The time of the oldest pause reason; null: not paused. No process fires a paused row.  |
+| `pauses`                                                | json null          | The reasons, `[{ reason, pausedAt }]`, oldest first. Null: none.                       |
+| `resumed_at`                                            | ts(3) null         | The last resume: a floor, as `last_slot_at`; the times of the pause never fire.        |
+| `labels`                                                | json null          | The labels; the source of `schedule_labels`.                                           |
 | `write_token`                                           | varchar(26) null   | MySQL and MariaDB: marks the rows that a `sqlane.schedules` write inserted.            |
 
 Each fire of a code-defined schedule reads and writes by primary key; the reads (`schedules.get`, `list`) seek
 `(lane, key)`. The database-defined ones are found by `(defined_in, lane, fire_at)` (`schedules_firing`): a runner
 reads the soonest `fire_at` of its lanes once per poll, one index descent per lane, also when they have none. sqlane
 deletes a row only at `schedules.remove()`: services that share the table each know only their own schedules.
+
+### `sqlane_schedule_labels`
+
+`(lane, schedule_key, name)`, PK; `value` varchar(128), binary (`"C"`, `utf8mb4_0900_bin`, `utf8mb4_nopad_bin`);
+index `schedule_labels_value (name, value, lane, schedule_key)`. One row per label of a schedule: the index of
+`list({ filter: { labels } })` and `matching: { labels }`, ordered by `(lane, key)` for keyset pages. Written with the
+row in the same transaction (a write whose labels change, a runner whose copy's labels change, `remove`,
+`moveToLane`); the row's `labels` is the truth, so a runner rebuilds a code-defined schedule's rows from it.
 
 ### `sqlane_schedule_unfinished_jobs`
 
@@ -446,7 +457,9 @@ them: a job then never replies, and its progress is gone.
 
 `0014_schedules_as_data` adds the definition columns of `<prefix>schedules` and `(lane, key)` unique, makes
 `last_slot_at` nullable, drops `spec`, adds the index `schedules_firing` `(defined_in, lane, fire_at)` and, on MySQL
-and MariaDB, the column `write_token`, and creates `<prefix>schedule_unfinished_jobs` and `<prefix>schedule_coverage`.
+and MariaDB, the column `write_token`, the columns `labels`, `pauses` and `resumed_at`, and creates
+`<prefix>schedule_unfinished_jobs`, `<prefix>schedule_coverage` and `<prefix>schedule_labels`. A row paused in 10.x
+gets one reason, `'paused_globally'` at its `paused_at`, and no next time.
 It converts the rows of 10.x in place: `key` from the id (a row without `:`, of 9.x, is deleted), the timing from
 `spec` (`unknown` gives a null timing), and a row of each unfinished job whose id has the schedule form. Each step runs
 again without change (`WHERE key IS NULL`, `ON CONFLICT DO NOTHING` / `INSERT IGNORE`, guards on the catalog on MySQL).
@@ -1162,7 +1175,7 @@ schedules ([`store/fire_slots.js`](../src/store/fire_slots.js), the SQL of each 
    a stamp, a failed stamp, or the stamp of another process not committed yet.
 2. It decides each time in JS with that database time (`decideScheduledTime` in `schedule_decision.js`), in this
    order: more than 1 s ahead: deferred; a `'database'` row; paused; at or before the floor (`last_slot_at`, else
-   `created_at`): lost; no runner (no coverage, or `covered_since` more than 60 s after the due time) with
+   `created_at`, and `resumed_at`): lost; no runner (no coverage, or `covered_since` more than 60 s after the due time) with
    `catchUp: 'none'` or a time over 1 day old: skipped (`last_slot_at` stays, the next time moves on); `overlap: 'prevent'` with an unfinished job
    (one read of `schedule_unfinished_jobs`): dropped, handled without a job; else added. `late`: added more than
    60 s after the due time.
@@ -1250,6 +1263,48 @@ so one bad schedule does not block the others. Failed times back off from 5 s to
 process per time. A future pending job per schedule would make every probe read one index entry per scheduled lane,
 and it breaks when that job is deleted or a deploy changes the timing.
 
+### Selecting schedules
+
+`schedules.pause`, `resume`, `remove` and `moveToLane` ([`schedules_bulk.js`](../src/schedules_bulk.js), the SQL in
+[`store/schedule_bulk.js`](../src/store/schedule_bulk.js)) take exactly one of `schedule`, `schedules` (up to 1000)
+and `matching` (`lane` and/or `labels`, `definedIn`), checked whole before any statement
+([`schedule_targets.js`](../src/schedule_targets.js)). They run as the jobs' bulk writes: in the caller's transaction
+or one of sqlane's on a pool (PostgreSQL under a savepoint, MySQL and MariaDB without), or with `mode: 'batches'`
+in queue transactions of 1000.
+
+1. **Read the ids** with a plain read: the named ids by primary key, or a page of `matching` on the label index
+   (`FORCE INDEX` on MySQL and MariaDB) or `(lane, key)`, with the database clock. A missing named id is decided here:
+   `ScheduleNotFoundError` before any lock, or `notFound`.
+2. **Lock by primary key**, in id order, in chunks of 1000. Never a locking read by lane or label: under the caller's
+   REPEATABLE READ on MySQL and MariaDB, that takes gap and next-key locks, and a concurrent create of another tenant
+   would wait. A matched row is checked again under its lock; one changed meanwhile is left out.
+3. **Write in JS-decided values**, one statement per kind, with the database time read after the locks (a pause
+   that waited stays after the reasons written meanwhile). A pause adds its reason (the JSON array of the row, read
+   under the lock: a table of reasons with gap locks is not needed) and nulls `next_scheduled_at` and `fire_at`. A
+   resume removes one reason; the last one sets `resumed_at` to the database time, and the next time is the first
+   after it (`floorOf` = max(`last_slot_at` or `created_at`, `resumed_at`)): no backlog. A remove deletes the label
+   rows, then the schedules; with `cancelWaitingJobs`, it cancels their unfinished pending and blocked jobs, read from
+   `schedule_unfinished_jobs` after the row locks (MySQL and MariaDB: `LOCK IN SHARE MODE`, so that the caller's
+   REPEATABLE READ snapshot does not hide the job of a fire the remove waited for), as `jobs.cancel` does, in the
+   same transaction. Lock order: schedule rows, then jobs, as
+   the fire.
+4. **After the commit**, a resume wakes the lanes as a write does (`NOTIFY` `s:<lane>` on PostgreSQL), and a cancel
+   emits its events.
+
+Writes never touch pauses: `upsert` and the runner's sync keep the reasons, and keep `next_scheduled_at` null while
+paused. A pause finds no row of a code-defined schedule that no runner mounted yet: it creates none.
+
+`runNow` reads the row by primary key with a shared lock (`FOR SHARE`, `LOCK IN SHARE MODE`), then enqueues one job
+with the given lane definition, id `<lane>:schedule:<key>:run_now:<ULID>` (the ULID's time is the database time), and
+its unfinished row: it moves no time and is not `lastJob`. `moveToLane` reads a page of the database-defined rows of
+`from`, leaves the keys that `to` has, locks the rest by primary key, sets their `id` and `lane`, then moves their
+label rows: a key created in `to` meanwhile fails the first statement, and no label row of the batch has moved.
+
+A `remove` in `'batches'` without `allowCodeDefined` reads the code-defined schedules of its scope once before the
+first batch and refuses them, so that it removes nothing; one stored by a runner after that read is refused at its
+batch. The page keyset is `(lane, key) > (…)` on PostgreSQL (an index bound; an OR is a filter there) and an OR on
+MySQL and MariaDB (a range there).
+
 ### Global pauses
 
 `sqlane.lanes.pauseGlobally({ connection, lane })` writes a row of `<prefix>paused_lanes` (an upsert that keeps the
@@ -1306,11 +1361,7 @@ commit, when the adapter can tell. Else (a raw client in a transaction) it runs 
 of this process re-probes until it sees the lane, the hint makes the others re-probe, and the unblocks run again 1 s
 and 5 s later, after the commit can have happened.
 
-**Schedules.** `sqlane.schedules.pauseGlobally({ lane, key })` sets `paused_at` of the row; with no row, it inserts
-one, paused, without a timing (the first registration writes the copy). The fire decides the times of a paused row
-without firing them; the scheduler of each process moves on to the next time, as for a lost one. The resume clears
-`paused_at` and moves `last_slot_at` to now (`GREATEST`, so a later one stays): the times of the pause are lost, never
-caught up. A resume of a row that is not paused changes nothing, so it cannot drop a due time.
+**Schedules** have pauses of their own, not of a lane: see [Selecting schedules](#selecting-schedules).
 
 ### Bulk operations
 

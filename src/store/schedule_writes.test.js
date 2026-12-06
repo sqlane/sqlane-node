@@ -36,6 +36,7 @@ function fakeDialect(rows) {
         writes,
         notified,
         statements: {
+            family: 'postgres',
             acquire: async (_executor, _p, call, valuesOf) => {
                 const existing = new Map();
                 const created = new Map();

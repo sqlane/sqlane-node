@@ -352,8 +352,31 @@ export function mariadbMigrations(p) {
                 // the fire of the database-defined schedules of a lane: its due rows, the soonest first
                 `ALTER TABLE ${p}schedules ADD COLUMN IF NOT EXISTS write_token VARCHAR(26) ${ASCII} NULL,
                     ADD KEY IF NOT EXISTS ${p}schedules_firing (defined_in, lane, fire_at)`,
+                // The labels and the pause reasons of a schedule, in its row: a write reads them under the row's
+                // lock. The labels again in their own table, by name and value: the index of `matching` and of the
+                // list's filter (a value compared byte by byte, trailing spaces too: NO PAD). A resume's time: no
+                // scheduled time at or before it fires
+                `ALTER TABLE ${p}schedules ADD COLUMN IF NOT EXISTS labels JSON NULL,
+                    ADD COLUMN IF NOT EXISTS pauses JSON NULL, ADD COLUMN IF NOT EXISTS resumed_at DATETIME(3) NULL`,
+                `CREATE TABLE IF NOT EXISTS ${p}schedule_labels (
+                    lane VARCHAR(128) ${ASCII} NOT NULL,
+                    schedule_key VARCHAR(64) ${ASCII} NOT NULL,
+                    name VARCHAR(64) ${ASCII} NOT NULL,
+                    value VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_nopad_bin NOT NULL,
+                    PRIMARY KEY (lane, schedule_key, name),
+                    KEY ${p}schedule_labels_value (name, value, lane, schedule_key)
+                ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin`,
+                // A schedule that 10.x paused: the reason 'paused_globally', from its pause time
+                `UPDATE ${p}schedules
+                    SET pauses = JSON_ARRAY(JSON_OBJECT('reason', 'paused_globally',
+                            'pausedAt', TIMESTAMPDIFF(MICROSECOND, '1970-01-01', paused_at) DIV 1000)),
+                        next_scheduled_at = NULL, fire_at = NULL
+                  WHERE paused_at IS NOT NULL AND pauses IS NULL`,
             ],
             down: [
+                `DROP TABLE IF EXISTS ${p}schedule_labels`,
+                `ALTER TABLE ${p}schedules DROP COLUMN IF EXISTS labels, DROP COLUMN IF EXISTS pauses,
+                    DROP COLUMN IF EXISTS resumed_at`,
                 `ALTER TABLE ${p}schedules DROP KEY IF EXISTS ${p}schedules_firing,
                     DROP COLUMN IF EXISTS write_token`,
                 `DROP TABLE IF EXISTS ${p}schedule_coverage`,

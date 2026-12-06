@@ -177,10 +177,6 @@ export {
 /** @typedef {import('./types.js').Logger} Logger */
 /** @typedef {import('./types.js').MigrateOptions} MigrateOptions */
 /** @typedef {import('./types.js').RollbackOptions} RollbackOptions */
-/**
- * @typedef {import('./types.js').PauseGloballyOptions<C>} PauseGloballyOptions
- * @template [C=any]
- */
 /** @typedef {import('./types.js').DropOptions} DropOptions */
 /** @typedef {import('./types.js').MigrationStatus} MigrationStatus */
 /** @typedef {import('./types.js').SchemaProblem} SchemaProblem */
@@ -243,6 +239,25 @@ export {
 /** @typedef {import('./types.js').ScheduleField} ScheduleField */
 /** @typedef {import('./types.js').ScheduleWriteOutcome} ScheduleWriteOutcome */
 /** @typedef {import('./types.js').ScheduleWriteResult} ScheduleWriteResult */
+/** @typedef {import('./types.js').ScheduleScope} ScheduleScope */
+/**
+ * @typedef {import('./types.js').ScheduleTargets<C>} ScheduleTargets
+ * @template [C=any]
+ */
+/**
+ * @typedef {import('./types.js').SchedulePauseParams<C>} SchedulePauseParams
+ * @template [C=any]
+ */
+/**
+ * @typedef {import('./types.js').ScheduleRemoveParams<C>} ScheduleRemoveParams
+ * @template [C=any]
+ */
+/** @typedef {import('./types.js').ScheduleBulkResult} ScheduleBulkResult */
+/**
+ * @typedef {import('./types.js').MoveToLaneParams<C>} MoveToLaneParams
+ * @template [C=any]
+ */
+/** @typedef {import('./types.js').MoveToLaneResult} MoveToLaneResult */
 /**
  * @typedef {import('./types.js').ScheduleFiring<P>} ScheduleFiring
  * @template [P=any]

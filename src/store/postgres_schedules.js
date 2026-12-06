@@ -2,6 +2,7 @@
 // Schedules.
 import { runDatabaseFire, runFire } from './fire_slots.js';
 import { fairGroupColumn, toJobInput } from './postgres_enqueue.js';
+import { hasLabels, rebuildLabels } from './schedule_labels.js';
 import { copyColumns, definitionOf, runRegister } from './schedule_rows.js';
 
 const NOW_MS = 'floor(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint';
@@ -14,13 +15,15 @@ const epochMs = column => `floor(EXTRACT(EPOCH FROM ${column}) * 1000)::bigint`;
 /** The columns of a row, as toScheduleRow reads them */
 const ROW_COLUMNS = `s.id, s.lane, s.key, s.defined_in, s.last_job_id, s.definition_hash,
     ${epochMs('s.last_slot_at')} AS last_slot_ms, ${epochMs('s.created_at')} AS created_at_ms,
-    ${epochMs('s.paused_at')} AS paused_at_ms, ${epochMs('s.next_scheduled_at')} AS next_ms`;
+    ${epochMs('s.paused_at')} AS paused_at_ms, ${epochMs('s.next_scheduled_at')} AS next_ms,
+    ${epochMs('s.resumed_at')} AS resumed_at_ms, s.labels::text AS labels_json`;
 /** The definition of a database-defined row, as toDueRow reads it */
 const DEFINITION_COLUMNS = `s.timing_cron, s.timing_time_zone, s.timing_every_ms, ${epochMs('s.every_from')} AS every_from_ms,
     s.payload::text AS payload_json, s.catch_up, s.overlap, s.jitter_ms, s.jitter_offset_ms`;
 /** The definition copy, as jsonb_to_recordset reads copyColumns() */
 const COPY_RECORD = `timing_cron text, timing_time_zone text, timing_every_ms bigint, every_from timestamptz,
-    payload text, catch_up text, overlap text, jitter_ms bigint, jitter_offset_ms bigint, definition_hash text`;
+    payload text, labels text, catch_up text, overlap text, jitter_ms bigint, jitter_offset_ms bigint,
+    definition_hash text`;
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('./fire_slots.js').ScheduleRow} ScheduleRow */
@@ -45,6 +48,8 @@ export function toScheduleRow(row) {
         createdAtMs: Number(row.created_at_ms),
         lastJobId: row.last_job_id === null ? null : String(row.last_job_id),
         pausedAtMs: msOrNull(row.paused_at_ms),
+        resumedAtMs: msOrNull(row.resumed_at_ms),
+        labelsJson: row.labels_json === null || row.labels_json === undefined ? null : String(row.labels_json),
         definitionHash: row.definition_hash === null ? null : String(row.definition_hash),
         nextMs: msOrNull(row.next_ms),
         ...(row.covered_since_ms !== undefined && {
@@ -124,10 +129,11 @@ const ROW_STATEMENTS = {
     insertRows: async (executor, p, rows) => {
         await executor.query(`
             INSERT INTO ${p}schedules (id, lane, key, timing_cron, timing_time_zone, timing_every_ms, every_from,
-                payload, catch_up, overlap, jitter_ms, jitter_offset_ms, definition_hash, next_scheduled_at, fire_at,
-                created_at, updated_at)
+                payload, labels, catch_up, overlap, jitter_ms, jitter_offset_ms, definition_hash, next_scheduled_at,
+                fire_at, created_at, updated_at)
             SELECT i.id, i.lane, i.key, i.timing_cron, i.timing_time_zone, i.timing_every_ms, i.every_from,
-                   i.payload::jsonb, i.catch_up, i.overlap, i.jitter_ms, i.jitter_offset_ms, i.definition_hash,
+                   i.payload::jsonb, i.labels::jsonb, i.catch_up, i.overlap, i.jitter_ms, i.jitter_offset_ms,
+                   i.definition_hash,
                    i.next_at, i.fire_at, i.created_at, clock_timestamp()
               FROM jsonb_to_recordset($1::text::jsonb) AS i(id text, lane text, key text, ${COPY_RECORD},
                    next_at timestamptz, fire_at timestamptz, created_at timestamptz)
@@ -148,7 +154,7 @@ const ROW_STATEMENTS = {
             UPDATE ${p}schedules AS s
                SET timing_cron = i.timing_cron, timing_time_zone = i.timing_time_zone,
                    timing_every_ms = i.timing_every_ms, every_from = i.every_from, payload = i.payload::jsonb,
-                   catch_up = i.catch_up, overlap = i.overlap, jitter_ms = i.jitter_ms,
+                   labels = i.labels::jsonb, catch_up = i.catch_up, overlap = i.overlap, jitter_ms = i.jitter_ms,
                    jitter_offset_ms = i.jitter_offset_ms, definition_hash = i.definition_hash,
                    next_scheduled_at = CASE
                        WHEN s.paused_at IS NOT NULL THEN NULL
@@ -173,6 +179,7 @@ const ROW_STATEMENTS = {
             last_slot_at: isoOrNull(write.ifUnchanged?.lastSlotMs ?? null),
         })))]);
     },
+    rebuildLabels: (executor, p, rows) => rebuildLabels({ executor, family: 'postgres', p }, rows),
     insertCoverage: async (executor, p, scopes, nowMs) => {
         await executor.query(`
             INSERT INTO ${p}schedule_coverage (lane, scope, covered_since, last_fired_at)
@@ -185,16 +192,19 @@ const ROW_STATEMENTS = {
 
 /** @type {import('./fire_slots.js').FireStatements} */
 const FIRE_STATEMENTS = {
-    insertMissing: (executor, p, candidates) => ROW_STATEMENTS.insertRows(executor, p, candidates.map(candidate => ({
-        id: candidate.id,
-        lane: candidate.lane,
-        key: candidate.key,
-        copy: candidate.copy,
-        nextMs: candidate.nextMs,
-        nextDueMs: candidate.nextDueMs,
-        // Created just before the time: it fires
-        createdAtMs: candidate.slot - 1,
-    }))),
+    insertMissing: async (executor, p, candidates) => {
+        await ROW_STATEMENTS.insertRows(executor, p, candidates.map(candidate => ({
+            id: candidate.id,
+            lane: candidate.lane,
+            key: candidate.key,
+            copy: candidate.copy,
+            nextMs: candidate.nextMs,
+            nextDueMs: candidate.nextDueMs,
+            // Created just before the time: it fires
+            createdAtMs: candidate.slot - 1,
+        })));
+        await rebuildLabels({ executor, family: 'postgres', p }, candidates.filter(candidate => hasLabels(candidate.copy.labelsJson)));
+    },
     lockRows: async (executor, p, ids) => {
         // The coverage of the scope (the key) is read, not locked: its stamps run in their own transactions
         const rows = await executor.query(`
@@ -266,6 +276,7 @@ const FIRE_STATEMENTS = {
                 nextDueMs: write.fireAtMs,
                 ifUnchanged: null,
             })));
+            await rebuildLabels({ executor, family: 'postgres', p }, copies.filter(write => write.labeled));
         }
     },
 };
@@ -295,14 +306,14 @@ export async function readSchedules(executor, p, ids, now) {
 }
 
 /**
- * @param {Executor} executor
- * @param {string} p
+ * @param {{ executor: Executor, p: string, inTransaction: <T>(func: (executor: Executor) => Promise<T>)
+ *     => Promise<T> }} db `executor`: the queue's pool; `inTransaction`: a queue transaction.
  * @param {import('../schedule.js').ScheduleEntry[]} entries
  * @param {() => number} now
  * @returns {Promise<{ clock: import('./fire_slots.js').ClockSample, rows: ScheduleRow[] }>}
  */
-export function registerSchedules(executor, p, entries, now) {
-    return runRegister({ executor, p, statements: ROW_STATEMENTS }, entries, now);
+export function registerSchedules({ executor, p, inTransaction }, entries, now) {
+    return runRegister({ executor, p, statements: ROW_STATEMENTS, inTransaction }, entries, now);
 }
 
 /**

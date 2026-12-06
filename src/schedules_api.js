@@ -209,28 +209,14 @@ function decide(spec, options, checked, outcomes) {
 }
 
 /**
- * @param {ScheduleWritesParams} params
- * @returns {Pick<import('./sqlane.js').SqlaneSchedules, 'create' | 'createMany' | 'upsert' | 'upsertMany' | 'update'
- *     | 'updateMany'>}
+ * After a write that changed a lane's rows: the runners of the lane read it again. PostgreSQL NOTIFY came in the
+ * transaction; else a hint, after the commit when the adapter knows it.
+ * @param {Pick<ScheduleWritesParams, 'adapter' | 'notifyChannel' | 'hintChannel' | 'attached' | 'reportError'>} params
+ * @returns {(connection: unknown, lane: string, owned: boolean) => void} `owned`: the write ran in a transaction of
+ *     sqlane's own: committed.
  */
-export function createScheduleWrites({
-    store,
-    adapter,
-    defaults,
-    maxPayloadBytes,
-    notifyChannel,
-    hintChannel,
-    attached,
-    reportError,
-}) {
-    /**
-     * After a write that changed the lane's rows: the runners of the lane read it again. PostgreSQL NOTIFY came in
-     * the transaction; else a hint, after the commit when the adapter knows it.
-     * @param {unknown} connection
-     * @param {string} lane
-     * @param {boolean} owned The write ran in a transaction of sqlane's own: committed.
-     */
-    function wake(connection, lane, owned) {
+export function createScheduleWake({ adapter, notifyChannel, hintChannel, attached, reportError }) {
+    return (connection, lane, owned) => {
         /**
          * @param {boolean} committed
          */
@@ -263,7 +249,25 @@ export function createScheduleWrites({
         if (!hooked) {
             work(false);
         }
-    }
+    };
+}
+
+/**
+ * @param {ScheduleWritesParams} params
+ * @returns {Pick<import('./sqlane.js').SqlaneSchedules, 'create' | 'createMany' | 'upsert' | 'upsertMany' | 'update'
+ *     | 'updateMany'>}
+ */
+export function createScheduleWrites({
+    store,
+    adapter,
+    defaults,
+    maxPayloadBytes,
+    notifyChannel,
+    hintChannel,
+    attached,
+    reportError,
+}) {
+    const wake = createScheduleWake({ adapter, notifyChannel, hintChannel, attached, reportError });
 
     /**
      * @param {WriteSpec} spec

@@ -1,4 +1,4 @@
-import type { BulkParams, BulkResult, CloseOptions, DrainOptions, DrainResult, DropOptions, EnqueueManyItem, EnqueueOptions, EnqueuePayload, EnqueueResult, GroupStatsOptions, GroupStatsPage, HandlerPayload, HandlerResult, JobFilter, JobPage, JobRecord, KeyStatsOptions, KeyStatsPage, LaneDefinition, LanePauseParams, LaneHandler, LaneRunStatus, LaneStats, ListJobsOptions, MigrateOptions, MigrationStatus, PauseGloballyOptions, RetryParams, RollbackOptions, ListSchedulesOptions, ScheduleChange, ScheduleDefinition, ScheduleFiring, ScheduleItem, SchedulePage, ScheduleRecord, ScheduleRef, ScheduleRunStatus, ScheduleWriteResult, SchemaProblems } from './types.js';
+import type { BulkParams, BulkResult, CloseOptions, DrainOptions, DrainResult, DropOptions, EnqueueManyItem, EnqueueOptions, EnqueuePayload, EnqueueResult, GroupStatsOptions, GroupStatsPage, HandlerPayload, HandlerResult, JobFilter, JobPage, JobRecord, KeyStatsOptions, KeyStatsPage, LaneDefinition, LanePauseParams, LaneHandler, LaneRunStatus, LaneStats, ListJobsOptions, MigrateOptions, MigrationStatus, MoveToLaneParams, MoveToLaneResult, RetryParams, RollbackOptions, ListSchedulesOptions, ScheduleChange, ScheduleDefinition, ScheduleFiring, ScheduleBulkResult, ScheduleItem, SchedulePage, SchedulePauseParams, ScheduleRecord, ScheduleRef, ScheduleRemoveParams, ScheduleRunStatus, ScheduleWriteResult, SchemaProblems } from './types.js';
 /**
  * The tables of sqlane: `sqlane.schema`. Each migration is tagged with the lowest version of sqlane that ships it.
  * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschemamigrate | schema}
@@ -203,8 +203,7 @@ export interface SqlaneJobs<C = any> {
  */
 export interface SqlaneSchedules<C = any> {
     /**
-     * Reads one schedule. No runner needed. A code-defined schedule has a row once a started runner has mounted it,
-     * or a pause has created it.
+     * Reads one schedule. No runner needed. A code-defined schedule has a row once a started runner has mounted it.
      * @param params `schedule`: its lane and key, or its definition.
      * @returns The schedule, or null when the lane has none with the key.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulesget | schedules.get}
@@ -215,8 +214,8 @@ export interface SqlaneSchedules<C = any> {
     /**
      * Lists the schedules, by lane then key: each exactly once while you page. A page has at most `limit` schedules;
      * pass its `nextCursor` to read the next one, with the same filter.
-     * @param params `filter` (`lane`: one or several; `definedIn`), `limit` (1 to 1000, default 100), `cursor`,
-     *     `orderBy` (`'laneAndKey'`), `includePayload` (default `false`).
+     * @param params `filter` (`lane`: one or several; `labels`; `definedIn`; `paused`), `limit` (1 to 1000, default
+     *     100), `cursor`, `orderBy` (`'laneAndKey'`), `includePayload` (default `false`).
      * @returns A page: its schedules, and the cursor of the next page, null on the last page.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanescheduleslist | schedules.list}
      */
@@ -301,33 +300,57 @@ export interface SqlaneSchedules<C = any> {
         readonly ifInvalid?: 'throw' | 'report';
     }): Promise<ScheduleWriteResult[]>;
     /**
-     * Pauses a schedule in every process: no runner fires it; its scheduled times during the pause are skipped, with
-     * no event. Stored in its row: it holds across restarts and deploys. No row yet: creates it, paused (pause before
-     * the first deploy; `remove()` deletes the row of a typo). Idempotent.
-     * @param schedule A schedule definition, or its lane and key.
-     * @param options `connection`: your transaction, or a pool (default: the queue's pool).
-     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulespauseglobally-and-resumeglobally | schedules.pauseGlobally}
+     * Pauses schedules with a reason, in every process: no runner fires them; their scheduled times during the pause
+     * are skipped. A schedule is paused while it has a reason: a pause with another reason adds it (both kept, oldest
+     * first); a pause with a reason already there changes nothing. Never creates a schedule. Writes never touch pauses.
+     * @param params `connection` (required, except `mode: 'batches'`); exactly one of `schedule`, `schedules` (1 to
+     *     1000) and `matching` (`lane` or `labels`, `definedIn`); `ifNotFound` (`'throw'`, default, or `'report'`);
+     *     `reason` (1 to 64 printable ASCII).
+     * @returns `matchedCount`, `affectedCount`, `notFound`.
+     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulespause-and-resume | schedules.pause}
      */
-    pauseGlobally(schedule: ScheduleDefinition<any> | ScheduleRef, options?: PauseGloballyOptions<C>): Promise<void>;
+    pause(params: SchedulePauseParams<C>): Promise<ScheduleBulkResult>;
     /**
-     * Resumes a schedule that `pauseGlobally()` paused: the times of the pause are not caught up. A schedule that is
-     * not paused, or with no row: nothing changes. Idempotent.
-     * @param schedule A schedule definition, or its lane and key.
-     * @param options `connection`: your transaction, or a pool (default: the queue's pool).
-     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulespauseglobally-and-resumeglobally | schedules.resumeGlobally}
+     * Removes one reason of the pause of schedules. When none is left, the schedule fires again from the first time
+     * after the resume: no backlog.
+     * @param params As `pause`.
+     * @returns `matchedCount`, `affectedCount` (the schedules that had the reason), `notFound`.
+     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulespause-and-resume | schedules.resume}
      */
-    resumeGlobally(schedule: ScheduleDefinition<any> | ScheduleRef, options?: PauseGloballyOptions<C>): Promise<void>;
+    resume(params: SchedulePauseParams<C>): Promise<ScheduleBulkResult>;
     /**
-     * Deletes the row of a schedule: its pause and its history. For a schedule deleted from the code, or a typo. A
-     * schedule still mounted in a started runner gets its row back at its next fire, fresh.
-     * @param schedule A schedule definition, or its lane and key.
-     * @param options `connection`: your transaction, or a pool (default: the queue's pool).
-     * @returns `removed`: a row was deleted.
+     * Deletes schedules with their labels, pauses and history. Their jobs stay, unless `cancelWaitingJobs`. After the
+     * commit no runner adds a job of them; a fire in flight ends first (the remove waits for it).
+     * @param params As `pause`, without `reason`; `allowCodeDefined` (default false: a code-defined one throws
+     *     `ScheduleDefinedInCodeError`), `cancelWaitingJobs` (default false).
+     * @returns `matchedCount`, `affectedCount`, `notFound`, `cancelledJobCount`.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulesremove | schedules.remove}
      */
-    remove(schedule: ScheduleDefinition<any> | ScheduleRef, options?: PauseGloballyOptions<C>): Promise<{
-        removed: boolean;
+    remove(params: ScheduleRemoveParams<C>): Promise<ScheduleBulkResult & {
+        cancelledJobCount: number;
     }>;
+    /**
+     * Adds one extra job now, in your transaction, with the stored payload and the lane definition's options. Paused or
+     * not; no jitter; it is not the schedule's `lastJob`. Its id: `<lane>:schedule:<key>:run_now:<ULID>`. Throws
+     * `ScheduleNotFoundError`.
+     * @param params `connection` (required), `schedule`: its lane definition and key.
+     * @returns The id of the job.
+     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulesrunnow | schedules.runNow}
+     */
+    runNow<J extends LaneDefinition>(params: {
+        readonly connection: C;
+        readonly schedule: ScheduleRef<J>;
+    }): Promise<{
+        jobId: string;
+    }>;
+    /**
+     * Moves every database-defined schedule of `from` to `to`, keeping key, timing, payload, labels, pauses, next time
+     * and history. A key that `to` has stays in `from`.
+     * @param params `connection` (required, except `mode: 'batches'`), `from`, `to` (a lane definition).
+     * @returns `movedCount`, `conflictingKeys` (the first 1000), `conflictingCount`.
+     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulesmovetolane | schedules.moveToLane}
+     */
+    moveToLane(params: MoveToLaneParams<C>): Promise<MoveToLaneResult>;
 }
 /**
  * A sqlane, made by `createSqlane()`: the database side, one per process. It enqueues jobs, and reads and changes the

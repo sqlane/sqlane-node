@@ -5,6 +5,7 @@ import { ConfigError, InvalidConcurrencyLimitError, InvalidOptionsError, Payload
 import { buildNewJob } from './new_job.js';
 import { dueOf, latestDueTime, nextAndDue } from './schedule_decision.js';
 import { nextTime } from './schedule_timing.js';
+import { floorOf } from './store/fire_slots.js';
 import { isConnectionError, isTransientDbError } from './transient_error.js';
 
 /** @typedef {import('./schedule.js').ScheduleEntry} ScheduleEntry */
@@ -754,7 +755,7 @@ export function createScheduler({
                 continue;
             }
 
-            if (row && ((row.lastSlotMs ?? row.createdAtMs) >= candidate.slot || row.pausedAtMs !== null
+            if (row && (floorOf(row) >= candidate.slot || row.pausedAtMs !== null
                 || row.definedIn !== 'code')) {
                 // The holder took the time: the usual case. Or the schedule is paused: decided, not fired (its entry
                 // moved on at the busy fire)
@@ -913,7 +914,7 @@ export function createScheduler({
             entry.nextAt = firstAhead(entry, slot, nowMs);
 
             // Only the candidates that the transaction would not reject anyway
-            if (slot !== null && row && (row.lastSlotMs ?? row.createdAtMs) < slot && row.pausedAtMs === null) {
+            if (slot !== null && row && floorOf(row) < slot && row.pausedAtMs === null) {
                 // Due: a failed fire keeps it
                 entry.nextAt = slot;
                 candidates.push(candidateOf(entry, slot));

@@ -1,6 +1,7 @@
 // The writes of `sqlane.schedules` on PostgreSQL: the steps are schedule_writes.js. PostgreSQL has no gap locks: the
 // existing rows are locked first, with the database time, then the missing ones inserted (`ON CONFLICT DO NOTHING`:
 // a concurrent insert of a key waits for its commit, then reads as existing). See docs/design.md › Schedules.
+import { labelsOfJson, pausesOfJson } from './schedule_labels.js';
 import { runScheduleWrite } from './schedule_writes.js';
 
 const NOW_MS = 'floor(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint';
@@ -13,11 +14,12 @@ const epochMs = column => `floor(EXTRACT(EPOCH FROM ${column}) * 1000)::bigint`;
 export const STORED_COLUMNS = `s.id, s.lane, s.key, s.defined_in, s.timing_cron, s.timing_time_zone,
     s.timing_every_ms, ${epochMs('s.every_from')} AS every_from_ms, s.payload::text AS payload_json, s.catch_up,
     s.overlap, s.jitter_ms, s.jitter_offset_ms, ${epochMs('s.next_scheduled_at')} AS next_ms,
-    ${epochMs('s.fire_at')} AS fire_at_ms, s.paused_at IS NOT NULL AS paused`;
+    ${epochMs('s.fire_at')} AS fire_at_ms, s.paused_at IS NOT NULL AS paused, s.labels::text AS labels_json,
+    s.pauses::text AS pauses_json`;
 /** The values of a row, as jsonb_to_recordset reads rowRecord() */
 const VALUES_RECORD = `id text, timing_cron text, timing_time_zone text, timing_every_ms bigint,
-    every_from timestamptz, payload text, catch_up text, overlap text, jitter_ms bigint, jitter_offset_ms bigint,
-    next_at timestamptz, fire_at timestamptz`;
+    every_from timestamptz, payload text, labels text, catch_up text, overlap text, jitter_ms bigint,
+    jitter_offset_ms bigint, next_at timestamptz, fire_at timestamptz`;
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('../schedule_changes.js').StoredSchedule} StoredSchedule */
@@ -50,6 +52,7 @@ export function storedOf(row) {
         everyMs: numberOrNull(row.timing_every_ms),
         everyFromMs: numberOrNull(row.every_from_ms),
         payloadJson: row.payload_json === null ? null : String(row.payload_json),
+        labels: labelsOfJson(row.labels_json),
         catchUp: row.catch_up === 'none' ? 'none' : 'latest',
         overlap: row.overlap === 'prevent' ? 'prevent' : 'allow',
         jitterMs: numberOrNull(row.jitter_ms),
@@ -57,6 +60,7 @@ export function storedOf(row) {
         nextMs: numberOrNull(row.next_ms),
         fireAtMs: numberOrNull(row.fire_at_ms),
         paused: Boolean(row.paused) && row.paused !== 0 && row.paused !== '0',
+        pauses: pausesOfJson(row.pauses_json),
     };
 }
 
@@ -73,6 +77,7 @@ function rowRecord(id, values) {
         timing_every_ms: values.everyMs,
         every_from: isoOrNull(values.everyFromMs),
         payload: values.payloadJson,
+        labels: values.labelsJson,
         catch_up: values.catchUp,
         overlap: values.overlap,
         jitter_ms: values.jitterMs,
@@ -107,6 +112,7 @@ async function lockRead(executor, p, ids) {
 
 /** @type {import('./schedule_writes.js').WriteStatements} */
 const STATEMENTS = {
+    family: 'postgres',
     acquire: async (executor, p, call, valuesOf) => {
         const { dbNowMs, rows } = await lockRead(executor, p, call.items.map(item => item.id));
         const existing = new Map(rows.map(row => [row.id, row]));
@@ -121,11 +127,11 @@ const STATEMENTS = {
         const values = valuesOf(dbNowMs);
         const inserted = await executor.query(`
             INSERT INTO ${p}schedules (id, lane, key, defined_in, timing_cron, timing_time_zone, timing_every_ms,
-                every_from, payload, catch_up, overlap, jitter_ms, jitter_offset_ms, next_scheduled_at, fire_at,
-                created_at, updated_at)
+                every_from, payload, labels, catch_up, overlap, jitter_ms, jitter_offset_ms, next_scheduled_at,
+                fire_at, created_at, updated_at)
             SELECT i.id, $2, i.key, 'database', i.timing_cron, i.timing_time_zone, i.timing_every_ms, i.every_from,
-                   i.payload::jsonb, i.catch_up, i.overlap, i.jitter_ms, i.jitter_offset_ms, i.next_at, i.fire_at,
-                   $3::timestamptz, $3::timestamptz
+                   i.payload::jsonb, i.labels::jsonb, i.catch_up, i.overlap, i.jitter_ms, i.jitter_offset_ms,
+                   i.next_at, i.fire_at, $3::timestamptz, $3::timestamptz
               FROM jsonb_to_recordset($1::text::jsonb) AS i(${VALUES_RECORD}, key text)
              ORDER BY i.id
             ON CONFLICT DO NOTHING
@@ -159,7 +165,7 @@ const STATEMENTS = {
             UPDATE ${p}schedules AS s
                SET timing_cron = i.timing_cron, timing_time_zone = i.timing_time_zone,
                    timing_every_ms = i.timing_every_ms, every_from = i.every_from, payload = i.payload::jsonb,
-                   catch_up = i.catch_up, overlap = i.overlap, jitter_ms = i.jitter_ms,
+                   labels = i.labels::jsonb, catch_up = i.catch_up, overlap = i.overlap, jitter_ms = i.jitter_ms,
                    jitter_offset_ms = i.jitter_offset_ms, next_scheduled_at = i.next_at, fire_at = i.fire_at,
                    updated_at = clock_timestamp()
               FROM jsonb_to_recordset($1::text::jsonb) AS i(${VALUES_RECORD})

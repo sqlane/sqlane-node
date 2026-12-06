@@ -5,7 +5,7 @@ import { MAX_LIMIT_KEY_LENGTH, normalizeGlobalLimits } from './concurrency_keys.
 import { normalizeGlobalRateLimits } from './rate_keys.js';
 import { serializePayload } from './payload.js';
 import { checkReplyTo } from './reply_to.js';
-import { SCHEDULE_DEDUPE_PREFIX, scheduledDedupeKeyOf } from './schedule_ids.js';
+import { runNowDedupeKeyOf, SCHEDULE_DEDUPE_PREFIX, scheduledDedupeKeyOf } from './schedule_ids.js';
 import {
     checkOptionFields,
     checkObject,
@@ -73,8 +73,9 @@ const ulid = createMonotonicUlid();
  * @property {unknown} payload
  * @property {import('./types.js').EnqueueOptions | undefined} options
  * @property {number} maxPayloadBytes
- * @property {{ at: number, key: string }} [slot] The scheduled time of a schedule: the job gets its dedupe key,
- *     which an enqueue cannot give (its prefix is reserved). For the scheduler.
+ * @property {{ at: number, key: string, runNow?: string }} [slot] The scheduled time of a schedule: the job gets its
+ *     dedupe key, which an enqueue cannot give (its prefix is reserved). For the scheduler. `runNow`: the ULID of a
+ *     run-now job instead (`schedules.runNow`).
  */
 
 /**
@@ -202,7 +203,9 @@ export function buildNewJob({ lane, definition, defaults, payload, options = {},
     }
 
     if (slot) {
-        dedupeKey = scheduledDedupeKeyOf(slot.key, slot.at);
+        dedupeKey = slot.runNow === undefined
+            ? scheduledDedupeKeyOf(slot.key, slot.at)
+            : runNowDedupeKeyOf(slot.key, slot.runNow);
     }
 
     const replyTo = checkReplyTo(options.replyTo, lane, where);

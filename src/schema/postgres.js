@@ -321,8 +321,35 @@ export function postgresMigrations(p) {
                  ON CONFLICT DO NOTHING`,
                 // The fire of the database-defined schedules of a lane: its due rows, the soonest first
                 `CREATE INDEX IF NOT EXISTS ${p}schedules_firing ON ${p}schedules (defined_in, lane, fire_at)`,
+                // The labels and the pause reasons of a schedule, in its row: a write reads them under the row's
+                // lock. The labels again in their own table, by name and value: the index of `matching` and of the
+                // list's filter. A resume's time: no scheduled time at or before it fires
+                `ALTER TABLE ${p}schedules
+                    ADD COLUMN IF NOT EXISTS labels jsonb,
+                    ADD COLUMN IF NOT EXISTS pauses jsonb,
+                    ADD COLUMN IF NOT EXISTS resumed_at timestamptz(3)`,
+                `CREATE TABLE IF NOT EXISTS ${p}schedule_labels (
+                    lane varchar(128) COLLATE "C" NOT NULL,
+                    schedule_key varchar(64) COLLATE "C" NOT NULL,
+                    name varchar(64) COLLATE "C" NOT NULL,
+                    value varchar(128) COLLATE "C" NOT NULL,
+                    PRIMARY KEY (lane, schedule_key, name)
+                )`,
+                `CREATE INDEX IF NOT EXISTS ${p}schedule_labels_value ON ${p}schedule_labels (name, value, lane,
+                    schedule_key)`,
+                // A schedule that 10.x paused: the reason 'paused_globally', from its pause time
+                `UPDATE ${p}schedules
+                    SET pauses = jsonb_build_array(jsonb_build_object('reason', 'paused_globally',
+                            'pausedAt', floor(EXTRACT(EPOCH FROM paused_at) * 1000)::bigint)),
+                        next_scheduled_at = NULL, fire_at = NULL
+                  WHERE paused_at IS NOT NULL AND pauses IS NULL`,
             ],
             down: [
+                `DROP TABLE IF EXISTS ${p}schedule_labels`,
+                `ALTER TABLE ${p}schedules
+                    DROP COLUMN IF EXISTS labels,
+                    DROP COLUMN IF EXISTS pauses,
+                    DROP COLUMN IF EXISTS resumed_at`,
                 `DROP INDEX IF EXISTS ${p}schedules_firing`,
                 `DROP TABLE IF EXISTS ${p}schedule_coverage`,
                 `DROP TABLE IF EXISTS ${p}schedule_unfinished_jobs`,

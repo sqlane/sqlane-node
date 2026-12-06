@@ -36,6 +36,7 @@ export type Acquired = {
     created: Map<string, RowValues>;
 };
 export type WriteStatements = {
+    family: 'mysql' | 'postgres';
     /**
      * Reads the database time; create and upsert insert the missing rows with
      * `valuesOf` (never a locking read of a missing key: no gap lock). Every row of the call that exists is then
@@ -50,6 +51,10 @@ export type WriteStatements = {
         values: RowValues;
     }[]) => Promise<void>;
     notify?: (executor: Executor, channel: string, message: string) => Promise<void>;
+    /**
+     * Called before the first change is written (MySQL: what a failure undoes).
+     */
+    writing?: () => void;
 };
 export type RowOutcome = {
     outcome: 'created' | 'updated' | 'unchanged' | 'existing' | 'missing' | 'defined_in_code' | 'invalid';

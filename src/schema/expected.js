@@ -97,6 +97,9 @@ const MYSQL = {
             ['last_job_late', 'tinyint', false, SCHEDULES],
             ['definition_hash', `varchar(64)${ASCII}`, false, SCHEDULES],
             ['write_token', `varchar(26)${ASCII}`, false, SCHEDULES],
+            ['labels', 'json', false, SCHEDULES],
+            ['pauses', 'json', false, SCHEDULES],
+            ['resumed_at', 'datetime(3)', false, SCHEDULES],
         ],
         indexes: [
             ['PRIMARY', 'unique (id)'],
@@ -122,6 +125,20 @@ const MYSQL = {
             ['last_fired_at', 'datetime(3)', false],
         ],
         indexes: [['PRIMARY', 'unique (lane, scope)']],
+    },
+    schedule_labels: {
+        migration: SCHEDULES,
+        columns: [
+            ['lane', `varchar(128)${ASCII}`, true],
+            ['schedule_key', `varchar(64)${ASCII}`, true],
+            ['name', `varchar(64)${ASCII}`, true],
+            // utf8mb4, compared byte by byte with no padding: utf8mb4_0900_bin on MySQL, utf8mb4_nopad_bin on MariaDB
+            ['value', 'varchar(128)', true],
+        ],
+        indexes: [
+            ['PRIMARY', 'unique (lane, schedule_key, name)'],
+            ['schedule_labels_value', '(name, value, lane, schedule_key)'],
+        ],
     },
     concurrency_slots: {
         migration: '0006_concurrency_slots',
@@ -267,6 +284,9 @@ const POSTGRES = {
             ['last_job_scheduled_at', TIME, false, SCHEDULES],
             ['last_job_late', 'boolean', false, SCHEDULES],
             ['definition_hash', `${VARCHAR}(64)${C}`, false, SCHEDULES],
+            ['labels', 'jsonb', false, SCHEDULES],
+            ['pauses', 'jsonb', false, SCHEDULES],
+            ['resumed_at', TIME, false, SCHEDULES],
         ],
         indexes: [
             ['schedules_pkey', 'unique (id)'],
@@ -292,6 +312,19 @@ const POSTGRES = {
             ['last_fired_at', TIME, false],
         ],
         indexes: [['schedule_coverage_pkey', 'unique (lane, scope)']],
+    },
+    schedule_labels: {
+        migration: SCHEDULES,
+        columns: [
+            ['lane', `${VARCHAR}(128)${C}`, true],
+            ['schedule_key', `${VARCHAR}(64)${C}`, true],
+            ['name', `${VARCHAR}(64)${C}`, true],
+            ['value', `${VARCHAR}(128)${C}`, true],
+        ],
+        indexes: [
+            ['schedule_labels_pkey', 'unique (lane, schedule_key, name)'],
+            ['schedule_labels_value', '(name, value, lane, schedule_key)'],
+        ],
     },
     concurrency_slots: {
         migration: '0006_concurrency_slots',
