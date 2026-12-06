@@ -251,6 +251,11 @@ export default defineConfig({
             rules: { 'no-console': 'off', 'node/no-top-level-await': 'off' },
         },
         {
+            // A jscodeshift transform: jscodeshift loads its default export
+            files: ['scripts/codemod_11.js'],
+            rules: { 'import/no-default-export': 'off' },
+        },
+        {
             // An app: it prints, reads its env and awaits at the top level
             files: ['examples/**', 'test/package_smoke/**'],
             rules: { 'no-console': 'off', 'node/no-top-level-await': 'off', 'node/no-process-env': 'off' },
