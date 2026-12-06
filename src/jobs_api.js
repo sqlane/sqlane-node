@@ -157,12 +157,20 @@ export function laneFilterOf(lane, replyLane, where) {
 
 /**
  * @param {import('./store/store.js').Store} store
- * @param {(operation: 'retry' | 'rerun' | 'cancel' | 'remove', selector: unknown, options: unknown)
- *     => Promise<import('./types.js').BulkResult>} bulk The bulk methods (jobs_bulk.js).
+ * @param {(operation: 'retry' | 'rerun' | 'cancel' | 'remove', params: unknown, extra: number)
+ *     => Promise<import('./types.js').BulkResult>} bulk The bulk methods (jobs_bulk.js): the params, and the count of
+ *     the arguments after them.
  * @returns {import('./sqlane.js').SqlaneJobs}
  */
 export function createJobsApi(store, bulk) {
     const scope = { where: 'jobs.list', ErrorClass: InvalidOptionsError };
+    /**
+     * @param {'retry' | 'rerun' | 'cancel' | 'remove'} operation
+     * @param {unknown} params
+     * @param {unknown[]} extra The arguments after the params: the (selector, options) form of 10.x.
+     * @returns {Promise<import('./types.js').BulkResult>}
+     */
+    const bulkOf = (operation, params, extra) => bulk(operation, params, extra.length);
 
     return Object.freeze({
         get: async (/** @type {string} */ jobId) => {
@@ -258,9 +266,9 @@ export function createJobsApi(store, bulk) {
 
             return store.keyStats({ limit: /** @type {number} */ (limit), type: type ?? null, orderBy });
         },
-        retry: (/** @type {unknown} */ selector, /** @type {unknown} */ options) => bulk('retry', selector, options),
-        rerun: (/** @type {unknown} */ selector, /** @type {unknown} */ options) => bulk('rerun', selector, options),
-        cancel: (/** @type {unknown} */ selector, /** @type {unknown} */ options) => bulk('cancel', selector, options),
-        remove: (/** @type {unknown} */ selector, /** @type {unknown} */ options) => bulk('remove', selector, options),
+        retry: (/** @type {unknown} */ params, /** @type {unknown[]} */ ...extra) => bulkOf('retry', params, extra),
+        rerun: (/** @type {unknown} */ params, /** @type {unknown[]} */ ...extra) => bulkOf('rerun', params, extra),
+        cancel: (/** @type {unknown} */ params, /** @type {unknown[]} */ ...extra) => bulkOf('cancel', params, extra),
+        remove: (/** @type {unknown} */ params, /** @type {unknown[]} */ ...extra) => bulkOf('remove', params, extra),
     });
 }

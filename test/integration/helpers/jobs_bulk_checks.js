@@ -16,19 +16,18 @@ export async function checkJobsBulk(sqlane, pool, inTransaction) {
     const [first, second, third] = (await sqlane.enqueueMany(pool, testLane('bulk_check'), items)).map(({ id }) => id);
 
     // A pool: a transaction of sqlane's own
-    await expect(sqlane.jobs.cancel({ jobIds: [first, 'bulk_check:none'] }, { connection: pool })).resolves
+    await expect(sqlane.jobs.cancel({ connection: pool, jobIds: [first, 'bulk_check:none'] })).resolves
         .toStrictEqual({ affectedCount: 1, ignoredJobs: [{ jobId: 'bulk_check:none', reason: 'not_found' }] });
 
     // The caller's transaction, rolled back, then committed
     await expect(inTransaction(async (transaction) => {
-        await sqlane.jobs.cancel({ jobIds: [second] }, { connection: transaction });
+        await sqlane.jobs.cancel({ connection: transaction, jobIds: [second] });
         throw new Error('rollback');
     })).rejects.toThrow('rollback');
     await expect(sqlane.jobs.get(second)).resolves.toMatchObject({ status: 'pending' });
     await inTransaction(async (transaction) => {
         const result = await sqlane.jobs.cancel(
-            { lane: 'bulk_check' },
-            { connection: transaction, includeAffectedJobIds: true },
+            { connection: transaction, matching: { lane: 'bulk_check' }, includeAffectedJobIds: true },
         );
 
         expect(result).toStrictEqual({ affectedCount: 2, affectedJobIds: expect.any(Array), ignoredJobs: [] });
@@ -37,19 +36,19 @@ export async function checkJobsBulk(sqlane, pool, inTransaction) {
 
     // The caller's transaction, committed: a retry and a cancel by ids
     await inTransaction(async (transaction) => {
-        await expect(sqlane.jobs.retry({ jobIds: [first, second] }, { connection: transaction })).resolves
+        await expect(sqlane.jobs.retry({ connection: transaction, jobIds: [first, second] })).resolves
             .toStrictEqual({ affectedCount: 2, ignoredJobs: [] });
-        await expect(sqlane.jobs.cancel({ jobIds: [first] }, { connection: transaction })).resolves
+        await expect(sqlane.jobs.cancel({ connection: transaction, jobIds: [first] })).resolves
             .toStrictEqual({ affectedCount: 1, ignoredJobs: [] });
     });
     await expect(sqlane.jobs.get(second)).resolves.toMatchObject({ status: 'pending', attempts: 0 });
     await expect(sqlane.jobs.get(first)).resolves.toMatchObject({ status: 'failed' });
 
     // A filter read with its payload flag, on the pool
-    await expect(sqlane.jobs.retry({ lane: 'bulk_check' }, { connection: pool })).resolves
+    await expect(sqlane.jobs.retry({ connection: pool, matching: { lane: 'bulk_check' } })).resolves
         .toStrictEqual({ affectedCount: 2, ignoredJobs: [] });
     await expect(sqlane.jobs.get(first)).resolves.toMatchObject({ status: 'pending', attempts: 0, payload: { n: 1 } });
-    await expect(sqlane.jobs.remove({ lane: 'bulk_check' })).resolves
+    await expect(sqlane.jobs.remove({ connection: pool, matching: { lane: 'bulk_check' } })).resolves
         .toStrictEqual({ affectedCount: 3, ignoredJobs: [] });
 
     // Replies: jobs with and without an address, cancelled in the caller's transaction, removed in sqlane's own
@@ -61,8 +60,7 @@ export async function checkJobsBulk(sqlane, pool, inTransaction) {
 
     await inTransaction(async (transaction) => {
         const result = await sqlane.jobs.cancel(
-            { lane: 'bulk_check_reply' },
-            { connection: transaction, includeAffectedJobIds: true },
+            { connection: transaction, matching: { lane: 'bulk_check_reply' }, includeAffectedJobIds: true },
         );
 
         expect(result.affectedJobIds?.toSorted()).toStrictEqual([...withAddress, plain].toSorted());
@@ -76,7 +74,7 @@ export async function checkJobsBulk(sqlane, pool, inTransaction) {
     }]);
 
     // The cancelled jobs are failed: no reply
-    await expect(sqlane.jobs.remove({ lane: 'bulk_check_reply' }, { connection: pool })).resolves
+    await expect(sqlane.jobs.remove({ connection: pool, matching: { lane: 'bulk_check_reply' } })).resolves
         .toStrictEqual({ affectedCount: 4, ignoredJobs: [] });
     await expect(requestsOf(sqlane)).resolves.toStrictEqual([
         ...withAddress.map(id => [id, 'JobCancelledError']),

@@ -328,7 +328,7 @@ describe('progress', () => {
         release();
         await until(async () => (await sqlane.jobs.list({ lane: convert, status: 'completed' })).jobs.length === 2);
 
-        await sqlane.jobs.remove({ jobIds: [ids[0]] });
+        await sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: [ids[0]] });
         await expect(progressRows(p)).resolves.toMatchObject([{ id: ids[1] }]);
         await raw(`UPDATE ${p}jobs SET expires_at = CURRENT_TIMESTAMP WHERE id = ?`, [ids[1]]);
         await sleep(5);

@@ -32,6 +32,28 @@ export declare function isPlainObject(value: unknown): value is Record<string, u
  */
 export declare function checkObject(value: unknown, allowedKeys: readonly string[], label: string, { where, ErrorClass }: Scope): Record<string, unknown>;
 /**
+ * Throws if a write has no connection: sqlane does not fall back to its own pool.
+ * @param {unknown} connection
+ * @param {Scope} scope
+ * @param {string} [alternative] Appended to the message: another way to call, e.g. `; or mode: 'batches'`.
+ */
+export declare function checkConnection(connection: unknown, { where, ErrorClass }: Scope, alternative?: string): void;
+/**
+ * Checks where a write runs: `InTransaction` (`mode` `'atomic'` or absent, `connection` required) or `InBatches`
+ * (`mode: 'batches'`, no `connection`: sqlane's own pool). The writes of `sqlane.jobs` take both; a write without
+ * batches takes `InTransaction` only.
+ * @param {{ connection: unknown, mode: unknown }} params The fields as given; `undefined`: absent.
+ * @param {Scope} scope
+ * @param {{ batches?: boolean }} [options] `batches`: `mode: 'batches'` is allowed. Default: true.
+ * @returns {'atomic' | 'batches'} The mode.
+ */
+export declare function checkWriteMode({ connection, mode }: {
+    connection: unknown;
+    mode: unknown;
+}, { where, ErrorClass }: Scope, { batches }?: {
+    batches?: boolean;
+}): 'atomic' | 'batches';
+/**
  * @param {unknown} value
  * @param {string} label
  * @param {Scope} scope

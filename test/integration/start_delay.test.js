@@ -390,7 +390,7 @@ test('after jobs.retry(): the due time of the retry', async () => {
 
     const failed = await first.jobs.get(id);
 
-    await first.jobs.retry({ jobIds: [id] });
+    await first.jobs.retry({ connection: testAdapter.pool, jobIds: [id] });
 
     const retried = await first.jobs.get(id);
 

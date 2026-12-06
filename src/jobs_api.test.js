@@ -152,6 +152,31 @@ describe('list: arguments whose message cannot be JSON', () => {
     });
 });
 
+test('the bulk methods: the operation, the params, and the count of the arguments after them', async () => {
+    /** @type {unknown[][]} */
+    const calls = [];
+    const jobs = createJobsApi(/** @type {any} */ ({}), async (...args) => {
+        calls.push(args);
+
+        return { affectedCount: 0, ignoredJobs: [] };
+    });
+    const params = { connection: {}, jobIds: ['a'] };
+    const anyJobs = /** @type {any} */ (jobs);
+
+    await jobs.retry(params);
+    await jobs.rerun(params);
+    await jobs.cancel(params);
+    await jobs.remove(params);
+    await anyJobs.cancel({ jobIds: ['a'] }, { connection: {} });
+    expect(calls).toStrictEqual([
+        ['retry', params, 0],
+        ['rerun', params, 0],
+        ['cancel', params, 0],
+        ['remove', params, 0],
+        ['cancel', { jobIds: ['a'] }, 1],
+    ]);
+});
+
 test.each([
     ['', false],
     ['build_report:r1', true],

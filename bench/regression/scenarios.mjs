@@ -48,6 +48,26 @@ function definitions(lib, count, options = {}) {
 }
 
 /**
+ * Pauses a lane in every process, on the pool: one object with the connection since 11.0, `(lane, options)` in a
+ * baseline ref before it, which rejects the object with an `InvalidOptionsError`.
+ * @param {any} sqlane
+ * @param {any} pool
+ * @param {any} lane
+ * @returns {Promise<void>}
+ */
+async function pauseGlobally(sqlane, pool, lane) {
+    try {
+        await sqlane.lanes.pauseGlobally({ connection: pool, lane });
+    } catch (error) {
+        if (/** @type {any} */ (error)?.name !== 'InvalidOptionsError') {
+            throw error;
+        }
+
+        await sqlane.lanes.pauseGlobally(lane, { connection: pool });
+    }
+}
+
+/**
  * @param {any} lib
  * @param {any} runner
  * @param {any[]} jobs
@@ -318,7 +338,7 @@ export const SCENARIOS = [
 
             handleAll(lib, runner, [running, paused]);
             await sqlane.schema.migrate();
-            await sqlane.lanes.pauseGlobally(paused);
+            await pauseGlobally(sqlane, pool, paused);
             const items = Array.from({ length: 1000 }, (_, index) => ({ payload: { index } }));
 
             await sqlane.enqueueMany(pool, paused, items);

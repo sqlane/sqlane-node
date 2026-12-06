@@ -58,7 +58,7 @@ export {
  */
 /** @typedef {import('./types.js').Backoff} Backoff */
 /**
- * @typedef {import('./types.js').BulkOptions<C>} BulkOptions
+ * @typedef {import('./types.js').BulkParams<C>} BulkParams
  * @template [C=any]
  */
 /** @typedef {import('./types.js').BulkResult} BulkResult */
@@ -145,7 +145,15 @@ export {
  * @typedef {import('./types.js').LaneOptions<P>} LaneOptions
  * @template [P=any]
  */
-/** @typedef {import('./types.js').JobSelector} JobSelector */
+/** @typedef {import('./types.js').JobScope} JobScope */
+/**
+ * @typedef {import('./types.js').JobTargets<C>} JobTargets
+ * @template [C=any]
+ */
+/**
+ * @typedef {import('./types.js').LanePauseParams<C>} LanePauseParams
+ * @template [C=any]
+ */
 /** @typedef {import('./types.js').LaneStats} LaneStats */
 /** @typedef {import('./types.js').LaneRunStatus} LaneRunStatus */
 /** @typedef {import('./sqlane.js').Mount} Mount */
@@ -195,7 +203,7 @@ export {
  */
 /** @typedef {import('./types.js').Retention} Retention */
 /**
- * @typedef {import('./types.js').RetryOptions<C>} RetryOptions
+ * @typedef {import('./types.js').RetryParams<C>} RetryParams
  * @template [C=any]
  */
 /** @typedef {import('./types.js').ScheduleFiredEvent} ScheduleFiredEvent */

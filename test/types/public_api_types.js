@@ -504,22 +504,25 @@ export async function publicApiTypes() {
     // @ts-expect-error a list has the jobs of one name
     await sqlane.jobs.list({ status: 'failed' });
 
-    // The bulk methods: a connection of the instance's adapter; a selector of ids or a filter, not both
+    // The bulk methods: one object; a connection of the instance's adapter, required unless mode 'batches'; ids or
+    // matching, not both
     /** @type {import('@sqlane/core').BulkResult} */
-    const retried = await sqlane.jobs.retry({ jobIds: ['build_report:r1'] }, {
-        budget: 'one_more',
+    const retried = await sqlane.jobs.retry({
         connection,
+        jobIds: ['build_report:r1'],
+        budget: 'one_more',
         includeAffectedJobIds: true,
     });
 
     expectTypeOf(retried.affectedJobIds).toEqualTypeOf(/** @type {string[] | undefined} */ (undefined));
     expectTypeOf(retried.ignoredJobs[0].reason)
         .toEqualTypeOf(/** @type {'not_found' | 'status' | 'no_payload'} */ ('status'));
-    const rerun = await sqlane.jobs.rerun({ lane: job, status: 'completed' }, { connection, strict: false });
+    const rerun = await sqlane.jobs.rerun({ connection, matching: { lane: job, status: 'completed' } });
 
     expectTypeOf(rerun).toEqualTypeOf(/** @type {import('@sqlane/core').BulkResult} */ (retried));
-    await sqlane.jobs.cancel({ lane: job, status: 'blocked' }, { mode: 'batches' });
-    await sqlane.jobs.remove({ lane: 'build_report' }, { connection: mysqlPool, strict: false });
+    await sqlane.jobs.cancel({ mode: 'batches', matching: { lane: job, status: 'blocked' } });
+    await sqlane.jobs.remove({ connection: mysqlPool, mode: 'atomic', matching: { lane: 'build_report' } });
+    await sqlane.jobs.cancel({ connection: mysqlPool, jobIds: ['a'], strict: true });
 
     // keyStats: a page of keys, by type
     const keyPage = await sqlane.jobs.keyStats({ limit: 10, type: 'concurrency', orderBy: 'held' });
@@ -573,19 +576,26 @@ export async function publicApiTypes() {
     expectTypeOf(stats.oldestDueAgeMs).toEqualTypeOf(/** @type {number | null} */ (null));
     expectTypeOf(stats.pausedGlobally).toBeBoolean();
 
-    // The global pauses: a lane by definition or name, a schedule by definition or id; a connection
+    // The global pauses: a lane by definition or name, with a required connection; a schedule by definition or id
+    /** @type {import('@sqlane/core').LanePauseParams<import('mysql2/promise').Pool>} */
+    const pauseParams = { connection: mysqlPool, lane: syncOrder };
     /** @type {import('@sqlane/core').PauseGloballyOptions} */
     const pauseOptions = { connection: undefined };
 
-    expectTypeOf(await sqlane.lanes.pauseGlobally(syncOrder, pauseOptions)).toBeVoid();
-    expectTypeOf(await sqlane.lanes.resumeGlobally('build_report')).toBeVoid();
+    expectTypeOf(await sqlane.lanes.pauseGlobally(pauseParams)).toBeVoid();
+    expectTypeOf(await sqlane.lanes.resumeGlobally({ connection, lane: 'build_report' })).toBeVoid();
+    expectTypeOf(await sqlane.schedules.pauseGlobally('build_report:daily', pauseOptions)).toBeVoid();
     expectTypeOf(await sqlane.schedules.pauseGlobally('build_report:daily')).toBeVoid();
     expectTypeOf(await sqlane.schedules.resumeGlobally('build_report:daily', {})).toBeVoid();
     expectTypeOf(await sqlane.schedules.remove('build_report')).toEqualTypeOf(/** @type {{ removed: boolean }} */ ({
         removed: true,
     }));
     // @ts-expect-error a lane is a definition or a name
-    await sqlane.lanes.pauseGlobally(7);
+    await sqlane.lanes.pauseGlobally({ connection, lane: 7 });
+    // @ts-expect-error the connection is required
+    await sqlane.lanes.pauseGlobally({ lane: 'build_report' });
+    // @ts-expect-error the (lane, options) form of 10.x is gone
+    await sqlane.lanes.resumeGlobally('build_report', { connection });
     // fairGroup: from the declared payload; a string, null or undefined
     const typedConvert = defineLane(/** @type {import('@sqlane/core').LaneOptions<{ queue: string }>} */ ({
         name: 'convert',
@@ -605,8 +615,8 @@ export async function publicApiTypes() {
     await sqlane.lanes.groupStats('convert', { orderBy: 'running' });
     expectTypeOf(runner.getStatus(typedConvert).fairGroups).toBeBoolean();
 
-    // @ts-expect-error pauseGlobally() takes options, not a duration
-    await sqlane.lanes.pauseGlobally('build_report', '1h');
+    // @ts-expect-error pauseGlobally() takes no duration
+    await sqlane.lanes.pauseGlobally({ connection, lane: 'build_report', duration: '1h' });
     // @ts-expect-error stats() is lanes.stats()
     void sqlane.jobs.stats;
 
@@ -632,30 +642,48 @@ export async function publicApiTypes() {
     void mockWithoutKeyStats;
     void mock;
     void lanesMock;
-    /** @type {import('@sqlane/core').JobSelector} */
-    const selector = { jobIds: ['a'] };
-    /** @type {import('@sqlane/core').BulkOptions} */
-    const bulkOptions = { mode: 'atomic' };
-    /** @type {import('@sqlane/core').RetryOptions} */
-    const retryOptions = { budget: 'reset' };
+    /** @type {import('@sqlane/core').JobScope} */
+    const scope = { replyLane: 'report_built' };
+    /** @type {import('@sqlane/core').JobTargets} */
+    const targets = { mode: 'batches', matching: scope };
+    /** @type {import('@sqlane/core').BulkParams} */
+    const bulkParams = { connection: mysqlPool, jobIds: ['a'], includeAffectedJobIds: true };
+    /** @type {import('@sqlane/core').RetryParams} */
+    const retryParams = { ...targets, budget: 'reset' };
 
-    void selector;
-    void bulkOptions;
-    void retryOptions;
+    void bulkParams;
+    void retryParams;
+    // strict: false is accepted everywhere, as at run time; true only with ids
+    await sqlane.jobs.cancel({ ...targets, strict: false });
+    await sqlane.jobs.cancel({ connection, matching: scope, strict: false });
     // @ts-expect-error a pg client is not a connection of the mysql2 adapter
-    await sqlane.jobs.cancel({ jobIds: ['a'] }, { connection: pgPool });
-    // @ts-expect-error ids or a filter, not both
-    await sqlane.jobs.cancel({ jobIds: ['a'], lane: 'build_report' });
-    // @ts-expect-error a selector needs ids or a filter
-    await sqlane.jobs.cancel({});
-    // @ts-expect-error status is for a filter
-    await sqlane.jobs.remove({ jobIds: ['a'], status: 'failed' });
+    await sqlane.jobs.cancel({ connection: pgPool, jobIds: ['a'] });
+    // @ts-expect-error the connection is required
+    await sqlane.jobs.cancel({ jobIds: ['a'] });
+    // @ts-expect-error the connection is required, also for matching
+    await sqlane.jobs.remove({ matching: { lane: 'build_report' } });
+    // @ts-expect-error the (selector, options) form of 10.x is gone
+    await sqlane.jobs.cancel({ jobIds: ['a'] }, { connection });
+    // @ts-expect-error ids or matching, not both
+    await sqlane.jobs.cancel({ connection, jobIds: ['a'], matching: { lane: 'build_report' } });
+    // @ts-expect-error ids or matching
+    await sqlane.jobs.cancel({ connection });
+    // @ts-expect-error matching needs a lane or a reply lane
+    await sqlane.jobs.cancel({ connection, matching: { status: 'pending' } });
+    // @ts-expect-error a filter is in matching
+    await sqlane.jobs.remove({ connection, lane: 'build_report' });
+    // @ts-expect-error mode 'batches' takes no connection: it runs on sqlane's own pool
+    await sqlane.jobs.cancel({ connection, mode: 'batches', matching: { lane: 'build_report' } });
+    // @ts-expect-error mode 'batches' takes matching, not ids
+    await sqlane.jobs.cancel({ mode: 'batches', jobIds: ['a'] });
+    // @ts-expect-error strict is for ids
+    await sqlane.jobs.cancel({ connection, matching: { lane: 'build_report' }, strict: true });
     // @ts-expect-error budget is for retry
-    await sqlane.jobs.cancel({ jobIds: ['a'] }, { budget: 'reset' });
+    await sqlane.jobs.cancel({ connection, jobIds: ['a'], budget: 'reset' });
     // @ts-expect-error budget is for retry: a rerun resets the attempts
-    await sqlane.jobs.rerun({ jobIds: ['a'] }, { budget: 'reset' });
+    await sqlane.jobs.rerun({ connection, jobIds: ['a'], budget: 'reset' });
     // @ts-expect-error not a mode
-    await sqlane.jobs.cancel({ jobIds: ['a'] }, { mode: 'fast' });
+    await sqlane.jobs.cancel({ connection, jobIds: ['a'], mode: 'fast' });
     expectTypeOf(new JobCancelledError().code).toEqualTypeOf(/** @type {string} */ (''));
     expectTypeOf(new JobRemovedError().code).toEqualTypeOf(/** @type {string} */ (''));
     expectTypeOf(new InvalidResultError('m', { cause: new Error('a') }).code).toEqualTypeOf(/** @type {string} */ (''));

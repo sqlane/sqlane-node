@@ -18,7 +18,7 @@ import {
 } from './store/job_writes.js';
 import { isRateKey } from './rate_keys.js';
 import { isQuickRetryError } from './transient_error.js';
-import { checkObject } from './validate.js';
+import { checkObject, checkWriteMode, isPlainObject } from './validate.js';
 
 /** @typedef {import('./types.js').JobStatus} JobStatus */
 /** @typedef {import('./types.js').BulkIgnoredJob} BulkIgnoredJob */
@@ -34,6 +34,8 @@ export const ACCEPTED = {
     remove: ['pending', 'blocked', 'completed', 'failed'],
 };
 const MAX_IDS = 1000;
+/** The fields of `matching`: at the top level, the filter of 10.x */
+const FILTER_FIELDS = new Set(['lane', 'replyLane', 'status']);
 /** The jobs of a batch */
 const BATCH_SIZE = 1000;
 /** The retries of an owned transaction after a deadlock, a serialization failure or a 1020, as the sweep's */
@@ -93,47 +95,52 @@ async function owned(transaction, func) {
 
 /**
  * @param {Operation} operation
- * @param {unknown} selector
- * @param {unknown} options
+ * @param {unknown} params `{ connection, jobIds | matching, ... }`, or `{ mode: 'batches', matching, ... }`.
+ * @param {number} [extra] The count of the arguments after the params: the (selector, options) form of 10.x.
  * @returns {BulkCall}
  * @throws {InvalidOptionsError}
  */
-export function checkBulk(operation, selector, options) {
+export function checkBulk(operation, params, extra = 0) {
     const where = `jobs.${operation}`;
     const scope = { where, ErrorClass: InvalidOptionsError };
-    const { jobIds, lane, status, replyLane } = checkObject(
-        selector,
-        ['jobIds', 'lane', 'status', 'replyLane'],
-        'selector',
-        scope,
-    );
-    const optionNames = ['connection', 'mode', 'strict', 'includeAffectedJobIds',
+
+    if (extra > 0) {
+        throw new InvalidOptionsError(`${where}: takes one object, { connection, jobIds } or { connection, matching }, `
+            + 'not (selector, options)');
+    }
+
+    const names = ['connection', 'mode', 'jobIds', 'matching', 'strict', 'includeAffectedJobIds',
         ...(operation === 'retry' ? ['budget'] : [])];
+
+    if (isPlainObject(params)) {
+        const filterFields = Object.keys(params).filter(key => FILTER_FIELDS.has(key));
+
+        // The filter of 10.x, at the top level
+        if (filterFields.length) {
+            throw new InvalidOptionsError(`${where}: move ${filterFields.map(key => `"${key}"`).join(', ')} into `
+                + `"matching": { connection, matching: { ${filterFields.join(', ')} } }`);
+        }
+    }
+
     const {
         connection,
-        mode = 'atomic',
+        mode: givenMode,
+        jobIds,
+        matching,
         strict = false,
         includeAffectedJobIds = false,
         budget = 'reset',
-    } = checkObject(options ?? {}, optionNames, 'options', scope);
+    } = checkObject(params, names, 'params', scope);
 
-    if (jobIds !== undefined && replyLane !== undefined) {
-        throw new InvalidOptionsError(`${where}: "replyLane" is for a filter, not for "jobIds"`);
+    if ((jobIds === undefined) === (matching === undefined)) {
+        throw new InvalidOptionsError(`${where}: takes "jobIds" or "matching": one of them`);
     }
 
-    if ((jobIds === undefined) === (lane === undefined && replyLane === undefined)) {
-        throw new InvalidOptionsError(
-            `${where}: the selector takes "jobIds", or a filter with "lane" or "replyLane", not both`,
-        );
+    if (givenMode === 'batches' && jobIds !== undefined) {
+        throw new InvalidOptionsError(`${where}: mode 'batches' takes "matching", not "jobIds"`);
     }
 
-    if (jobIds !== undefined && status !== undefined) {
-        throw new InvalidOptionsError(`${where}: "status" is for a filter, not for "jobIds"`);
-    }
-
-    if (mode !== 'atomic' && mode !== 'batches') {
-        throw new InvalidOptionsError(`${where}: "mode" must be 'atomic' or 'batches', got ${shown(mode)}`);
-    }
+    const mode = checkWriteMode({ connection, mode: givenMode }, scope);
 
     if (budget !== 'reset' && budget !== 'one_more') {
         throw new InvalidOptionsError(`${where}: "budget" must be 'reset' or 'one_more', got ${shown(budget)}`);
@@ -149,14 +156,10 @@ export function checkBulk(operation, selector, options) {
     }
 
     const ids = jobIds === undefined ? null : idsOf(jobIds, where);
-    const filter = jobIds === undefined ? filterOf(operation, { lane, replyLane, status }, where) : null;
-
-    if (mode === 'batches' && (ids || connection !== undefined || strict)) {
-        throw new InvalidOptionsError(`${where}: 'batches' takes a filter, without "connection" and "strict"`);
-    }
+    const filter = matching === undefined ? null : filterOf(operation, matching, where);
 
     if (strict && filter) {
-        throw new InvalidOptionsError(`${where}: "strict" is for "jobIds": a filter reports no ignored job`);
+        throw new InvalidOptionsError(`${where}: "strict" is for "jobIds": "matching" reports no ignored job`);
     }
 
     return { ids, filter, mode, strict, includeAffectedJobIds, budget, connection };
@@ -190,12 +193,26 @@ function idsOf(jobIds, where) {
 
 /**
  * @param {Operation} operation
- * @param {{ lane: unknown, replyLane: unknown, status: unknown }} given `lane`, `replyLane`: a lane, or its definition;
- *     at least one of them.
+ * @param {unknown} matching `lane`, `replyLane`: a lane, or its definition; at least one of them. `status`.
  * @param {string} where
  * @returns {import('./store/job_writes.js').Filter}
  */
-function filterOf(operation, { lane: givenLane, replyLane: givenReply, status }, where) {
+function filterOf(operation, matching, where) {
+    if (!isPlainObject(matching)) {
+        throw new InvalidOptionsError(`${where}: "matching" must be an object`);
+    }
+
+    const { lane: givenLane, replyLane: givenReply, status } = checkObject(
+        matching,
+        ['lane', 'replyLane', 'status'],
+        'fields of "matching"',
+        { where, ErrorClass: InvalidOptionsError },
+    );
+
+    if (givenLane === undefined && givenReply === undefined) {
+        throw new InvalidOptionsError(`${where}: "matching" needs "lane" or "replyLane"`);
+    }
+
     const { lane, replyLane } = laneFilterOf(givenLane, givenReply, where);
 
     const accepted = ACCEPTED[operation];
@@ -248,7 +265,7 @@ function filterOf(operation, { lane: givenLane, replyLane: givenReply, status },
 
 /**
  * @param {BulkDeps} deps
- * @returns {(operation: Operation, selector: unknown, options: unknown) => Promise<BulkResult>}
+ * @returns {(operation: Operation, params: unknown, extra: number) => Promise<BulkResult>}
  */
 export function createBulk({
     adapter,
@@ -537,14 +554,7 @@ export function createBulk({
             return apply(executor, { operation, call, candidates, ignored });
         };
 
-        if (call.connection === undefined) {
-            const outcome = await owned(func => adapter.queueTransaction(func), work);
-
-            afterOwnedCommit(outcome);
-
-            return outcome;
-        }
-
+        // Atomic: checkBulk required the connection
         const connection = /** @type {any} */ (call.connection);
         const ownedRun = adapter.poolTransaction?.(connection, work) ?? null;
 
@@ -618,8 +628,8 @@ export function createBulk({
         return total;
     }
 
-    return async (operation, selector, options) => {
-        const call = checkBulk(operation, selector, options);
+    return async (operation, params, extra) => {
+        const call = checkBulk(operation, params, extra);
         const outcome = call.mode === 'batches' ? await runBatches(operation, call) : await runAtomic(operation, call);
 
         return {

@@ -1056,42 +1056,44 @@ do {
 ### `sqlane.jobs.retry`, `rerun`, `cancel` and `remove`
 
 `retry` runs failed jobs again, `rerun` runs completed jobs again, `cancel` fails waiting jobs, and `remove` deletes
-jobs, many per call. They share arguments, result and transaction rules. See [Job lifecycle](#job-lifecycle).
+jobs, many per call. They share parameters, result and transaction rules. See [Job lifecycle](#job-lifecycle).
 
 ```ts
-sqlane.jobs.retry(selector: JobSelector, options?: RetryOptions): Promise<BulkResult>
-sqlane.jobs.rerun(selector: JobSelector, options?: BulkOptions): Promise<BulkResult>
-sqlane.jobs.cancel(selector: JobSelector, options?: BulkOptions): Promise<BulkResult>
-sqlane.jobs.remove(selector: JobSelector, options?: BulkOptions): Promise<BulkResult>
+sqlane.jobs.retry(params: RetryParams): Promise<BulkResult>
+sqlane.jobs.rerun(params: BulkParams): Promise<BulkResult>
+sqlane.jobs.cancel(params: BulkParams): Promise<BulkResult>
+sqlane.jobs.remove(params: BulkParams): Promise<BulkResult>
 ```
 
-| Method   | Changes jobs in status (never `running`)    | Default `status` of a filter |
-| -------- | ------------------------------------------- | ---------------------------- |
-| `retry`  | `failed`                                    | `'failed'`                   |
-| `rerun`  | `completed`                                 | `'completed'`                |
-| `cancel` | `pending`, `blocked`                        | both                         |
-| `remove` | `pending`, `blocked`, `completed`, `failed` | all four                     |
+| Method   | Changes jobs in status (never `running`)    | Default `status` of `matching` |
+| -------- | ------------------------------------------- | ------------------------------ |
+| `retry`  | `failed`                                    | `'failed'`                     |
+| `rerun`  | `completed`                                 | `'completed'`                  |
+| `cancel` | `pending`, `blocked`                        | both                           |
+| `remove` | `pending`, `blocked`, `completed`, `failed` | all four                       |
 
-**Selector.** Either job ids or a filter:
+**Parameters.** One object. Pass exactly one of `jobIds` and `matching`. `undefined` counts as absent.
 
-| Field       | Type                                      | Description                                                               |
-| ----------- | ----------------------------------------- | ------------------------------------------------------------------------- |
-| `jobIds`    | `string[]`                                | Full job ids, 1 to 1000 distinct ones; repeats count once.                |
-| `lane`      | a lane definition or a lane name          | Filter: the lane of the jobs.                                             |
-| `replyLane` | a lane definition or a lane name          | Filter: the reply lane of the jobs, as in [`jobs.list`](#sqlanejobslist). |
-| `status`    | a status, or a non-empty list of statuses | Filter: only statuses that the method changes; default above.             |
+| Parameter               | Type                                                  | Default    | Description                                                         |
+| ----------------------- | ----------------------------------------------------- | ---------- | ------------------------------------------------------------------- |
+| `connection`            | a pool, an ORM instance, or a client in a transaction | required   | Where the call runs; see Transactions below.                        |
+| `jobIds`                | `string[]`                                            | —          | Full job ids, 1 to 1000 distinct ones; repeats count once.          |
+| `matching`              | `JobScope`                                            | —          | Every job that matches when the call runs; see below.               |
+| `mode`                  | `'atomic'` \| `'batches'`                             | `'atomic'` | One transaction, or one per batch of up to 1000 jobs.               |
+| `strict`                | `boolean`                                             | `false`    | With `jobIds`: rejects the whole call when any id would be ignored. |
+| `includeAffectedJobIds` | `boolean`                                             | `false`    | Adds the changed jobs' ids to the result.                           |
+| `budget`                | `'reset'` \| `'one_more'`                             | `'reset'`  | `retry` only; see [`retry`](#sqlanejobsretry).                      |
 
-An id that cannot be a job id finds no job, as with [`jobs.get`](#sqlanejobsget).
+`connection` is required, except with `mode: 'batches'`. That mode takes `matching` and no `connection`: it runs on
+sqlane's own pool. An id that cannot be a job id finds no job, as with [`jobs.get`](#sqlanejobsget).
 
-**Options.** All optional; `undefined` counts as absent.
+`matching` (`JobScope`) needs `lane`, `replyLane` or both:
 
-| Option                  | Type                                                  | Default          | Description                                                        |
-| ----------------------- | ----------------------------------------------------- | ---------------- | ------------------------------------------------------------------ |
-| `connection`            | a pool, an ORM instance, or a client in a transaction | the queue's pool | Where the call runs; see Transactions below.                       |
-| `mode`                  | `'atomic'` \| `'batches'`                             | `'atomic'`       | One transaction for the call, or one per batch of up to 1000 jobs. |
-| `strict`                | `boolean`                                             | `false`          | Rejects the whole call when any id would be ignored.               |
-| `includeAffectedJobIds` | `boolean`                                             | `false`          | Adds the changed jobs' ids to the result.                          |
-| `budget`                | `'reset'` \| `'one_more'`                             | `'reset'`        | `retry` only; see [`retry`](#sqlanejobsretry).                     |
+| Field       | Type                                      | Description                                                        |
+| ----------- | ----------------------------------------- | ------------------------------------------------------------------ |
+| `lane`      | a lane definition or a lane name          | The lane of the jobs.                                              |
+| `replyLane` | a lane definition or a lane name          | The reply lane of the jobs, as in [`jobs.list`](#sqlanejobslist).  |
+| `status`    | a status, or a non-empty list of statuses | Only statuses that the method changes; default in the table above. |
 
 **Returns** a `BulkResult`:
 
@@ -1113,28 +1115,28 @@ More reasons may come in a minor version: handle an unknown `reason`.
 
 **Errors.**
 
-| Error                 | When                                                                                |
-| --------------------- | ----------------------------------------------------------------------------------- |
-| `InvalidOptionsError` | The selector or an option is invalid or unknown, or two options do not go together. |
-| `IgnoredJobsError`    | `strict` is `true` and the call would ignore some ids. The call changed nothing.    |
+| Error                 | When                                                                              |
+| --------------------- | --------------------------------------------------------------------------------- |
+| `InvalidOptionsError` | A parameter is missing, invalid or unknown, or two parameters do not go together. |
+| `IgnoredJobsError`    | `strict` is `true` and the call would ignore some ids. The call changed nothing.  |
 
 `IgnoredJobsError` has the code `IGNORED_JOBS` and an `ignoredJobs` list. Database and driver errors pass through.
-See [Errors](#errors). Options that do not go together: `jobIds` with `lane` or `replyLane`, or none of them, or
-`status` with `jobIds`;
-`strict` with a filter; `mode: 'batches'` with `jobIds`, `connection` or `strict`; `budget` with `rerun`, `cancel` or
-`remove`.
+See [Errors](#errors). Parameters that do not go together: both or neither of `jobIds` and `matching`; no
+`connection` without `mode: 'batches'`; `mode: 'batches'` with `jobIds` or `connection`; `strict` with `matching`;
+`budget` with `rerun`, `cancel` or `remove`. A second argument, such as an options object, is an `InvalidOptionsError`
+too.
 
 **Transactions.**
 
-| Call                                | Runs in                                                  | All or nothing | Run again after a deadlock |
-| ----------------------------------- | -------------------------------------------------------- | -------------- | -------------------------- |
-| No `connection`                     | A transaction of sqlane's own on the queue's pool.       | Yes            | Yes                        |
-| `connection` is a pool              | A `READ COMMITTED` transaction of sqlane's own on it.    | Yes            | Yes                        |
-| `connection` is in your transaction | Your transaction: you commit, and a rollback undoes it.  | With yours     | No: you decide             |
-| `mode: 'batches'`                   | One transaction of its own per batch of up to 1000 jobs. | No             | Yes, per batch             |
+| Call                                | Runs in                                                             | All or nothing | Run again after a deadlock |
+| ----------------------------------- | ------------------------------------------------------------------- | -------------- | -------------------------- |
+| `connection` is a pool              | A `READ COMMITTED` transaction of sqlane's own on it.               | Yes            | Yes                        |
+| `connection` is in your transaction | Your transaction: you commit, and a rollback undoes it.             | With yours     | No: you decide             |
+| `mode: 'batches'`                   | One transaction per batch of up to 1000 jobs, on sqlane's own pool. | No             | Yes, per batch             |
 
 Open your transaction before you pass its client: a client outside a transaction is not supported. `mode: 'batches'`
-reads a filter's jobs in `jobs.list` order, each at most once, so it ends even while new jobs arrive.
+reads the jobs of `matching` in `jobs.list` order, each at most once, so it ends even while new jobs arrive. Use it
+for a large filter that one transaction should not lock at once.
 
 **Your transaction on MySQL and MariaDB.**
 
@@ -1173,7 +1175,7 @@ cancelled or removed and counts as affected. sqlane logs a warning at once; the 
 
 ```ts
 try {
-    await sqlane.jobs.cancel({ jobIds }, { strict: true });
+    await sqlane.jobs.cancel({ connection: appPool, jobIds, strict: true });
 } catch (error) {
     if (error instanceof IgnoredJobsError) console.warn(error.ignoredJobs);
     else throw error;
@@ -1185,10 +1187,10 @@ try {
 Runs `failed` jobs again: each becomes `pending` and may start now, keeping its id, `enqueuedAt` and payload.
 
 ```ts
-sqlane.jobs.retry(selector: JobSelector, options?: RetryOptions): Promise<BulkResult>
+sqlane.jobs.retry(params: RetryParams): Promise<BulkResult>
 ```
 
-Selector, other options and result: see
+Other parameters and result: see
 [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobsretry-rerun-cancel-and-remove).
 
 **`budget`** sets the retried job's attempts:
@@ -1212,7 +1214,7 @@ The new maximums stay: a later `'reset'` does not restore the enqueue's values.
 **Example**
 
 ```ts
-await sqlane.jobs.retry({ lane: sendEmail }, { budget: 'one_more', mode: 'batches' });
+await sqlane.jobs.retry({ mode: 'batches', matching: { lane: sendEmail }, budget: 'one_more' });
 ```
 
 #### `sqlane.jobs.rerun`
@@ -1220,10 +1222,10 @@ await sqlane.jobs.retry({ lane: sendEmail }, { budget: 'one_more', mode: 'batche
 Runs `completed` jobs again: each becomes `pending` and may start now, keeping its id, `enqueuedAt` and payload.
 
 ```ts
-sqlane.jobs.rerun(selector: JobSelector, options?: BulkOptions): Promise<BulkResult>
+sqlane.jobs.rerun(params: BulkParams): Promise<BulkResult>
 ```
 
-Selector, options and result: see [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobsretry-rerun-cancel-and-remove).
+Parameters and result: see [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobsretry-rerun-cancel-and-remove).
 
 **Notes**
 
@@ -1240,7 +1242,7 @@ Selector, options and result: see [`retry`, `rerun`, `cancel` and `remove`](#sql
 **Example**
 
 ```ts
-await sqlane.jobs.rerun({ jobIds: [jobId] });
+await sqlane.jobs.rerun({ connection: appPool, jobIds: [jobId] });
 ```
 
 #### `sqlane.jobs.cancel`
@@ -1248,10 +1250,10 @@ await sqlane.jobs.rerun({ jobIds: [jobId] });
 Cancels `pending` and `blocked` jobs: each becomes `failed` at once, without running again.
 
 ```ts
-sqlane.jobs.cancel(selector: JobSelector, options?: BulkOptions): Promise<BulkResult>
+sqlane.jobs.cancel(params: BulkParams): Promise<BulkResult>
 ```
 
-Selector, options and result: see [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobsretry-rerun-cancel-and-remove).
+Parameters and result: see [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobsretry-rerun-cancel-and-remove).
 
 **Notes**
 
@@ -1265,7 +1267,7 @@ Selector, options and result: see [`retry`, `rerun`, `cancel` and `remove`](#sql
 **Example**
 
 ```ts
-await sqlane.jobs.cancel({ lane: sendEmail });
+await sqlane.jobs.cancel({ connection: appPool, matching: { lane: sendEmail } });
 ```
 
 #### `sqlane.jobs.remove`
@@ -1273,10 +1275,10 @@ await sqlane.jobs.cancel({ lane: sendEmail });
 Deletes jobs and their payloads, in any status but `running`.
 
 ```ts
-sqlane.jobs.remove(selector: JobSelector, options?: BulkOptions): Promise<BulkResult>
+sqlane.jobs.remove(params: BulkParams): Promise<BulkResult>
 ```
 
-Selector, options and result: see [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobsretry-rerun-cancel-and-remove).
+Parameters and result: see [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobsretry-rerun-cancel-and-remove).
 
 **Notes**
 
@@ -1289,7 +1291,7 @@ Selector, options and result: see [`retry`, `rerun`, `cancel` and `remove`](#sql
 **Example**
 
 ```ts
-await sqlane.jobs.remove({ jobIds: [`send_email:welcome-${userId}`] });
+await sqlane.jobs.remove({ connection: appPool, jobIds: [`send_email:welcome-${userId}`] });
 ```
 
 ### `sqlane.jobs.keyStats`
@@ -1465,26 +1467,25 @@ const late = groups.filter(group => (group.oldestDueAgeMs ?? 0) > 10 * 60_000);
 Stops every process from starting jobs of a lane, until you resume it; the pause holds across restarts and deploys.
 
 ```ts
-sqlane.lanes.pauseGlobally(lane: LaneDefinition | string, options?: PauseGloballyOptions): Promise<void>
-sqlane.lanes.resumeGlobally(lane: LaneDefinition | string, options?: PauseGloballyOptions): Promise<void>
+sqlane.lanes.pauseGlobally(params: LanePauseParams): Promise<void>
+sqlane.lanes.resumeGlobally(params: LanePauseParams): Promise<void>
 ```
 
-| Parameter | Type                             | Description                  |
-| --------- | -------------------------------- | ---------------------------- |
-| `lane`    | a lane definition or a lane name | The lane to pause or resume. |
+| Parameter    | Type                                                  | Description                                     |
+| ------------ | ----------------------------------------------------- | ----------------------------------------------- |
+| `connection` | a pool, an ORM instance, or a client in a transaction | Required. The connection that sqlane writes on. |
+| `lane`       | a lane definition or a lane name                      | Required. The lane to pause or resume.          |
 
-| Option       | Type                                                  | Default          | Description                                     |
-| ------------ | ----------------------------------------------------- | ---------------- | ----------------------------------------------- |
-| `connection` | a pool, an ORM instance, or a client in a transaction | the queue's pool | The connection that sqlane writes the pause on. |
-
-**Returns** a promise that resolves once sqlane has written the change.
+**Returns** a promise that resolves once sqlane has written the change. With a pool or an ORM instance as
+`connection`, `resumeGlobally` also waits until the lane's blocked jobs are unblocked and this process is woken; in
+your transaction, that work runs after your commit.
 
 **Errors.**
 
-| Error                 | When                                                                                     |
-| --------------------- | ---------------------------------------------------------------------------------------- |
-| `InvalidOptionsError` | `lane` is neither a lane definition nor a lane name, or `options` has an unknown option. |
-| `ConfigError`         | The schema is not migrated.                                                              |
+| Error                 | When                                                                                                               |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `InvalidOptionsError` | `connection` or `lane` is missing, `lane` is neither a lane definition nor a lane name, or a parameter is unknown. |
+| `ConfigError`         | The schema is not migrated.                                                                                        |
 
 Errors from the database or the driver pass through unchanged.
 
@@ -1495,8 +1496,8 @@ Errors from the database or the driver pass through unchanged.
 - **Blocked jobs** of a paused lane stay blocked and take no room of their limit keys. On resume, sqlane makes them
   pending as far as their limit keys have room or quota. Runners start the lane at their next poll, or sooner.
 - **Any lane name** works, also one with no job yet. Both methods are idempotent.
-- **`connection`.** A client in your transaction applies the change on commit; a rollback discards it. As in
-  [`sqlane.enqueue`](#sqlaneenqueue), a client outside a transaction is not supported.
+- **`connection`.** A client in your transaction applies the change on commit; a rollback discards it. A pool applies
+  it at once. As in [`sqlane.enqueue`](#sqlaneenqueue), a client outside a transaction is not supported.
 - **Seeing the pause.** [`lanes.stats`](#sqlanelanesstats) shows `pausedGlobally: true`.
 - **One process only.** To hold a lane in this runner only, use
   [`runner.pauseLocally`](#runnerpauselocally-and-resumelocally).
@@ -1504,8 +1505,8 @@ Errors from the database or the driver pass through unchanged.
 **Example**
 
 ```ts
-await sqlane.lanes.pauseGlobally(sendEmail); // the mail provider is down
-await sqlane.lanes.resumeGlobally(sendEmail);
+await sqlane.lanes.pauseGlobally({ connection: appPool, lane: sendEmail }); // the mail provider is down
+await sqlane.lanes.resumeGlobally({ connection: appPool, lane: sendEmail });
 ```
 
 ### `sqlane.schedules.list`
@@ -2795,7 +2796,7 @@ moves to the next job, in one transaction with its enqueue. The last step replie
 `requestJob`, and `replyNumber` goes on across the steps.
 
 **Finding a client's jobs.** `jobs.list({ replyLane })` lists the jobs that reply to a lane, in every lane of a
-service's pipeline; the bulk methods take the same filter. `JobRecord.replyTo` shows a job's address.
+service's pipeline; the bulk methods take the same filter as `matching`. `JobRecord.replyTo` shows a job's address.
 
 **Progress.** A handler calls [`setProgress`](#setprogress); `JobRecord.progress` shows the latest written value while
 the job runs.
@@ -2806,7 +2807,7 @@ for (const job of jobs) {
     if (job.progress) showProgress(job.replyTo?.correlation, job.progress.value);
 }
 
-await services.jobs.cancel({ replyLane: invoiceRendered }); // every waiting job of this client
+await services.jobs.cancel({ connection: servicesPool, matching: { replyLane: invoiceRendered } }); // every waiting job
 ```
 
 ## Types

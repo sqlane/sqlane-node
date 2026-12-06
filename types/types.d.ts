@@ -1387,39 +1387,61 @@ export type JobPage<P = any> = {
      */
     nextCursor: string | null;
 };
-export type JobSelector = {
-    jobIds: readonly string[];
+export type JobScope = {
+    lane: LaneDefinition | string;
+    status?: JobStatus | readonly JobStatus[] | undefined;
+    replyLane?: LaneDefinition | string | undefined;
+} | {
     lane?: undefined;
-    status?: undefined;
-    replyLane?: undefined;
-} | (JobFilter & {
-    jobIds?: undefined;
-});
-export type BulkOptions<C = any> = {
+    replyLane: LaneDefinition | string;
+    status?: JobStatus | readonly JobStatus[] | undefined;
+};
+export type InTransaction<C = any> = {
     /**
-     * Atomic only. A connection or a client in a transaction: the call runs in it,
-     * and its owner commits. A pool: a READ COMMITTED transaction of sqlane's own on it. Default: one on the queue's
-     * pool.
+     * A client in your transaction: the write runs in it and its owner commits. Or a pool: a
+     * READ COMMITTED transaction of sqlane's own on it. Required.
      */
-    connection?: C | undefined;
+    connection: C;
     /**
-     * `'atomic'` (default): one transaction. `'batches'`: a filter in
-     * short transactions of up to 1000 jobs on the queue's pool; not atomic.
+     * `'atomic'` (default): one transaction.
      */
-    mode?: 'atomic' | 'batches' | undefined;
+    mode?: 'atomic' | undefined;
+};
+export type InBatches = {
     /**
-     * Atomic with `jobIds` only: any id that would be ignored rejects the call
-     * with an `IgnoredJobsError`, and nothing changes. Default: `false`.
+     * Transactions of up to 1000 rows each, on sqlane's own pool.
      */
+    mode: 'batches';
+    /**
+     * None: the batches run on sqlane's own pool.
+     */
+    connection?: undefined;
+};
+export type JobTargets<C = any> = (InTransaction<C> & {
+    jobIds: readonly string[];
+    matching?: undefined;
     strict?: boolean | undefined;
-    /**
-     * The result lists the ids of the jobs it changed. Default:
-     * `false`.
-     */
+}) | ((InTransaction<C> | InBatches) & {
+    matching: JobScope;
+    jobIds?: undefined;
+    strict?: false | undefined;
+});
+export type BulkParams<C = any> = JobTargets<C> & {
     includeAffectedJobIds?: boolean | undefined;
 };
-export type RetryOptions<C = any> = BulkOptions<C> & {
+export type RetryParams<C = any> = BulkParams<C> & {
     budget?: 'reset' | 'one_more' | undefined;
+};
+export type LanePauseParams<C = any> = {
+    /**
+     * A client in your transaction: the change commits with it. Or a pool: sqlane writes at once.
+     * Required.
+     */
+    connection: C;
+    /**
+     * A lane definition, or the name of a lane.
+     */
+    lane: LaneDefinition | string;
 };
 export type BulkIgnoredJob = {
     /**
@@ -1735,8 +1757,7 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  *     pool. Default: the queue's pool.
  */
 /**
- * The options of `sqlane.lanes.pauseGlobally()`, `resumeGlobally()`, and of `sqlane.schedules.pauseGlobally()`,
- * `resumeGlobally()` and `remove()`.
+ * The options of `sqlane.schedules.pauseGlobally()`, `resumeGlobally()` and `remove()`.
  * @template [C=any]
  * @typedef {object} PauseGloballyOptions
  * @property {C | undefined} [connection] Your transaction, or a connection in one, of the adapter's library; or a
@@ -1988,7 +2009,7 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * @property {P} [payload] Absent when not asked for, or when the database holds no payload for the job.
  */
 /**
- * Which jobs `sqlane.jobs.list()` reads, and the bulk methods through `JobSelector`: one lane, optionally narrowed by
+ * Which jobs `sqlane.jobs.list()` reads: one lane, optionally narrowed by
  * `replyLane`; or one reply lane across all lanes, so a client finds its jobs in the lanes of a service's pipeline.
  * Without `lane`, payloads are typed `any`.
  * @template {LaneDefinition | string} [J=LaneDefinition | string]
@@ -2017,30 +2038,68 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * @property {string | null} nextCursor The cursor of the next page. Null: the last page.
  */
 /**
- * The jobs that a bulk method of `sqlane.jobs` changes: up to 1000 full job ids, or a filter as `jobs.list` takes it,
- * with `lane`, `replyLane` or both. Not both.
- * @typedef {{ jobIds: readonly string[], lane?: undefined, status?: undefined, replyLane?: undefined }
- *     | (JobFilter & { jobIds?: undefined })} JobSelector
+ * The jobs of a filter of a bulk method of `sqlane.jobs` (`matching`): as `jobs.list` takes them, one lane, optionally
+ * narrowed by `replyLane`, or one reply lane across all lanes.
+ * @typedef {{
+ *     lane: LaneDefinition | string,
+ *     status?: JobStatus | readonly JobStatus[] | undefined,
+ *     replyLane?: LaneDefinition | string | undefined,
+ * } | {
+ *     lane?: undefined,
+ *     replyLane: LaneDefinition | string,
+ *     status?: JobStatus | readonly JobStatus[] | undefined,
+ * }} JobScope `lane`: a lane, or its definition. `replyLane`: a reply lane, or its definition. `status`: one status, or
+ *     a non-empty list, of those that the method changes; default: all of them.
  */
 /**
- * The options of `jobs.cancel()`, `jobs.remove()` and `jobs.rerun()`, and of `jobs.retry()` with `budget`.
+ * A write in one transaction: the caller's, or sqlane's own on a pool. Shared by the writes that take a `connection`.
  * @template [C=any]
- * @typedef {object} BulkOptions
- * @property {C | undefined} [connection] Atomic only. A connection or a client in a transaction: the call runs in it,
- *     and its owner commits. A pool: a READ COMMITTED transaction of sqlane's own on it. Default: one on the queue's
- *     pool.
- * @property {'atomic' | 'batches' | undefined} [mode] `'atomic'` (default): one transaction. `'batches'`: a filter in
- *     short transactions of up to 1000 jobs on the queue's pool; not atomic.
- * @property {boolean | undefined} [strict] Atomic with `jobIds` only: any id that would be ignored rejects the call
- *     with an `IgnoredJobsError`, and nothing changes. Default: `false`.
- * @property {boolean | undefined} [includeAffectedJobIds] The result lists the ids of the jobs it changed. Default:
- *     `false`.
+ * @typedef {object} InTransaction
+ * @property {C} connection A client in your transaction: the write runs in it and its owner commits. Or a pool: a
+ *     READ COMMITTED transaction of sqlane's own on it. Required.
+ * @property {'atomic' | undefined} [mode] `'atomic'` (default): one transaction.
  */
 /**
- * The options of `jobs.retry()`.
+ * A write of many rows in short transactions of sqlane's own, on its own pool: not atomic. No `connection`.
+ * @typedef {object} InBatches
+ * @property {'batches'} mode Transactions of up to 1000 rows each, on sqlane's own pool.
+ * @property {undefined} [connection] None: the batches run on sqlane's own pool.
+ */
+/**
+ * The jobs that a bulk method of `sqlane.jobs` changes, and where it writes. `jobIds`: up to 1000 full job ids, in one
+ * transaction on `connection`. `matching`: every job of a filter, in one transaction on `connection`, or, with
+ * `mode: 'batches'` and no `connection`, in short transactions on sqlane's own pool.
  * @template [C=any]
- * @typedef {BulkOptions<C> & { budget?: 'reset' | 'one_more' | undefined }} RetryOptions `budget`: `'reset'`
- *     (default): attempts and stalls back to 0. `'one_more'`: one more attempt; the maxes of the job change for good.
+ * @typedef {(InTransaction<C> & {
+ *     jobIds: readonly string[],
+ *     matching?: undefined,
+ *     strict?: boolean | undefined,
+ * }) | ((InTransaction<C> | InBatches) & {
+ *     matching: JobScope,
+ *     jobIds?: undefined,
+ *     strict?: false | undefined,
+ * })} JobTargets `jobIds` or `matching`, one of them. `strict`: with `jobIds`, any id that would be ignored rejects
+ *     the call with an `IgnoredJobsError`, and nothing changes; default `false`. `matching` reports no ignored id.
+ */
+/**
+ * The params of `jobs.cancel()`, `jobs.remove()` and `jobs.rerun()`.
+ * @template [C=any]
+ * @typedef {JobTargets<C> & { includeAffectedJobIds?: boolean | undefined }} BulkParams `includeAffectedJobIds`: the
+ *     result lists the ids of the jobs it changed. Default: `false`.
+ */
+/**
+ * The params of `jobs.retry()`.
+ * @template [C=any]
+ * @typedef {BulkParams<C> & { budget?: 'reset' | 'one_more' | undefined }} RetryParams `budget`: `'reset'` (default):
+ *     attempts and stalls back to 0. `'one_more'`: one more attempt; the maxes of the job change for good.
+ */
+/**
+ * The params of `sqlane.lanes.pauseGlobally()` and `resumeGlobally()`.
+ * @template [C=any]
+ * @typedef {object} LanePauseParams
+ * @property {C} connection A client in your transaction: the change commits with it. Or a pool: sqlane writes at once.
+ *     Required.
+ * @property {LaneDefinition | string} lane A lane definition, or the name of a lane.
  */
 /**
  * An id of a bulk call that it did not change.
