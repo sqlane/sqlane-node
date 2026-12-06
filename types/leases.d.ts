@@ -21,7 +21,7 @@ export type Leases = {
  * @param {{ leaseMs: number, renewIntervalMs: number }} params.timings
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {(func: () => void, delayMs: number) => NodeJS.Timeout} params.setTimer An unref'd timer.
- * @param {(event: import('./types.js').SqlaneEvent) => void} params.emit
+ * @param {(event: import('./types.js').EmittedEvent) => void} params.emit
  * @param {(operation: string, error: unknown) => void} params.reportError
  * @returns {Leases}
  */
@@ -34,6 +34,6 @@ export declare function createLeases({ store, running, timings: t, state, setTim
     };
     state: () => import('./runner.js').RunnerState;
     setTimer: (func: () => void, delayMs: number) => NodeJS.Timeout;
-    emit: (event: import('./types.js').SqlaneEvent) => void;
+    emit: (event: import('./types.js').EmittedEvent) => void;
     reportError: (operation: string, error: unknown) => void;
 }): Leases;

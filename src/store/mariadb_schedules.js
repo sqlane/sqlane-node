@@ -2,7 +2,7 @@
 import { insertJobsMariadb } from './mariadb_enqueue.js';
 import { fireSlotsWith } from './mysql_schedules.js';
 
-export { readSchedules, registerSchedules } from './mysql_schedules.js';
+export { readSchedules, registerSchedules, stampCoverage } from './mysql_schedules.js';
 
 /** @type {import('./mysql_schedules.js').FireSlots} */
 export const fireSlots = fireSlotsWith(insertJobsMariadb);

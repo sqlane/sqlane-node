@@ -7,6 +7,7 @@ export { defineHandler } from './define_handler.js';
 export { defineLane } from './define_lane.js';
 export { defineRateLimit } from './define_rate_limit.js';
 export { defineSchedule } from './define_schedule.js';
+export { nextScheduledTimes } from './schedule_timing.js';
 export {
     ClosedError,
     ConfigError,
@@ -17,6 +18,7 @@ export {
     InvalidOptionsError,
     InvalidRateLimitError,
     InvalidResultError,
+    InvalidScheduleError,
     JobCancelledError,
     JobRemovedError,
     JobTimeoutError,
@@ -172,10 +174,6 @@ export {
 /** @typedef {import('./types.js').MigrateOptions} MigrateOptions */
 /** @typedef {import('./types.js').RollbackOptions} RollbackOptions */
 /**
- * @typedef {import('./types.js').RunSlotOptions<C>} RunSlotOptions
- * @template [C=any]
- */
-/**
  * @typedef {import('./types.js').PauseGloballyOptions<C>} PauseGloballyOptions
  * @template [C=any]
  */
@@ -211,10 +209,39 @@ export {
  * @typedef {import('./types.js').ScheduleDefinition<P>} ScheduleDefinition
  * @template [P=any]
  */
-/** @typedef {import('./types.js').ScheduleInfo} ScheduleInfo */
 /**
- * @typedef {import('./types.js').ScheduleOptions<P>} ScheduleOptions
+ * @typedef {import('./types.js').ScheduleOptions<J, P>} ScheduleOptions
+ * @template J
  * @template [P=any]
  */
 /** @typedef {import('./types.js').ScheduleSettings} ScheduleSettings */
+/** @typedef {import('./types.js').ScheduleTiming} ScheduleTiming */
+/** @typedef {import('./types.js').CronTiming} CronTiming */
+/** @typedef {import('./types.js').IntervalTiming} IntervalTiming */
+/** @typedef {import('./types.js').StoredScheduleTiming} StoredScheduleTiming */
+/** @typedef {import('./types.js').Labels} Labels */
+/** @typedef {import('./types.js').CatchUp} CatchUp */
+/** @typedef {import('./types.js').Overlap} Overlap */
+/** @typedef {import('./types.js').DefinedIn} DefinedIn */
+/**
+ * @typedef {import('./types.js').ScheduleRef<L>} ScheduleRef
+ * @template {import('./types.js').LaneDefinition | string} [L=import('./types.js').LaneDefinition | string]
+ */
+/** @typedef {import('./types.js').InvalidScheduleField} InvalidScheduleField */
+/** @typedef {import('./types.js').SchedulePause} SchedulePause */
+/** @typedef {import('./types.js').ScheduleLastJob} ScheduleLastJob */
+/** @typedef {import('./types.js').FiringProblem} FiringProblem */
+/**
+ * @typedef {import('./types.js').ScheduleRecord<P>} ScheduleRecord
+ * @template [P=any]
+ */
+/** @typedef {import('./types.js').ScheduleFilter} ScheduleFilter */
+/** @typedef {import('./types.js').ListSchedulesOptions} ListSchedulesOptions */
+/**
+ * @typedef {import('./types.js').SchedulePage<P>} SchedulePage
+ * @template [P=any]
+ */
+/** @typedef {import('./types.js').JobSchedule} JobSchedule */
+/** @typedef {import('./types.js').JobEventScheduleFields} JobEventScheduleFields */
+/** @typedef {import('./types.js').ErrorEvent} ErrorEvent */
 /** @typedef {import('./types.js').SqlaneEvent} SqlaneEvent */

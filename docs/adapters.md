@@ -664,8 +664,8 @@ accepts.
 The bulk methods of `sqlane.jobs` (`retry`, `rerun`, `cancel`, `remove`) take the same connections as `connection`. A
 pool, or an ORM instance outside a transaction, runs them in a READ COMMITTED transaction of sqlane's own on it (each
 adapter's `poolTransaction`; on Prisma, with a 60 s timeout). A connection or a client must be in a transaction, and
-runs them in that transaction. The pauses of `sqlane.lanes` and `sqlane.schedules`, `schedules.runSlot` and
-`schedules.remove` take the same connections. With Sequelize and CLS, an instance inside a CLS transaction counts as that transaction. An adapter of
+runs them in that transaction. The pauses of `sqlane.lanes` and `sqlane.schedules`, and
+`schedules.remove`, take the same connections. With Sequelize and CLS, an instance inside a CLS transaction counts as that transaction. An adapter of
 your own without `poolTransaction` runs a pool as a caller's connection.
 
 ## Wake-up after the commit

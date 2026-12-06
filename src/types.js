@@ -218,7 +218,7 @@ const laneResultType = Symbol('laneResultType');
  * @property {number} maxAttempts The most attempts of this job: set at enqueue; a `one_more` retry changes it.
  * @property {Date} enqueuedAt The time of the enqueue.
  * @property {readonly { key: string, max: number }[]} globalConcurrencyLimits Its keys, sorted, with their maxes.
- * @property {Date | null} scheduledAt The slot of a job of a schedule (also when it runs late); else null.
+ * @property {JobSchedule | null} schedule The schedule that added the job, from its id. Null: not a job of a schedule.
  * @property {Date} runAt The job's due time, as stored: its place in line. A retry, a release, a stall,
  *     `drain({ includeDelayed })`, `jobs.retry()` and `jobs.rerun()` set it; a block on a key, its unblock and a
  *     `RateLimitedError` on a global rate key keep it. So the start delay, `startedAt − runAt`, includes the time on a
@@ -382,9 +382,9 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * An event of the job lifecycle, by `type`. The events of a runner have the job's `fairGroup` (as `JobInfo`); not
- * `cancelled`, from `jobs.cancel`.
- * @typedef {(JobEventBase & (
+ * An event of the job lifecycle, by `type`, as sqlane builds it: `onEvent` gets it with `schedule`. The events of a
+ * runner have the job's `fairGroup` (as `JobInfo`); not `cancelled`, from `jobs.cancel`.
+ * @typedef {JobEventBase & (
  *     | { type: 'claimed', runAt: Date, enqueuedAt: Date, startedAt: Date, fairGroup: string | null }
  *     | { type: 'completed', durationMs: number, fairGroup: string | null }
  *     | { type: 'retried', durationMs: number, delayMs: number, error: unknown, fairGroup: string | null }
@@ -398,60 +398,148 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  *     | { type: 'failure_job_not_added', failureLane: string, error: unknown, fairGroup: string | null }
  *     | { type: 'reply_not_added', replyLane: string, error: unknown, fairGroup: string | null }
  *     | { type: 'cancelled' }
- * )) | ScheduleFiredEvent | { type: 'error', operation: string, error: unknown }} SqlaneEvent
+ * )} JobEventFields
  */
 
 /**
- * A slot of a schedule was decided: once in the cluster, by the process that moved the cursor.
+ * The fields of every job event that come from its job's id.
+ * @typedef {object} JobEventScheduleFields
+ * @property {JobSchedule | null} schedule The schedule that added the job. Null: not a job of a schedule.
+ */
+
+/**
+ * An `error` event: an operation failed. Schedules: `schedule_fire` (a database error while firing; retried),
+ * `schedule_defined_in_database` (a mounted code-defined schedule's lane and key belong to a database-defined one: not
+ * fired).
+ * @typedef {object} ErrorEvent
+ * @property {'error'} type The event type.
+ * @property {string} operation What failed.
+ * @property {unknown} error The error.
+ */
+
+/**
+ * An event, by `type`: of a job, of a schedule, or an error.
+ * @typedef {(JobEventFields & JobEventScheduleFields) | ScheduleFiredEvent | ErrorEvent} SqlaneEvent
+ */
+
+/**
+ * An event as sqlane builds it, before `onEvent`: a job event without its `schedule`.
+ * @typedef {JobEventFields | ScheduleFiredEvent | ErrorEvent} EmittedEvent
+ */
+
+/**
+ * A scheduled time was handled: once in the cluster, by the process that decided it.
  * @typedef {object} ScheduleFiredEvent
  * @property {'schedule_fired'} type The event type.
- * @property {string} scheduleId `<lane>:<key>`.
- * @property {string} lane The lane.
- * @property {Date} scheduledAt The slot.
- * @property {boolean} late A catch-up of a missed slot.
- * @property {string | null} jobId The job of the slot. Null: `overlap: 'skip'` skipped the slot.
+ * @property {string} lane The lane of the schedule.
+ * @property {string} scheduleKey The key of the schedule.
+ * @property {Date} scheduledAt The scheduled time.
+ * @property {boolean} late The job was added more than 1 minute after its due time (scheduled time + jitter offset).
+ * @property {string | null} jobId The job of the time. Null: `overlap: 'prevent'` dropped the time.
  */
 
 /**
- * When a schedule adds its jobs: a cron in a time zone, or a fixed interval. Not both.
- * @typedef {{ cron: string, timezone?: string, every?: never }
- *     | { every: Duration, cron?: never, timezone?: never }} ScheduleTiming
+ * The schedule of a job, read from the job id.
+ * @typedef {object} JobSchedule
+ * @property {string} key The schedule key; the schedule's lane is the job's lane.
+ * @property {Date} scheduledAt The scheduled time the job is for; for `'run_now'`, when it was added.
+ * @property {'scheduled_time' | 'run_now'} addedBy What added the job.
  */
 
 /**
- * The settings of `defineSchedule()`, with its timing and payload.
+ * Wall-clock times: a 5-field cron read on the clock of `timeZone`.
+ * @typedef {object} CronTiming
+ * @property {string} cron 5 fields: minute, hour, day of month, month, day of week; or a macro such as `@daily`.
+ * @property {string} [timeZone] An IANA name. Default: `'UTC'`.
+ * @property {never} [every] Not with `cron`.
+ */
+
+/**
+ * Elapsed time: every `every`. No zone, no DST. Code-defined: counted from 1970-01-01T00:00Z, the same in every
+ * process and release.
+ * @typedef {object} IntervalTiming
+ * @property {Duration} every From `'1s'` to `'1d'`.
+ * @property {never} [cron] Not with `every`.
+ * @property {never} [timeZone] Not with `every`.
+ */
+
+/**
+ * When a schedule adds its jobs: exactly one form.
+ * @typedef {CronTiming | IntervalTiming} ScheduleTiming
+ */
+
+/**
+ * A timing as read back: flat and nullable. All of `cron` and `every` null: a form this version cannot read, or a
+ * code-defined schedule that 10.x paused before any runner stored it, until a runner mounts it.
+ * @typedef {object} StoredScheduleTiming
+ * @property {string | null} cron Normalized: `MON-FRI` is stored as `1-5`.
+ * @property {string | null} timeZone With `cron`: the IANA case; an alias is kept as given.
+ * @property {number | null} every Milliseconds.
+ * @property {Date | null} everyFrom With `every`: the scheduled times are `everyFrom + n × every`.
+ */
+
+/**
+ * Names (1–64 characters: a letter, then letters, digits, `_`, `.`, `-`) to values (1–128 characters). At most 16.
+ * @typedef {Readonly<Record<string, string>>} Labels
+ */
+
+/**
+ * What a runner does with scheduled times that passed while no runner fired the schedule. `'latest'`: one job for the
+ * latest of them, if at most 1 day old. `'none'`: no job for them.
+ * @typedef {'latest' | 'none'} CatchUp
+ */
+
+/**
+ * `'allow'`: jobs of one schedule may overlap. `'prevent'`: a scheduled time adds no job while any job of the schedule
+ * is pending, blocked or running; that time is dropped.
+ * @typedef {'allow' | 'prevent'} Overlap
+ */
+
+/**
+ * Where a schedule is defined: by `defineSchedule()` in code, or stored as data.
+ * @typedef {'code' | 'database'} DefinedIn
+ */
+
+/**
+ * A schedule's name: the lane and the key. A `ScheduleDefinition` is accepted as one.
+ * @template {LaneDefinition | string} [L=LaneDefinition | string]
+ * @typedef {object} ScheduleRef
+ * @property {L} lane The lane, or its definition.
+ * @property {string} key 1–64 printable ASCII characters, no space at either end; case-sensitive.
+ */
+
+/**
+ * The fields of a schedule other than its identity, timing and payload.
  * @typedef {object} ScheduleSettings
- * @property {string} key Tells the schedules of a lane apart, in their id `<lane>:<key>`: 1–64 printable ASCII
- *     characters.
- * @property {'once' | 'skip'} [missed] A slot that no process enqueued within 1 minute. Default: `'once'`: the
- *     latest missed slot runs once, within the catch-up reach.
- * @property {'allow' | 'skip'} [overlap] Default: `'allow'`. `'skip'`: a slot adds no job while the previous job of
- *     the schedule is pending or running.
- * @property {Duration} [jitter] Up to `'1d'`; below `every`. Each slot runs at a fixed offset after it, below the
- *     jitter and below the next slot: the runs of many schedules spread out.
+ * @property {Labels | undefined} [labels] Default: `{}`.
+ * @property {CatchUp | undefined} [catchUp] Default: `'latest'`.
+ * @property {Overlap | undefined} [overlap] Default: `'allow'`.
+ * @property {Duration | null | undefined} [jitter] Up to `'1d'`, and up to `every`. Each job waits a fixed offset
+ *     below it, set by the key. Default: none.
  */
 
 /**
- * The options of `defineSchedule()`. With a payload type, `payload` is required: a variable of this type passes to
- * `defineSchedule()` with a definition of that payload type.
- * @template [P=any] The payload of each job. Default: `{}`.
- * @typedef {ScheduleSettings & ScheduleTiming & (IsAny<P> extends true ? { payload?: P } : { payload: P })}
- *     ScheduleOptions
+ * The options of `defineSchedule()`: with a payload type, `payload` is required and checked.
+ * @template J
+ * @template P
+ * @typedef {ScheduleSettings & { key: string, timing: ScheduleTiming } & SchedulePayload<J, P>} ScheduleOptions
  */
 
 /**
- * The result of `defineSchedule()`: a cron or an interval that adds a job of its lane at each slot. Frozen, its
- * payload too.
+ * The result of `defineSchedule()`: a timing that adds a job of its lane at each scheduled time. Frozen, its payload
+ * too.
  * @template [P=any] The payload of each job.
- * @typedef {Readonly<{
- *     id: string,
- *     lane: LaneDefinition<P>,
- *     key: string,
- *     payload: P,
- *     missed: 'once' | 'skip',
- *     overlap: 'allow' | 'skip',
- *     jitter?: Duration,
- * } & ScheduleTiming>} ScheduleDefinition `id`: `<lane>:<key>`.
+ * @typedef {Readonly<{ lane: LaneDefinition<P>, key: string, timing: Readonly<ScheduleTiming>, payload: P }>
+ *     & Readonly<ScheduleDefinitionSettings>} ScheduleDefinition
+ */
+
+/**
+ * The settings of a `ScheduleDefinition`, with their defaults.
+ * @typedef {object} ScheduleDefinitionSettings
+ * @property {Labels} labels Default: `{}`.
+ * @property {CatchUp} catchUp Default: `'latest'`.
+ * @property {Overlap} overlap Default: `'allow'`.
+ * @property {Duration | null} jitter Null: none.
  */
 
 /**
@@ -464,13 +552,12 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * The options of `sqlane.schedules.runSlot()`.
- * @template [C=any]
- * @typedef {object} RunSlotOptions
- * @property {Date | undefined} [at] The slot: a slot of the schedule, not in the future. Default: the latest slot at
- *     or before now, by the clock of this process.
- * @property {C | undefined} [connection] Your transaction, or a connection in one, of the adapter's library; or a
- *     pool. Default: the queue's pool.
+ * A field of a schedule that is not valid.
+ * @typedef {object} InvalidScheduleField
+ * @property {number} itemIndex The item's index in the call; 0 for a single one.
+ * @property {string | null} key The item's key, when it is a string.
+ * @property {string} field A path such as `timing.timeZone`, `timing.cron`, `payload`, `labels.tenant`, `key`.
+ * @property {string} message Why.
  */
 
 /**
@@ -482,18 +569,86 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * @typedef {object} ScheduleInfo
- * @property {string} id `<lane>:<key>`.
+ * A pause of a schedule.
+ * @typedef {object} SchedulePause
+ * @property {string} reason Why: `'paused_globally'` from `schedules.pauseGlobally()`.
+ * @property {Date} pausedAt When.
+ */
+
+/**
+ * The job of the latest handled scheduled time.
+ * @typedef {object} ScheduleLastJob
+ * @property {string} id The job id.
+ * @property {Date} scheduledAt Its scheduled time.
+ * @property {boolean} late Added more than 1 minute after its due time (scheduled time + jitter offset).
+ * @property {JobStatus | 'removed'} status Live while the job exists; `'removed'`: the job is gone.
+ * @property {Date | null} finishedAt When it completed or failed for good, while the job exists.
+ * @property {JobError | null} error The job's last error, while the job exists.
+ */
+
+/**
+ * Why runners do not add the schedule's jobs now. May gain members.
+ * @typedef {{ reason: 'no_runner', lastRunnerSeenAt: Date | null }
+ *     | { reason: 'job_not_added', since: Date, scheduledAt: Date, failedTriesInARow: number, error: JobError }}
+ *     FiringProblem
+ */
+
+/**
+ * A schedule as the database has it, from `sqlane.schedules.get()` and `list()`.
+ * @template [P=any]
+ * @typedef {object} ScheduleRecord
  * @property {string} lane The lane.
- * @property {string} spec The stored spec, e.g. `cron 0 3 * * * Europe/Berlin` or `every 900000`. `unknown`: paused by
- *     its id before any runner mounted it; its first fire writes it.
- * @property {Date | null} nextAt The next slot, by the stored spec and the database clock. Null: no next slot, a spec
- *     that this version cannot read, or paused.
- * @property {Date | null} nextRunAt When the job of the next slot will be due: `nextAt` plus its jitter, for a
- *     schedule mounted in this process with the stored spec; else `nextAt`, without jitter.
- * @property {Date} lastSlotAt The last decided slot.
- * @property {string | null} lastJobId The job of the last enqueued slot.
- * @property {boolean} pausedGlobally `schedules.pauseGlobally()` paused it: no process fires it.
+ * @property {string} key The key.
+ * @property {DefinedIn} definedIn Where it is defined.
+ * @property {StoredScheduleTiming} timing Code-defined: as the runner that fired it last has it.
+ * @property {P} [payload] Absent from `list` without `includePayload`, and while no 11.0 runner stored the definition
+ *     of a code-defined schedule.
+ * @property {Labels} labels Its labels.
+ * @property {CatchUp} catchUp Its catch-up rule.
+ * @property {Overlap} overlap Its overlap rule.
+ * @property {number | null} jitter Milliseconds, or null.
+ * @property {boolean} paused `pauses.length > 0`.
+ * @property {readonly SchedulePause[]} pauses Oldest first.
+ * @property {Date | null} nextScheduledAt The next scheduled time (without the jitter offset); null while paused.
+ * @property {number | null} overdueMs Database time minus the next due time, once positive; else null.
+ * @property {Date | null} lastScheduledAt The latest scheduled time that runners handled (added its job, or dropped it
+ *     for `overlap`).
+ * @property {ScheduleLastJob | null} lastJob The job of the latest handled time that added one.
+ * @property {number} failedJobsInARow Jobs of scheduled times that failed for good since the last one that completed.
+ * @property {FiringProblem | null} firingProblem Why runners do not add its jobs now; null while they can.
+ * @property {Date} createdAt When its row was created.
+ */
+
+/**
+ * Which schedules `sqlane.schedules.list()` reads. `labels`, `paused`, `minFailedJobsInARow`, `minOverdue` and
+ * `firingProblem` are not supported yet: `InvalidOptionsError`.
+ * @typedef {object} ScheduleFilter
+ * @property {LaneDefinition | string | readonly (LaneDefinition | string)[] | undefined} [lane] One lane or several.
+ * @property {Readonly<Record<string, string>> | undefined} [labels] Schedules with all these labels.
+ * @property {DefinedIn | undefined} [definedIn] Only the schedules defined there.
+ * @property {boolean | undefined} [paused] Only the paused schedules, or only those not paused.
+ * @property {number | undefined} [minFailedJobsInARow] 1: the latest ended scheduled job failed.
+ * @property {Duration | undefined} [minOverdue] Schedules overdue by at least this.
+ * @property {FiringProblem['reason'] | undefined} [firingProblem] Schedules with this firing problem.
+ */
+
+/**
+ * The options of `sqlane.schedules.list()`.
+ * @typedef {object} ListSchedulesOptions
+ * @property {ScheduleFilter | undefined} [filter] Default: every schedule.
+ * @property {number | undefined} [limit] 1 to 1000. Default: 100.
+ * @property {string | null | undefined} [cursor] The `nextCursor` of the previous page.
+ * @property {'laneAndKey' | 'nextScheduledAt' | undefined} [orderBy] Default `'laneAndKey'`: each schedule exactly
+ *     once while you page. `'nextScheduledAt'` is not supported yet: `InvalidOptionsError`.
+ * @property {boolean | undefined} [includePayload] Default: `false`.
+ */
+
+/**
+ * A page of `sqlane.schedules.list()`.
+ * @template [P=any]
+ * @typedef {object} SchedulePage
+ * @property {readonly ScheduleRecord<P>[]} schedules By lane, then key.
+ * @property {string | null} nextCursor The cursor of the next page. Null: the last page.
  */
 
 /**
@@ -722,7 +877,7 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  * @property {Date | null} startedAt The start of its last run. Null: it never ran.
  * @property {Date | null} finishedAt When it completed or failed for good.
  * @property {Date | null} expiresAt From when cleanup may delete the finished job.
- * @property {Date | null} scheduledAt The slot of a job of a schedule.
+ * @property {JobSchedule | null} schedule The schedule that added the job, from its id. Null: not a job of a schedule.
  * @property {boolean} stuck Running and timed out, by the last state written.
  * @property {JobError | null} lastError The last error written to the job: of a failed attempt, a stall, a
  *     `RateLimitedError` on a global rate key of the job, or `jobs.cancel` (`JobCancelledError`). Kept when the job
@@ -750,20 +905,23 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * Which jobs `sqlane.jobs.list()` reads: one lane, optionally narrowed by
- * `replyLane`; or one reply lane across all lanes, so a client finds its jobs in the lanes of a service's pipeline.
- * Without `lane`, payloads are typed `any`.
+ * Which jobs `sqlane.jobs.list()` reads: one lane, optionally narrowed by `replyLane` or to the jobs of one of its
+ * schedules (`scheduleKey`); or one reply lane across all lanes, so a client finds its jobs in the lanes of a
+ * service's pipeline. Without `lane`, payloads are typed `any`.
  * @template {LaneDefinition | string} [J=LaneDefinition | string]
  * @typedef {{
  *     lane: J,
  *     status?: JobStatus | readonly JobStatus[] | undefined,
  *     replyLane?: LaneDefinition | string | undefined,
+ *     scheduleKey?: string | undefined,
  * } | {
  *     lane?: undefined,
  *     replyLane: LaneDefinition | string,
  *     status?: JobStatus | readonly JobStatus[] | undefined,
+ *     scheduleKey?: undefined,
  * }} JobFilter `lane`: a lane, or its definition. `status`: one status, or a non-empty list; default: every status.
  *     `replyLane`: a reply lane, or its definition: the jobs whose `replyTo.lane` it is, also after a forward.
+ *     `scheduleKey`: with `lane`, the jobs of the lane's schedule with this key (not of a longer key).
  */
 
 /**

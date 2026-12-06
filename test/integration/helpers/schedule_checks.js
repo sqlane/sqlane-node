@@ -31,18 +31,21 @@ export async function checkSchedules(sqlane, p, database) {
 
     // As a database of 3.x: no table of the schedules, the columns of the jobs before 0009_lanes
     await database.query(`DROP TABLE ${p}schedules`);
+    await database.query(`DROP TABLE ${p}schedule_unfinished_jobs`);
+    await database.query(`DROP TABLE ${p}schedule_coverage`);
 
     for (const sql of jobsDown) {
         // oxlint-disable-next-line no-await-in-loop -- in order
         await database.query(sql);
     }
 
-    await database.query(`DELETE FROM ${p}migrations WHERE id IN ('0004_schedules', '0009_lanes', '0010_pause')`);
+    await database.query(`DELETE FROM ${p}migrations WHERE id IN ('0004_schedules', '0009_lanes', '0010_pause', `
+        + '\'0014_schedules_as_data\')');
 
     await expect(runnerOf(sqlane).start())
         .rejects.toThrow('start(): the migration 0010_pause is not applied: run schema.migrate()');
     await expect(sqlane.schema.migrate())
-        .resolves.toStrictEqual({ applied: ['0004_schedules', '0009_lanes', '0010_pause'] });
+        .resolves.toStrictEqual({ applied: ['0004_schedules', '0009_lanes', '0010_pause', '0014_schedules_as_data'] });
     await runnerOf(sqlane).start();
 
     const deadline = Date.now() + 5000;

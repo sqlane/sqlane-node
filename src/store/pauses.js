@@ -45,10 +45,10 @@ export function pausedFilter(p, lane, paused) {
  * @property {(p: string) => string} resumeLane
  * @property {(p: string) => string} readPausedLanes
  * @property {(p: string) => string} blockedKeysOfLane
- * @property {(p: string) => string} pauseSchedule No row: a paused one, with its cursor at the pause. A row: paused,
- *     once; its cursor and spec kept.
- * @property {(p: string) => string} resumeSchedule A paused row only: its cursor moves to now (no catch-up), unless
- *     it is ahead.
+ * @property {(p: string) => string} pauseSchedule No row: a paused one, created at the pause, with no timing. A row:
+ *     paused, once; no next time while paused.
+ * @property {(p: string) => string} resumeSchedule A paused row only: its latest handled time moves to now (no
+ *     catch-up), unless it is ahead. The next fire writes its next time.
  * @property {(p: string) => string} removeSchedule
  */
 
@@ -64,14 +64,16 @@ const SQL = {
             WITH t AS MATERIALIZED (
                 SELECT date_trunc('milliseconds', clock_timestamp()) AS now
             )
-            INSERT INTO ${p}schedules AS s (id, lane, spec, last_slot_at, created_at, updated_at, paused_at)
-            SELECT $1, $2, $3, t.now, t.now, t.now, t.now FROM t
+            INSERT INTO ${p}schedules AS s (id, lane, key, created_at, updated_at, paused_at)
+            SELECT $1, $2, $3, t.now, t.now, t.now FROM t
             ON CONFLICT (id) DO UPDATE
                SET updated_at = CASE WHEN s.paused_at IS NULL THEN EXCLUDED.updated_at ELSE s.updated_at END,
-                   paused_at = COALESCE(s.paused_at, EXCLUDED.paused_at)`,
+                   paused_at = COALESCE(s.paused_at, EXCLUDED.paused_at), next_scheduled_at = NULL, fire_at = NULL`,
         resumeSchedule: p => `
             UPDATE ${p}schedules
-               SET paused_at = NULL, last_slot_at = GREATEST(last_slot_at, date_trunc('milliseconds', clock_timestamp())),
+               SET paused_at = NULL,
+                   last_slot_at = GREATEST(COALESCE(last_slot_at, created_at),
+                       date_trunc('milliseconds', clock_timestamp())),
                    updated_at = clock_timestamp()
              WHERE id = $1 AND paused_at IS NOT NULL`,
         removeSchedule: p => `DELETE FROM ${p}schedules WHERE id = $1`,
@@ -85,13 +87,13 @@ const SQL = {
         blockedKeysOfLane: p => `SELECT DISTINCT blocked_on FROM ${p}jobs WHERE status = 'blocked' AND lane = ?`,
         // updated_at first: MySQL sets the columns from left to right, and it reads the old paused_at
         pauseSchedule: p => `
-            INSERT INTO ${p}schedules (id, lane, spec, last_slot_at, created_at, updated_at, paused_at)
-            VALUES (?, ?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))
+            INSERT INTO ${p}schedules (id, lane, \`key\`, created_at, updated_at, paused_at)
+            VALUES (?, ?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))
             ON DUPLICATE KEY UPDATE updated_at = IF(paused_at IS NULL, UTC_TIMESTAMP(3), updated_at),
-                paused_at = COALESCE(paused_at, UTC_TIMESTAMP(3))`,
+                paused_at = COALESCE(paused_at, UTC_TIMESTAMP(3)), next_scheduled_at = NULL, fire_at = NULL`,
         resumeSchedule: p => `
             UPDATE ${p}schedules
-               SET paused_at = NULL, last_slot_at = GREATEST(last_slot_at, UTC_TIMESTAMP(3)),
+               SET paused_at = NULL, last_slot_at = GREATEST(COALESCE(last_slot_at, created_at), UTC_TIMESTAMP(3)),
                    updated_at = UTC_TIMESTAMP(3)
              WHERE id = ? AND paused_at IS NOT NULL`,
         removeSchedule: p => `DELETE FROM ${p}schedules WHERE id = ?`,
@@ -105,7 +107,7 @@ const SQL = {
  * @property {() => Promise<string[]>} readPausedLanes The paused lanes, in no order.
  * @property {(lane: string) => Promise<string[]>} blockedKeysOfLane The keys of its blocked jobs, once each: they
  *     scan the blocked jobs.
- * @property {(schedule: { id: string, lane: string, spec: string }, connection?: unknown) => Promise<void>}
+ * @property {(schedule: { id: string, lane: string, key: string }, connection?: unknown) => Promise<void>}
  *     pauseSchedule
  * @property {(id: string, connection?: unknown) => Promise<boolean>} resumeSchedule True: the row was paused.
  * @property {(id: string, connection?: unknown) => Promise<boolean>} removeSchedule True: the row was there.
@@ -133,8 +135,8 @@ export function createPauseStore(adapter, p) {
             .map(row => String(row.lane)),
         blockedKeysOfLane: async lane => (await adapter.queue.query(sql.blockedKeysOfLane(p), [lane]))
             .map(row => String(row.blocked_on)),
-        pauseSchedule: async ({ id, lane, spec }, connection) => {
-            await on(connection).query(sql.pauseSchedule(p), [id, lane, spec]);
+        pauseSchedule: async ({ id, lane, key }, connection) => {
+            await on(connection).query(sql.pauseSchedule(p), [id, lane, key]);
         },
         resumeSchedule: async (id, connection) => await on(connection).run(sql.resumeSchedule(p), [id]) > 0,
         removeSchedule: async (id, connection) => await on(connection).run(sql.removeSchedule(p), [id]) > 0,

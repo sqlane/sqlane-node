@@ -27,7 +27,7 @@ const RUNNER_OPTION_NAMES = ['localMaxConcurrency', 'logger'];
  * (`0012_replies`, `0013_progress`). The claims, the failure jobs and the slots of the schedules read and write
  * `jobs.fair_group` (`0011_fair_groups`): the migrations apply in order, so `0012_replies` implies it
  */
-const REQUIRED_MIGRATIONS = ['0010_pause', '0012_replies', '0013_progress'];
+const REQUIRED_MIGRATIONS = ['0010_pause', '0012_replies', '0013_progress', '0014_schedules_as_data'];
 
 /**
  * Reads the records of the migrations: the required ones must be there.
@@ -355,8 +355,8 @@ export function createRunner(sqlane, options = {}) {
         getStatus: /** @type {Runner['getStatus']} */ (/** @type {unknown} */ ((
             /** @type {unknown} */ target,
         ) => {
-            if (isScheduleDefinition(target) || (typeof target === 'string' && target.includes(':'))) {
-                const id = typeof target === 'string' ? target : target.id;
+            if (isScheduleDefinition(target)) {
+                const id = `${target.lane.name}:${target.key}`;
 
                 return { mounted: scheduler.has(id) };
             }

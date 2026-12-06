@@ -65,11 +65,16 @@ export function handle(given, handler, options) {
 }
 
 /**
- * A schedule of a lane: a definition, or the name of a lane of the tests. Without a key: the key `k`.
+ * A schedule of a lane: a definition, or the name of a lane of the tests. Without a key: the key `k`. A shorthand:
+ * `cron`, `timeZone` and `every` go into `timing`.
  * @param {LaneDefinition | string} given
  * @param {Record<string, unknown>} options
  * @returns {import('../../src/types.js').ScheduleDefinition}
  */
 export function schedule(given, options) {
-    return defineSchedule(laneOf(given), /** @type {any} */ ({ key: 'k', ...options }));
+    const { cron, timeZone, every, ...rest } = options;
+    const timing = rest.timing ?? Object.fromEntries(Object.entries({ cron, timeZone, every })
+        .filter(([, value]) => value !== undefined));
+
+    return defineSchedule(laneOf(given), /** @type {any} */ ({ key: 'k', ...rest, timing }));
 }

@@ -5,7 +5,7 @@
 // `progress` written by its current run: while it runs, with its lock token; a row of an earlier run is not seen.
 import { parseRateKey } from '../rate_limit_shape.js';
 import { isRateKey } from '../rate_keys.js';
-import { scheduledAtOf } from '../schedule.js';
+import { jobScheduleOf } from '../schedule_ids.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('../types.js').JobRecord} JobRecord */
@@ -165,7 +165,7 @@ function recordOf(row) {
         startedAt: dateOf(row.started_at_ms),
         finishedAt: dateOf(row.finished_at_ms),
         expiresAt: dateOf(row.expires_at_ms),
-        scheduledAt: scheduledAtOf(id),
+        schedule: jobScheduleOf(id),
         stuck: status === 'running' && Boolean(Number(row.timed_out)),
         lastError: parsed(row.last_error),
         globalConcurrencyLimits: keys.map((key, at) => ({ key, max: Number(maxes[at]) })),
@@ -206,6 +206,7 @@ export async function getJob(executor, family, p, id) {
  * @typedef {object} ListParams
  * @property {string | null} lane Null: every lane; then `replyLane` is set.
  * @property {string | null} replyLane The jobs whose reply address has this lane. Null: with an address or without.
+ * @property {string | null} [scheduleKey] With `lane`: the jobs of this schedule of the lane. Null or absent: any job.
  * @property {readonly import('../types.js').JobStatus[] | null} statuses Null: every status.
  * @property {number} limit
  * @property {{ enqueuedAtMs: number, id: string } | null} after The last job of the previous page.
@@ -231,7 +232,15 @@ export async function getJob(executor, family, p, id) {
  * @returns {Promise<{ jobs: JobRecord[], last: { enqueuedAtMs: number, id: string } | null }>} `last`: the last job of
  *     the page, when a next page may exist.
  */
-export async function listJobs(executor, family, p, { lane, replyLane, statuses, limit, after, includePayload }) {
+export async function listJobs(executor, family, p, {
+    lane,
+    replyLane,
+    scheduleKey = null,
+    statuses,
+    limit,
+    after,
+    includePayload,
+}) {
     const sql = SQL[family];
     const mysql = family !== 'postgres';
     /** @type {unknown[]} */
@@ -244,6 +253,8 @@ export async function listJobs(executor, family, p, { lane, replyLane, statuses,
     // The table whose index the walk seeks in: the order and the keyset are on its columns
     const walk = lane === null ? 'r' : 'j';
     const on = 'ON r.id = j.id AND r.created_at = j.created_at';
+    // The jobs of a schedule: a range of the primary key, `<lane>:schedule:<key>:` (`;` follows `:`), then sorted
+    const jobsIndex = scheduleKey === null ? `${p}jobs_list` : 'PRIMARY';
     let from;
 
     if (lane === null) {
@@ -251,13 +262,13 @@ export async function listJobs(executor, family, p, { lane, replyLane, statuses,
             ? `${p}replies r FORCE INDEX (${p}replies_lane) STRAIGHT_JOIN ${p}jobs j FORCE INDEX (PRIMARY) ${on}`
             : `${p}replies r JOIN ${p}jobs j ${on}`;
     } else if (replyLane === null) {
-        from = `${p}jobs j${mysql ? ` FORCE INDEX (${p}jobs_list)` : ''} ${replyJoin(family, p)}`;
+        from = `${p}jobs j${mysql ? ` FORCE INDEX (${jobsIndex})` : ''} ${replyJoin(family, p)}`;
     } else {
         const replies = `${p}replies r${mysql ? ' FORCE INDEX (PRIMARY)' : ''} ${on} AND r.reply_lane = ${
             param(replyLane)}`;
 
         from = mysql
-            ? `${p}jobs j FORCE INDEX (${p}jobs_list) STRAIGHT_JOIN ${replies}`
+            ? `${p}jobs j FORCE INDEX (${jobsIndex}) STRAIGHT_JOIN ${replies}`
             : `${p}jobs j JOIN ${replies}`;
     }
 
@@ -265,6 +276,17 @@ export async function listJobs(executor, family, p, { lane, replyLane, statuses,
 
     if (statuses) {
         conditions.push(`j.status IN (${statuses.map(status => param(status)).join(', ')})`);
+    }
+
+    if (scheduleKey !== null) {
+        const prefix = `${lane}:schedule:${scheduleKey}:`;
+        const length = mysql ? 'CHAR_LENGTH' : 'length';
+
+        // The id of a scheduled time (an ISO time) or of a run-now job: not that of a longer key with this prefix
+        conditions.push(`j.id >= ${param(prefix)} AND j.id < ${param(`${prefix.slice(0, -1)};`)}
+            AND (${length}(j.id) = ${param(prefix.length + 24)}
+                OR (${length}(j.id) = ${param(prefix.length + 34)}
+                    AND SUBSTRING(j.id, ${param(prefix.length + 1)}, 8) = ${param('run_now:')}))`);
     }
 
     if (after) {
@@ -285,8 +307,11 @@ export async function listJobs(executor, family, p, { lane, replyLane, statuses,
     const page = rows.slice(0, limit);
     const last = rows.length > limit ? page.at(-1) : undefined;
 
+    const jobs = page.map(recordOf);
+
     return {
-        jobs: page.map(recordOf),
+        // The rare id of a longer key that passes the filter of the length (its suffix does not parse) is left out
+        jobs: scheduleKey === null ? jobs : jobs.filter(job => job.schedule?.key === scheduleKey),
         last: last ? { enqueuedAtMs: Number(last.created_at_ms), id: String(last.id) } : null,
     };
 }

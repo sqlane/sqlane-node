@@ -257,7 +257,7 @@ function filterOf(operation, matching, where) {
  * @property {string} tablePrefix
  * @property {(lane: string, committed: boolean) => void} wakeFor
  * @property {(keys: string[]) => Promise<void>} unblockKeys Never rejects.
- * @property {(event: import('./types.js').SqlaneEvent) => void} emit
+ * @property {(event: import('./types.js').EmittedEvent) => void} emit
  * @property {(operation: string, error: unknown) => void} reportError
  * @property {import('./types.js').Logger | undefined} logger
  * @property {string | null} notifyChannel

@@ -321,3 +321,22 @@ export class MigrationLockTimeoutError extends SqlaneError {
         this.name = 'MigrationLockTimeoutError';
     }
 }
+
+/**
+ * A schedule's key, timing, payload or label is not valid: `invalidFields` lists each field, with its path. Thrown
+ * before any write, and by `nextScheduledTimes()` for an invalid or unknown timing.
+ */
+export class InvalidScheduleError extends SqlaneError {
+    /**
+     * @param {string} message
+     * @param {ErrorOptions & { invalidFields: readonly import('./types.js').InvalidScheduleField[] }} options
+     */
+    constructor(message, options) {
+        const { invalidFields, ...errorOptions } = options;
+
+        super('INVALID_SCHEDULE', message, errorOptions);
+        this.name = 'InvalidScheduleError';
+        /** @readonly */
+        this.invalidFields = invalidFields;
+    }
+}

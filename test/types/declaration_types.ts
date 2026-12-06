@@ -22,7 +22,11 @@ export const renderInvoice = defineLane<{ invoiceId: string }, Target>({ name: '
 export const plain = defineLane({ name: 'plain' });
 export const renderInvoiceHandler = defineHandler(renderInvoice, async ({ payload }) => ({ url: payload.invoiceId }));
 export const plainHandler = defineHandler(plain, async () => {}, { fairShareWeight: 2 });
-export const schedule = defineSchedule(renderInvoice, { key: 'k', cron: '* * * * *', payload: { invoiceId: 'k' } });
+export const schedule = defineSchedule(renderInvoice, {
+    key: 'k',
+    timing: { cron: '* * * * *' },
+    payload: { invoiceId: 'k' },
+});
 
 // Annotated: an inferred limit, instance or runner still names types.d.ts or sqlane.d.ts (TS2883)
 export const limit: ConcurrencyLimit = defineConcurrencyLimit({ name: 'limit', max: 1 });

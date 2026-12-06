@@ -105,7 +105,7 @@ export type Runner = {
     /**
      * Calls `onEvent`; logs what it throws.
      */
-    emit: (event: import('./types.js').SqlaneEvent) => void;
+    emit: (event: import('./types.js').EmittedEvent) => void;
     /**
      * Makes due the jobs blocked on keys with room, wakes and
      * hints them. Never rejects: a failure is an `error` event (operation `unblock`).
@@ -181,7 +181,7 @@ export type Runner = {
  * @property {() => boolean} isIdle Neither started, draining nor closed.
  * @property {() => boolean} isDraining
  * @property {() => boolean} isBusy Started, draining or closing: its queries run.
- * @property {(event: import('./types.js').SqlaneEvent) => void} emit Calls `onEvent`; logs what it throws.
+ * @property {(event: import('./types.js').EmittedEvent) => void} emit Calls `onEvent`; logs what it throws.
  * @property {(keys: string[]) => Promise<void>} unblockKeys Makes due the jobs blocked on keys with room, wakes and
  *     hints them. Never rejects: a failure is an `error` event (operation `unblock`).
  * @property {(key: string, delayMs: number) => void} armRateWake The timer of a rate key: an unblock of its jobs in

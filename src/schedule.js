@@ -1,352 +1,315 @@
-// The schedules of an instance: their options, and their slots. Pure: the scheduler (scheduler.js) runs them. See
-// docs/design.md › Schedules.
-import { latestCronTime, nextCronTime, parseCron, previousCronTime } from './cron.js';
+// The fields of a schedule (key, timing, payload, labels, catchUp, overlap, jitter): their checks, and the entry of
+// a code-defined schedule that the scheduler (scheduler.js) fires. Pure. See docs/design.md › Schedules.
+import { createHash } from 'node:crypto';
 import { parseDuration } from './duration.js';
 import { ConfigError } from './errors.js';
-import { isTimeZone, normalizeTimeZoneCase } from './time_zone.js';
+import { serializePayload } from './payload.js';
+import { jitterOffsetOf } from './schedule_decision.js';
+import { parseTiming, storedTimingOf } from './schedule_timing.js';
 import { checkObject, isPlainObject, NAME_REGEXP, PRINTABLE_ID_REGEXP } from './validate.js';
 
-const SECOND_MS = 1000;
-const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
-/** A cron must fire within this time of `schedule()`: covers February 29 on a weekday, across 2100 */
-const FIRES_WITHIN_MS = 50 * 366 * DAY_MS;
 export const MAX_KEY_LENGTH = 64;
-/** The prefix of the dedupe key of a slot: reserved */
-export const SLOT_PREFIX = 'schedule:';
-const OPTION_NAMES = ['cron', 'timezone', 'every', 'key', 'payload', 'missed', 'overlap', 'jitter'];
-/**
- * The job ids of slots: `<lane>:schedule:<key>:<ISO>`, or `<lane>:schedule:<ISO>` from a keyless schedule of 9.x. The
- * ISO time is anchored at the end: a key may have `:`.
- */
-const SLOT_ID_REGEXP = /^[a-z][a-z0-9_.-]*:schedule:(?:[\x20-\x7E]*:)?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)$/;
-/** The slots that a job id can carry: `toISOString()` has 24 characters in these years */
-const MIN_SLOT_MS = Date.UTC(1970, 0, 1);
-const MAX_SLOT_MS = Date.UTC(10_000, 0, 1) - 1;
+const MAX_LABELS = 16;
+const LABEL_NAME_REGEXP = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const MAX_LABEL_VALUE_LENGTH = 128;
+// oxlint-disable-next-line no-control-regex -- control characters are what it finds
+const CONTROL_REGEXP = /[\u0000-\u001F\u007F-\u009F]/;
+const OPTION_NAMES = ['key', 'timing', 'payload', 'labels', 'catchUp', 'overlap', 'jitter'];
+/** The options of `defineSchedule()` in 10.x: a hint to the new shape */
+const OLD_OPTION_NAMES = new Map([
+    ['cron', 'timing: { cron, timeZone }'],
+    ['timezone', 'timing: { cron, timeZone }'],
+    ['every', 'timing: { every }'],
+    ['missed', 'catchUp: \'latest\' | \'none\''],
+]);
 
 /**
- * @typedef {{ kind: 'cron', cron: import('./cron.js').CronSpec, timeZone: string } | { kind: 'every', ms: number }}
- *     Timing
+ * A field of a schedule that is not valid.
+ * @typedef {import('./schedule_timing.js').TimingProblem} FieldProblem
  */
 
 /**
- * A schedule of this process.
+ * The definition copy that a runner stores in the row of a code-defined schedule: what `get` and `list` show of it.
+ * @typedef {object} ScheduleCopy
+ * @property {string | null} cron
+ * @property {string | null} timeZone
+ * @property {number | null} everyMs
+ * @property {number | null} everyFromMs
+ * @property {string} payloadJson
+ * @property {'latest' | 'none'} catchUp
+ * @property {'allow' | 'prevent'} overlap
+ * @property {number | null} jitterMs
+ * @property {number} offsetMs
+ * @property {string} hash Of the definition: a runner writes the copy only when the row has another one.
+ */
+
+/**
+ * A code-defined schedule of this process: each mount gets its own entry.
  * @typedef {object} ScheduleEntry
- * @property {string} id `<lane>:<key>`.
+ * @property {string} id `<lane>:<key>`: the primary key of its row.
  * @property {string} lane
  * @property {string} key
- * @property {Timing} timing
- * @property {string} spec Normalized: stored in its row.
+ * @property {import('./schedule_timing.js').Timing} timing
  * @property {unknown} payload
- * @property {'once' | 'skip'} missed
- * @property {'allow' | 'skip'} overlap
+ * @property {'latest' | 'none'} catchUp
+ * @property {'allow' | 'prevent'} overlap
+ * @property {number} offsetMs The fixed jitter offset of its key; 0: no jitter.
+ * @property {ScheduleCopy} copy
  * @property {import('./types.js').LaneDefinition} definition The definition of the lane: its jobs get its options.
- * @property {number | null} nextAt In memory. Null: no slot within the runtime horizon.
+ * @property {number | null} nextAt In memory: the next scheduled time to try. Null: none within the runtime horizon.
  * @property {number} retryDelayMs 0, or the backoff after a failed fire.
- * @property {number} jitterMs 0: no jitter.
- * @property {{ slot: number, due: number } | null} dueCache The due time of the last slot asked for.
+ * @property {boolean} definedInDatabase Its lane and key belong to a database-defined schedule: reported once.
  */
 
 /**
  * @param {unknown} key
- * @returns {boolean}
+ * @returns {key is string} 1–64 printable ASCII characters, no space at either end.
  */
-export function isSlotKey(key) {
+export function isScheduleKey(key) {
     return typeof key === 'string' && key.length <= MAX_KEY_LENGTH && PRINTABLE_ID_REGEXP.test(key);
 }
 
 /**
- * @param {number} ms
- * @returns {boolean} A job id can carry the slot.
+ * @param {unknown} labels
+ * @returns {FieldProblem | null}
  */
-export function isSlotTime(ms) {
-    return Number.isFinite(ms) && ms >= MIN_SLOT_MS && ms <= MAX_SLOT_MS;
+export function labelsProblem(labels) {
+    if (!isPlainObject(labels)) {
+        return { field: 'labels', message: 'must be an object of names to string values' };
+    }
+
+    const names = Object.keys(labels);
+
+    if (names.length > MAX_LABELS) {
+        return { field: 'labels', message: `must have at most ${MAX_LABELS} labels, got ${names.length}` };
+    }
+
+    for (const name of names) {
+        const value = labels[name];
+
+        if (!LABEL_NAME_REGEXP.test(name)) {
+            return {
+                field: `labels.${name}`,
+                message: 'the name must have 1 to 64 characters: a letter, then letters, digits, _, . or -',
+            };
+        }
+
+        if (typeof value !== 'string' || !value.length || value.length > MAX_LABEL_VALUE_LENGTH
+            || CONTROL_REGEXP.test(value)) {
+            return {
+                field: `labels.${name}`,
+                message: `the value must be a string of 1 to ${MAX_LABEL_VALUE_LENGTH} characters without control `
+                    + 'characters',
+            };
+        }
+    }
+
+    return null;
 }
 
 /**
- * The dedupe key of a slot (the job id without its name): the scheduler and `schedules.runSlot()` build the same one.
- * @param {string} key
- * @param {number} slotMs
+ * @param {unknown} jitter
+ * @param {import('./schedule_timing.js').Timing} timing
+ * @returns {{ jitterMs: number | null, problem?: undefined } | { problem: FieldProblem, jitterMs?: undefined }}
+ */
+export function parseJitter(jitter, timing) {
+    if (jitter === undefined || jitter === null) {
+        return { jitterMs: null };
+    }
+
+    const ms = parseDuration(jitter);
+
+    if (ms === null || ms < 1 || ms > DAY_MS) {
+        return { problem: { field: 'jitter', message: 'must be a positive duration of at most \'1d\', or null' } };
+    }
+
+    if (timing.kind === 'every' && ms > timing.ms) {
+        return { problem: { field: 'jitter', message: 'must be at most "timing.every"' } };
+    }
+
+    return { jitterMs: ms };
+}
+
+/**
+ * JSON with the keys of each object sorted: equal values give equal text.
+ * @param {unknown} value A JSON value.
  * @returns {string}
  */
-export function slotDedupeKeyOf(key, slotMs) {
-    return `${SLOT_PREFIX}${key}:${new Date(slotMs).toISOString()}`;
+export function canonicalJson(value) {
+    if (Array.isArray(value)) {
+        return `[${value.map(canonicalJson).join(',')}]`;
+    }
+
+    if (isPlainObject(value)) {
+        return `{${Object.keys(value).toSorted().map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+            .join(',')}}`;
+    }
+
+    return JSON.stringify(value);
 }
+
+/**
+ * The hash of a definition, for its stored copy: SHA-256 of its normalized timing, payload and settings.
+ * @param {Omit<ScheduleCopy, 'hash' | 'offsetMs' | 'everyFromMs'>} copy
+ * @returns {string} 64 hex characters.
+ */
+export function definitionHashOf({ cron, timeZone, everyMs, payloadJson, catchUp, overlap, jitterMs }) {
+    const text = canonicalJson({
+        timing: { cron, timeZone, every: everyMs },
+        payload: JSON.parse(payloadJson),
+        catchUp,
+        overlap,
+        jitter: jitterMs,
+    });
+
+    return createHash('sha256').update(text).digest('hex');
+}
+
+/**
+ * The checked fields of `defineSchedule()`.
+ * @typedef {object} CheckedSchedule
+ * @property {string} lane
+ * @property {string} key
+ * @property {import('./schedule_timing.js').Timing} timing
+ * @property {unknown} payload As JSON gives it back.
+ * @property {string} payloadJson
+ * @property {Record<string, string>} labels
+ * @property {'latest' | 'none'} catchUp
+ * @property {'allow' | 'prevent'} overlap
+ * @property {number | null} jitterMs
+ */
 
 /**
  * Checks the options of `defineSchedule()`.
- * @param {import('./types.js').LaneDefinition} lane
+ * @param {unknown} lane
  * @param {unknown} options
- * @returns {ScheduleEntry} Without its next slot.
+ * @returns {CheckedSchedule}
  */
 export function checkSchedule(lane, options) {
     const name = isPlainObject(lane) && typeof lane.name === 'string' ? lane.name : '';
     const where = `defineSchedule(${JSON.stringify(name)})`;
-    const scope = { where, ErrorClass: ConfigError };
 
     if (!NAME_REGEXP.test(name)) {
         throw new ConfigError(`${where}: the lane must be a lane definition, from defineLane()`);
     }
 
-    const given = checkObject(options, OPTION_NAMES, 'options', scope);
-    const { key, missed = 'once', overlap = 'allow' } = given;
+    if (isPlainObject(options)) {
+        const old = Object.keys(options).find(option => OLD_OPTION_NAMES.has(option));
+
+        if (old) {
+            throw new ConfigError(`${where}: unknown option "${old}": use ${OLD_OPTION_NAMES.get(old)}`);
+        }
+    }
+
+    const given = checkObject(options, OPTION_NAMES, 'options', { where, ErrorClass: ConfigError });
+    const { key, catchUp = 'latest', overlap = 'allow', labels = {} } = given;
+    /**
+     * @param {FieldProblem} problem
+     * @returns {never}
+     */
+    const fail = (problem) => {
+        throw new ConfigError(`${where}: "${problem.field}" ${problem.message}`);
+    };
 
     if (key === undefined) {
-        throw new ConfigError(`${where}: "key" is required: it tells the schedules of a lane apart, in their id`);
+        throw new ConfigError(`${where}: "key" is required: it names the schedule within its lane`);
     }
 
-    if ((given.cron === undefined) === (given.every === undefined)) {
-        throw new ConfigError(`${where}: "cron" or "every", exactly one`);
+    if (!isScheduleKey(key)) {
+        fail({
+            field: 'key',
+            message: `must have 1 to ${MAX_KEY_LENGTH} printable ASCII characters, without spaces at the ends`,
+        });
     }
 
-    if (!isSlotKey(key)) {
-        throw new ConfigError(
-            `${where}: "key" must have 1 to ${MAX_KEY_LENGTH} printable ASCII characters, without spaces at the ends`,
-        );
+    if (given.timing === undefined) {
+        throw new ConfigError(`${where}: "timing" is required: { cron, timeZone? } or { every }`);
     }
 
-    if (missed !== 'once' && missed !== 'skip') {
-        throw new ConfigError(`${where}: "missed" must be 'once' or 'skip'`);
+    // Code-defined: an interval counts from 1970, the same in every process and release
+    const parsed = parseTiming(given.timing, 0);
+
+    if (parsed.problem) {
+        fail(parsed.problem);
     }
 
-    if (overlap !== 'allow' && overlap !== 'skip') {
-        throw new ConfigError(`${where}: "overlap" must be 'allow' or 'skip'`);
+    const timing = /** @type {import('./schedule_timing.js').Timing} */ (parsed.timing);
+    const labelProblem = labelsProblem(labels);
+
+    if (labelProblem) {
+        fail(labelProblem);
     }
 
-    const timing = given.cron === undefined ? checkEvery(given, where) : checkCron(given, where);
-    const jitterMs = given.jitter === undefined ? 0 : parseDuration(given.jitter);
-
-    if (jitterMs === null || (given.jitter !== undefined && jitterMs < 1) || jitterMs > DAY_MS) {
-        throw new ConfigError(`${where}: "jitter" must be a positive duration of at most '1d'`);
+    if (catchUp !== 'latest' && catchUp !== 'none') {
+        fail({ field: 'catchUp', message: 'must be \'latest\' or \'none\'' });
     }
 
-    if (timing.kind === 'every' && jitterMs >= timing.ms) {
-        throw new ConfigError(`${where}: "jitter" must be less than "every"`);
+    if (overlap !== 'allow' && overlap !== 'prevent') {
+        fail({ field: 'overlap', message: 'must be \'allow\' or \'prevent\'' });
+    }
+
+    const jitter = parseJitter(given.jitter, timing);
+
+    if (jitter.problem) {
+        fail(jitter.problem);
+    }
+
+    let payloadJson;
+
+    try {
+        payloadJson = serializePayload(given.payload === undefined ? {} : given.payload, Infinity, where);
+    } catch (error) {
+        throw new ConfigError(/** @type {Error} */ (error).message, { cause: error });
     }
 
     return {
-        id: `${name}:${key}`,
         lane: name,
         key: /** @type {string} */ (key),
         timing,
-        spec: timing.kind === 'cron' ? `cron ${timing.cron.normalized} ${timing.timeZone}` : `every ${timing.ms}`,
-        payload: given.payload === undefined ? {} : given.payload,
-        missed,
-        overlap,
-        definition: lane,
-        nextAt: null,
-        retryDelayMs: 0,
-        jitterMs,
-        dueCache: null,
+        payload: JSON.parse(payloadJson),
+        payloadJson,
+        labels: /** @type {Record<string, string>} */ ({ ...(/** @type {object} */ (labels)) }),
+        catchUp: /** @type {'latest' | 'none'} */ (catchUp),
+        overlap: /** @type {'allow' | 'prevent'} */ (overlap),
+        jitterMs: /** @type {number | null} */ (jitter.jitterMs),
     };
 }
 
 /**
- * @param {Record<string, unknown>} given
- * @param {string} where
- * @returns {Timing}
+ * A new entry of the scheduler for a checked schedule: each mount gets its own.
+ * @param {CheckedSchedule} checked
+ * @param {import('./types.js').LaneDefinition} definition
+ * @returns {ScheduleEntry}
  */
-function checkCron(given, where) {
-    const timeZone = given.timezone ?? 'UTC';
+export function scheduleEntryOf(checked, definition) {
+    const { lane, key, timing, payloadJson, catchUp, overlap, jitterMs } = checked;
+    const stored = storedTimingOf(timing);
+    const base = {
+        cron: stored.cron,
+        timeZone: stored.timeZone,
+        everyMs: stored.every,
+        everyFromMs: stored.everyFrom === null ? null : stored.everyFrom.getTime(),
+        payloadJson,
+        catchUp,
+        overlap,
+        jitterMs,
+    };
+    const offsetMs = jitterOffsetOf(key, jitterMs);
 
-    if (typeof given.cron !== 'string') {
-        throw new ConfigError(`${where}: "cron" must be a string`);
-    }
-
-    if (!isTimeZone(timeZone)) {
-        throw new ConfigError(`${where}: "timezone" must be an IANA time zone, such as 'Europe/Berlin'`);
-    }
-
-    let cron;
-
-    try {
-        cron = parseCron(given.cron);
-    } catch (error) {
-        throw new ConfigError(`${where}: ${/** @type {Error} */ (error).message}`, { cause: error });
-    }
-
-    const timing = /** @type {const} */ ({ kind: 'cron', cron, timeZone: normalizeTimeZoneCase(/** @type {string} */ (timeZone)) });
-
-    if (nextCronTime(cron, timing.timeZone, Date.now(), FIRES_WITHIN_MS) === null) {
-        throw new ConfigError(`${where}: the cron ${JSON.stringify(given.cron)} never fires`);
-    }
-
-    return timing;
-}
-
-/**
- * @param {Record<string, unknown>} given
- * @param {string} where
- * @returns {Timing}
- */
-function checkEvery(given, where) {
-    if (given.timezone !== undefined) {
-        throw new ConfigError(`${where}: "timezone" is only for "cron": "every" counts in UTC`);
-    }
-
-    const ms = parseDuration(given.every);
-
-    if (ms === null || ms < SECOND_MS) {
-        throw new ConfigError(`${where}: "every" must be a duration of at least '1s', got ${JSON.stringify(given.every)}`);
-    }
-
-    if (ms > DAY_MS) {
-        throw new ConfigError(`${where}: "every" must be at most '1d': use cron, for example '0 0 * * 1' for weekly`);
-    }
-
-    if (ms > HOUR_MS && DAY_MS % ms !== 0) {
-        throw new ConfigError(
-            `${where}: "every" over 1 hour must divide 1 day ('2h', '3h', '4h', '6h', '8h', '12h', '1d'): use cron`,
-        );
-    }
-
-    return { kind: 'every', ms };
-}
-
-/**
- * @param {ScheduleEntry} entry
- * @param {number} afterMs
- * @returns {number | null} The first slot after the instant. Null: none within the runtime horizon.
- */
-export function nextSlot(entry, afterMs) {
-    const { timing } = entry;
-
-    if (timing.kind === 'every') {
-        return (Math.floor(afterMs / timing.ms) + 1) * timing.ms;
-    }
-
-    return nextCronTime(timing.cron, timing.timeZone, afterMs);
-}
-
-/**
- * @param {ScheduleEntry} entry
- * @param {number} atMs
- * @returns {number | null} The last slot at or before the instant.
- */
-export function latestSlot(entry, atMs) {
-    const { timing } = entry;
-
-    if (timing.kind === 'every') {
-        return Math.floor(atMs / timing.ms) * timing.ms;
-    }
-
-    return latestCronTime(timing.cron, timing.timeZone, atMs);
-}
-
-/**
- * @param {ScheduleEntry} entry
- * @param {number} slotMs
- * @returns {number | null} The slot before a slot: the catch-up reach counts from it.
- */
-export function previousSlot(entry, slotMs) {
-    const { timing } = entry;
-
-    if (timing.kind === 'every') {
-        return slotMs - timing.ms;
-    }
-
-    return previousCronTime(timing.cron, timing.timeZone, slotMs);
-}
-
-/**
- * The slot of a job, from its id. Only the scheduler and `schedules.runSlot()` make such ids; the jobs of the keyless
- * schedules of 9.x have them without a key.
- * @param {string} jobId The id of a job: `<lane>:<dedupeKey>`, or a ULID.
- * @returns {Date | null} Null: not the job of a slot.
- */
-export function scheduledAtOf(jobId) {
-    // A guard before the regex: the other jobs pay one `includes`
-    if (!jobId.includes(':schedule:')) {
-        return null;
-    }
-
-    const match = SLOT_ID_REGEXP.exec(jobId);
-
-    return match ? new Date(match[1]) : null;
-}
-
-/**
- * cyrb53: a public-domain 53-bit string hash, stable across Node.js versions (`Math.imul`).
- * @param {string} text
- * @returns {number} An integer in [0, 2^53).
- */
-export function cyrb53(text) {
-    let h1 = 0xDE_AD_BE_EF;
-    let h2 = 0x41_C6_CE_57;
-
-    for (let index = 0; index < text.length; index++) {
-        const code = /** @type {number} */ (text.codePointAt(index));
-
-        h1 = Math.imul(h1 ^ code, 2_654_435_761);
-        h2 = Math.imul(h2 ^ code, 1_597_334_677);
-    }
-
-    h1 = Math.imul(h1 ^ (h1 >>> 16), 2_246_822_507);
-    h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3_266_489_909);
-    h2 = Math.imul(h2 ^ (h2 >>> 16), 2_246_822_507);
-    h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3_266_489_909);
-
-    return (4_294_967_296 * (2_097_151 & h2)) + (h1 >>> 0);
-}
-
-/**
- * The jitter of a slot: below the jitter and below the gap to the next slot, so the due times keep the order of the
- * slots. Whole seconds when that limit is at least 1 s: the slots of one second share a fire. Every process computes
- * the same offset: the hash of `<schedule id>|<slot ms>` (an integer string). A change of this input changes every
- * offset.
- * @param {ScheduleEntry} entry
- * @param {number} slotMs
- * @param {number | null} nextSlotMs Null: no next slot within the horizon.
- * @returns {number}
- */
-export function jitterOffset(entry, slotMs, nextSlotMs) {
-    const limit = nextSlotMs === null ? entry.jitterMs : Math.min(entry.jitterMs, nextSlotMs - slotMs);
-    const unit = cyrb53(`${entry.id}|${slotMs}`) / (2 ** 53);
-
-    if (limit >= SECOND_MS) {
-        return Math.floor(unit * Math.floor(limit / SECOND_MS)) * SECOND_MS;
-    }
-
-    return Math.floor(unit * limit);
-}
-
-/**
- * @param {ScheduleEntry} entry
- * @param {number} slotMs
- * @returns {number} When the job of the slot is due: the slot plus its jitter. The slot itself without jitter.
- */
-export function dueOf(entry, slotMs) {
-    if (!entry.jitterMs) {
-        return slotMs;
-    }
-
-    if (entry.dueCache?.slot !== slotMs) {
-        const next = entry.timing.kind === 'every' ? slotMs + entry.timing.ms : nextSlot(entry, slotMs);
-
-        entry.dueCache = { slot: slotMs, due: slotMs + jitterOffset(entry, slotMs, next) };
-    }
-
-    return entry.dueCache.due;
-}
-
-/**
- * With jitter, at start(): the latest slot whose due time has come, and the next slot to track: the first one whose
- * due time is ahead. It may be a slot before `atMs`.
- * @param {ScheduleEntry} entry
- * @param {number} atMs
- * @returns {{ latest: number | null, nextAt: number | null }}
- */
-export function pendingSlots(entry, atMs) {
-    const slot = latestSlot(entry, atMs);
-
-    if (slot === null) {
-        return { latest: null, nextAt: nextSlot(entry, atMs) };
-    }
-
-    if (dueOf(entry, slot) <= atMs) {
-        return { latest: slot, nextAt: nextSlot(entry, slot) };
-    }
-
-    // Its slot has come, its due time has not: the slot before is due (due < next slot)
-    return { latest: previousSlot(entry, slot), nextAt: slot };
+    return {
+        id: `${lane}:${key}`,
+        lane,
+        key,
+        timing,
+        payload: checked.payload,
+        catchUp,
+        overlap,
+        offsetMs,
+        copy: { ...base, offsetMs, hash: definitionHashOf(base) },
+        definition,
+        nextAt: null,
+        retryDelayMs: 0,
+        definedInDatabase: false,
+    };
 }

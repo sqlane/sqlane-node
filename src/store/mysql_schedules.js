@@ -1,24 +1,33 @@
-// The schedules on MySQL, and on MariaDB (mariadb_schedules.js): their rows, and the fire of their slots. The SQL is
-// the same on both; only the insert of the jobs differs. See docs/design.md › Schedules.
+// The schedules on MySQL, and on MariaDB (mariadb_schedules.js): their rows, their coverage, and the fire of their
+// scheduled times. The SQL is the same on both; only the insert of the jobs differs. See docs/design.md › Schedules.
+import { scheduleJobsOf } from '../schedule_ids.js';
 import { runFire } from './fire_slots.js';
 import { insertJobsMysql } from './mysql_enqueue.js';
+import { copyColumns, runRegister } from './schedule_rows.js';
 
-/** Rows per statement of the registration */
-const CHUNK_SIZE = 500;
 const EPOCH = '\'1970-01-01\'';
 const NOW_MS = `TIMESTAMPDIFF(MICROSECOND, ${EPOCH}, UTC_TIMESTAMP(3)) DIV 1000`;
-const LAST_SLOT_MS = `TIMESTAMPDIFF(MICROSECOND, ${EPOCH}, s.last_slot_at) DIV 1000`;
-const PAUSED_AT_MS = `TIMESTAMPDIFF(MICROSECOND, ${EPOCH}, s.paused_at) DIV 1000`;
+/**
+ * @param {string} column
+ * @returns {string} Its epoch ms.
+ */
+const epochMs = column => `TIMESTAMPDIFF(MICROSECOND, ${EPOCH}, ${column}) DIV 1000`;
+/** The columns of a row, as toScheduleRow reads them */
+const ROW_COLUMNS = `s.id, s.lane, s.\`key\`, s.defined_in, s.last_job_id, s.definition_hash,
+    ${epochMs('s.last_slot_at')} AS last_slot_ms, ${epochMs('s.created_at')} AS created_at_ms,
+    ${epochMs('s.paused_at')} AS paused_at_ms, ${epochMs('s.next_scheduled_at')} AS next_ms`;
+const COPY_NAMES = ['timing_cron', 'timing_time_zone', 'timing_every_ms', 'every_from', 'payload', 'catch_up',
+    'overlap', 'jitter_ms', 'jitter_offset_ms', 'definition_hash'];
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('./fire_slots.js').ScheduleRow} ScheduleRow */
 
 /**
- * @param {number} ms
- * @returns {string} The UTC time, as DATETIME(3) reads it.
+ * @param {number | null} ms
+ * @returns {string | null} The UTC time, as DATETIME(3) reads it.
  */
-function toUtcDatetime(ms) {
-    return new Date(ms).toISOString().replace('T', ' ').replace('Z', '');
+export function toUtcDatetime(ms) {
+    return ms === null ? null : new Date(ms).toISOString().replace('T', ' ').replace('Z', '');
 }
 
 /**
@@ -28,6 +37,12 @@ function toUtcDatetime(ms) {
 const placeholders = values => values.map(() => '?').join(', ');
 
 /**
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+const msOrNull = value => (value === null || value === undefined ? null : Number(value));
+
+/**
  * @param {Record<string, unknown>} row
  * @returns {ScheduleRow}
  */
@@ -35,64 +50,192 @@ function toScheduleRow(row) {
     return {
         id: String(row.id),
         lane: String(row.lane),
-        spec: String(row.spec),
-        lastSlotMs: Number(row.last_slot_ms),
+        key: String(row.key),
+        definedIn: row.defined_in === 'database' ? 'database' : 'code',
+        lastSlotMs: msOrNull(row.last_slot_ms),
+        createdAtMs: Number(row.created_at_ms),
         lastJobId: row.last_job_id === null ? null : String(row.last_job_id),
-        pausedAtMs: row.paused_at_ms === null ? null : Number(row.paused_at_ms),
+        pausedAtMs: msOrNull(row.paused_at_ms),
+        definitionHash: row.definition_hash === null ? null : String(row.definition_hash),
+        nextMs: msOrNull(row.next_ms),
+    };
+}
+
+/**
+ * @param {import('../schedule.js').ScheduleCopy} copy
+ * @returns {unknown[]} The values of COPY_NAMES.
+ */
+function copyValues(copy) {
+    const columns = copyColumns(copy);
+
+    return COPY_NAMES.map(name => (name === 'every_from'
+        ? toUtcDatetime(copy.everyFromMs)
+        : columns[name]));
+}
+
+/** @type {import('./schedule_rows.js').RowStatements} */
+const ROW_STATEMENTS = {
+    readRows: (executor, p, ids, now) => readSchedules(executor, p, ids, now),
+    insertRows: async (executor, p, rows) => {
+        const sorted = rows.toSorted((a, b) => (a.id < b.id ? -1 : 1));
+
+        await executor.query(`
+            INSERT INTO ${p}schedules (id, lane, \`key\`, ${COPY_NAMES.join(', ')}, next_scheduled_at, fire_at,
+                created_at, updated_at)
+            VALUES ${sorted.map(() => `(?, ?, ?, ${placeholders(COPY_NAMES)}, ?, ?, ?, UTC_TIMESTAMP(3))`).join(', ')}
+            ON DUPLICATE KEY UPDATE id = id
+        `, sorted.flatMap(row => /** @type {unknown[]} */ ([row.id, row.lane, row.key]).concat(
+            copyValues(row.copy),
+            [toUtcDatetime(row.nextMs), toUtcDatetime(row.nextDueMs), toUtcDatetime(row.createdAtMs)],
+        )));
+    },
+    writeCopies: async (executor, p, writes) => {
+        // Rare: a definition changed. One statement per row
+        for (const write of writes.toSorted((a, b) => (a.id < b.id ? -1 : 1))) {
+            // Unguarded: true. Guarded: the latest handled time as read
+            const guard = [write.ifUnchanged === null, toUtcDatetime(write.ifUnchanged?.lastSlotMs ?? null)];
+
+            // oxlint-disable-next-line no-await-in-loop -- in id order, in the transaction of the caller
+            await executor.query(`
+                UPDATE ${p}schedules FORCE INDEX (PRIMARY)
+                   SET ${COPY_NAMES.map(name => `${name} = ?`).join(', ')},
+                       fire_at = CASE
+                           WHEN paused_at IS NOT NULL THEN NULL WHEN ? OR last_slot_at <=> ? THEN ? ELSE fire_at
+                       END,
+                       next_scheduled_at = CASE
+                           WHEN paused_at IS NOT NULL THEN NULL WHEN ? OR last_slot_at <=> ?
+                           THEN ? ELSE next_scheduled_at
+                       END,
+                       updated_at = UTC_TIMESTAMP(3)
+                 WHERE id = ? AND defined_in = 'code'
+            `, [
+                ...copyValues(write.copy),
+                ...guard,
+                toUtcDatetime(write.nextDueMs),
+                ...guard,
+                toUtcDatetime(write.nextMs),
+                write.id,
+            ]);
+        }
+    },
+    insertCoverage: async (executor, p, scopes, nowMs) => {
+        const sorted = scopes.toSorted((a, b) => {
+            if (a.lane !== b.lane) {
+                return a.lane < b.lane ? -1 : 1;
+            }
+
+            return a.scope < b.scope ? -1 : 1;
+        });
+        const now = toUtcDatetime(nowMs);
+
+        await executor.query(`
+            INSERT INTO ${p}schedule_coverage (lane, scope, covered_since, last_fired_at)
+            VALUES ${sorted.map(() => '(?, ?, ?, ?)').join(', ')}
+            ON DUPLICATE KEY UPDATE lane = lane
+        `, sorted.flatMap(({ lane, scope }) => [lane, scope, now, now]));
+    },
+};
+
+/**
+ * @param {string} column
+ * @param {{ id: string }[]} rows
+ * @param {(row: any) => unknown} value
+ * @param {string} otherwise
+ * @returns {{ sql: string, params: unknown[] }} `CASE id WHEN … END`.
+ */
+function caseOf(column, rows, value, otherwise) {
+    return {
+        sql: `${column} = CASE id ${rows.map(() => 'WHEN ? THEN ?').join(' ')} ELSE ${otherwise} END`,
+        params: rows.flatMap(row => [row.id, value(row)]),
     };
 }
 
 /** @type {Omit<import('./fire_slots.js').FireStatements, 'insertJobs'>} */
-const STATEMENTS = {
-    insertMissing: async (executor, p, candidates) => {
-        await executor.query(`
-            INSERT INTO ${p}schedules (id, lane, spec, last_slot_at, created_at, updated_at)
-            VALUES ${candidates.map(() => `(?, ?, ?, ${EPOCH}, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))`).join(', ')}
-            ON DUPLICATE KEY UPDATE id = id
-        `, candidates.flatMap(({ id, lane, spec }) => [id, lane, spec]));
-    },
+const FIRE_STATEMENTS = {
+    insertMissing: (executor, p, candidates) => ROW_STATEMENTS.insertRows(executor, p, candidates.map(candidate => ({
+        id: candidate.id,
+        lane: candidate.lane,
+        key: candidate.key,
+        copy: candidate.copy,
+        nextMs: candidate.nextMs,
+        nextDueMs: candidate.nextDueMs,
+        // Created just before the time: it fires
+        createdAtMs: candidate.slot - 1,
+    }))),
     lockRows: async (executor, p, ids) => {
         // FORCE INDEX: a locking read has no semi-consistent read, a scan would lock other rows
         const rows = await executor.query(`
-            SELECT s.id, s.lane, s.spec, s.last_job_id, ${LAST_SLOT_MS} AS last_slot_ms,
-                   ${PAUSED_AT_MS} AS paused_at_ms, ${NOW_MS} AS db_now_ms
+            SELECT ${ROW_COLUMNS}, ${NOW_MS} AS db_now_ms
               FROM ${p}schedules s FORCE INDEX (PRIMARY)
              WHERE s.id IN (${placeholders(ids)}) ORDER BY s.id FOR UPDATE SKIP LOCKED
         `, ids);
 
-        return { dbNowMs: rows.length ? Number(rows[0].db_now_ms) : null, rows: rows.map(toScheduleRow) };
-    },
-    findUnfinishedJobs: async (executor, p, jobIds) => {
-        const rows = await executor.query(`
-            SELECT id FROM ${p}jobs WHERE id IN (${placeholders(jobIds)}) AND status IN ('pending', 'running')
-        `, jobIds);
+        if (!rows.length) {
+            return { dbNowMs: null, rows: [] };
+        }
 
-        return new Set(rows.map(row => String(row.id)));
+        // The coverage of the scope (the key): a plain read, its stamps run in their own transactions
+        const coverage = await executor.query(`
+            SELECT lane, scope, ${epochMs('covered_since')} AS covered_since_ms,
+                   ${epochMs('last_fired_at')} AS last_fired_ms
+              FROM ${p}schedule_coverage WHERE (lane, scope) IN (${rows.map(() => '(?, ?)').join(', ')})
+        `, rows.flatMap(row => [row.lane, row.key]));
+        const coverageOf = new Map(coverage.map(row => [`${row.lane}:${row.scope}`, {
+            coveredSinceMs: Number(row.covered_since_ms),
+            lastFiredMs: row.last_fired_ms === null ? null : Number(row.last_fired_ms),
+        }]));
+
+        return {
+            dbNowMs: Number(rows[0].db_now_ms),
+            rows: rows.map(row => Object.assign(toScheduleRow(row), {
+                coverage: coverageOf.get(`${row.lane}:${row.key}`) ?? null,
+            })),
+        };
     },
-    updateCursors: async (executor, p, winners) => {
-        const cases = winners.map(() => 'WHEN ? THEN ?').join(' ');
-        /**
-         * @param {(winner: import('./fire_slots.js').Winner) => unknown} value
-         * @returns {unknown[]}
-         */
-        const params = value => winners.flatMap(winner => [winner.id, value(winner)]);
-        const withJob = winners.filter(winner => winner.jobId !== null);
+    findUnfinished: async (executor, p, schedules) => {
+        const rows = await executor.query(`
+            SELECT DISTINCT u.lane, u.schedule_key
+              FROM ${p}schedule_unfinished_jobs u
+              JOIN ${p}jobs j ON j.id = u.job_id AND j.status IN ('pending', 'blocked', 'running')
+             WHERE (u.lane, u.schedule_key) IN (${schedules.map(() => '(?, ?)').join(', ')})
+        `, schedules.flatMap(({ lane, key }) => [lane, key]));
+
+        return new Set(rows.map(row => `${row.lane}:${row.schedule_key}`));
+    },
+    updateRows: async (executor, p, writes) => {
+        const handled = writes.filter(write => write.slot !== null);
+        const withJob = writes.filter(write => write.job !== null);
+        const parts = [
+            ...handled.length ? [caseOf('last_slot_at', handled, write => toUtcDatetime(write.slot), 'last_slot_at')] : [],
+            caseOf('next_scheduled_at', writes, write => toUtcDatetime(write.nextMs), 'next_scheduled_at'),
+            caseOf('fire_at', writes, write => toUtcDatetime(write.fireAtMs), 'fire_at'),
+            ...withJob.length
+                ? [
+                        caseOf('last_job_id', withJob, write => write.job.id, 'last_job_id'),
+                        caseOf('last_job_scheduled_at', withJob, write => toUtcDatetime(write.slot),
+                            'last_job_scheduled_at'),
+                        caseOf('last_job_late', withJob, write => write.job.late, 'last_job_late'),
+                    ]
+                : [],
+        ];
 
         await executor.query(`
             UPDATE ${p}schedules FORCE INDEX (PRIMARY)
-               SET last_slot_at = CASE id ${cases} END,
-                   spec = CASE id ${cases} END,
-                   lane = CASE id ${cases} END,
-                   ${withJob.length ? `last_job_id = CASE id ${withJob.map(() => 'WHEN ? THEN ?').join(' ')} ELSE last_job_id END,` : ''}
-                   updated_at = UTC_TIMESTAMP(3)
-             WHERE id IN (${placeholders(winners)})
-        `, [
-            ...params(winner => toUtcDatetime(winner.slot)),
-            ...params(winner => winner.spec),
-            ...params(winner => winner.lane),
-            ...withJob.flatMap(winner => [winner.id, winner.jobId]),
-            ...winners.map(winner => winner.id),
-        ]);
+               SET ${parts.map(part => part.sql).join(', ')}, updated_at = UTC_TIMESTAMP(3)
+             WHERE id IN (${placeholders(writes)})
+        `, [...parts.flatMap(part => part.params), ...writes.map(write => write.id)]);
+
+        const copies = writes.filter(write => write.copy !== null);
+
+        if (copies.length) {
+            await ROW_STATEMENTS.writeCopies(executor, p, copies.map(write => ({
+                id: write.id,
+                copy: /** @type {import('../schedule.js').ScheduleCopy} */ (write.copy),
+                nextMs: write.nextMs,
+                nextDueMs: write.fireAtMs,
+                ifUnchanged: null,
+            })));
+        }
     },
 };
 
@@ -100,19 +243,18 @@ const STATEMENTS = {
  * Reads rows of schedules, without a lock, and the database clock: also when no row matches.
  * @param {Executor} executor
  * @param {string} p
- * @param {string[] | null} ids Null: every row.
+ * @param {string[]} ids
  * @param {() => number} now The clock of the process.
  * @returns {Promise<{ clock: import('./fire_slots.js').ClockSample, rows: ScheduleRow[] }>} Sorted by id.
  */
 export async function readSchedules(executor, p, ids, now) {
     const sentAt = now();
     const rows = await executor.query(`
-        SELECT s.id, s.lane, s.spec, s.last_job_id, ${LAST_SLOT_MS} AS last_slot_ms, ${PAUSED_AT_MS} AS paused_at_ms,
-               ${NOW_MS} AS db_now_ms
+        SELECT ${ROW_COLUMNS}, ${NOW_MS} AS db_now_ms
           FROM (SELECT 1 AS one) AS one
-          LEFT JOIN ${p}schedules s ON ${ids === null ? 'TRUE' : `s.id IN (${placeholders(ids)})`}
+          LEFT JOIN ${p}schedules s ON s.id IN (${ids.length ? placeholders(ids) : 'NULL'})
          ORDER BY s.id
-    `, ids ?? []);
+    `, ids);
     const receivedAt = now();
 
     return {
@@ -122,37 +264,67 @@ export async function readSchedules(executor, p, ids, now) {
 }
 
 /**
- * Inserts the missing rows of the schedules, with the database time as their cursor, then reads them all.
  * @param {Executor} executor
  * @param {string} p
- * @param {{ id: string, lane: string, spec: string }[]} schedules
+ * @param {import('../schedule.js').ScheduleEntry[]} entries
  * @param {() => number} now
  * @returns {Promise<{ clock: import('./fire_slots.js').ClockSample, rows: ScheduleRow[] }>}
  */
-export async function registerSchedules(executor, p, schedules, now) {
-    const sorted = schedules.toSorted((a, b) => (a.id < b.id ? -1 : 1));
-    /** @type {ScheduleRow[]} */
-    const rows = [];
-    let clock = null;
+export function registerSchedules(executor, p, entries, now) {
+    return runRegister({ executor, p, statements: ROW_STATEMENTS }, entries, now);
+}
 
-    for (let start = 0; start < sorted.length; start += CHUNK_SIZE) {
-        const chunk = sorted.slice(start, start + CHUNK_SIZE);
+/**
+ * Stamps the coverage of scopes that a runner fires: the rows that no other transaction holds and that no runner
+ * stamped in the last `minAgeMs`. A row last stamped more than `gapMs` ago starts a new continuous coverage.
+ * @param {Executor} executor In a queue transaction.
+ * @param {string} p
+ * @param {{ lane: string, scope: string }[]} scopes
+ * @param {{ gapMs: number, minAgeMs: number }} limits
+ * @returns {Promise<void>}
+ */
+export async function stampCoverage(executor, p, scopes, { gapMs, minAgeMs }) {
+    const locked = await executor.query(`
+        SELECT lane, scope FROM ${p}schedule_coverage
+         WHERE (lane, scope) IN (${scopes.map(() => '(?, ?)').join(', ')})
+           AND (last_fired_at IS NULL OR last_fired_at < TIMESTAMPADD(MICROSECOND, ? * -1000, UTC_TIMESTAMP(3)))
+         ORDER BY lane, scope FOR UPDATE SKIP LOCKED
+    `, [...scopes.flatMap(({ lane, scope }) => [lane, scope]), minAgeMs]);
 
-        // oxlint-disable-next-line no-await-in-loop -- one chunk after the other, in id order
-        await executor.query(`
-            INSERT INTO ${p}schedules (id, lane, spec, last_slot_at, created_at, updated_at)
-            VALUES ${chunk.map(() => '(?, ?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))').join(', ')}
-            ON DUPLICATE KEY UPDATE id = id
-        `, chunk.flatMap(({ id, lane, spec }) => [id, lane, spec]));
-
-        // oxlint-disable-next-line no-await-in-loop -- one chunk after the other
-        const read = await readSchedules(executor, p, chunk.map(({ id }) => id), now);
-
-        rows.push(...read.rows);
-        clock = read.clock;
+    if (!locked.length) {
+        return;
     }
 
-    return { clock: /** @type {import('./fire_slots.js').ClockSample} */ (clock), rows };
+    await executor.query(`
+        UPDATE ${p}schedule_coverage
+           SET covered_since = CASE
+                   WHEN last_fired_at IS NULL OR last_fired_at < TIMESTAMPADD(MICROSECOND, ? * -1000, UTC_TIMESTAMP(3))
+                   THEN UTC_TIMESTAMP(3) ELSE covered_since
+               END,
+               last_fired_at = UTC_TIMESTAMP(3)
+         WHERE (lane, scope) IN (${locked.map(() => '(?, ?)').join(', ')})
+    `, [gapMs, ...locked.flatMap(row => [row.lane, row.scope])]);
+}
+
+/**
+ * Inserts the rows of the unfinished jobs of scheduled times.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {Iterable<string>} jobIds The ids of the jobs that the insert created.
+ * @returns {Promise<void>}
+ */
+async function insertUnfinished(executor, p, jobIds) {
+    const found = scheduleJobsOf([...jobIds]);
+
+    if (!found.length) {
+        return;
+    }
+
+    await executor.query(`
+        INSERT INTO ${p}schedule_unfinished_jobs (lane, schedule_key, job_id)
+        VALUES ${found.map(() => '(?, ?, ?)').join(', ')}
+        ON DUPLICATE KEY UPDATE job_id = job_id
+    `, found.flatMap(({ lane, key, jobId }) => [lane, key, jobId]));
 }
 
 /**
@@ -161,15 +333,21 @@ export async function registerSchedules(executor, p, schedules, now) {
  */
 
 /**
- * The fire of the slots, with the insert of the jobs of a dialect.
+ * The fire of the scheduled times, with the insert of the jobs of a dialect.
  * @param {typeof insertJobsMysql} insertJobs
  * @returns {FireSlots}
  */
 export function fireSlotsWith(insertJobs) {
     /** @type {import('./fire_slots.js').FireStatements} */
     const statements = {
-        ...STATEMENTS,
-        insertJobs: (executor, p, jobs, { enqueueToken }) => insertJobs(executor, p, jobs, enqueueToken),
+        ...FIRE_STATEMENTS,
+        insertJobs: async (executor, p, jobs, { enqueueToken }) => {
+            const created = await insertJobs(executor, p, jobs, enqueueToken);
+
+            await insertUnfinished(executor, p, created);
+
+            return created;
+        },
     };
 
     return (executor, p, params) => runFire(executor, p, statements, params);

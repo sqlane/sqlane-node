@@ -10,6 +10,7 @@ import { chooseRows, shareLanesOfRequests } from '../../src/fair_share.js';
 import { buildNewJob } from '../../src/new_job.js';
 import { insertScheduledJobsPostgres } from '../../src/store/postgres_schedules.js';
 import { createStore } from '../../src/store/store.js';
+import { addScheduledJob } from './helpers/schedule_time.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
 import { handle, runnerOf } from '../support/runners.js';
@@ -92,9 +93,9 @@ describe('the group at enqueue', () => {
         await expect(groupOf(first.id)).resolves.toBe('a');
     });
 
-    test('the slot of a schedule, by schedules.runSlot(): the group of its payload', async () => {
-        const hourly = defineSchedule(convert, { key: 'hourly', every: '1h', payload: { queue: 'cron' } });
-        const { id } = await sqlane.schedules.runSlot(hourly);
+    test('the job of a schedule: the group of its payload', async () => {
+        const hourly = defineSchedule(convert, { key: 'hourly', timing: { every: '1h' }, payload: { queue: 'cron' } });
+        const { id } = await addScheduledJob(sqlane, hourly);
 
         await expect(groupOf(id)).resolves.toBe('cron');
     });

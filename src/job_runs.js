@@ -12,7 +12,7 @@ import { createForwardReply } from './forward_reply.js';
 import { nowUs, pauseRate } from './local_rates.js';
 import { serializePayload } from './payload.js';
 import { parseRateKey, rateKeyOf } from './rate_limit_shape.js';
-import { scheduledAtOf } from './schedule.js';
+import { jobScheduleOf } from './schedule_ids.js';
 
 /** @typedef {import('./store/store.js').ClaimedJob} ClaimedJob */
 /** @typedef {import('./registry.js').HandlerEntry} HandlerEntry */
@@ -112,7 +112,7 @@ export function contextOf(job, progress, forwardReply) {
             maxAttempts: claimed.maxAttempts,
             enqueuedAt: claimed.enqueuedAt,
             globalConcurrencyLimits: claimed.limits,
-            scheduledAt: scheduledAtOf(claimed.id),
+            schedule: jobScheduleOf(claimed.id),
             runAt: claimed.runAt,
             startedAt: claimed.startedAt,
             fairGroup: claimed.fairGroup,
@@ -144,7 +144,7 @@ export function contextOf(job, progress, forwardReply) {
  * @param {import('./store/store.js').Store} params.store
  * @param {import('./defaults.js').ResolvedDefaults} params.defaults
  * @param {import('./types.js').Logger | undefined} params.logger
- * @param {(event: import('./types.js').SqlaneEvent) => void} params.emit
+ * @param {(event: import('./types.js').EmittedEvent) => void} params.emit
  * @param {(operation: string, error: unknown) => void} params.reportError
  * @param {(lane: string) => void} params.onReplyAdded A reply job of the lane was added: its commit is to come.
  * @param {(lane: string) => void} params.onForwarded The next job of a forward, of the lane, committed.

@@ -6,6 +6,7 @@ import { createSqlane, defineHandler, defineLane, defineSchedule, FatalJobError 
 import { createRunner } from '../../src/create_runner.js';
 import { connectTestDatabase } from '../support/test_database.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
+import { addScheduledJob } from './helpers/schedule_time.js';
 
 /** @type {import('../support/test_database.js').TestDatabaseConnection} */
 let database;
@@ -75,8 +76,8 @@ async function waitFor(condition, timeoutMs = 5000) {
 
 /** Moves the cursors of the schedules 2 hours back */
 const BACK_2_HOURS = {
-    postgres: (/** @type {string} */ p) => `UPDATE ${p}schedules SET last_slot_at = last_slot_at - interval '2 hours'`,
-    mysql: (/** @type {string} */ p) => `UPDATE ${p}schedules SET last_slot_at = last_slot_at - INTERVAL 2 HOUR`,
+    postgres: (/** @type {string} */ p) => `UPDATE ${p}schedules SET created_at = created_at - interval '2 hours'`,
+    mysql: (/** @type {string} */ p) => `UPDATE ${p}schedules SET created_at = created_at - INTERVAL 2 HOUR`,
 };
 
 /**
@@ -132,7 +133,7 @@ test('a job that fails for good after the unmount of its handler: the failure la
 test('a schedule mounted without the handler of its lane fires: its jobs wait for a process that handles the lane',
     async () => {
         const { runner, p } = await freshRunner();
-        const tick = defineSchedule(defineLane({ name: 'tick' }), { key: 'a', every: '1s' });
+        const tick = defineSchedule(defineLane({ name: 'tick' }), { key: 'a', timing: { every: '1s' } });
 
         runner.mount([tick]);
         await runner.start();
@@ -174,11 +175,11 @@ test('drain(): runs the jobs of the mounted lanes that no pause holds', async ()
     await expect(runner.drain()).resolves.toStrictEqual({ completed: 1, retried: 0, failed: 0 });
 });
 
-test('schedules.runSlot() without a runner, then the fire of the same slot: one job, which the cursor records',
+test('the job of a time added before its fire: one job, which the row records as its last',
     async () => {
         const { sqlane, runner, p, events } = await freshRunner();
-        const hourly = defineSchedule(defineLane({ name: 'tick' }), { key: 'a', every: '1h', overlap: 'skip' });
-        // A process that registered the schedule before: its cursor goes 2 hours back, the latest slot is due, late
+        const hourly = defineSchedule(defineLane({ name: 'tick' }), { key: 'a', timing: { every: '1h' } });
+        // A process that registered the schedule before: its row was created 2 hours back, the latest time is due
         const before = createSqlane({ adapter: testAdapter.adapter, tablePrefix: p });
         const beforeRunner = createRunner(before);
 
@@ -191,33 +192,32 @@ test('schedules.runSlot() without a runner, then the fire of the same slot: one 
         const slot = Math.floor(Date.now() / 3_600_000) * 3_600_000;
         const jobId = `tick:schedule:a:${new Date(slot).toISOString()}`;
 
-        await expect(sqlane.schedules.runSlot(hourly)).resolves.toStrictEqual({ id: jobId, created: true });
+        await expect(addScheduledJob(sqlane, hourly)).resolves.toStrictEqual({ id: jobId, created: true });
         runner.mount([hourly]);
         await runner.start();
         await waitFor(() => events.some(event => event.type === 'schedule_fired'));
         expect(events.filter(event => event.type === 'schedule_fired')).toMatchObject([{ jobId, late: true }]);
-        // overlap: 'skip' checks the job of the cursor: the job of runSlot()
         await expect(database.query(`SELECT last_job_id FROM ${p}schedules`)).resolves.toStrictEqual([
             { last_job_id: jobId },
         ]);
-        await expect(sqlane.schedules.runSlot(hourly, { at: new Date(slot) })).resolves.toStrictEqual({
+        await expect(addScheduledJob(sqlane, hourly, { at: new Date(slot) })).resolves.toStrictEqual({
             id: jobId,
             created: false,
         });
         await expect(readJobs(p)).resolves.toStrictEqual([{ id: jobId, lane: 'tick', status: 'pending' }]);
     });
 
-test('schedules.runSlot(), then drain(): the job of the slot runs, with the payload of the schedule', async () => {
+test('the job of a schedule, then drain(): it runs, with the payload of the schedule', async () => {
     const { sqlane, runner } = await freshRunner();
     const report = defineLane({ name: 'report' });
-    const daily = defineSchedule(report, { key: 'daily', cron: '0 6 * * *', payload: { kind: 'full' } });
+    const daily = defineSchedule(report, { key: 'daily', timing: { cron: '0 6 * * *' }, payload: { kind: 'full' } });
     /** @type {unknown[]} */
     const payloads = [];
 
     runner.mount([defineHandler(report, ({ payload }) => {
         payloads.push(payload);
     })]);
-    await sqlane.schedules.runSlot(daily, { connection: testAdapter.pool });
+    await addScheduledJob(sqlane, daily, { connection: testAdapter.pool });
     await expect(runner.drain()).resolves.toStrictEqual({ completed: 1, retried: 0, failed: 0 });
     expect(payloads).toStrictEqual([{ kind: 'full' }]);
 });

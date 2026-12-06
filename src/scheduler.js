@@ -1,9 +1,10 @@
-// The scheduler of an instance: one timer for the earliest slot of its schedules, and the fire of the due slots. No
-// leader: every started process with a schedule tries its slots, and the cursor row of the schedule lets one of them
-// add the job. See docs/design.md › Schedules.
+// The scheduler of an instance: one timer for the earliest due time of its code-defined schedules, the fire of the
+// due times, and the coverage stamps of its schedules. No leader: every started process with a schedule tries its
+// times, and the row of the schedule lets one of them decide each. See docs/design.md › Schedules.
 import { ConfigError, InvalidConcurrencyLimitError, InvalidOptionsError, PayloadTooLargeError } from './errors.js';
 import { buildNewJob } from './new_job.js';
-import { dueOf, latestSlot, nextSlot, pendingSlots, previousSlot } from './schedule.js';
+import { dueOf, latestDueTime, nextAndDue } from './schedule_decision.js';
+import { nextTime } from './schedule_timing.js';
 import { isConnectionError, isTransientDbError } from './transient_error.js';
 
 /** @typedef {import('./schedule.js').ScheduleEntry} ScheduleEntry */
@@ -14,9 +15,16 @@ import { isConnectionError, isTransientDbError } from './transient_error.js';
 
 /**
  * @typedef {object} SchedulerTimings
- * @property {number} graceMs A slot is on time while the database time minus the slot is at most this.
- * @property {number} futureMs A slot more than this ahead of the database time is deferred.
- * @property {number} catchUpReachMs A late slot runs if the cursor is at most one period plus this older.
+ * @property {number} lateMs A job added more than this after its due time is late.
+ * @property {number} futureMs A due time more than this ahead of the database time is deferred.
+ * @property {number} gapMs Coverage: stamps further apart than this start a new continuous coverage; a time due more
+ *     than this before it passed with no runner.
+ * @property {number} catchUpMs `catchUp: 'latest'` adds the job of a time that passed with no runner while it is at
+ *     most this old.
+ * @property {number} stampEveryMs The longest time between two coverage stamps of a process: its timer sleeps at most
+ *     this while it has a schedule.
+ * @property {number} stampMinAgeMs A process stamps at most this often, and skips a scope that any process stamped
+ *     this recently.
  * @property {number} recheckMs When a busy row is read again; doubles while it stays busy.
  * @property {number} maxRecheckMs
  * @property {number} maxSleepMs The longest sleep of the timer: wall-clock jumps, the limit of setTimeout.
@@ -33,9 +41,12 @@ import { isConnectionError, isTransientDbError } from './transient_error.js';
 
 /** @type {SchedulerTimings} */
 export const DEFAULT_SCHEDULER_TIMINGS = {
-    graceMs: 60_000,
+    lateMs: 60_000,
     futureMs: 1000,
-    catchUpReachMs: 86_400_000,
+    gapMs: 60_000,
+    catchUpMs: 86_400_000,
+    stampEveryMs: 15_000,
+    stampMinAgeMs: 5000,
     recheckMs: 1000,
     maxRecheckMs: 60_000,
     maxSleepMs: 60_000,
@@ -49,57 +60,64 @@ export const DEFAULT_SCHEDULER_TIMINGS = {
     monotonic: () => performance.now(),
     onWake: null,
 };
+/** Scopes per coverage stamp transaction */
+const STAMP_CHUNK = 500;
 /** A step of the process clock larger than this drops the samples of the skew */
 const CLOCK_STEP_MS = 1000;
-/** The steps of the walk from the next slot to the latest due one, before a search */
-const MAX_WALK = 100;
 /** The shortest wait of a deferred slot */
 const MIN_DEFER_MS = 100;
 
 /**
  * @param {ScheduleEntry} entry
- * @param {number} nowMs Database time.
- * @returns {number | null} The latest due slot.
- */
-function latestDue(entry, nowMs) {
-    let slot = /** @type {number} */ (entry.nextAt);
-
-    for (let step = 0; step < MAX_WALK; step++) {
-        const next = nextSlot(entry, slot);
-
-        if (next === null || (entry.jitterMs ? dueOf(entry, next) : next) > nowMs) {
-            return slot;
-        }
-
-        slot = next;
-    }
-
-    return entry.jitterMs ? pendingSlots(entry, nowMs).latest : latestSlot(entry, nowMs);
-}
-
-/**
- * @param {ScheduleEntry} entry
  * @param {number} slot
- * @returns {number} When the job of the slot is due.
+ * @returns {number} When the job of the scheduled time is due: plus the jitter offset.
  */
 function dueAt(entry, slot) {
-    return entry.jitterMs ? dueOf(entry, slot) : slot;
+    return entry.offsetMs ? dueOf(slot, entry.offsetMs, nextTime(entry.timing, slot)) : slot;
 }
 
 /**
- * The next slot to track after a decided or busy slot. Without jitter: after now, the latest due slot rule. With
- * jitter: right after the slot, whose due time may be ahead.
+ * The time to track after a decided or busy time: the next one. Its due time may have come (with jitter, or late):
+ * the next tick takes the latest due one.
  * @param {ScheduleEntry} entry
  * @param {number} slot
- * @param {number} dbNow
  * @returns {number | null}
  */
-function advance(entry, slot, dbNow) {
-    if (entry.jitterMs) {
-        return nextSlot(entry, slot);
-    }
+function advance(entry, slot) {
+    return nextTime(entry.timing, slot);
+}
 
-    return nextSlot(entry, Math.max(dbNow, slot));
+/**
+ * The time to track from now, when no time is due: the first whose due time is ahead.
+ * @param {ScheduleEntry} entry
+ * @param {number | null} latest The latest time whose due time has come.
+ * @param {number} nowMs
+ * @returns {number | null}
+ */
+function firstAhead(entry, latest, nowMs) {
+    return nextTime(entry.timing, latest ?? nowMs - entry.offsetMs - 1);
+}
+
+/**
+ * @param {ScheduleEntry} entry
+ * @param {number} slot
+ * @returns {SlotCandidate}
+ */
+export function candidateOf(entry, slot) {
+    const { nextMs, nextDueMs } = nextAndDue(entry.timing, entry.offsetMs, slot);
+
+    return {
+        id: entry.id,
+        lane: entry.lane,
+        key: entry.key,
+        slot,
+        due: entry.offsetMs ? dueOf(slot, entry.offsetMs, nextMs) : slot,
+        nextMs,
+        nextDueMs,
+        catchUp: entry.catchUp,
+        overlap: entry.overlap,
+        copy: entry.copy,
+    };
 }
 
 /**
@@ -109,7 +127,7 @@ function advance(entry, slot, dbNow) {
  * @property {number} maxPayloadBytes
  * @property {string | null} notifyChannel
  * @property {(lane: string) => void} onCreated After the commit of a fire: once per lane that got a job.
- * @property {(event: import('./types.js').SqlaneEvent) => void} emit
+ * @property {(event: import('./types.js').EmittedEvent) => void} emit
  * @property {import('./types.js').Logger | undefined} logger
  * @property {Partial<SchedulerTimings>} [timings] For tests.
  */
@@ -209,6 +227,8 @@ export function createScheduler({
     const failingIds = new Set();
     /** The fires succeed again after failures: the next results log it */
     let recovering = false;
+    /** The local time of the last coverage stamp of this process */
+    let lastStampAt = -Infinity;
 
     /** @returns {number} The database time, as this process estimates it. */
     const dbTime = () => now() + skewMs;
@@ -282,27 +302,9 @@ export function createScheduler({
     }
 
     /**
-     * @param {ScheduleEntry} entry
-     * @param {number} slot
-     * @returns {SlotCandidate}
-     */
-    function candidateOf(entry, slot) {
-        return {
-            id: entry.id,
-            lane: entry.lane,
-            spec: entry.spec,
-            slot,
-            due: entry.jitterMs ? dueOf(entry, slot) : slot,
-            missed: entry.missed,
-            overlap: entry.overlap,
-            catchUpFrom: (previousSlot(entry, slot) ?? -Infinity) - t.catchUpReachMs,
-        };
-    }
-
-    /**
      * @param {ScheduleEntry} entry The entry of the fire, as it was when the fire began.
-     * @param {SlotCandidate} candidate
-     * @param {boolean} late Due now; on time: due at the slot.
+     * @param {{ slot: number, due: number }} candidate
+     * @param {boolean} late Added now; else due at its due time.
      * @returns {import('./new_job.js').NewJob}
      */
     function buildJob(entry, candidate, late) {
@@ -310,7 +312,7 @@ export function createScheduler({
         let options = late ? {} : { runAt: new Date(candidate.due) };
 
         // A late catch-up keeps its jitter: the schedules do not all run in the same second after an outage
-        if (late && entry.jitterMs) {
+        if (late && entry.offsetMs) {
             options = { delay: candidate.due - candidate.slot };
         }
 
@@ -323,6 +325,63 @@ export function createScheduler({
             maxPayloadBytes,
             slot: { at: candidate.slot, key: entry.key },
         });
+    }
+
+    /**
+     * Stamps the coverage of the schedules of this process: at most once per `stampMinAgeMs`.
+     * @returns {Promise<void>}
+     */
+    async function stamp() {
+        const localNow = now();
+
+        if (localNow - lastStampAt < t.stampMinAgeMs) {
+            return;
+        }
+
+        const scopes = [...entries.values()]
+            .filter(entry => !entry.definedInDatabase)
+            .map(entry => ({ lane: entry.lane, scope: entry.key }));
+
+        if (!scopes.length) {
+            return;
+        }
+
+        lastStampAt = localNow;
+
+        try {
+            for (let start = 0; start < scopes.length; start += STAMP_CHUNK) {
+                // oxlint-disable-next-line no-await-in-loop -- one transaction at a time
+                await store.stampCoverage(scopes.slice(start, start + STAMP_CHUNK), {
+                    gapMs: t.gapMs,
+                    minAgeMs: t.stampMinAgeMs,
+                });
+            }
+        } catch (error) {
+            // Tried again at the next tick. A fire without it reads a coverage whose last stamp is over gapMs old as
+            // starting now (coverageStartOf): never a coverage that it lacks
+            lastStampAt = -Infinity;
+            logFailure(error, scopes.map(({ lane, scope }) => ({ id: `${lane}:${scope}` })));
+        }
+    }
+
+    /**
+     * A mounted schedule whose lane and key a database-defined schedule holds: not fired here, reported once.
+     * @param {ScheduleEntry} entry
+     */
+    function reportDefinedInDatabase(entry) {
+        entry.nextAt = null;
+
+        if (entry.definedInDatabase) {
+            return;
+        }
+
+        entry.definedInDatabase = true;
+
+        const error = new ConfigError(`the code-defined schedule "${entry.key}" of lane "${entry.lane}" is not fired: `
+            + 'a database-defined schedule holds its lane and key');
+
+        logger?.error({ error, lane: entry.lane, scheduleKey: entry.key }, `sqlane: ${error.message}`);
+        emit({ type: 'error', operation: 'schedule_defined_in_database', error });
     }
 
     /** A fire or a read succeeded: after failures, the next results log the recovery once */
@@ -348,7 +407,7 @@ export function createScheduler({
 
         failing = true;
         logger?.error(details, 'sqlane: schedules could not enqueue their slots');
-        emit({ type: 'error', operation: 'schedule', error });
+        emit({ type: 'error', operation: 'schedule_fire', error });
     }
 
     /**
@@ -366,8 +425,7 @@ export function createScheduler({
             ),
             notifyChannel,
             now,
-            graceMs: t.graceMs,
-            futureMs: t.futureMs,
+            limits: { futureMs: t.futureMs, lateMs: t.lateMs, gapMs: t.gapMs, catchUpMs: t.catchUpMs },
         });
     }
 
@@ -417,7 +475,7 @@ export function createScheduler({
                 } else {
                     failingIds.add(id);
                     logger?.error({ error, scheduleId: id }, 'sqlane: a schedule could not enqueue its slot');
-                    emit({ type: 'error', operation: 'schedule', error });
+                    emit({ type: 'error', operation: 'schedule_fire', error });
                 }
 
                 outcome.failed.push(...chunk);
@@ -525,7 +583,6 @@ export function createScheduler({
             return entry && entry === captured.get(id) ? entry : undefined;
         };
         const localNow = now();
-        const dbNow = dbTime();
         /** @type {Set<string>} */
         const createdLanes = new Set();
 
@@ -543,22 +600,26 @@ export function createScheduler({
             rechecks.delete(decided.id);
             failingIds.delete(decided.id);
 
-            // A schedule removed during the fire: its slot is decided all the same
+            // A schedule removed during the fire: its time is decided all the same
             if (entry) {
                 entry.retryDelayMs = 0;
                 retryAt.delete(entry.id);
-                entry.nextAt = advance(entry, decided.slot, dbNow);
+                entry.nextAt = advance(entry, decided.slot);
+
+                if (decided.outcome === 'defined_in_database') {
+                    reportDefinedInDatabase(entry);
+                }
             }
 
             if (decided.created) {
                 createdLanes.add(decided.lane);
             }
 
-            if (decided.outcome === 'enqueued' || decided.outcome === 'skipped') {
+            if (decided.outcome === 'add' || decided.outcome === 'overlap_dropped') {
                 emit({
                     type: 'schedule_fired',
-                    scheduleId: decided.id,
                     lane: decided.lane,
+                    scheduleKey: decided.key,
                     scheduledAt: new Date(decided.slot),
                     late: decided.late,
                     jobId: decided.jobId,
@@ -591,7 +652,7 @@ export function createScheduler({
             recheck.delayMs = delayMs;
             recheck.fired = false;
 
-            if (!recheck.warned && localNow - recheck.since > t.graceMs) {
+            if (!recheck.warned && localNow - recheck.since > t.lateMs) {
                 recheck.warned = true;
                 logger?.warn(
                     { scheduleId: id, busyMs: localNow - recheck.since },
@@ -600,13 +661,13 @@ export function createScheduler({
             }
 
             rechecks.set(id, recheck);
-            entry.nextAt = advance(entry, candidate.slot, dbNow);
+            entry.nextAt = advance(entry, candidate.slot);
         }
 
         for (const id of outcome.deferred) {
             const candidate = /** @type {SlotCandidate} */ (byId.get(id));
             const entry = entryOf(id);
-            const dbNowMs = outcome.dbNowMs ?? dbNow;
+            const dbNowMs = outcome.dbNowMs ?? dbTime();
             const waitMs = candidate.due - dbNowMs;
             // The entry waits for its earliest tracked slot, not for the deferred one: after a forward step of the
             // process clock, the slots before the deferred one come first, with the skew that this fire corrected
@@ -623,8 +684,8 @@ export function createScheduler({
                 recheck.fired = false;
             }
 
-            // The deferred slot stays tracked
-            if (entry?.jitterMs) {
+            // The deferred time stays tracked, with jitter (its due time is after the next time's)
+            if (entry?.offsetMs) {
                 entry.nextAt = candidate.slot;
             }
         }
@@ -693,12 +754,13 @@ export function createScheduler({
                 continue;
             }
 
-            if (row && (row.lastSlotMs >= candidate.slot || (row.pausedAtMs ?? null) !== null)) {
-                // The holder took the slot: the usual case. Or the schedule is paused: decided, not fired (its entry
+            if (row && ((row.lastSlotMs ?? row.createdAtMs) >= candidate.slot || row.pausedAtMs !== null
+                || row.definedIn !== 'code')) {
+                // The holder took the time: the usual case. Or the schedule is paused: decided, not fired (its entry
                 // moved on at the busy fire)
                 rechecks.delete(candidate.id);
-            } else if (!row && dbNowMs - candidate.due > t.graceMs) {
-                // A late slot never creates a row
+            } else if (!row && dbNowMs - candidate.due > t.lateMs) {
+                // A late time never creates a row
                 rechecks.delete(candidate.id);
             } else {
                 known.fired = true;
@@ -721,6 +783,9 @@ export function createScheduler({
             await registerPending();
         }
 
+        // Before the fires: a fire reads the coverage that this stamp may start
+        await stamp();
+
         const due = [...rechecks.values()].filter(known => known.at <= now());
 
         if (due.length) {
@@ -740,16 +805,10 @@ export function createScheduler({
 
             retryAt.delete(entry.id);
 
-            const slot = latestDue(entry, nowMs);
+            // The latest time whose due time has come: the earlier ones are superseded
+            const slot = latestDueTime(entry.timing, entry.offsetMs, nowMs) ?? entry.nextAt;
 
-            if (slot !== null && (nowMs - dueAt(entry, slot) <= t.graceMs || entry.missed === 'once')) {
-                candidates.push(candidateOf(entry, slot));
-            } else if (entry.jitterMs && slot !== null) {
-                // Late, with missed: 'skip': nothing to write
-                entry.nextAt = nextSlot(entry, slot);
-            } else {
-                entry.nextAt = nextSlot(entry, nowMs);
-            }
+            candidates.push(candidateOf(entry, slot));
         }
 
         await fire(candidates);
@@ -764,7 +823,8 @@ export function createScheduler({
 
         const localNow = now();
         const dbNow = dbTime();
-        let delayMs = t.maxSleepMs;
+        // The coverage stamps: at least every stampEveryMs while there is a schedule
+        let delayMs = entries.size ? Math.min(t.maxSleepMs, t.stampEveryMs) : t.maxSleepMs;
 
         if (pending.size) {
             delayMs = Math.min(delayMs, registerRetryAt - localNow);
@@ -840,27 +900,28 @@ export function createScheduler({
         const candidates = [];
 
         for (const entry of batch) {
-            let slot;
-
-            if (entry.jitterMs) {
-                // The latest slot whose due time has come; the next one to track may be before now
-                ({ latest: slot, nextAt: entry.nextAt } = pendingSlots(entry, nowMs));
-            } else {
-                slot = latestSlot(entry, nowMs);
-                entry.nextAt = nextSlot(entry, nowMs);
-            }
-
             const row = rowsById.get(entry.id);
 
+            if (row && row.definedIn !== 'code') {
+                reportDefinedInDatabase(entry);
+                continue;
+            }
+
+            // The latest time whose due time has come; the next one to track may be before now
+            const slot = latestDueTime(entry.timing, entry.offsetMs, nowMs);
+
+            entry.nextAt = firstAhead(entry, slot, nowMs);
+
             // Only the candidates that the transaction would not reject anyway
-            if (slot !== null && row && row.lastSlotMs < slot
-                && (nowMs - dueAt(entry, slot) <= t.graceMs || (entry.missed === 'once' && row.spec === entry.spec))) {
+            if (slot !== null && row && (row.lastSlotMs ?? row.createdAtMs) < slot && row.pausedAtMs === null) {
                 // Due: a failed fire keeps it
                 entry.nextAt = slot;
                 candidates.push(candidateOf(entry, slot));
             }
         }
 
+        // Before the fires: a fire reads the coverage that this stamp may start
+        await stamp();
         await fire(candidates);
     }
 
@@ -915,7 +976,7 @@ export function createScheduler({
      */
     function check(entry, where) {
         try {
-            buildJob(entry, candidateOf(entry, 0), true);
+            buildJob(entry, { slot: 0, due: 0 }, true);
         } catch (error) {
             if (error instanceof InvalidOptionsError || error instanceof PayloadTooLargeError
                 || error instanceof InvalidConcurrencyLimitError) {
@@ -929,7 +990,9 @@ export function createScheduler({
     return {
         add: (entry) => {
             if (entries.has(entry.id)) {
-                throw new ConfigError(`mount(): the schedule "${entry.id}" is mounted here already`);
+                throw new ConfigError(
+                    `mount(): the schedule "${entry.key}" of lane "${entry.lane}" is mounted here already`,
+                );
             }
 
             entries.set(entry.id, entry);

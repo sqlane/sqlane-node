@@ -17,6 +17,7 @@ import {
 import { pgAdapter } from '../../src/adapters/pg.js';
 import { createStore } from '../../src/store/store.js';
 import { hookAdapter } from './helpers/hook_adapter.js';
+import { addScheduledJob } from './helpers/schedule_time.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
 import { handle, testLane, runnerOf, schedule } from '../support/runners.js';
@@ -1104,7 +1105,7 @@ describe('schedules', () => {
         }
 
         // No handler: the job of a slot stays pending
-        runnerOf(sqlane).mount([schedule('slow', { every: '1s', overlap: 'skip' })]);
+        runnerOf(sqlane).mount([schedule('slow', { every: '1s', overlap: 'prevent' })]);
         await runnerOf(sqlane).start();
 
         const first = /** @type {string} */ (await nextSlot());
@@ -1141,16 +1142,21 @@ describe('schedules', () => {
         await expect(nextSlot()).resolves.toMatch(/^slow:schedule:/);
     }, 30_000);
 
-    test('after a remove, a slot run by hand again adds a new job', async () => {
-        const { sqlane } = await fresh();
-        const at = new Date('2026-01-01T00:00:00.000Z');
-        const nightly = schedule('nightly', { cron: '0 0 * * *' });
-        const { id } = await sqlane.schedules.runSlot(nightly, { at });
+    test('after a remove, the job of a scheduled time can be added again; its unfinished row goes and comes back',
+        async () => {
+            const { sqlane, p } = await fresh();
+            const at = new Date('2026-01-01T00:00:00.000Z');
+            const nightly = schedule('nightly', { cron: '0 0 * * *' });
+            const { id } = await addScheduledJob(sqlane, nightly, { at });
+            const unfinished = () => raw(`SELECT job_id FROM ${p}schedule_unfinished_jobs`);
 
-        await expect(sqlane.schedules.runSlot(nightly, { at })).resolves.toMatchObject({ created: false });
-        await sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: [id] });
-        await expect(sqlane.schedules.runSlot(nightly, { at })).resolves.toMatchObject({ id, created: true });
-    });
+            await expect(addScheduledJob(sqlane, nightly, { at })).resolves.toMatchObject({ created: false });
+            await expect(unfinished()).resolves.toStrictEqual([{ job_id: id }]);
+            await sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: [id] });
+            await expect(unfinished()).resolves.toStrictEqual([]);
+            await expect(addScheduledJob(sqlane, nightly, { at })).resolves.toMatchObject({ id, created: true });
+            await expect(unfinished()).resolves.toStrictEqual([{ job_id: id }]);
+        });
 });
 
 describe('wakes, hints and the work after the commit', () => {
@@ -1883,6 +1889,7 @@ describe('the replies of cancel and remove', () => {
             lane: 'ping',
             attempt: 3,
             fairGroup: 'g1',
+            schedule: null,
             replyLane: 'refused_done',
             error: /** @type {any} */ (events[0]).error,
         });

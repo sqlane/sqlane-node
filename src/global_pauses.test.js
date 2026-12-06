@@ -3,12 +3,12 @@ import { createSqlane } from './create_sqlane.js';
 import { defineLane } from './define_lane.js';
 import { defineSchedule } from './define_schedule.js';
 import { ConfigError, InvalidOptionsError } from './errors.js';
-import { createGlobalPauses, PLACEHOLDER_SPEC, scheduleOf } from './global_pauses.js';
+import { createGlobalPauses, scheduleOf } from './global_pauses.js';
 
 const report = defineLane({ name: 'report' });
 /** A pool given as the connection: the fake adapter commits on it at once */
 const pool = { pool: true };
-const daily = defineSchedule(report, { key: 'daily:eu', cron: '0 6 * * *', timezone: 'Europe/Berlin' });
+const daily = defineSchedule(report, { key: 'daily:eu', timing: { cron: '0 6 * * *', timeZone: 'Europe/Berlin' } });
 
 /**
  * A store in memory: the calls of its pause methods, and the stats and the paused lanes that it reads.
@@ -149,51 +149,42 @@ describe('the params of a pause', () => {
 });
 
 describe('the schedule of a pause', () => {
-    test('a definition: its id, lane and spec', () => {
-        expect(scheduleOf(daily, 'w')).toStrictEqual({
-            id: 'report:daily:eu', lane: 'report', spec: 'cron 0 6 * * * Europe/Berlin',
-        });
+    test('a definition: its id, lane and key', () => {
+        expect(scheduleOf(daily, 'w')).toStrictEqual({ id: 'report:daily:eu', lane: 'report', key: 'daily:eu' });
     });
 
-    test('an id: the lane before its first colon, the placeholder spec', () => {
-        expect(scheduleOf('report:daily:eu', 'w')).toStrictEqual({
-            id: 'report:daily:eu', lane: 'report', spec: PLACEHOLDER_SPEC,
-        });
+    test('a reference { lane, key }: the lane a name or a definition', () => {
+        expect(scheduleOf({ lane: 'report', key: 'daily:eu' }, 'w'))
+            .toStrictEqual({ id: 'report:daily:eu', lane: 'report', key: 'daily:eu' });
+        expect(scheduleOf({ lane: report, key: 'weekly' }, 'w'))
+            .toStrictEqual({ id: 'report:weekly', lane: 'report', key: 'weekly' });
     });
 
     test.each([
-        ['a lane only', 'report'],
-        ['an uppercase lane', 'Report:daily'],
-        ['an empty key', 'report:'],
-        ['a key with a space at its end', 'report:daily '],
-        ['a key of 65 characters', `report:${'k'.repeat(65)}`],
-        ['a number', 7],
-    ])('%s: an InvalidOptionsError', (_, schedule) => {
-        expect(() => scheduleOf(schedule, 'schedules.pauseGlobally()')).toThrow(new InvalidOptionsError(
-            'schedules.pauseGlobally(): the schedule must be a schedule definition, from defineSchedule(), or an id '
-            + '`<lane>:<key>`',
-        ));
+        ['an uppercase lane', { lane: 'Report', key: 'daily' }, 'the lane must be'],
+        ['an empty key', { lane: 'report', key: '' }, '"key" must have 1 to 64'],
+        ['a key with a space at its end', { lane: 'report', key: 'daily ' }, '"key"'],
+        ['a key of 65 characters', { lane: 'report', key: 'k'.repeat(65) }, '"key"'],
+        ['no key', { lane: 'report' }, '"key"'],
+        ['an unknown field', { lane: 'report', key: 'a', id: 'x' }, ': id'],
+        ['an id string of 10.x', 'report:daily', 'must be an object'],
+        ['a number', 7, 'must be an object'],
+    ])('%s: an InvalidOptionsError', (_, schedule, message) => {
+        expect(() => scheduleOf(schedule, 'schedules.pauseGlobally()')).toThrow(InvalidOptionsError);
+        expect(() => scheduleOf(schedule, 'schedules.pauseGlobally()')).toThrow(message);
     });
 
-    test('remove: a lane only too, the id of a keyless schedule of 9.x', async () => {
-        const { schedules, calls } = pausesOf();
-
-        await expect(schedules.remove('report')).resolves.toStrictEqual({ removed: true });
-        await expect(schedules.remove('Report')).rejects.toThrow('or `<lane>`, a schedule of 9.x');
-        expect(calls).toStrictEqual([['removeSchedule', 'report', undefined]]);
-    });
-
-    test('pause, resume and remove: by definition or id, with the connection', async () => {
+    test('pause, resume and remove: by definition or reference, with the connection', async () => {
         const { schedules, calls } = pausesOf();
         const connection = { tx: 1 };
 
         await schedules.pauseGlobally(daily, { connection });
-        await schedules.pauseGlobally('report:weekly');
-        await schedules.resumeGlobally('report:daily:eu', { connection });
+        await schedules.pauseGlobally({ lane: 'report', key: 'weekly' });
+        await schedules.resumeGlobally({ lane: report, key: 'daily:eu' }, { connection });
         await schedules.remove(daily);
         expect(calls).toStrictEqual([
-            ['pauseSchedule', { id: 'report:daily:eu', lane: 'report', spec: 'cron 0 6 * * * Europe/Berlin' }, connection],
-            ['pauseSchedule', { id: 'report:weekly', lane: 'report', spec: PLACEHOLDER_SPEC }, undefined],
+            ['pauseSchedule', { id: 'report:daily:eu', lane: 'report', key: 'daily:eu' }, connection],
+            ['pauseSchedule', { id: 'report:weekly', lane: 'report', key: 'weekly' }, undefined],
             ['resumeSchedule', 'report:daily:eu', connection],
             ['removeSchedule', 'report:daily:eu', undefined],
         ]);
@@ -421,5 +412,5 @@ test('sqlane.lanes and sqlane.schedules have the methods of the pauses; frozen',
     expect(Object.keys(sqlane.lanes).toSorted())
         .toStrictEqual(['groupStats', 'pauseGlobally', 'resumeGlobally', 'stats']);
     expect(Object.keys(sqlane.schedules).toSorted())
-        .toStrictEqual(['list', 'pauseGlobally', 'remove', 'resumeGlobally', 'runSlot']);
+        .toStrictEqual(['get', 'list', 'pauseGlobally', 'remove', 'resumeGlobally']);
 });

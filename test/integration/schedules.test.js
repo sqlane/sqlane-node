@@ -1,23 +1,36 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Client } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, inject, test } from 'vitest';
-import { ConfigError, createSqlane, defineConcurrencyLimit, defineLane, defineRateLimit } from '../../src/index.js';
+import {
+    ConfigError,
+    createSqlane,
+    defineConcurrencyLimit,
+    defineLane,
+    defineRateLimit,
+    defineSchedule,
+    nextScheduledTimes,
+} from '../../src/index.js';
 import { pgAdapter } from '../../src/adapters/pg.js';
 import { resolveDefaults } from '../../src/defaults.js';
+import { scheduleEntryOf } from '../../src/define_schedule.js';
 import { buildNewJob } from '../../src/new_job.js';
-import { checkSchedule, dueOf } from '../../src/schedule.js';
+import { DEFAULT_DECISION_LIMITS } from '../../src/schedule_decision.js';
+import { candidateOf } from '../../src/scheduler.js';
 import { insertScheduledJobsPostgres } from '../../src/store/postgres_schedules.js';
 import { createStore } from '../../src/store/store.js';
+import { addScheduledJob, fireTimes, registerSchedules } from './helpers/schedule_time.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
 import { handle, testLane, runnerOf, schedule } from '../support/runners.js';
 
 /** @typedef {import('../../src/types.js').Sqlane<any>} Sqlane */
 /** @typedef {import('../../src/types.js').SqlaneEvent} SqlaneEvent */
+/** @typedef {import('../../src/types.js').ScheduleFiredEvent} ScheduleFiredEvent */
 /** @typedef {import('../../src/store/fire_slots.js').SlotCandidate} SlotCandidate */
 /** @typedef {import('../../src/store/fire_slots.js').FireResult} FireResult */
 
 const TIMINGS = { leaseMs: 5000, renewIntervalMs: 500, recoveryIntervalMs: 500 };
+const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 const defaults = resolveDefaults();
@@ -110,53 +123,131 @@ function parsedJson(value) {
 }
 
 /**
+ * @param {string} column
+ * @returns {string} The column in ms since 1970, by the dialect.
+ */
+function epochMs(column) {
+    return isPostgres
+        ? `floor(EXTRACT(EPOCH FROM ${column}) * 1000)::bigint`
+        : `TIMESTAMPDIFF(MICROSECOND, '1970-01-01', ${column}) DIV 1000`;
+}
+
+/**
+ * @param {number} ms
+ * @returns {string} A time parameter of the dialect.
+ */
+function sqlTime(ms) {
+    const at = new Date(ms).toISOString();
+
+    return isPostgres ? at : at.replace('T', ' ').replace('Z', '');
+}
+
+/**
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+function msOrNull(value) {
+    return value === null ? null : Number(value);
+}
+
+/**
  * @param {string} p
  * @param {string} [like]
  * @returns {Promise<{ id: string, status: string, runAtMs: number }[]>}
  */
 async function readJobs(p, like = '%') {
-    const runAtMs = isPostgres
-        ? 'floor(EXTRACT(EPOCH FROM run_at) * 1000)::bigint'
-        : 'TIMESTAMPDIFF(MICROSECOND, \'1970-01-01\', run_at) DIV 1000';
-    const rows = await query(`SELECT id, status, ${runAtMs} AS run_at_ms FROM ${p}jobs WHERE id LIKE ? ORDER BY id`, [like]);
+    const rows = await query(
+        `SELECT id, status, ${epochMs('run_at')} AS run_at_ms FROM ${p}jobs WHERE id LIKE ? ORDER BY id`,
+        [like],
+    );
 
     return rows.map(row => ({ id: String(row.id), status: String(row.status), runAtMs: Number(row.run_at_ms) }));
 }
 
 /**
  * @param {string} p
- * @returns {Promise<{ id: string, spec: string, lastSlotMs: number, lastJobId: string | null }[]>}
+ * @returns {Promise<{ id: string, lastSlotMs: number | null, nextMs: number | null, hash: string | null }[]>}
  */
 async function readSchedules(p) {
-    const lastSlotMs = isPostgres
-        ? 'floor(EXTRACT(EPOCH FROM last_slot_at) * 1000)::bigint'
-        : 'TIMESTAMPDIFF(MICROSECOND, \'1970-01-01\', last_slot_at) DIV 1000';
-    const rows = await query(`SELECT id, spec, last_job_id, ${lastSlotMs} AS last_slot_ms FROM ${p}schedules ORDER BY id`);
+    const rows = await query(`
+        SELECT id, definition_hash, ${epochMs('last_slot_at')} AS last_slot_ms,
+               ${epochMs('next_scheduled_at')} AS next_ms
+          FROM ${p}schedules ORDER BY id`);
 
     return rows.map(row => ({
         id: String(row.id),
-        spec: String(row.spec),
-        lastSlotMs: Number(row.last_slot_ms),
-        lastJobId: row.last_job_id === null ? null : String(row.last_job_id),
+        lastSlotMs: msOrNull(row.last_slot_ms),
+        nextMs: msOrNull(row.next_ms),
+        hash: row.definition_hash === null ? null : String(row.definition_hash),
     }));
 }
 
 /**
- * Sets the cursor of a schedule.
+ * Sets columns of the row of a schedule.
  * @param {string} p
- * @param {string} id
- * @param {number} lastSlotMs
- * @param {string} [spec] Also the stored spec.
+ * @param {string} id `<lane>:<key>`.
+ * @param {{ lastSlotMs?: number | null, createdMs?: number, pausedMs?: number, definedIn?: string,
+ *     nextMs?: number | null }} columns
  */
-async function setCursor(p, id, lastSlotMs, spec) {
-    const at = new Date(lastSlotMs).toISOString();
-    const value = isPostgres ? at : at.replace('T', ' ').replace('Z', '');
+async function setRow(p, id, { lastSlotMs, createdMs, pausedMs, definedIn, nextMs }) {
+    /** @type {[string, unknown][]} */
+    const sets = [];
 
-    await query(`UPDATE ${p}schedules SET last_slot_at = ?${spec ? ', spec = ?' : ''} WHERE id = ?`, [
-        value,
-        ...spec ? [spec] : [],
+    if (nextMs !== undefined) {
+        sets.push(['next_scheduled_at', nextMs === null ? null : sqlTime(nextMs)]);
+    }
+
+    if (lastSlotMs !== undefined) {
+        sets.push(['last_slot_at', lastSlotMs === null ? null : sqlTime(lastSlotMs)]);
+    }
+
+    if (createdMs !== undefined) {
+        sets.push(['created_at', sqlTime(createdMs)]);
+    }
+
+    if (pausedMs !== undefined) {
+        sets.push(['paused_at', sqlTime(pausedMs)]);
+    }
+
+    if (definedIn !== undefined) {
+        sets.push(['defined_in', definedIn]);
+    }
+
+    await query(`UPDATE ${p}schedules SET ${sets.map(([column]) => `${column} = ?`).join(', ')} WHERE id = ?`, [
+        ...sets.map(([, value]) => value),
         id,
     ]);
+}
+
+/**
+ * Sets the coverage of a schedule (of its key).
+ * @param {string} p
+ * @param {string} lane
+ * @param {{ coveredMs: number, lastFiredMs?: number | null }} times
+ */
+async function setCoverage(p, lane, { coveredMs, lastFiredMs = null }) {
+    await query(`UPDATE ${p}schedule_coverage SET covered_since = ?, last_fired_at = ? WHERE lane = ? AND scope = ?`, [
+        sqlTime(coveredMs),
+        lastFiredMs === null ? null : sqlTime(lastFiredMs),
+        lane,
+        'k',
+    ]);
+}
+
+/**
+ * @param {string} p
+ * @returns {Promise<{ lane: string, coveredMs: number, lastFiredMs: number | null }[]>}
+ */
+async function readCoverage(p) {
+    const rows = await query(`
+        SELECT lane, ${epochMs('covered_since')} AS covered_ms, ${epochMs('last_fired_at')} AS last_fired_ms
+          FROM ${p}schedule_coverage ORDER BY lane`);
+
+    return rows.map(row => ({
+        lane: String(row.lane),
+        coveredMs: Number(row.covered_ms),
+        lastFiredMs: msOrNull(row.last_fired_ms),
+    }));
 }
 
 /**
@@ -178,8 +269,17 @@ async function waitFor(condition, timeoutMs = 10_000) {
     }
 }
 
+/** @returns {Promise<number>} The database clock. */
+async function dbNow() {
+    const [row] = await query(isPostgres
+        ? 'SELECT floor(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms'
+        : 'SELECT TIMESTAMPDIFF(MICROSECOND, \'1970-01-01\', UTC_TIMESTAMP(3)) DIV 1000 AS now_ms');
+
+    return Number(row.now_ms);
+}
+
 /**
- * Waits until the latest hourly slot is late (more than the grace of 1 minute old), and the next one is not near.
+ * Waits until the latest hourly time is late (more than 1 minute old), and the next one is not near.
  * @returns {Promise<number>} The database clock then.
  */
 async function awayFromSlot() {
@@ -198,17 +298,22 @@ async function awayFromSlot() {
     return dbNow();
 }
 
-/** @returns {Promise<number>} The database clock. */
-async function dbNow() {
-    const [row] = await query(isPostgres
-        ? 'SELECT floor(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms'
-        : 'SELECT TIMESTAMPDIFF(MICROSECOND, \'1970-01-01\', UTC_TIMESTAMP(3)) DIV 1000 AS now_ms');
-
-    return Number(row.now_ms);
+/**
+ * The entry of a code-defined schedule of the lane, key `k`.
+ * @param {string} lane
+ * @param {Record<string, unknown>} [options] Of `defineSchedule()`: default `timing: { every: '1h' }`.
+ * @returns {import('../../src/schedule.js').ScheduleEntry}
+ */
+function entryOf(lane, options = {}) {
+    return scheduleEntryOf(defineSchedule(defineLane({ name: lane }), /** @type {any} */ ({
+        key: 'k',
+        timing: { every: '1h' },
+        ...options,
+    })));
 }
 
 /**
- * The job of a slot, as the scheduler builds it.
+ * The job of a time, as the scheduler builds it.
  * @param {SlotCandidate} candidate
  * @param {boolean} [late]
  * @returns {import('../../src/new_job.js').NewJob}
@@ -219,10 +324,78 @@ function slotJob(candidate, late = false) {
         definition: defineLane({ name: candidate.lane }),
         defaults,
         payload: {},
-        options: late ? {} : { runAt: new Date(candidate.slot) },
+        options: late ? {} : { runAt: new Date(candidate.due) },
         maxPayloadBytes: 1024,
-        slot: { at: candidate.slot, key: 'k' },
+        slot: { at: candidate.slot, key: candidate.key },
     });
+}
+
+/**
+ * The fire of the store, as the scheduler calls it.
+ * @param {string} p
+ * @param {{ lane: string, slot: number, options?: Record<string, unknown>, insertMissing?: boolean }[]} slots
+ * @param {Partial<import('../../src/store/fire_slots.js').FireParams>} [params]
+ * @param {import('../../src/store/store.js').Store} [store]
+ * @returns {Promise<FireResult>}
+ */
+function fire(p, slots, params = {}, store = createStore(testAdapter.adapter, p)) {
+    const candidates = slots.map(({ lane, slot, options, insertMissing }) => ({
+        ...candidateOf(entryOf(lane, options), slot),
+        ...insertMissing ? { insertMissing } : {},
+    })).toSorted((a, b) => (a.id < b.id ? -1 : 1));
+
+    return store.fireSlots({
+        candidates,
+        buildJob: slotJob,
+        notifyChannel: null,
+        now: Date.now,
+        limits: DEFAULT_DECISION_LIMITS,
+        ...params,
+    });
+}
+
+/**
+ * Registers schedules as start() does (row and coverage), with the latest handled time moved back.
+ * @param {string} p
+ * @param {string[]} lanes
+ * @param {number} lastSlotMs
+ * @param {Record<string, unknown>} [options]
+ */
+async function register(p, lanes, lastSlotMs, options) {
+    await createStore(testAdapter.adapter, p).registerSchedules(lanes.map(lane => entryOf(lane, options)), Date.now);
+
+    for (const lane of lanes) {
+        // oxlint-disable-next-line no-await-in-loop -- one row after the other
+        await setRow(p, `${lane}:k`, { lastSlotMs });
+    }
+}
+
+/**
+ * Moves the creation and the coverage of a registered schedule back: its times since then are covered.
+ * @param {string} p
+ * @param {string} lane
+ * @param {number} sinceMs
+ */
+async function coveredSince(p, lane, sinceMs) {
+    await setRow(p, `${lane}:k`, { createdMs: sinceMs });
+    await setCoverage(p, lane, { coveredMs: sinceMs, lastFiredMs: await dbNow() });
+}
+
+/**
+ * @param {FireResult[]} results
+ * @returns {string[]} The outcomes of all results, sorted.
+ */
+function outcomes(results) {
+    return results.flatMap(result => [...result.decided.map(({ outcome }) => outcome), ...result.busy.map(() => 'busy')])
+        .toSorted();
+}
+
+/**
+ * @param {SqlaneEvent[]} events
+ * @returns {ScheduleFiredEvent[]}
+ */
+function firedOf(events) {
+    return /** @type {ScheduleFiredEvent[]} */ (events.filter(({ type }) => type === 'schedule_fired'));
 }
 
 /**
@@ -248,33 +421,22 @@ function flakyAdapter() {
 }
 
 /**
- * An adapter that counts the inserts of jobs in its queue transactions, and records the statements of its pool.
+ * An adapter that counts the inserts of jobs in its queue transactions.
  * @param {string} p
- * @returns {{ adapter: import('../../src/types.js').Adapter<any>, counts: { inserts: number }, statements: string[] }}
+ * @returns {{ adapter: import('../../src/types.js').Adapter<any>, counts: { inserts: number } }}
  */
 function countingAdapter(p) {
     const counts = { inserts: 0 };
-    /** @type {string[]} */
-    const statements = [];
     const { adapter } = testAdapter;
 
     return {
         counts,
-        statements,
         adapter: {
             ...adapter,
-            queue: {
-                ...adapter.queue,
-                query: (sql, params) => {
-                    statements.push(sql);
-
-                    return adapter.queue.query(sql, params);
-                },
-            },
             queueTransaction: func => adapter.queueTransaction(executor => func({
                 ...executor,
                 query: (sql, params) => {
-                    counts.inserts += Number(sql.includes(`INSERT INTO ${p}jobs`));
+                    counts.inserts += Number(sql.includes(`INSERT INTO ${p}jobs `));
 
                     return executor.query(sql, params);
                 },
@@ -284,18 +446,42 @@ function countingAdapter(p) {
 }
 
 /**
- * @param {string[]} ids
- * @param {number} round
- * @param {number} even
- * @param {number} odd
- * @returns {{ id: string, slot: number }[]} The slot of each id: even or odd, by its index and the round.
+ * The adapter of the tests, whose queue runs a function before the write of a definition copy.
+ * @param {string} p
+ * @param {() => Promise<void>} before
+ * @returns {import('../../src/types.js').Adapter<any>}
  */
-function alternating(ids, round, even, odd) {
-    return ids.map((id, index) => ({ id, slot: (index + round) % 2 ? odd : even }));
+function adapterBeforeCopy(p, before) {
+    const { adapter } = testAdapter;
+
+    return {
+        ...adapter,
+        queue: {
+            ...adapter.queue,
+            query: async (sql, params) => {
+                if (sql.includes(`UPDATE ${p}schedules`) && sql.includes('timing_cron = ')) {
+                    await before();
+                }
+
+                return adapter.queue.query(sql, params);
+            },
+        },
+    };
 }
 
 /**
- * The handler of a scheduled job: the first slot fails its first attempt, then runs for 1.3 s; the second slot fails
+ * @param {string[]} lanes
+ * @param {number} round
+ * @param {number} even
+ * @param {number} odd
+ * @returns {{ lane: string, slot: number }[]} The time of each lane: even or odd, by its index and the round.
+ */
+function alternating(lanes, round, even, odd) {
+    return lanes.map((lane, index) => ({ lane, slot: (index + round) % 2 ? odd : even }));
+}
+
+/**
+ * The handler of a scheduled job: the first time fails its first attempt, then runs for 1.3 s; the second time fails
  * both attempts; the later ones run 100 ms.
  * @returns {{ handler: import('../../src/types.js').Handler, calls: object[], slots: Date[], startedAt: number[],
  *     maxActive: number }}
@@ -312,7 +498,7 @@ function scheduledRuns() {
         active: 0,
         /** @type {import('../../src/types.js').Handler} */
         handler: async ({ payload, job }) => {
-            const scheduledAt = /** @type {Date} */ (job.scheduledAt);
+            const { scheduledAt } = /** @type {import('../../src/types.js').JobSchedule} */ (job.schedule);
 
             if (!state.slots.some(slot => slot.getTime() === scheduledAt.getTime())) {
                 state.slots.push(scheduledAt);
@@ -320,7 +506,7 @@ function scheduledRuns() {
 
             const index = state.slots.findIndex(slot => slot.getTime() === scheduledAt.getTime());
 
-            state.calls.push({ id: job.id, payload, scheduledAt, attempt: job.attempt });
+            state.calls.push({ id: job.id, payload, schedule: job.schedule, attempt: job.attempt });
             state.startedAt.push(Date.now());
             state.active++;
             state.maxActive = Math.max(state.maxActive, state.active);
@@ -342,8 +528,8 @@ function scheduledRuns() {
 
 /**
  * @param {number} now The database time.
- * @returns {{ slot: number, options: { every: string, jitter: string, key: string } }} The next slot of
- *     `every: '10s'` at least 1.5 s away, and a key whose jitter of `9s` puts the job of the slot 3 s or more after it.
+ * @returns {{ slot: number, options: { every: string, jitter: string, key: string } }} The next time of
+ *     `every: '10s'` at least 1.5 s away, and a key whose jitter of `9s` puts the job of the time 3 s or more after it.
  */
 function slotWithOffset(now) {
     const slot = (Math.floor((now + 1500) / 10_000) + 1) * 10_000;
@@ -351,7 +537,7 @@ function slotWithOffset(now) {
     for (let index = 0; ; index++) {
         const options = { every: '10s', jitter: '9s', key: `k${index}` };
 
-        if (dueOf(checkSchedule(defineLane({ name: 'tick' }), options), slot) - slot >= 3000) {
+        if (candidateOf(scheduleEntryOf(schedule('tick', options)), slot).due - slot >= 3000) {
             return { slot, options };
         }
     }
@@ -388,66 +574,48 @@ function wakeOptions() {
     };
 }
 
-const CREATED_MS = isPostgres
-    ? 'floor(EXTRACT(EPOCH FROM created_at) * 1000)::bigint'
-    : 'TIMESTAMPDIFF(MICROSECOND, \'1970-01-01\', created_at) DIV 1000';
-
 /**
- * The fire of the store, as the scheduler calls it, for the candidates of `every` schedules.
- * @param {string} p
- * @param {{ id: string, slot: number, spec?: string, insertMissing?: boolean, catchUpFrom?: number }[]} slots
- * @param {Partial<import('../../src/store/fire_slots.js').FireParams>} [params]
- * @returns {Promise<FireResult>}
+ * @param {string} jobId
+ * @returns {import('../../src/types.js').Handler} Throws for that job.
  */
-function fire(p, slots, params = {}) {
-    const candidates = slots.map(({ id, slot, spec = 'every 3600000', insertMissing, catchUpFrom = -Infinity }) => ({
-        id,
-        lane: id,
-        spec,
-        slot,
-        due: slot,
-        missed: /** @type {const} */ ('once'),
-        overlap: /** @type {const} */ ('allow'),
-        catchUpFrom,
-        insertMissing,
-    })).toSorted((a, b) => (a.id < b.id ? -1 : 1));
-
-    return createStore(testAdapter.adapter, p).fireSlots({
-        candidates,
-        buildJob: slotJob,
-        notifyChannel: null,
-        now: Date.now,
-        graceMs: 60_000,
-        futureMs: 1000,
-        ...params,
-    });
+function failingOn(jobId) {
+    return ({ job }) => {
+        if (job.id === jobId) {
+            throw new Error('fails');
+        }
+    };
 }
 
 /**
- * Registers schedules with a cursor, as start() does, with the cursor moved back.
- * @param {string} p
- * @param {string[]} ids
- * @param {number} lastSlotMs
+ * @param {{ lane: string }} a
+ * @param {{ lane: string }} b
+ * @returns {number}
  */
-async function register(p, ids, lastSlotMs) {
-    await createStore(testAdapter.adapter, p).registerSchedules(
-        ids.map(id => ({ id, lane: id, spec: 'every 3600000' })),
-        Date.now,
-    );
+function byLane(a, b) {
+    return a.lane < b.lane ? -1 : 1;
+}
 
-    for (const id of ids) {
-        // oxlint-disable-next-line no-await-in-loop -- one row after the other
-        await setCursor(p, id, lastSlotMs);
-    }
+/** @returns {import('../../src/types.js').ScheduleDefinition[]} Every 1 h: catchUp latest, none, none. */
+function missedSchedules() {
+    return [
+        schedule('once', { every: '1h' }),
+        schedule('skip', { every: '1h', catchUp: 'none' }),
+        schedule('covered', { every: '1h', catchUp: 'none' }),
+    ];
 }
 
 /**
- * @param {FireResult[]} results
- * @returns {string[]} The outcomes of all results, sorted.
+ * @param {Date} at
+ * @param {number} attempt
+ * @returns {object} A call of the handler of `scheduledRuns()`, for the lane nightly.
  */
-function outcomes(results) {
-    return results.flatMap(result => [...result.decided.map(({ outcome }) => outcome), ...result.busy.map(() => 'busy')])
-        .toSorted();
+function nightlyCall(at, attempt) {
+    return {
+        id: `nightly:schedule:k:${at.toISOString()}`,
+        payload: { region: 'eu' },
+        schedule: { key: 'k', scheduledAt: at, addedBy: 'scheduled_time' },
+        attempt,
+    };
 }
 
 describe('start()', () => {
@@ -469,39 +637,35 @@ describe('start()', () => {
 
         runnerOf(sqlane).mount([schedule('tick', { every: '1s' })]);
         await runnerOf(sqlane).start();
-        expect(events).toMatchObject([{ type: 'error', operation: 'schedule' }]);
+        expect(events).toMatchObject([{ type: 'error', operation: 'schedule_fire' }]);
         state.down = false;
         await waitFor(async () => (await readJobs(p)).length > 0);
     });
 });
 
 describe('the fire of the store', () => {
-    test('10 concurrent fires of one on-time slot: one job; the others are busy or lost, and never wait', async () => {
-        const p = nextPrefix();
-        const { sqlane } = instanceOn(p);
-
-        await sqlane.schema.migrate();
-
+    test('10 concurrent fires of one on-time time: one job; the others are busy or lost, and never wait', async () => {
+        const { p } = await freshSqlane();
         const slot = Math.floor((await dbNow()) / 1000) * 1000;
 
         await register(p, ['tick'], slot - HOUR_MS);
 
-        const results = await Promise.all(Array.from({ length: 10 }, () => fire(p, [{ id: 'tick', slot }])));
+        const results = await Promise.all(Array.from({ length: 10 }, () => fire(p, [{ lane: 'tick', slot }])));
 
-        expect(outcomes(results).filter(outcome => outcome === 'enqueued')).toHaveLength(1);
-        expect(outcomes(results).filter(outcome => !['busy', 'lost'].includes(outcome))).toStrictEqual(['enqueued']);
+        expect(outcomes(results).filter(outcome => outcome === 'add')).toHaveLength(1);
+        expect(outcomes(results).filter(outcome => !['busy', 'lost'].includes(outcome))).toStrictEqual(['add']);
         await expect(readJobs(p)).resolves.toMatchObject([{ id: `tick:schedule:k:${new Date(slot).toISOString()}` }]);
     });
 
-    test('the job of a slot keeps its global limits and rate limits', async () => {
+    test('the job of a time keeps its global limits and rate limits', async () => {
         const { p } = await freshSqlane();
         const slot = Math.floor((await dbNow()) / 1000) * 1000;
         const api = defineRateLimit({ name: 'api', max: 10, per: '1s', burst: 2 });
         const tenant = defineConcurrencyLimit({ name: 'tenant', max: 3 });
 
         await register(p, ['tick'], slot - HOUR_MS);
-        await fire(p, [{ id: 'tick', slot }], {
-            buildJob: (/** @type {SlotCandidate} */ candidate) => buildNewJob({
+        await fire(p, [{ lane: 'tick', slot }], {
+            buildJob: candidate => buildNewJob({
                 lane: candidate.lane,
                 definition: defineLane({ name: candidate.lane }),
                 defaults,
@@ -521,13 +685,13 @@ describe('the fire of the store', () => {
             .toStrictEqual([['tenant:eu'], [{ key: '@api:eu', max: 10, per_us: 1_000_000, burst: 2, cost: 2 }]]);
     });
 
-    test('the job of a slot keeps a null payload', async () => {
+    test('the job of a time keeps a null payload', async () => {
         const { p } = await freshSqlane();
         const slot = Math.floor((await dbNow()) / 1000) * 1000;
 
         await register(p, ['tick'], slot - HOUR_MS);
-        await fire(p, [{ id: 'tick', slot }], {
-            buildJob: (/** @type {SlotCandidate} */ candidate) => buildNewJob({
+        await fire(p, [{ lane: 'tick', slot }], {
+            buildJob: candidate => buildNewJob({
                 lane: candidate.lane,
                 definition: defineLane({ name: candidate.lane }),
                 defaults,
@@ -549,25 +713,48 @@ describe('the fire of the store', () => {
 
         await register(p, ['tick'], slot - HOUR_MS);
 
-        const holder = fire(p, [{ id: 'tick', slot }], { hooks: { afterLock: () => sleep(1500) } });
+        const holder = fire(p, [{ lane: 'tick', slot }], { hooks: { afterLock: () => sleep(1500) } });
 
         await sleep(200);
 
         const startedAt = Date.now();
-        const others = await Promise.all(Array.from({ length: 5 }, () => fire(p, [{ id: 'tick', slot }])));
+        const others = await Promise.all(Array.from({ length: 5 }, () => fire(p, [{ lane: 'tick', slot }])));
 
         expect(Date.now() - startedAt).toBeLessThan(1000);
         expect(outcomes(others)).toStrictEqual(Array.from({ length: 5 }, () => 'busy'));
-        expect(outcomes([await holder])).toStrictEqual(['enqueued']);
+        expect(outcomes([await holder])).toStrictEqual(['add']);
     });
 
-    test('the winner rolls back: the next fire wins the slot, one job', async () => {
+    test('a time superseded while its row was held: the later time is added, the earlier one is lost', async () => {
         const { p } = await freshSqlane();
         const slot = Math.floor((await dbNow()) / 1000) * 1000;
 
         await register(p, ['tick'], slot - HOUR_MS);
 
-        const holder = fire(p, [{ id: 'tick', slot }], {
+        const holder = fire(p, [{ lane: 'tick', slot: slot - 2000 }], {
+            hooks: {
+                afterLock: async () => {
+                    await sleep(500);
+                    throw new Error('rolled back');
+                },
+            },
+        });
+
+        await sleep(200);
+        expect(outcomes([await fire(p, [{ lane: 'tick', slot: slot - 2000 }])])).toStrictEqual(['busy']);
+        await expect(holder).rejects.toThrow('rolled back');
+        expect(outcomes([await fire(p, [{ lane: 'tick', slot }])])).toStrictEqual(['add']);
+        expect(outcomes([await fire(p, [{ lane: 'tick', slot: slot - 2000 }])])).toStrictEqual(['lost']);
+        await expect(readJobs(p)).resolves.toMatchObject([{ id: `tick:schedule:k:${new Date(slot).toISOString()}` }]);
+    });
+
+    test('the winner rolls back: the next fire wins the time, one job', async () => {
+        const { p } = await freshSqlane();
+        const slot = Math.floor((await dbNow()) / 1000) * 1000;
+
+        await register(p, ['tick'], slot - HOUR_MS);
+
+        const holder = fire(p, [{ lane: 'tick', slot }], {
             hooks: {
                 afterInsert: async () => {
                     await sleep(500);
@@ -577,105 +764,141 @@ describe('the fire of the store', () => {
         });
 
         await sleep(200);
-        expect(outcomes([await fire(p, [{ id: 'tick', slot }])])).toStrictEqual(['busy']);
+        expect(outcomes([await fire(p, [{ lane: 'tick', slot }])])).toStrictEqual(['busy']);
         await expect(holder).rejects.toThrow('rolled back');
-        expect(outcomes([await fire(p, [{ id: 'tick', slot }])])).toStrictEqual(['enqueued']);
+        expect(outcomes([await fire(p, [{ lane: 'tick', slot }])])).toStrictEqual(['add']);
         await expect(readJobs(p)).resolves.toHaveLength(1);
+        await expect(query(`SELECT job_id FROM ${p}schedule_unfinished_jobs`)).resolves.toHaveLength(1);
     });
 
-    test('two processes over overlapping ids, on time and late: no deadlock, one winner per slot', async () => {
+    test('two processes over overlapping schedules, on time and late: no deadlock, one winner per time', async () => {
         const { p } = await freshSqlane();
         const now = await dbNow();
         const onTime = Math.floor(now / 1000) * 1000;
         const late = onTime - (2 * HOUR_MS);
-        const ids = Array.from({ length: 30 }, (_, index) => `s_${String(index).padStart(2, '0')}`);
+        const lanes = Array.from({ length: 30 }, (_, index) => `s_${String(index).padStart(2, '0')}`);
 
-        await register(p, ids, late - HOUR_MS);
+        await register(p, lanes, late - HOUR_MS);
 
         const results = await Promise.all(Array.from({ length: 6 }, (_, round) => fire(
             p,
-            alternating(ids, round, late, onTime),
+            alternating(lanes, round, late, onTime),
         )));
-        const won = results.flatMap(result => result.decided.filter(({ outcome }) => outcome === 'enqueued'));
+        const won = results.flatMap(result => result.decided.filter(({ outcome }) => outcome === 'add'));
         const jobs = await readJobs(p);
 
-        // A schedule can win both slots (late, then on time): one winner per slot, not per schedule
+        // A schedule can win both times (late, then on time): one winner per time, not per schedule
         expect(new Set(won.map(({ id, slot }) => `${id} ${slot}`)).size).toBe(won.length);
         expect(jobs.map(({ id }) => id).toSorted()).toStrictEqual(won.map(({ jobId }) => jobId).toSorted());
-        expect((await readSchedules(p)).every(row => row.lastSlotMs >= late)).toBe(true);
+        expect((await readSchedules(p)).every(row => Number(row.lastSlotMs) >= late)).toBe(true);
     });
 
-    test('monotonic: an older slot is lost; a late slot of another spec, or beyond the reach, is dropped', async () => {
+    test('the decision under the lock: lost, before the schedule, no runner, deferred, paused, defined in the '
+        + 'database, overlap; late', async () => {
         const { p } = await freshSqlane();
         const now = await dbNow();
         const slot = Math.floor(now / HOUR_MS) * HOUR_MS;
+        const none = { catchUp: 'none' };
+        const prevent = { overlap: 'prevent' };
 
-        await register(p, ['a', 'b', 'c', 'd', 'e'], slot - (3 * HOUR_MS));
-        await setCursor(p, 'a', slot);
+        await register(p, ['a', 'b', 'c', 'd', 'g', 'h', 'i'], slot - (3 * HOUR_MS));
+        await register(p, ['e', 'f'], slot - (3 * HOUR_MS), none);
+        // a: at or before the latest handled time
+        await setRow(p, 'a:k', { lastSlotMs: slot });
+        // b: none handled, and the time is before the row was created
+        await setRow(p, 'b:k', { lastSlotMs: null, createdMs: slot - (HOUR_MS / 2) });
+        // c: 2 days old, while no runner fired it: beyond the reach of catchUp: 'latest'
+        await setRow(p, 'c:k', { lastSlotMs: null, createdMs: slot - (3 * DAY_MS) });
+        // f: catchUp: 'none', but a runner fired the schedule all along: a late time, added
+        await setCoverage(p, 'f', { coveredMs: slot - (3 * HOUR_MS), lastFiredMs: now });
+        await setRow(p, 'g:k', { pausedMs: now });
+        await setRow(p, 'h:k', { definedIn: 'database' });
 
         const result = await fire(p, [
-            { id: 'a', slot: slot - HOUR_MS },
-            { id: 'b', slot: slot - HOUR_MS, spec: 'every 60000' },
-            { id: 'c', slot: slot - HOUR_MS, catchUpFrom: slot - (2 * HOUR_MS) },
-            { id: 'd', slot: now + 5000 },
-            { id: 'e', slot: slot - HOUR_MS, catchUpFrom: slot - (4 * HOUR_MS) },
+            { lane: 'a', slot: slot - HOUR_MS },
+            { lane: 'b', slot: slot - HOUR_MS },
+            { lane: 'c', slot: slot - (2 * DAY_MS) },
+            { lane: 'd', slot: now + 5000 },
+            { lane: 'e', slot: slot - HOUR_MS, options: none },
+            { lane: 'f', slot: slot - HOUR_MS, options: none },
+            { lane: 'g', slot: slot - HOUR_MS },
+            { lane: 'h', slot: slot - HOUR_MS },
+            { lane: 'i', slot: slot - (2 * HOUR_MS), options: prevent },
         ]);
 
-        expect(result.decided.map(({ id, outcome, late }) => [id, outcome, late])).toStrictEqual([
-            ['a', 'lost', true],
-            ['b', 'dropped', true],
-            ['c', 'dropped', true],
-            ['e', 'enqueued', true],
+        expect(result.decided.map(({ id, outcome, late }) => [id, outcome, late]).toSorted()).toStrictEqual([
+            ['a:k', 'lost', true],
+            ['b:k', 'lost', true],
+            ['c:k', 'skipped_no_runner', true],
+            ['e:k', 'skipped_no_runner', true],
+            ['f:k', 'add', true],
+            ['g:k', 'paused', true],
+            ['h:k', 'defined_in_database', true],
+            ['i:k', 'add', true],
         ]);
-        expect(result.deferred).toStrictEqual(['d']);
-        await expect(readJobs(p)).resolves.toMatchObject([{ id: `e:schedule:k:${new Date(slot - HOUR_MS).toISOString()}` }]);
+        expect(result.deferred).toStrictEqual(['d:k']);
+
+        // i: its job of 2 hours ago is pending: overlap: 'prevent' drops the next time, which counts as handled
+        const dropped = await fire(p, [{ lane: 'i', slot: slot - HOUR_MS, options: prevent }]);
+
+        expect(dropped.decided).toMatchObject([{ id: 'i:k', outcome: 'overlap_dropped', jobId: null }]);
+        await expect(readJobs(p)).resolves.toMatchObject([
+            { id: `f:schedule:k:${new Date(slot - HOUR_MS).toISOString()}` },
+            { id: `i:schedule:k:${new Date(slot - (2 * HOUR_MS)).toISOString()}` },
+        ]);
+        await expect(readSchedules(p)).resolves.toContainEqual(expect.objectContaining({
+            id: 'i:k', lastSlotMs: slot - HOUR_MS, nextMs: slot,
+        }));
     });
 
-    test('after a manual DELETE of the row: an on-time slot creates it again and wins', async () => {
+    test('after a manual DELETE of the row: a time creates it again and wins', async () => {
         const { p } = await freshSqlane();
         const slot = Math.floor((await dbNow()) / 1000) * 1000;
 
-        expect(outcomes([await fire(p, [{ id: 'tick', slot }])])).toStrictEqual(['busy']);
-        expect(outcomes([await fire(p, [{ id: 'tick', slot, insertMissing: true }])])).toStrictEqual(['enqueued']);
-        await expect(readSchedules(p)).resolves.toMatchObject([{ id: 'tick', lastSlotMs: slot }]);
+        expect(outcomes([await fire(p, [{ lane: 'tick', slot }])])).toStrictEqual(['busy']);
+        expect(outcomes([await fire(p, [{ lane: 'tick', slot, insertMissing: true }])])).toStrictEqual(['add']);
+        await expect(readSchedules(p)).resolves.toMatchObject([{ id: 'tick:k', lastSlotMs: slot }]);
     });
 
-    test('after the retention of the job: the cursor still holds the slot', async () => {
+    test('after the retention of the job: the row still holds the time', async () => {
         const { p } = await freshSqlane();
         const slot = Math.floor((await dbNow()) / 1000) * 1000;
 
         await register(p, ['tick'], slot - HOUR_MS);
-        expect(outcomes([await fire(p, [{ id: 'tick', slot }])])).toStrictEqual(['enqueued']);
+        expect(outcomes([await fire(p, [{ lane: 'tick', slot }])])).toStrictEqual(['add']);
         await query(`DELETE FROM ${p}jobs`);
 
-        expect(outcomes([await fire(p, [{ id: 'tick', slot }])])).toStrictEqual(['lost']);
+        expect(outcomes([await fire(p, [{ lane: 'tick', slot }])])).toStrictEqual(['lost']);
         await expect(readJobs(p)).resolves.toStrictEqual([]);
     });
 
-    test('250 slots of 250 names: one insert statement per transaction of 100', async () => {
+    test('a definition that changed: the fire writes its copy and hash to the row', async () => {
         const { p } = await freshSqlane();
         const slot = Math.floor((await dbNow()) / 1000) * 1000;
-        const ids = Array.from({ length: 250 }, (_, index) => `n_${String(index).padStart(3, '0')}`);
+        const eu = { payload: { region: 'eu' } };
+
+        await register(p, ['tick'], slot - HOUR_MS);
+        await fire(p, [{ lane: 'tick', slot, options: eu }]);
+
+        await expect(readSchedules(p)).resolves.toMatchObject([{ id: 'tick:k', hash: entryOf('tick', eu).copy.hash }]);
+        await expect(query(`SELECT payload FROM ${p}schedules`).then(rows => rows.map(row => parsedJson(row.payload))))
+            .resolves.toStrictEqual([{ region: 'eu' }]);
+    });
+
+    test('250 times of 250 lanes: one insert statement per transaction of 100', async () => {
+        const { p } = await freshSqlane();
+        const slot = Math.floor((await dbNow()) / 1000) * 1000;
+        const lanes = Array.from({ length: 250 }, (_, index) => `n_${String(index).padStart(3, '0')}`);
         const { adapter: counting, counts } = countingAdapter(p);
-
-        await register(p, ids, slot - HOUR_MS);
-
         const store = createStore(counting, p);
         const results = [];
+
+        await register(p, lanes, slot - HOUR_MS);
 
         for (let start = 0; start < 250; start += 100) {
             counts.inserts = 0;
             // oxlint-disable-next-line no-await-in-loop -- one transaction at a time
-            results.push(await store.fireSlots({
-                candidates: ids.slice(start, start + 100).map(id => ({
-                    id, lane: id, spec: 'every 3600000', slot, due: slot, missed: 'once', overlap: 'allow', catchUpFrom: 0,
-                })),
-                buildJob: slotJob,
-                notifyChannel: null,
-                now: Date.now,
-                graceMs: 60_000,
-                futureMs: 1000,
-            }));
+            results.push(await fire(p, lanes.slice(start, start + 100).map(lane => ({ lane, slot })), {}, store));
             // MySQL and MariaDB: the INSERT of the jobs, once per chunk of 500
             expect(counts.inserts).toBe(1);
         }
@@ -684,7 +907,7 @@ describe('the fire of the store', () => {
         await expect(readJobs(p)).resolves.toHaveLength(250);
     });
 
-    test.runIf(isPostgres)('PostgreSQL: one insert of 3 names sends 3 notifications', async () => {
+    test.runIf(isPostgres)('PostgreSQL: one insert of 3 lanes sends 3 notifications', async () => {
         const { p } = await freshSqlane();
         const listener = new Client({ connectionString: inject('databaseUrl') });
         /** @type {string[]} */
@@ -708,14 +931,327 @@ describe('the fire of the store', () => {
             await sleep(100);
 
             expect(messages.toSorted()).toStrictEqual(['alpha', 'beta', 'gamma']);
+            // Ordinary jobs: no row of an unfinished job of a schedule
+            await expect(query(`SELECT job_id FROM ${p}schedule_unfinished_jobs`)).resolves.toStrictEqual([]);
         } finally {
             await listener.end();
         }
     });
 });
 
+describe('the coverage', () => {
+    test('a stamp keeps the start of a continuous firing, restarts it after a gap, and skips a recent stamp', async () => {
+        const { p } = await freshSqlane();
+        const store = createStore(testAdapter.adapter, p);
+        const now = await dbNow();
+
+        await register(p, ['a', 'b', 'c'], now - HOUR_MS);
+        await setCoverage(p, 'a', { coveredMs: now - HOUR_MS, lastFiredMs: now - 10_000 });
+        await setCoverage(p, 'b', { coveredMs: now - HOUR_MS, lastFiredMs: now - (2 * MINUTE_MS) });
+        await setCoverage(p, 'c', { coveredMs: now - HOUR_MS, lastFiredMs: now - 2000 });
+        await store.stampCoverage(
+            ['a', 'b', 'c'].map(lane => ({ lane, scope: 'k' })),
+            { gapMs: MINUTE_MS, minAgeMs: 5000 },
+        );
+
+        const [a, b, c] = await readCoverage(p);
+        const after = await dbNow();
+
+        // a: within the gap: its start holds
+        expect(a.coveredMs).toBe(now - HOUR_MS);
+        expect(a.lastFiredMs).toBeGreaterThanOrEqual(now - 1000);
+        // b: a gap of 2 minutes: the firing starts again now
+        expect(b.coveredMs).toBeGreaterThanOrEqual(now - 1000);
+        expect(b.coveredMs).toBeLessThanOrEqual(after);
+        // c: stamped 2 s ago: no write
+        expect(c).toStrictEqual({ lane: 'c', coveredMs: now - HOUR_MS, lastFiredMs: now - 2000 });
+    });
+
+    test('a late time of a schedule that a runner fired all along is added, even with catchUp: none', async () => {
+        const { p } = await freshSqlane();
+        const now = await dbNow();
+        const slot = Math.floor(now / MINUTE_MS) * MINUTE_MS;
+        const options = { timing: { every: '1m' }, catchUp: 'none' };
+
+        await register(p, ['tick'], slot - (3 * MINUTE_MS), options);
+        await coveredSince(p, 'tick', now - HOUR_MS);
+
+        const result = await fire(p, [{ lane: 'tick', slot: slot - (2 * MINUTE_MS), options }]);
+
+        expect(result.decided).toMatchObject([{ outcome: 'add', late: true }]);
+        await expect(readCoverage(p)).resolves.toMatchObject([{ lane: 'tick', coveredMs: now - HOUR_MS }]);
+    });
+});
+
+/**
+ * A schedule whose runner stopped 1 h before its latest time: its row and a coverage row of a past firing (from 3 days
+ * ago to 1 h before the latest time).
+ * @param {string} p
+ * @param {string} lane
+ * @param {number} latest The latest scheduled time.
+ */
+async function stoppedBefore(p, lane, latest) {
+    await setRow(p, `${lane}:k`, { lastSlotMs: latest - HOUR_MS, createdMs: latest - (2 * HOUR_MS) });
+    await setCoverage(p, lane, { coveredMs: latest - (3 * DAY_MS), lastFiredMs: latest - HOUR_MS });
+}
+
+const NOW_SQL = isPostgres ? 'clock_timestamp()' : 'UTC_TIMESTAMP(3)';
+
+/**
+ * @param {number} now
+ * @returns {number} The latest Sunday 00:00 UTC at least 1 day before the instant.
+ */
+function sundayOverADayOld(now) {
+    const [next] = nextScheduledTimes({ timing: { cron: '0 0 * * 0' }, after: new Date(now - (8 * DAY_MS)) });
+
+    return next.getTime() < now - DAY_MS ? next.getTime() : next.getTime() - (7 * DAY_MS);
+}
+
+describe('a coverage row of a past firing: the time passed with no runner, before any new stamp', () => {
+    const none = { timing: { every: '1h' }, catchUp: 'none' };
+
+    test('a mount just after start(), within the stamp interval: catchUp none adds no job', async () => {
+        const { p } = await freshSqlane();
+        const latest = Math.floor(await awayFromSlot() / HOUR_MS) * HOUR_MS;
+        const first = instanceOn(p);
+
+        runnerOf(first.sqlane).mount([schedule('gone', { every: '1h', catchUp: 'none' })]);
+        await runnerOf(first.sqlane).start();
+        await first.sqlane.close({ deadline: 0 });
+        await stoppedBefore(p, 'gone', latest);
+
+        const { sqlane, events } = instanceOn(p);
+
+        runnerOf(sqlane).mount([schedule('other', { every: '1h' })]);
+        await runnerOf(sqlane).start();
+        // Its stamp has just run: the next one is at least 5 s away
+        runnerOf(sqlane).mount([schedule('gone', { every: '1h', catchUp: 'none' })]);
+        await sleep(3000);
+
+        await expect(readJobs(p, 'gone:%')).resolves.toStrictEqual([]);
+        expect(firedOf(events).filter(event => event.lane === 'gone')).toStrictEqual([]);
+        await expect(readSchedules(p)).resolves.toContainEqual(expect.objectContaining({
+            id: 'gone:k', lastSlotMs: latest - HOUR_MS, nextMs: latest + HOUR_MS,
+        }));
+    }, 120_000);
+
+    test('a fire without a stamp (the stamp failed): catchUp none skips; latest skips a time over 1 day old',
+        async () => {
+            const { p } = await freshSqlane();
+            const now = await dbNow();
+            const latest = Math.floor(now / HOUR_MS) * HOUR_MS;
+            const latestOpts = { timing: { cron: '0 0 * * 0' } };
+            const weekly = sundayOverADayOld(now);
+
+            await register(p, ['none_gap'], latest - HOUR_MS, none);
+            await register(p, ['weekly'], weekly - (7 * DAY_MS), latestOpts);
+            await stoppedBefore(p, 'none_gap', latest);
+            await setRow(p, 'weekly:k', { lastSlotMs: weekly - (7 * DAY_MS), createdMs: weekly - (8 * DAY_MS) });
+            await setCoverage(p, 'weekly', { coveredMs: weekly - (8 * DAY_MS), lastFiredMs: weekly - DAY_MS });
+
+            const result = await fire(p, [
+                { lane: 'none_gap', slot: latest, options: none },
+                { lane: 'weekly', slot: weekly, options: latestOpts },
+            ]);
+
+            expect(result.decided.map(({ id, outcome }) => [id, outcome]).toSorted()).toStrictEqual([
+                ['none_gap:k', 'skipped_no_runner'],
+                ['weekly:k', 'skipped_no_runner'],
+            ]);
+            await expect(readJobs(p)).resolves.toStrictEqual([]);
+        });
+
+    test('2 processes after an outage: the stamp of one holds the coverage row, the fire of the other decides no '
+        + 'runner', async () => {
+        const { p } = await freshSqlane();
+        const latest = Math.floor(await dbNow() / HOUR_MS) * HOUR_MS;
+        const held = Promise.withResolvers();
+        const release = Promise.withResolvers();
+
+        await register(p, ['gone'], latest - HOUR_MS, none);
+        await stoppedBefore(p, 'gone', latest);
+
+        // The stamp of the other process, not committed yet: the restart of the firing
+        const holder = testAdapter.adapter.queueTransaction(async (executor) => {
+            await executor.query(`UPDATE ${p}schedule_coverage SET covered_since = ${NOW_SQL}, last_fired_at = ${NOW_SQL}
+                WHERE lane = 'gone'`, []);
+            held.resolve(undefined);
+            await release.promise;
+        });
+
+        await held.promise;
+
+        try {
+            const result = await fire(p, [{ lane: 'gone', slot: latest, options: none }]);
+
+            expect(result.decided).toMatchObject([{ id: 'gone:k', outcome: 'skipped_no_runner' }]);
+        } finally {
+            release.resolve(undefined);
+            await holder;
+        }
+
+        await expect(readJobs(p)).resolves.toStrictEqual([]);
+    });
+});
+
+describe('overlap: prevent', () => {
+    test('the row of an unfinished job: a rerun of the completed job puts it back; a stall past maxStalls fails the '
+        + 'job and deletes it', async () => {
+        const lane = defineLane({ name: 'report' });
+        const report = defineSchedule(lane, { key: 'k', timing: { every: '1m' }, overlap: 'prevent' });
+        const { sqlane, p } = await freshSqlane();
+        const slot = Math.floor(await dbNow() / MINUTE_MS) * MINUTE_MS;
+        const unfinished = async () => (await query(`SELECT job_id FROM ${p}schedule_unfinished_jobs`))
+            .map(row => row.job_id);
+
+        await registerSchedules(sqlane, [report]);
+        await coveredSince(p, 'report', slot - HOUR_MS);
+
+        const [fired] = await fireTimes(sqlane, report, [slot]);
+        const jobId = String(fired.decided[0].jobId);
+
+        runnerOf(sqlane).mount([handle(lane, () => {})]);
+        await expect(runnerOf(sqlane).drain()).resolves.toMatchObject({ completed: 1 });
+        await expect(unfinished()).resolves.toStrictEqual([]);
+
+        await expect(sqlane.jobs.rerun({ connection: testAdapter.pool, jobIds: [jobId] }))
+            .resolves.toMatchObject({ affectedCount: 1 });
+        await expect(unfinished()).resolves.toStrictEqual([jobId]);
+
+        // As the stall recovery leaves a job past its maxStalls: its claim fails it
+        await query(`UPDATE ${p}jobs SET stalls = max_stalls + 1 WHERE id = ?`, [jobId]);
+        await expect(runnerOf(sqlane).drain()).resolves.toMatchObject({ failed: 1 });
+        await expect(readJobs(p)).resolves.toMatchObject([{ id: jobId, status: 'failed' }]);
+        await expect(unfinished()).resolves.toStrictEqual([]);
+    });
+
+    test('a remove of a completed job of a schedule, in an open transaction, does not block the fires of others',
+        async () => {
+            const { sqlane, p } = await freshSqlane();
+            const slot = Math.floor(await dbNow() / MINUTE_MS) * MINUTE_MS;
+            const done = schedule('done', { every: '1m' });
+
+            await registerSchedules(sqlane, [done]);
+            await coveredSince(p, 'done', slot - HOUR_MS);
+
+            const [doneFire] = await fireTimes(sqlane, done, [slot]);
+
+            await register(p, ['busy'], slot - HOUR_MS);
+            await coveredSince(p, 'busy', slot - HOUR_MS);
+            // Completed: its row of an unfinished job is gone
+            await query(`UPDATE ${p}jobs SET status = 'completed', finished_at = created_at WHERE lane = 'done'`);
+            await query(`DELETE FROM ${p}schedule_unfinished_jobs WHERE lane = 'done'`);
+
+            const app = await testAdapter.connect();
+
+            try {
+                await app.begin();
+                await expect(sqlane.jobs.remove({ connection: app.raw, matching: { lane: 'done', status: 'completed' } }))
+                    .resolves.toMatchObject({ affectedCount: 1 });
+
+                const fired = fire(p, [{ lane: 'busy', slot }]);
+
+                await expect(Promise.race([fired, sleep(5000).then(() => 'blocked')]))
+                    .resolves.toMatchObject({ decided: [{ outcome: 'add' }] });
+            } finally {
+                await app.rollback();
+                app.release();
+            }
+
+            expect(doneFire.decided).toMatchObject([{ outcome: 'add' }]);
+        }, 20_000);
+
+    test('the rows of unfinished jobs follow a cancel, a completion, a failure, a retry and a remove', async () => {
+        const lane = defineLane({ name: 'report', maxAttempts: 1 });
+        const report = defineSchedule(lane, { key: 'k', timing: { every: '1m' }, overlap: 'prevent' });
+        const { sqlane, p } = await freshSqlane();
+        const now = await dbNow();
+        const base = (Math.floor(now / MINUTE_MS) * MINUTE_MS) - (50 * MINUTE_MS);
+        const at = (/** @type {number} */ index) => base + (index * MINUTE_MS);
+        const jobIdAt = (/** @type {number} */ index) => `report:schedule:k:${new Date(at(index)).toISOString()}`;
+        const unfinished = async () => (await query(`SELECT job_id FROM ${p}schedule_unfinished_jobs`))
+            .map(row => row.job_id);
+        const statusAt = async (/** @type {number} */ index) => (await readJobs(p, jobIdAt(index)))[0].status;
+        const fireAt = async (/** @type {number} */ index) => (
+            await fireTimes(sqlane, report, [at(index)]))[0].decided[0];
+
+        await registerSchedules(sqlane, [report]);
+        await coveredSince(p, 'report', now - HOUR_MS);
+
+        await expect(fireAt(0)).resolves.toMatchObject({ outcome: 'add', jobId: jobIdAt(0) });
+        await expect(fireAt(1)).resolves.toMatchObject({ outcome: 'overlap_dropped', jobId: null });
+        await expect(unfinished()).resolves.toStrictEqual([jobIdAt(0)]);
+
+        await sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [jobIdAt(0)] });
+        await expect(unfinished()).resolves.toStrictEqual([]);
+        await expect(fireAt(2)).resolves.toMatchObject({ outcome: 'add', jobId: jobIdAt(2) });
+
+        const worker = instanceOn(p);
+
+        runnerOf(worker.sqlane).mount([handle(lane, failingOn(jobIdAt(3)))]);
+        await runnerOf(worker.sqlane).start();
+        await waitFor(async () => await statusAt(2) === 'completed');
+        await expect(unfinished()).resolves.toStrictEqual([]);
+        await expect(fireAt(3)).resolves.toMatchObject({ outcome: 'add' });
+        await waitFor(async () => await statusAt(3) === 'failed');
+        await expect(unfinished()).resolves.toStrictEqual([]);
+        await worker.sqlane.close({ deadline: 0 });
+
+        await sqlane.jobs.retry({ connection: testAdapter.pool, jobIds: [jobIdAt(3)] });
+        await expect(unfinished()).resolves.toStrictEqual([jobIdAt(3)]);
+        await expect(fireAt(4)).resolves.toMatchObject({ outcome: 'overlap_dropped' });
+        await sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: [jobIdAt(3)] });
+        await expect(unfinished()).resolves.toStrictEqual([]);
+        await expect(fireAt(5)).resolves.toMatchObject({ outcome: 'add' });
+    }, 30_000);
+
+    test('a job in the backoff of its retry is unfinished: the next time is dropped', async () => {
+        const lane = defineLane({ name: 'flaky', maxAttempts: 2, backoff: { type: 'fixed', delay: '1h', jitter: 0 } });
+        const flaky = defineSchedule(lane, { key: 'k', timing: { every: '1m' }, overlap: 'prevent' });
+        const { sqlane, p } = await freshSqlane();
+        const now = await dbNow();
+        const base = (Math.floor(now / MINUTE_MS) * MINUTE_MS) - (10 * MINUTE_MS);
+        const worker = instanceOn(p);
+
+        await registerSchedules(sqlane, [flaky]);
+        await coveredSince(p, 'flaky', now - HOUR_MS);
+
+        const [added] = (await fireTimes(sqlane, flaky, [base]))[0].decided;
+
+        runnerOf(worker.sqlane).mount([handle(lane, failingOn(String(added.jobId)))]);
+        await runnerOf(worker.sqlane).start();
+        await waitFor(async () => (await query(`SELECT attempts FROM ${p}jobs`))[0].attempts === 1);
+        await worker.sqlane.close({ deadline: 0 });
+
+        await expect(readJobs(p)).resolves.toMatchObject([{ id: added.jobId, status: 'pending' }]);
+        await expect((await fireTimes(sqlane, flaky, [base + MINUTE_MS]))[0].decided)
+            .toMatchObject([{ outcome: 'overlap_dropped' }]);
+    });
+
+    test('a runner: a time adds no job while the previous one is pending; its event has no job', async () => {
+        const { sqlane, p, events } = await freshSqlane();
+
+        runnerOf(sqlane).mount([schedule('slow', { every: '1s', overlap: 'prevent' })]);
+        await runnerOf(sqlane).start();
+        await waitFor(() => firedOf(events).length >= 3);
+
+        const fired = firedOf(events);
+
+        expect(fired[0]).toStrictEqual({
+            type: 'schedule_fired',
+            lane: 'slow',
+            scheduleKey: 'k',
+            scheduledAt: expect.any(Date),
+            late: false,
+            jobId: `slow:schedule:k:${fired[0].scheduledAt.toISOString()}`,
+        });
+        expect(fired.slice(1, 3).map(({ jobId }) => jobId)).toStrictEqual([null, null]);
+        await expect(readJobs(p)).resolves.toHaveLength(1);
+    });
+});
+
 describe('schedules end to end', () => {
-    test('4 instances, every 1s: one job per slot, one event per job', async () => {
+    test('4 instances, every 1s: one job per time, one event per job', async () => {
         const { p } = await freshSqlane();
         const all = Array.from({ length: 4 }, () => instanceOn(p));
 
@@ -728,15 +1264,15 @@ describe('schedules end to end', () => {
         await Promise.all(all.map(({ sqlane }) => sqlane.close({ deadline: 0 })));
 
         const jobs = await readJobs(p);
-        const fired = all.flatMap(({ events }) => events.filter(({ type }) => type === 'schedule_fired'));
+        const fired = all.flatMap(({ events }) => firedOf(events));
 
         expect(jobs.length).toBeGreaterThanOrEqual(3);
         expect(new Set(jobs.map(({ id }) => id)).size).toBe(jobs.length);
         expect(fired).toHaveLength(jobs.length);
-        expect(jobs.map(({ id }) => id.slice(-5))).toStrictEqual(jobs.map(({ id }) => id.slice(-5)).map(() => '.000Z'));
+        expect(jobs.map(({ id }) => id.slice(-5))).toStrictEqual(jobs.map(() => '.000Z'));
     }, 20_000);
 
-    test('2 instances whose clocks are 20 s off, each way: one job per slot, at the time of the database', async () => {
+    test('2 instances whose clocks are 20 s off, each way: one job per time, at the time of the database', async () => {
         const { p } = await freshSqlane();
         const all = [-20_000, 20_000].map(offsetMs => instanceOn(p, {
             timings: { schedules: { now: () => Date.now() + offsetMs } },
@@ -751,12 +1287,12 @@ describe('schedules end to end', () => {
         await Promise.all(all.map(({ sqlane }) => sqlane.close({ deadline: 0 })));
 
         const jobs = await readJobs(p);
-        const created = await query(`SELECT id, ${CREATED_MS} AS created_ms FROM ${p}jobs`);
+        const created = await query(`SELECT id, ${epochMs('created_at')} AS created_ms FROM ${p}jobs`);
 
         expect(jobs.length).toBeGreaterThanOrEqual(2);
         expect(new Set(jobs.map(({ id }) => id)).size).toBe(jobs.length);
 
-        // Each job is added within 2 s after its slot, by the database clock
+        // Each job is added within 2 s after its time, by the database clock
         for (const row of created) {
             const slot = Date.parse(String(row.id).slice('tick:schedule:k:'.length));
 
@@ -765,148 +1301,198 @@ describe('schedules end to end', () => {
         }
     }, 20_000);
 
-    test('a slot missed during a restart runs once, late, due now; not beyond the reach, not with skip', async () => {
+    test('a time missed while no runner ran: catchUp latest adds it once, late; none skips it; a covered schedule '
+        + 'adds it', async () => {
         const { p } = await freshSqlane();
         const now = await awayFromSlot();
         const latest = Math.floor(now / HOUR_MS) * HOUR_MS;
         const first = instanceOn(p);
 
-        runnerOf(first.sqlane).mount([schedule('once', { every: '1h' })]);
-        runnerOf(first.sqlane).mount([schedule('far', { every: '1h' })]);
-        runnerOf(first.sqlane).mount([schedule('skip', { every: '1h', missed: 'skip' })]);
+        runnerOf(first.sqlane).mount(missedSchedules());
         await runnerOf(first.sqlane).start();
         await first.sqlane.close({ deadline: 0 });
-        await setCursor(p, 'once:k', latest - HOUR_MS);
-        await setCursor(p, 'far:k', latest - HOUR_MS - (2 * DAY_MS));
-        await setCursor(p, 'skip:k', latest - HOUR_MS);
+
+        // Rows of 2 hours ago, whose runners stopped before the latest time; `covered`: fired until now
+        for (const lane of ['once', 'skip', 'covered']) {
+            // oxlint-disable-next-line no-await-in-loop -- one row after the other
+            await setRow(p, `${lane}:k`, { lastSlotMs: latest - HOUR_MS, createdMs: latest - (2 * HOUR_MS) });
+        }
+
+        await setCoverage(p, 'covered', { coveredMs: latest - (2 * HOUR_MS), lastFiredMs: now });
 
         const { sqlane, events } = instanceOn(p);
-        /** @type {Date[]} */
-        const scheduledAt = [];
+        /** @type {(import('../../src/types.js').JobSchedule | null)[]} */
+        const schedules = [];
 
         runnerOf(sqlane).mount([handle('once', ({ job }) => {
-            scheduledAt.push(/** @type {Date} */ (job.scheduledAt));
+            schedules.push(job.schedule);
         })]);
-        runnerOf(sqlane).mount([schedule('once', { every: '1h' })]);
-        runnerOf(sqlane).mount([schedule('far', { every: '1h' })]);
-        runnerOf(sqlane).mount([schedule('skip', { every: '1h', missed: 'skip' })]);
+        runnerOf(sqlane).mount(missedSchedules());
         await runnerOf(sqlane).start();
-        await waitFor(() => scheduledAt.length === 1);
+        await waitFor(() => schedules.length === 1);
+        await waitFor(() => firedOf(events).length === 2);
 
-        expect(scheduledAt).toStrictEqual([new Date(latest)]);
-        expect(events.filter(({ type }) => type === 'schedule_fired')).toMatchObject([
-            {
-                scheduleId: 'once:k',
+        expect(schedules).toStrictEqual([{ key: 'k', scheduledAt: new Date(latest), addedBy: 'scheduled_time' }]);
+        expect(firedOf(events).toSorted(byLane)).toStrictEqual(['covered', 'once']
+            .map(lane => ({
+                type: 'schedule_fired',
+                lane,
+                scheduleKey: 'k',
                 scheduledAt: new Date(latest),
                 late: true,
-                jobId: `once:schedule:k:${new Date(latest).toISOString()}`,
-            },
-        ]);
-        await expect(readJobs(p)).resolves.toMatchObject([{ id: `once:schedule:k:${new Date(latest).toISOString()}` }]);
+                jobId: `${lane}:schedule:k:${new Date(latest).toISOString()}`,
+            })));
+        await expect(readJobs(p, 'skip:%')).resolves.toStrictEqual([]);
     }, 120_000);
 
-    test('a deploy that changes the spec: no late catch-up for it; an on-time slot runs and stores the new spec', async () => {
+    test('a registration whose read a fire overtook: the copy is written, the next time of the fire stays', async () => {
         const { p } = await freshSqlane();
-        const now = await awayFromSlot();
-        const latest = Math.floor(now / HOUR_MS) * HOUR_MS;
+        const latest = Math.floor(await dbNow() / HOUR_MS) * HOUR_MS;
+        const changed = entryOf('tick', { timing: { every: '1h' }, payload: { v: 2 } });
+
+        await register(p, ['tick'], latest - HOUR_MS, { timing: { every: '1h' }, payload: { v: 1 } });
+        // A fire of another process commits between the read of the registration and its write of the copy
+        await createStore(adapterBeforeCopy(p, () => setRow(p, 'tick:k', {
+            lastSlotMs: latest,
+            nextMs: latest + HOUR_MS,
+        })), p).registerSchedules([changed], Date.now);
+
+        await expect(readSchedules(p)).resolves.toMatchObject([{
+            id: 'tick:k', lastSlotMs: latest, nextMs: latest + HOUR_MS, hash: changed.copy.hash,
+        }]);
+    });
+
+    test('a deploy that changes the definition: the row gets the new copy; its next time follows it', async () => {
+        const { p } = await freshSqlane();
         const first = instanceOn(p);
 
-        runnerOf(first.sqlane).mount([schedule('report', { every: '1h' })]);
-        runnerOf(first.sqlane).mount([schedule('tick', { every: '1h' })]);
+        runnerOf(first.sqlane).mount([schedule('tick', { every: '1h', payload: { v: 1 } })]);
         await runnerOf(first.sqlane).start();
         await first.sqlane.close({ deadline: 0 });
-        await setCursor(p, 'report:k', latest - HOUR_MS, 'every 7200000');
-        await setCursor(p, 'tick:k', latest - HOUR_MS, 'every 5000');
 
         const { sqlane } = instanceOn(p);
 
-        runnerOf(sqlane).mount([schedule('report', { every: '1h' })]);
-        runnerOf(sqlane).mount([schedule('tick', { every: '1s' })]);
+        runnerOf(sqlane).mount([schedule('tick', { every: '1s', payload: { v: 2 } })]);
         await runnerOf(sqlane).start();
-        await waitFor(async () => (await readJobs(p, 'tick:%')).length > 0);
+        await waitFor(async () => (await readJobs(p)).length > 0);
 
-        await expect(readJobs(p, 'report:%')).resolves.toStrictEqual([]);
-        await expect(readSchedules(p)).resolves.toMatchObject([
-            { id: 'report:k', spec: 'every 7200000' },
-            { id: 'tick:k', spec: 'every 1000' },
-        ]);
-        await expect(sqlane.schedules.list()).resolves.toMatchObject([
-            { id: 'report:k', spec: 'every 7200000' },
-            { id: 'tick:k', spec: 'every 1000' },
-        ]);
-    }, 120_000);
+        const record = await sqlane.schedules.get({ schedule: { lane: 'tick', key: 'k' } });
 
-    test('overlap skip: a slot adds no job while the previous one is pending; the event has no job', async () => {
-        const { sqlane, p, events } = await freshSqlane();
-
-        runnerOf(sqlane).mount([schedule('slow', { every: '1s', overlap: 'skip' })]);
-        await runnerOf(sqlane).start();
-        await waitFor(() => events.filter(({ type }) => type === 'schedule_fired').length >= 3);
-
-        const fired = /** @type {import('../../src/types.js').ScheduleFiredEvent[]} */ (
-            events.filter(({ type }) => type === 'schedule_fired')
-        );
-
-        expect(fired[0].jobId).toMatch(/^slow:schedule:/);
-        expect(fired.slice(1, 3).map(({ jobId }) => jobId)).toStrictEqual([null, null]);
-        await expect(readJobs(p)).resolves.toHaveLength(1);
-    });
-
-    test('a scheduled job is an ordinary job: the payload, scheduledAt, a retry, a global limit, a failure job', async () => {
-        const nightlyFailed = defineLane({ name: 'nightly_failed' });
-        const job = defineLane({
-            name: 'nightly',
-            timeout: '10s',
-            maxAttempts: 2,
-            backoff: { type: 'fixed', delay: 10, jitter: 0 },
-            // One run at a time: the next slot waits for the key
-            globalConcurrencyLimits: () => [defineConcurrencyLimit({ name: 'nightly', max: 1 })],
-            failureLane: nightlyFailed,
+        expect(record).toMatchObject({
+            lane: 'tick',
+            key: 'k',
+            definedIn: 'code',
+            timing: { cron: null, timeZone: null, every: 1000, everyFrom: new Date(0) },
+            payload: { v: 2 },
+            catchUp: 'latest',
+            overlap: 'allow',
+            jitter: null,
+            paused: false,
         });
-        const { sqlane } = await freshSqlane();
-        const runs = scheduledRuns();
-        /** @type {unknown[]} */
-        const failures = [];
+        expect(Number(record?.nextScheduledAt) - Number(record?.lastScheduledAt)).toBe(1000);
+    });
 
-        runnerOf(sqlane).mount([handle(job, runs.handler)]);
-        runnerOf(sqlane).mount([handle(nightlyFailed, ({ payload }) => {
-            failures.push(payload);
-        })]);
-        runnerOf(sqlane).mount([schedule(job, { every: '1s', payload: { region: 'eu' } })]);
-        await runnerOf(sqlane).start();
-        await waitFor(() => failures.length > 0, 15_000);
+    test('a scheduled job is an ordinary job: the payload, job.schedule, a retry, a global limit, a failure job',
+        async () => {
+            const nightlyFailed = defineLane({ name: 'nightly_failed' });
+            const job = defineLane({
+                name: 'nightly',
+                timeout: '10s',
+                maxAttempts: 2,
+                backoff: { type: 'fixed', delay: 10, jitter: 0 },
+                // One run at a time: the next time waits for the key
+                globalConcurrencyLimits: () => [defineConcurrencyLimit({ name: 'nightly', max: 1 })],
+                failureLane: nightlyFailed,
+            });
+            const { sqlane } = await freshSqlane();
+            const runs = scheduledRuns();
+            /** @type {unknown[]} */
+            const failures = [];
 
-        const [first, second] = runs.slots;
+            runnerOf(sqlane).mount([handle(job, runs.handler)]);
+            runnerOf(sqlane).mount([handle(nightlyFailed, ({ payload }) => {
+                failures.push(payload);
+            })]);
+            runnerOf(sqlane).mount([schedule(job, { every: '1s', payload: { region: 'eu' } })]);
+            await runnerOf(sqlane).start();
+            await waitFor(() => failures.length > 0, 15_000);
 
-        // Through the scheduler: the payload of the schedule, the slot in the job id and in scheduledAt
-        expect(runs.calls.slice(0, 4)).toStrictEqual([
-            { id: `nightly:schedule:k:${first.toISOString()}`, payload: { region: 'eu' }, scheduledAt: first, attempt: 1 },
-            { id: `nightly:schedule:k:${first.toISOString()}`, payload: { region: 'eu' }, scheduledAt: first, attempt: 2 },
-            { id: `nightly:schedule:k:${second.toISOString()}`, payload: { region: 'eu' }, scheduledAt: second, attempt: 1 },
-            { id: `nightly:schedule:k:${second.toISOString()}`, payload: { region: 'eu' }, scheduledAt: second, attempt: 2 },
-        ]);
-        expect(runs.maxActive).toBe(1);
-        // The second slot waited for the run of the first one: it started well after its slot
-        expect(runs.startedAt[2] - second.getTime()).toBeGreaterThan(300);
-        expect(failures[0]).toMatchObject({ job: { id: `nightly:schedule:k:${second.toISOString()}`, attempt: 2 } });
-    }, 20_000);
+            const [first, second] = runs.slots;
 
-    test('the default payload is {}', async () => {
-        const { sqlane } = await freshSqlane();
-        /** @type {unknown[]} */
-        const payloads = [];
+            // Through the scheduler: the payload of the schedule, the time in the job id and in job.schedule
+            expect(runs.calls.slice(0, 4)).toStrictEqual([
+                nightlyCall(first, 1), nightlyCall(first, 2), nightlyCall(second, 1), nightlyCall(second, 2),
+            ]);
+            expect(runs.maxActive).toBe(1);
+            // The second time waited for the run of the first one: it started well after its time
+            expect(runs.startedAt[2] - second.getTime()).toBeGreaterThan(300);
+            expect(failures[0]).toMatchObject({ job: { id: `nightly:schedule:k:${second.toISOString()}`, attempt: 2 } });
+        }, 20_000);
 
-        runnerOf(sqlane).mount([handle('tick', ({ payload }) => {
-            payloads.push(payload);
+    test('the default payload is {}; job.schedule in the handler, jobs.get and the job events', async () => {
+        const { sqlane, events } = await freshSqlane();
+        /** @type {{ id: string, payload: unknown, schedule: unknown }[]} */
+        const runs = [];
+
+        runnerOf(sqlane).mount([handle('tick', ({ payload, job }) => {
+            runs.push({ id: job.id, payload, schedule: job.schedule });
         })]);
         runnerOf(sqlane).mount([schedule('tick', { every: '1s' })]);
         await runnerOf(sqlane).start();
-        await waitFor(() => payloads.length > 0);
+        await waitFor(() => runs.length > 0);
+        await waitFor(() => events.some(({ type }) => type === 'completed'));
 
-        expect(payloads[0]).toStrictEqual({});
+        const [{ id, payload, schedule: ofJob }] = runs;
+        const ofTime = { key: 'k', scheduledAt: new Date(id.slice('tick:schedule:k:'.length)), addedBy: 'scheduled_time' };
+
+        expect(payload).toStrictEqual({});
+        expect(ofJob).toStrictEqual(ofTime);
+        await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ schedule: ofTime });
+        expect(events.find(event => event.type === 'completed')).toMatchObject({ jobId: id, schedule: ofTime });
     });
 
-    test('two names due at once: the worker of another process starts both at once, without a poll', async () => {
+    test('N-1 and N on one prefix: two definitions of one schedule fire it, one job per time; the row has the copy of '
+        + 'the last firer', async () => {
+        const { p } = await freshSqlane();
+        const all = [1, 2].map(() => instanceOn(p));
+
+        for (const [index, { sqlane }] of all.entries()) {
+            runnerOf(sqlane).mount([schedule('tick', { every: '1s', payload: { v: index } })]);
+        }
+
+        await Promise.all(all.map(({ sqlane }) => runnerOf(sqlane).start()));
+        await sleep(3000);
+        await Promise.all(all.map(({ sqlane }) => sqlane.close({ deadline: 0 })));
+
+        const jobs = await readJobs(p);
+        const [{ hash }] = await readSchedules(p);
+        const hashes = [0, 1].map(v => entryOf('tick', { timing: { every: '1s' }, payload: { v } }).copy.hash);
+        const fired = all.flatMap(({ events }, index) => firedOf(events).map(event => ({ index, event })))
+            .filter(({ event }) => event.jobId !== null)
+            .toSorted((a, b) => a.event.scheduledAt.getTime() - b.event.scheduledAt.getTime());
+        const times = fired.map(({ event }) => event.scheduledAt.getTime());
+
+        expect(jobs.length).toBeGreaterThanOrEqual(2);
+        // One event per job, across both: each time added once
+        expect(fired.map(({ event }) => event.jobId).toSorted()).toStrictEqual(jobs.map(({ id }) => id).toSorted());
+        expect(new Set(times).size).toBe(times.length);
+        // The stored copy: that of the process that fired last
+        expect(hash).toBe(hashes[/** @type {{ index: number }} */ (fired.at(-1)).index]);
+    });
+
+    test('a schedule unmounted, or removed from the code: its row stays', async () => {
+        const { sqlane, p } = await freshSqlane();
+        const mount = runnerOf(sqlane).mount([schedule('tick', { every: '1h' })]);
+
+        await runnerOf(sqlane).start();
+        mount.unmount();
+        await sqlane.close({ deadline: 0 });
+
+        await expect(readSchedules(p)).resolves.toMatchObject([{ id: 'tick:k' }]);
+        await expect(sqlane.schedules.get({ schedule: { lane: 'tick', key: 'k' } })).resolves.toMatchObject({ key: 'k' });
+    });
+
+    test('two lanes due at once: the worker of another process starts both at once, without a poll', async () => {
         const p = nextPrefix();
         const options = wakeOptions();
         const scheduler = instanceOn(p, options);
@@ -927,39 +1513,28 @@ describe('schedules end to end', () => {
         await runnerOf(scheduler.sqlane).start();
         await waitFor(() => Object.keys(startedAt).length === 2, 5000);
 
-        const fired = /** @type {import('../../src/types.js').ScheduleFiredEvent[]} */ (scheduler.events
-            .filter(({ type }) => type === 'schedule_fired'));
-        const slot = fired[0].scheduledAt.getTime();
+        const slot = firedOf(scheduler.events)[0].scheduledAt.getTime();
 
         expect(startedAt.alpha - slot).toBeLessThan(1000);
         expect(startedAt.beta - slot).toBeLessThan(1000);
     });
 
-    test('schedules.list: the rows of other services; a schedule without a row is not listed; the cursor and the last job',
-        async () => {
-            const { sqlane, p } = await freshSqlane();
-            const other = instanceOn(p);
+    test('a row that a database-defined schedule holds: the code-defined one is not fired; one error', async () => {
+        const { sqlane, p, events } = await freshSqlane();
+        const tick = schedule('tick', { every: '1s' });
 
-            runnerOf(other.sqlane).mount([schedule('other', { every: '1h' })]);
-            await runnerOf(other.sqlane).start();
-            await other.sqlane.close({ deadline: 0 });
-            runnerOf(sqlane).mount([schedule('tick', { every: '1s', key: 'k' })]);
+        await registerSchedules(sqlane, [tick]);
+        await setRow(p, 'tick:k', { definedIn: 'database' });
+        runnerOf(sqlane).mount([tick]);
+        await runnerOf(sqlane).start();
+        await waitFor(() => events.some(({ type }) => type === 'error'));
+        await sleep(1500);
 
-            // Its next slot by its stored spec; tick:k has no row before the start of its runner
-            await expect(sqlane.schedules.list()).resolves.toMatchObject([
-                { id: 'other:k', lane: 'other', spec: 'every 3600000', nextAt: expect.any(Date), lastJobId: null },
-            ]);
-            await runnerOf(sqlane).start();
-            await waitFor(async () => (await readJobs(p)).length > 0);
+        expect(events).toMatchObject([{ type: 'error', operation: 'schedule_defined_in_database' }]);
+        await expect(readJobs(p)).resolves.toStrictEqual([]);
+    });
 
-            const [, tick] = await sqlane.schedules.list();
-
-            expect(tick.lastJobId).toMatch(/^tick:schedule:k:/);
-            expect(tick.lastSlotAt?.getTime()).toBe(Date.parse(String(tick.lastJobId).slice('tick:schedule:k:'.length)));
-            expect(Number(tick.nextAt) - Number(tick.lastSlotAt)).toBeGreaterThanOrEqual(1000);
-        });
-
-    test('without schedules: no statement on the table of the schedules', async () => {
+    test('without schedules: no statement on the tables of the schedules', async () => {
         const { p } = await freshSqlane();
         /** @type {string[]} */
         const statements = [];
@@ -984,16 +1559,95 @@ describe('schedules end to end', () => {
         await sqlane.close({ deadline: 0 });
 
         expect(statements.length).toBeGreaterThan(0);
-        expect(statements.filter(sql => sql.includes(`${p}schedules`))).toStrictEqual([]);
+        expect(statements.filter(sql => sql.includes(`${p}schedule`))).toStrictEqual([]);
+    });
+});
+
+describe('the reads', () => {
+    test('schedules.get and list: the rows of other services, a page and its cursor, the filters, the payload',
+        async () => {
+            const { sqlane, p } = await freshSqlane();
+            const other = instanceOn(p);
+            const otherSchedule = schedule('other', { every: '1h', payload: { region: 'eu' } });
+
+            runnerOf(other.sqlane).mount([otherSchedule]);
+            await runnerOf(other.sqlane).start();
+            await other.sqlane.close({ deadline: 0 });
+            runnerOf(sqlane).mount([schedule('tick', { every: '1s' })]);
+
+            // tick:k has no row before the start of its runner
+            await expect(sqlane.schedules.list()).resolves.toStrictEqual({
+                schedules: [expect.objectContaining({
+                    lane: 'other',
+                    key: 'k',
+                    definedIn: 'code',
+                    nextScheduledAt: expect.any(Date),
+                    lastScheduledAt: null,
+                    lastJob: null,
+                    createdAt: expect.any(Date),
+                })],
+                nextCursor: null,
+            });
+            await expect(sqlane.schedules.get({ schedule: { lane: 'tick', key: 'k' } })).resolves.toBeNull();
+            await runnerOf(sqlane).start();
+            await waitFor(async () => (await readJobs(p)).length > 0);
+
+            const { schedules: [, tick] } = await sqlane.schedules.list();
+
+            expect(tick.lastJob).toMatchObject({ id: expect.stringMatching(/^tick:schedule:k:/), late: false });
+            expect(tick.lastJob?.scheduledAt).toStrictEqual(tick.lastScheduledAt);
+            expect(tick).not.toHaveProperty('payload');
+            expect(Number(tick.nextScheduledAt) - Number(tick.lastScheduledAt)).toBeGreaterThanOrEqual(1000);
+
+            const first = await sqlane.schedules.list({ limit: 1 });
+
+            expect(first.schedules.map(({ lane }) => lane)).toStrictEqual(['other']);
+            await expect(sqlane.schedules.list({ limit: 1, cursor: first.nextCursor })).resolves.toMatchObject({
+                schedules: [{ lane: 'tick' }],
+                nextCursor: null,
+            });
+            await expect(sqlane.schedules.list({ filter: { lane: 'tick' } }))
+                .resolves.toMatchObject({ schedules: [{ lane: 'tick' }] });
+            await expect(sqlane.schedules.list({ filter: { definedIn: 'database' } }))
+                .resolves.toStrictEqual({ schedules: [], nextCursor: null });
+            await expect(sqlane.schedules.list({ filter: { lane: ['other'] }, includePayload: true }))
+                .resolves.toMatchObject({ schedules: [{ lane: 'other', payload: { region: 'eu' } }] });
+            await expect(sqlane.schedules.get({ schedule: otherSchedule }))
+                .resolves.toMatchObject({ lane: 'other', payload: { region: 'eu' } });
+        });
+
+    test('jobs.list by scheduleKey: the jobs of one schedule of the lane, not of a longer key', async () => {
+        const { sqlane } = await freshSqlane();
+        const a = schedule('report', { key: 'a', every: '1h' });
+        const b = schedule('report', { key: 'a:b', every: '1h' });
+        const at = new Date('2026-01-01T00:00:00.000Z');
+
+        await addScheduledJob(sqlane, a, { at });
+        await addScheduledJob(sqlane, a, { at: new Date(at.getTime() + HOUR_MS) });
+        await addScheduledJob(sqlane, b, { at });
+        await sqlane.enqueue(testAdapter.pool, testLane('report'), {});
+
+        const page = await sqlane.jobs.list({ lane: 'report', scheduleKey: 'a' }, { limit: 1 });
+
+        expect(page.jobs.map(({ schedule: s }) => s)).toStrictEqual([
+            { key: 'a', scheduledAt: new Date(at.getTime() + HOUR_MS), addedBy: 'scheduled_time' },
+        ]);
+        await expect(sqlane.jobs.list({ lane: 'report', scheduleKey: 'a' }, { cursor: page.nextCursor }))
+            .resolves.toMatchObject({ jobs: [{ id: `report:schedule:a:${at.toISOString()}` }], nextCursor: null });
     });
 });
 
 describe('jitter', () => {
-    test('3 instances, every 2s, jitter 1s: one job per slot, due at its offset, never ahead of the database', async () => {
+    test('3 instances, every 2s, jitter 1s: one job per time, due at its offset, never ahead of the database', async () => {
         const { p } = await freshSqlane();
         const all = Array.from({ length: 3 }, () => instanceOn(p));
         const options = { every: '2s', jitter: '1s' };
-        const entry = checkSchedule(defineLane({ name: 'tick' }), { key: 'k', ...options });
+        const entry = scheduleEntryOf(schedule('tick', options));
+        /**
+         * @param {string} id
+         * @returns {number}
+         */
+        const dueOfJob = id => candidateOf(entry, Date.parse(id.slice('tick:schedule:k:'.length))).due;
         let maxAheadMs = -Infinity;
 
         for (const { sqlane } of all) {
@@ -1017,16 +1671,15 @@ describe('jitter', () => {
 
         expect(jobs.length).toBeGreaterThanOrEqual(2);
         expect(new Set(jobs.map(({ id }) => id)).size).toBe(jobs.length);
-        expect(jobs.map(({ id, runAtMs }) => runAtMs - dueOf(entry, Date.parse(id.slice('tick:schedule:k:'.length)))))
-            .toStrictEqual(jobs.map(() => 0));
+        expect(jobs.map(({ id, runAtMs }) => runAtMs - dueOfJob(id))).toStrictEqual(jobs.map(() => 0));
         expect(maxAheadMs).toBeLessThanOrEqual(1000);
     }, 20_000);
 
-    test('a restart inside the window: the slot runs once, at its due time; nextRunAt', async () => {
+    test('a restart inside the window: the time runs once, at its due time', async () => {
         const { p } = await freshSqlane();
-        // The next slot, 1.5 s away or more, and a key whose job of that slot is due 3 s or more after it
+        // The next time, 1.5 s away or more, and a key whose job of that time is due 3 s or more after it
         const { slot, options } = slotWithOffset(await dbNow());
-        const due = dueOf(checkSchedule(defineLane({ name: 'tick' }), options), slot);
+        const { due } = candidateOf(scheduleEntryOf(schedule('tick', options)), slot);
         const jobId = `tick:schedule:${options.key}:${new Date(slot).toISOString()}`;
         const first = instanceOn(p);
 
@@ -1041,12 +1694,16 @@ describe('jitter', () => {
         await sleep(300);
         await runnerOf(sqlane).start();
 
-        await expect(sqlane.schedules.list())
-            .resolves.toMatchObject([{ nextAt: new Date(slot), nextRunAt: new Date(due) }]);
-        await waitFor(() => events.some(({ type }) => type === 'schedule_fired'), 12_000);
+        const record = () => sqlane.schedules.get({ schedule: { lane: 'tick', key: options.key } });
 
-        // The first instance may have run the slots before
+        // Under load, the time before it may still be in flight
+        await expect.poll(async () => (await record())?.nextScheduledAt, { timeout: 5000 })
+            .toStrictEqual(new Date(slot));
+        await expect(record()).resolves.toMatchObject({ jitter: 9000 });
+        await waitFor(() => firedOf(events).length > 0, 12_000);
+
+        // The first instance may have run the times before
         await expect(readJobs(p, jobId)).resolves.toStrictEqual([{ id: jobId, status: 'pending', runAtMs: due }]);
-        expect(events.filter(({ type }) => type === 'schedule_fired')).toMatchObject([{ scheduledAt: new Date(slot) }]);
+        expect(firedOf(events)).toMatchObject([{ scheduledAt: new Date(slot) }]);
     }, 30_000);
 });

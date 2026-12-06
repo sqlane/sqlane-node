@@ -19,6 +19,7 @@ const PAUSE = '0010_pause';
 const FAIR_GROUPS = '0011_fair_groups';
 const REPLIES = '0012_replies';
 const PROGRESS = '0013_progress';
+const SCHEDULES = '0014_schedules_as_data';
 const ASCII = ' collate ascii_bin';
 
 /** @type {Record<string, ExpectedTable>} MySQL; MariaDB with its JSON as `longtext` */
@@ -74,14 +75,48 @@ const MYSQL = {
         columns: [
             ['id', `varchar(255)${ASCII}`, true],
             ['lane', `varchar(128)${ASCII}`, true, LANES],
-            ['spec', `varchar(512)${ASCII}`, true],
-            ['last_slot_at', 'datetime(3)', true],
+            ['last_slot_at', 'datetime(3)', false, SCHEDULES],
             ['last_job_id', `varchar(255)${ASCII}`, false],
             ['created_at', 'datetime(3)', true],
             ['updated_at', 'datetime(3)', true],
             ['paused_at', 'datetime(3)', false, PAUSE],
+            ['key', `varchar(64)${ASCII}`, true, SCHEDULES],
+            ['defined_in', `varchar(8)${ASCII}`, true, SCHEDULES],
+            ['timing_cron', `varchar(256)${ASCII}`, false, SCHEDULES],
+            ['timing_time_zone', `varchar(64)${ASCII}`, false, SCHEDULES],
+            ['timing_every_ms', 'bigint', false, SCHEDULES],
+            ['every_from', 'datetime(3)', false, SCHEDULES],
+            ['payload', 'json', false, SCHEDULES],
+            ['catch_up', `varchar(8)${ASCII}`, true, SCHEDULES],
+            ['overlap', `varchar(8)${ASCII}`, true, SCHEDULES],
+            ['jitter_ms', 'bigint', false, SCHEDULES],
+            ['jitter_offset_ms', 'bigint', true, SCHEDULES],
+            ['next_scheduled_at', 'datetime(3)', false, SCHEDULES],
+            ['fire_at', 'datetime(3)', false, SCHEDULES],
+            ['last_job_scheduled_at', 'datetime(3)', false, SCHEDULES],
+            ['last_job_late', 'tinyint', false, SCHEDULES],
+            ['definition_hash', `varchar(64)${ASCII}`, false, SCHEDULES],
         ],
-        indexes: [['PRIMARY', 'unique (id)']],
+        indexes: [['PRIMARY', 'unique (id)'], ['schedules_lane_key', 'unique (lane, key)', SCHEDULES]],
+    },
+    schedule_unfinished_jobs: {
+        migration: SCHEDULES,
+        columns: [
+            ['lane', `varchar(128)${ASCII}`, true],
+            ['schedule_key', `varchar(64)${ASCII}`, true],
+            ['job_id', `varchar(255)${ASCII}`, true],
+        ],
+        indexes: [['PRIMARY', 'unique (lane, schedule_key, job_id)']],
+    },
+    schedule_coverage: {
+        migration: SCHEDULES,
+        columns: [
+            ['lane', `varchar(128)${ASCII}`, true],
+            ['scope', `varchar(64)${ASCII}`, true],
+            ['covered_since', 'datetime(3)', true],
+            ['last_fired_at', 'datetime(3)', false],
+        ],
+        indexes: [['PRIMARY', 'unique (lane, scope)']],
     },
     concurrency_slots: {
         migration: '0006_concurrency_slots',
@@ -206,14 +241,48 @@ const POSTGRES = {
         columns: [
             ['id', `${VARCHAR}(255)${C}`, true],
             ['lane', `${VARCHAR}(128)${C}`, true, LANES],
-            ['spec', `${VARCHAR}(512)${C}`, true],
-            ['last_slot_at', TIME, true],
+            ['last_slot_at', TIME, false, SCHEDULES],
             ['last_job_id', `${VARCHAR}(255)${C}`, false],
             ['created_at', TIME, true],
             ['updated_at', TIME, true],
             ['paused_at', TIME, false, PAUSE],
+            ['key', `${VARCHAR}(64)${C}`, true, SCHEDULES],
+            ['defined_in', `${VARCHAR}(8)${C}`, true, SCHEDULES],
+            ['timing_cron', `${VARCHAR}(256)${C}`, false, SCHEDULES],
+            ['timing_time_zone', `${VARCHAR}(64)${C}`, false, SCHEDULES],
+            ['timing_every_ms', 'bigint', false, SCHEDULES],
+            ['every_from', TIME, false, SCHEDULES],
+            ['payload', 'jsonb', false, SCHEDULES],
+            ['catch_up', `${VARCHAR}(8)${C}`, true, SCHEDULES],
+            ['overlap', `${VARCHAR}(8)${C}`, true, SCHEDULES],
+            ['jitter_ms', 'bigint', false, SCHEDULES],
+            ['jitter_offset_ms', 'bigint', true, SCHEDULES],
+            ['next_scheduled_at', TIME, false, SCHEDULES],
+            ['fire_at', TIME, false, SCHEDULES],
+            ['last_job_scheduled_at', TIME, false, SCHEDULES],
+            ['last_job_late', 'boolean', false, SCHEDULES],
+            ['definition_hash', `${VARCHAR}(64)${C}`, false, SCHEDULES],
         ],
-        indexes: [['schedules_pkey', 'unique (id)']],
+        indexes: [['schedules_pkey', 'unique (id)'], ['schedules_lane_key', 'unique (lane, key)', SCHEDULES]],
+    },
+    schedule_unfinished_jobs: {
+        migration: SCHEDULES,
+        columns: [
+            ['lane', `${VARCHAR}(128)${C}`, true],
+            ['schedule_key', `${VARCHAR}(64)${C}`, true],
+            ['job_id', `${VARCHAR}(255)${C}`, true],
+        ],
+        indexes: [['schedule_unfinished_jobs_pkey', 'unique (lane, schedule_key, job_id)']],
+    },
+    schedule_coverage: {
+        migration: SCHEDULES,
+        columns: [
+            ['lane', `${VARCHAR}(128)${C}`, true],
+            ['scope', `${VARCHAR}(64)${C}`, true],
+            ['covered_since', TIME, true],
+            ['last_fired_at', TIME, false],
+        ],
+        indexes: [['schedule_coverage_pkey', 'unique (lane, scope)']],
     },
     concurrency_slots: {
         migration: '0006_concurrency_slots',

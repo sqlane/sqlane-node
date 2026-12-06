@@ -385,7 +385,10 @@ export const SCENARIOS = [
 
             const runner = createRunner(sqlane);
 
-            runner.mount(jobs.map(job => lib.defineSchedule(job, { key: 's', every: '10s' })));
+            // 11.0 (with nextScheduledTimes): a timing; before, `every` at the top
+            const options = lib.nextScheduledTimes ? { key: 's', timing: { every: '10s' } } : { key: 's', every: '10s' };
+
+            runner.mount(jobs.map(job => lib.defineSchedule(job, options)));
             await sqlane.schema.migrate();
             await runner.start();
 

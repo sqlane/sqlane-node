@@ -1,9 +1,4 @@
 /**
- * The spec of a row that a pause created from an id: no timing reads it (`timingOfSpec`), so `schedules.list()` gives
- * no next slot; the first fire of the schedule writes its own spec.
- */
-export declare const PLACEHOLDER_SPEC = "unknown";
-/**
  * @param {string} where
  * @param {unknown} error
  * @returns {unknown} A missing table or column (a migration not run, such as 0010_pause): a `ConfigError`. Another
@@ -11,18 +6,22 @@ export declare const PLACEHOLDER_SPEC = "unknown";
  */
 export declare function schemaErrorOf(where: string, error: unknown): unknown;
 /**
- * A schedule given to a pause, a resume or a remove: a definition, or an id.
+ * @template T
+ * @param {string} where
+ * @param {() => Promise<T>} func
+ * @returns {Promise<T>} A missing table or column: a `ConfigError` (schemaErrorOf).
+ */
+export declare function withSchemaError<T>(where: string, func: () => Promise<T>): Promise<T>;
+/**
+ * A schedule given to a pause, a resume, a remove or a read: a definition, or its lane and key.
  * @param {unknown} schedule
  * @param {string} where
- * @param {{ keyless?: boolean }} [options] `keyless`: an id without a key, as the schedules of 9.x had.
- * @returns {{ id: string, lane: string, spec: string }} The spec of the definition; of an id, the placeholder.
+ * @returns {{ id: string, lane: string, key: string }} `id`: the primary key of its row, `<lane>:<key>`.
  */
-export declare function scheduleOf(schedule: unknown, where: string, { keyless }?: {
-    keyless?: boolean;
-}): {
+export declare function scheduleOf(schedule: unknown, where: string): {
     id: string;
     lane: string;
-    spec: string;
+    key: string;
 };
 export type GlobalPausesParams = {
     store: import('./store/store.js').Store;

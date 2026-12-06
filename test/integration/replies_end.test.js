@@ -324,6 +324,7 @@ describe('a job that fails for good replies with its error, in the transaction o
             lane: 'build',
             attempt: 1,
             fairGroup: null,
+            schedule: null,
             replyLane: 'refused_done',
             error: expect.any(Error),
         }]);
@@ -536,6 +537,7 @@ describe('a job that completes replies with its result, in the transaction of th
                 lane: 'build',
                 attempt: 1,
                 fairGroup: null,
+                schedule: null,
                 replyLane: 'refused_done',
                 error: expect.any(Error),
             });

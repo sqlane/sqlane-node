@@ -19,7 +19,7 @@ export type Maintenance = {
  * @param {boolean} params.cleanup
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {(func: () => void, delayMs: number) => NodeJS.Timeout} params.setTimer An unref'd timer.
- * @param {(event: import('./types.js').SqlaneEvent) => void} params.emit
+ * @param {(event: import('./types.js').EmittedEvent) => void} params.emit
  * @param {(operation: string, error: unknown) => void} params.reportError
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
  * @param {() => void} params.wake A wake of all lanes of this process.
@@ -37,7 +37,7 @@ export declare function createMaintenance({ store, running, timings: t, cleanup,
     cleanup: boolean;
     state: () => import('./runner.js').RunnerState;
     setTimer: (func: () => void, delayMs: number) => NodeJS.Timeout;
-    emit: (event: import('./types.js').SqlaneEvent) => void;
+    emit: (event: import('./types.js').EmittedEvent) => void;
     reportError: (operation: string, error: unknown) => void;
     armRateWake: (key: string, delayMs: number) => void;
     wake: () => void;

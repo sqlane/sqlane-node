@@ -19,7 +19,7 @@ function failureLanesOf() {
     return {
         failureLanes: createFailureLanes({
             defaults: resolveDefaults(),
-            emit: event => events.push(event),
+            emit: event => events.push(/** @type {import('./types.js').SqlaneEvent} */ (event)),
             reportError: () => {},
             onAdded: lane => added.push(lane),
         }),

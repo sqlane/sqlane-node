@@ -12,6 +12,8 @@ import { addReplies, completeWithReplies, forwardWithAddress, jobEndsOf } from '
 import { isTransientDbError } from '../transient_error.js';
 import { arrayParam, rateLimitsOf } from './postgres_worker.js';
 import { underSavepoint } from './savepoint.js';
+import { deleteEndedUnfinished } from './schedule_unfinished.js';
+import { scheduleJobsOf } from '../schedule_ids.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('./store.js').OwnedJob} OwnedJob */
@@ -120,6 +122,16 @@ async function lingerHolds(executor, p, job, lingerMs) {
  * @returns {Promise<number>}
  */
 async function completeJob(executor, p, job) {
+    const [schedule] = scheduleJobsOf([job.id]);
+    // A job of a schedule: its row of an unfinished job goes, if this statement completes it. Another statement: the
+    // others keep theirs
+    const unfinished = schedule
+        ? `,
+        unfinished AS (
+            DELETE FROM ${p}schedule_unfinished_jobs
+             WHERE lane = $3 AND schedule_key = $4 AND job_id IN (SELECT id FROM done)
+        )`
+        : '';
     const [row] = await executor.query(`
         WITH done AS (
             UPDATE ${p}jobs
@@ -130,9 +142,9 @@ async function completeJob(executor, p, job) {
         ),
         holds AS (
             DELETE FROM ${p}concurrency_slots WHERE job_id = $1 AND lock_token = $2
-        )
+        )${unfinished}
         SELECT count(*)::integer AS changed FROM done
-    `, [job.id, job.lockToken]);
+    `, schedule ? [job.id, job.lockToken, schedule.lane, schedule.key] : [job.id, job.lockToken]);
 
     return Number(row?.changed ?? 0);
 }
@@ -151,6 +163,18 @@ async function completeOwned(executor, p, jobs) {
         return completeJob(executor, p, jobs[0]);
     }
 
+    const schedules = scheduleJobsOf(jobs.map(job => job.id));
+    // The jobs of schedules: their rows of unfinished jobs go, for those that this statement completes
+    const unfinished = schedules.length
+        ? `,
+        unfinished AS (
+            DELETE FROM ${p}schedule_unfinished_jobs u
+             USING unnest(${arrayParam(3, 'text')}, ${arrayParam(4, 'text')}, ${arrayParam(5, 'text')})
+                   AS d(lane, schedule_key, job_id)
+             WHERE u.lane = d.lane AND u.schedule_key = d.schedule_key AND u.job_id = d.job_id
+               AND d.job_id IN (SELECT id FROM done)
+        )`
+        : '';
     const [row] = await executor.query(`
         WITH owned AS (
             SELECT * FROM unnest(${arrayParam(1, 'text')}, ${arrayParam(2, 'text')}) AS o(id, lock_token)
@@ -165,9 +189,11 @@ async function completeOwned(executor, p, jobs) {
         ),
         holds AS (
             DELETE FROM ${p}concurrency_slots s USING owned WHERE s.job_id = owned.id AND s.lock_token = owned.lock_token
-        )
+        )${unfinished}
         SELECT count(*)::integer AS changed FROM done
-    `, [jobs.map(job => job.id), jobs.map(job => job.lockToken)]);
+    `, [jobs.map(job => job.id), jobs.map(job => job.lockToken), ...(schedules.length
+        ? [schedules.map(found => found.lane), schedules.map(found => found.key), schedules.map(found => found.jobId)]
+        : [])]);
 
     return Number(row?.changed ?? 0);
 }
@@ -329,6 +355,7 @@ export async function failJob(executor, p, job, params) {
          WHERE id = $1
     `, [job.id, JSON.stringify(params.error)]);
     await deleteHolds(executor, p, job);
+    await deleteEndedUnfinished(executor, 'postgres', p, [job.id]);
 
     const failureResult = await addFailureJob(executor, p, row, params);
     const replies = await addReplies(

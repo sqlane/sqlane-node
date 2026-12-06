@@ -2,21 +2,15 @@
 // `resumeGlobally()` / `remove()`: the pauses of every process, stored in the database. A runner reads them in its
 // claims (store/pauses.js) and its scheduler in the rows of the schedules. No runner needed. See docs/design.md ›
 // Global pauses.
-import { isScheduleDefinition, scheduleEntryOf } from './define_schedule.js';
+import { isScheduleDefinition } from './define_schedule.js';
 import { ConfigError, InvalidOptionsError } from './errors.js';
 import { isLaneDefinition } from './local_settings.js';
 import { isRateKey } from './rate_keys.js';
-import { isSlotKey } from './schedule.js';
+import { isScheduleKey } from './schedule.js';
 import { shown } from './jobs_api.js';
-import { isMissingColumnError, isMissingTableError } from './transient_error.js';
+import { isMissingColumnError, isMissingIndexError, isMissingTableError } from './transient_error.js';
 import { checkedLaneName } from './lane_names.js';
-import { checkConnection, checkObject, NAME_REGEXP } from './validate.js';
-
-/**
- * The spec of a row that a pause created from an id: no timing reads it (`timingOfSpec`), so `schedules.list()` gives
- * no next slot; the first fire of the schedule writes its own spec.
- */
-export const PLACEHOLDER_SPEC = 'unknown';
+import { checkConnection, checkObject } from './validate.js';
 
 /**
  * A resume in the caller's transaction, whose commit the adapter cannot tell: the unblocks of its blocked jobs run
@@ -31,7 +25,7 @@ const RESUME_RECHECKS_MS = [1000, 5000];
  *     error: as it is.
  */
 export function schemaErrorOf(where, error) {
-    return isMissingTableError(error) || isMissingColumnError(error)
+    return isMissingTableError(error) || isMissingColumnError(error) || isMissingIndexError(error)
         ? new ConfigError(`${where}: the schema is not migrated: run schema.migrate()`, { cause: error })
         : error;
 }
@@ -42,7 +36,7 @@ export function schemaErrorOf(where, error) {
  * @param {() => Promise<T>} func
  * @returns {Promise<T>} A missing table or column: a `ConfigError` (schemaErrorOf).
  */
-async function withSchemaError(where, func) {
+export async function withSchemaError(where, func) {
     try {
         return await func();
     } catch (error) {
@@ -87,30 +81,23 @@ function laneParamsOf(params, extra, where) {
 }
 
 /**
- * A schedule given to a pause, a resume or a remove: a definition, or an id.
+ * A schedule given to a pause, a resume, a remove or a read: a definition, or its lane and key.
  * @param {unknown} schedule
  * @param {string} where
- * @param {{ keyless?: boolean }} [options] `keyless`: an id without a key, as the schedules of 9.x had.
- * @returns {{ id: string, lane: string, spec: string }} The spec of the definition; of an id, the placeholder.
+ * @returns {{ id: string, lane: string, key: string }} `id`: the primary key of its row, `<lane>:<key>`.
  */
-export function scheduleOf(schedule, where, { keyless = false } = {}) {
-    if (isScheduleDefinition(schedule)) {
-        const entry = scheduleEntryOf(schedule);
+export function scheduleOf(schedule, where) {
+    const given = isScheduleDefinition(schedule)
+        ? schedule
+        : checkObject(schedule, ['lane', 'key'], 'schedule', { where, ErrorClass: InvalidOptionsError });
+    const lane = checkedLaneName(given.lane, where);
 
-        return { id: entry.id, lane: entry.lane, spec: entry.spec };
+    if (!isScheduleKey(given.key)) {
+        throw new InvalidOptionsError(`${where}: "key" must have 1 to 64 printable ASCII characters, without spaces at `
+            + 'the ends');
     }
 
-    if (typeof schedule === 'string') {
-        const colon = schedule.indexOf(':');
-        const lane = colon === -1 ? schedule : schedule.slice(0, colon);
-
-        if (NAME_REGEXP.test(lane) && (colon === -1 ? keyless : isSlotKey(schedule.slice(colon + 1)))) {
-            return { id: schedule, lane, spec: PLACEHOLDER_SPEC };
-        }
-    }
-
-    throw new InvalidOptionsError(`${where}: the schedule must be a schedule definition, from defineSchedule(), or `
-        + `an id \`<lane>:<key>\`${keyless ? ' (or `<lane>`, a schedule of 9.x)' : ''}`);
+    return { id: `${lane}:${given.key}`, lane, key: given.key };
 }
 
 /**
@@ -310,7 +297,7 @@ export function createGlobalPauses({ store, adapter, attached, hintChannel, unbl
             },
             remove: async (schedule, options) => {
                 const where = 'schedules.remove()';
-                const { id } = scheduleOf(schedule, where, { keyless: true });
+                const { id } = scheduleOf(schedule, where);
                 const connection = connectionOf(options, where);
 
                 return { removed: await withSchemaError(where, () => store.removeSchedule(id, connection)) };

@@ -109,9 +109,11 @@ export function createMounts({ registry, scheduler, runner }) {
         /** @type {Set<string>} */
         const ids = new Set();
 
-        for (const { id } of schedules) {
+        for (const { lane, key } of schedules) {
+            const id = `${lane.name}:${key}`;
+
             if (scheduler.has(id) || ids.has(id)) {
-                throw new ConfigError(`${where}: the schedule "${id}" is mounted here already`);
+                throw new ConfigError(`${where}: the schedule "${key}" of lane "${lane.name}" is mounted here already`);
             }
 
             ids.add(id);
@@ -145,7 +147,7 @@ export function createMounts({ registry, scheduler, runner }) {
         const scheduleEntries = schedules.map((schedule) => {
             const entry = scheduleEntryOf(schedule);
 
-            scheduler.check(entry, `${where}: the schedule "${entry.id}"`);
+            scheduler.check(entry, `${where}: the schedule "${entry.key}" of lane "${entry.lane}"`);
 
             return entry;
         });

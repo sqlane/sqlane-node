@@ -1086,12 +1086,12 @@ test('dispatch: many due names take turns, a claim requests at most 4 names per 
     }
 });
 
-test('the handler gets the slot of a job of a schedule as job.scheduledAt; null for other jobs', async () => {
+test('the handler gets the schedule of a job of a schedule as job.schedule; null for other jobs', async () => {
     const registry = createRegistry({ defaultTimeoutMs: null });
     const ids = { report: 'report:schedule:tenant:42:2026-11-11T02:00:00.000Z', ping: 'ping:my-id' };
     const { store } = storeOfDueNames(['report', 'ping']);
     const claimDue = store.claimDue;
-    /** @type {Record<string, Date | null>} */
+    /** @type {Record<string, import('./types.js').JobSchedule | null>} */
     const seen = {};
 
     store.claimDue = async (params) => {
@@ -1106,7 +1106,7 @@ test('the handler gets the slot of a job of a schedule as job.scheduledAt; null 
 
     for (const name of ['report', 'ping']) {
         addLane(registry, name, ({ job }) => {
-            seen[job.lane] = job.scheduledAt;
+            seen[job.lane] = job.schedule;
         });
     }
 
@@ -1127,7 +1127,10 @@ test('the handler gets the slot of a job of a schedule as job.scheduledAt; null 
         await runner.start();
         await waitFor(() => Object.keys(seen).length === 2, 3000);
 
-        expect(seen).toStrictEqual({ report: new Date('2026-11-11T02:00:00.000Z'), ping: null });
+        expect(seen).toStrictEqual({
+            report: { key: 'tenant:42', scheduledAt: new Date('2026-11-11T02:00:00.000Z'), addedBy: 'scheduled_time' },
+            ping: null,
+        });
     } finally {
         await runner.close({ deadline: 0 });
     }

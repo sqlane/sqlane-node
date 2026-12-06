@@ -121,27 +121,36 @@ export async function typedPayloadsTypes() {
     defineHandler(buildReport, handler, { maxAttempts: 3 });
 
     // defineSchedule: the key is required; the payload typed by the lane, and required with a type
-    const daily = defineSchedule(buildReport, { key: 'daily', cron: '0 6 * * *', payload: { reportId: 'r1' } });
+    const daily = defineSchedule(buildReport, {
+        key: 'daily',
+        timing: { cron: '0 6 * * *', timeZone: 'Europe/Berlin' },
+        payload: { reportId: 'r1' },
+    });
 
     expectTypeOf(daily).toEqualTypeOf<ScheduleDefinition<Report>>();
-    expectTypeOf(daily.id).toEqualTypeOf<string>();
-    defineSchedule(untyped, { key: 'tick', every: '1m' });
-    defineSchedule(untyped, { key: 'tick', every: '1m', payload: { any: [1] } });
+    expectTypeOf(daily.key).toEqualTypeOf<string>();
+    expectTypeOf(daily.payload).toEqualTypeOf<Report>();
+    defineSchedule(untyped, { key: 'tick', timing: { every: '1m' } });
+    defineSchedule(untyped, { key: 'tick', timing: { every: '1m' }, payload: { any: [1] } });
     // @ts-expect-error the key is required
-    defineSchedule(untyped, { every: '1m' });
+    defineSchedule(untyped, { timing: { every: '1m' } });
     // @ts-expect-error the payload of a Report lane is required
-    defineSchedule(buildReport, { key: 'a', every: '1m' });
+    defineSchedule(buildReport, { key: 'a', timing: { every: '1m' } });
     // @ts-expect-error the payload is a Report
-    defineSchedule(buildReport, { key: 'a', every: '1m', payload: { pages: 2 } });
+    defineSchedule(buildReport, { key: 'a', timing: { every: '1m' }, payload: { pages: 2 } });
     // @ts-expect-error a lane name is not a lane definition
-    defineSchedule('build_report', { key: 'a', every: '1m' });
+    defineSchedule('build_report', { key: 'a', timing: { every: '1m' } });
     // @ts-expect-error cron or every, not both
-    defineSchedule(untyped, { key: 'a', every: '1m', cron: '* * * * *' });
+    defineSchedule(untyped, { key: 'a', timing: { every: '1m', cron: '* * * * *' } });
     // @ts-expect-error a payload that is not JSON
-    defineSchedule(untyped, { key: 'a', every: '1m', payload: { at: new Date() } });
+    defineSchedule(untyped, { key: 'a', timing: { every: '1m' }, payload: { at: new Date() } });
 
     // Options built apart, in a variable of the exported type
-    const weekly: ScheduleOptions<Report> = { key: 'weekly', cron: '0 6 * * 1', payload: { reportId: 'w' } };
+    const weekly: ScheduleOptions<typeof buildReport, Report> = {
+        key: 'weekly',
+        timing: { cron: '0 6 * * 1' },
+        payload: { reportId: 'w' },
+    };
 
     defineSchedule(buildReport, weekly);
 
@@ -155,7 +164,8 @@ export async function typedPayloadsTypes() {
     expectTypeOf(runner.getStatus(buildReport)).toEqualTypeOf<LaneRunStatus>();
     expectTypeOf(runner.getStatus('build_report')).toEqualTypeOf<LaneRunStatus>();
     expectTypeOf(runner.getStatus(daily)).toEqualTypeOf<ScheduleRunStatus>();
-    expectTypeOf(runner.getStatus('build_report:daily')).toEqualTypeOf<ScheduleRunStatus>();
+    // A string is a lane: a schedule is its definition
+    expectTypeOf(runner.getStatus('build_report:daily')).toEqualTypeOf<LaneRunStatus>();
     runner.pauseLocally(buildReport);
     runner.resumeLocally('build_report');
     await runner.start();
@@ -166,14 +176,10 @@ export async function typedPayloadsTypes() {
     // @ts-expect-error pollInterval is an option of the sqlane
     createRunner(sqlane, { pollInterval: '1s' });
 
-    // A slot by hand: a schedule definition (it holds the payload), the connections of the adapter
-    expectTypeOf(await sqlane.schedules.runSlot(daily, { at: new Date(), connection: pool }))
-        .toEqualTypeOf<{ id: string; created: boolean }>();
-    await sqlane.schedules.runSlot(daily);
-    // @ts-expect-error an id is not a definition: runSlot needs the payload
-    await sqlane.schedules.runSlot('build_report:daily');
-    // @ts-expect-error a slot is a Date
-    await sqlane.schedules.runSlot(daily, { at: '2026-01-01T00:00:00Z' });
+    // The record of a schedule: the payload typed by its lane definition
+    const record = await sqlane.schedules.get({ schedule: daily });
+
+    expectTypeOf(record?.payload).toEqualTypeOf<Report | undefined>();
 
     expectTypeOf<Page>().toEqualTypeOf<Report>();
 

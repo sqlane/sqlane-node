@@ -3,6 +3,7 @@ import {
     isConnectionError,
     isLockTimeoutError,
     isMissingColumnError,
+    isMissingIndexError,
     isMissingTableError,
     isQuickRetryError,
     isTransientDbError,
@@ -91,6 +92,23 @@ test.each([
     ['a plain error', new Error('boom')],
 ])('%s is not a missing column', (_, error) => {
     expect(isMissingColumnError(error)).toBe(false);
+});
+
+test.each([
+    ['mysql2', { code: 'ER_KEY_DOES_NOT_EXITS', errno: 1176 }],
+    ['mariadb', { code: 'ER_KEY_DOES_NOT_EXITS', errno: 1176, sqlState: '42000' }],
+    ['Prisma, a raw query on MySQL', { code: 'P2010', meta: { code: '1176' } }],
+    ['TypeORM', { name: 'QueryFailedError', driverError: { errno: 1176 } }],
+])('an index that FORCE INDEX names is missing, through %s', (_, error) => {
+    expect(isMissingIndexError(error)).toBe(true);
+    expect(isMissingColumnError(error)).toBe(false);
+});
+
+test.each([
+    ['a missing column', { code: '42703' }],
+    ['a plain error', new Error('boom')],
+])('%s is not a missing index', (_, error) => {
+    expect(isMissingIndexError(error)).toBe(false);
 });
 
 test.each([

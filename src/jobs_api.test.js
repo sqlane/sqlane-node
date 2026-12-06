@@ -13,6 +13,7 @@ function cursorOf(parts) {
 const CURSOR = {
     lane: /** @type {string | null} */ ('build_report'),
     replyLane: /** @type {string | null} */ (null),
+    scheduleKey: /** @type {string | null} */ (null),
     statuses: /** @type {const} */ (['pending', 'failed']),
     enqueuedAtMs: 1_763_500_000_123,
     id: 'build_report:r1',
@@ -53,18 +54,19 @@ describe('cursors', () => {
         expect(decodeCursor(encodeCursor({ ...CURSOR, statuses: null }))).toStrictEqual({ ...CURSOR, statuses: null });
     });
 
-    test('the longest cursor: two names of 128, an id of 255 escaped characters, every status', () => {
+    test('the longest cursor: two names of 128, an id of 255 and a key of 64 escaped characters, every status', () => {
         const name = 'a'.repeat(128);
         const cursor = {
             lane: name,
             replyLane: name,
+            scheduleKey: '"'.repeat(64),
             statuses: /** @type {const} */ (['pending', 'blocked', 'running', 'completed', 'failed']),
             enqueuedAtMs: Date.UTC(9999, 11, 31, 23, 59, 59, 999),
             id: '"'.repeat(255),
         };
         const encoded = encodeCursor(cursor);
 
-        expect(encoded).toHaveLength(1130);
+        expect(encoded).toHaveLength(1304);
         expect(decodeCursor(encoded)).toStrictEqual(cursor);
     });
 
@@ -85,6 +87,19 @@ describe('cursors', () => {
         }
     });
 
+    test('a schedule key: a 7th part, only when set; the 6th is then null without a reply lane', () => {
+        for (const [cursor, sixth] of /** @type {const} */ ([
+            [{ ...CURSOR, scheduleKey: 'daily' }, null],
+            [{ ...CURSOR, replyLane: 'report_built', scheduleKey: 'daily' }, 'report_built'],
+        ])) {
+            const encoded = encodeCursor(cursor);
+            const parts = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+
+            expect(parts.slice(5)).toStrictEqual([sixth, 'daily']);
+            expect(decodeCursor(encoded)).toStrictEqual(cursor);
+        }
+    });
+
     test.each([
         ['not a string', 42],
         ['not base64 JSON', 'nonsense'],
@@ -94,7 +109,9 @@ describe('cursors', () => {
         ['a bad reply lane', cursorOf([1, 'build_report', null, 0, 'build_report:r1', 'Bad Name'])],
         ['a null reply lane', cursorOf([1, 'build_report', null, 0, 'build_report:r1', null])],
         ['no lane and no reply lane', cursorOf([1, null, null, 0, 'build_report:r1'])],
-        ['more fields', cursorOf([1, 'build_report', null, 0, 'build_report:r1', 'report_built', 'extra'])],
+        ['more fields', cursorOf([1, 'build_report', null, 0, 'build_report:r1', 'report_built', 'daily', 'extra'])],
+        ['a bad schedule key', cursorOf([1, 'build_report', null, 0, 'build_report:r1', null, ' daily'])],
+        ['a schedule key without a lane', cursorOf([1, null, null, 0, 'build_report:r1', null, 'daily'])],
         ['a bad lane name', cursorOf([1, 'Bad Name', null, 0, 'build_report:r1'])],
         ['an unknown status', cursorOf([1, 'build_report', ['done'], 0, 'build_report:r1'])],
         ['statuses out of order', cursorOf([1, 'build_report', ['failed', 'pending'], 0, 'build_report:r1'])],
@@ -114,7 +131,7 @@ describe('cursors', () => {
         ['a valid cursor and one more character', nonCanonical('extra')],
         ['a valid cursor with the unused bits of its last character set', nonCanonical('bits')],
         // Valid JSON, padded with spaces: only the length rejects it
-        ['more than 1200 characters', Buffer.from(`[1, "build_report", null, 0, "build_report:r1"${' '.repeat(860)}]`)
+        ['more than 1400 characters', Buffer.from(`[1, "build_report", null, 0, "build_report:r1"${' '.repeat(1010)}]`)
             .toString('base64url')],
     ])('decode rejects %s', (_, cursor) => {
         expect(() => decodeCursor(cursor)).toThrow(InvalidOptionsError);
@@ -256,6 +273,33 @@ describe('list: the reply lane', () => {
 
         await expect(call).rejects.toBeInstanceOf(InvalidOptionsError);
         await expect(call).rejects.toThrow(message);
+        expect(calls).toStrictEqual([]);
+    });
+});
+
+describe('list: the schedule key', () => {
+    test('with a lane; its cursor continues only its filter', async () => {
+        const { jobs, calls } = withListStore();
+        const page = await jobs.list({ lane: 'step', scheduleKey: 'eu:daily' });
+
+        expect(calls[0]).toMatchObject({ lane: 'step', replyLane: null, scheduleKey: 'eu:daily' });
+        await jobs.list({ lane: 'step', scheduleKey: 'eu:daily' }, { cursor: page.nextCursor });
+        expect(calls[1]).toMatchObject({ scheduleKey: 'eu:daily', after: { enqueuedAtMs: 1000, id: 'step:j1' } });
+        await expect(jobs.list({ lane: 'step' }, { cursor: page.nextCursor })).rejects
+            .toThrow('jobs.list: "cursor" is the cursor of a list with another filter');
+        await expect(jobs.list({ lane: 'step', scheduleKey: 'other' }, { cursor: page.nextCursor })).rejects
+            .toThrow('jobs.list: "cursor" is the cursor of a list with another filter');
+    });
+
+    test.each([
+        ['no lane', { replyLane: 'report_built', scheduleKey: 'daily' }],
+        ['an empty key', { lane: 'step', scheduleKey: '' }],
+        ['a key of 65 characters', { lane: 'step', scheduleKey: 'k'.repeat(65) }],
+        ['a number', { lane: 'step', scheduleKey: 7 }],
+    ])('%s: an InvalidOptionsError', async (_, filter) => {
+        const { jobs, calls } = withListStore();
+
+        await expect(jobs.list(/** @type {any} */ (filter))).rejects.toThrow('"scheduleKey" must be the key of a schedule');
         expect(calls).toStrictEqual([]);
     });
 });
