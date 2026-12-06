@@ -35,12 +35,12 @@ export type BulkCall = {
  */
 /**
  * @param {Operation} operation
- * @param {unknown} selector
- * @param {unknown} options
+ * @param {unknown} params `{ connection, jobIds | matching, ... }`, or `{ mode: 'batches', matching, ... }`.
+ * @param {number} [extra] The count of the arguments after the params: the (selector, options) form of 10.x.
  * @returns {BulkCall}
  * @throws {InvalidOptionsError}
  */
-export declare function checkBulk(operation: Operation, selector: unknown, options: unknown): BulkCall;
+export declare function checkBulk(operation: Operation, params: unknown, extra?: number): BulkCall;
 export type RefusedReply = {
     jobId: string;
     lane: string;
@@ -123,6 +123,6 @@ export type BulkDeps = {
  */
 /**
  * @param {BulkDeps} deps
- * @returns {(operation: Operation, selector: unknown, options: unknown) => Promise<BulkResult>}
+ * @returns {(operation: Operation, params: unknown, extra: number) => Promise<BulkResult>}
  */
-export declare function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit, reportError, logger, notifyChannel, }: BulkDeps): (operation: Operation, selector: unknown, options: unknown) => Promise<BulkResult>;
+export declare function createBulk({ adapter, tablePrefix: p, wakeFor, unblockKeys, emit, reportError, logger, notifyChannel, }: BulkDeps): (operation: Operation, params: unknown, extra: number) => Promise<BulkResult>;

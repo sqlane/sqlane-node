@@ -394,7 +394,7 @@ describe('a pipeline', () => {
         await expect(readLane(p, 'fwd_done')).resolves.toStrictEqual([]);
         await expect(readAddress(p, next.id)).resolves.toMatchObject({ replyLane: 'fwd_done', requestJobId: id });
 
-        await sqlane.jobs.rerun({ jobIds: [id] });
+        await sqlane.jobs.rerun({ connection: testAdapter.pool, jobIds: [id] });
         await waitFor(() => forwarded.length === 3);
         expect(forwarded[2]).toStrictEqual({ attempt: 1, result: { nextJob: { id: next.id, created: false } } });
         await waitFor(() => events.filter(event => event.type === 'completed').length === 2);

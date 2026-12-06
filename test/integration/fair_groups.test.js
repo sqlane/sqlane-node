@@ -396,7 +396,7 @@ describe('the store: the groups of a lane and their claim', () => {
         const { sqlane: on, store } = await freshTables();
 
         await enqueueGroup(on, 'a', 3);
-        await on.lanes.pauseGlobally(convert);
+        await on.lanes.pauseGlobally({ connection: testAdapter.pool, lane: convert });
 
         await expect(claimLanes(store, [{ name: 'convert', maxJobs: 3, dueGroups: ['a'] }]))
             .resolves.toMatchObject({ jobs: [] });

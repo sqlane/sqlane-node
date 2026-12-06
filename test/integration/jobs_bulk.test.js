@@ -250,7 +250,9 @@ describe('jobs.retry()', () => {
             const { sqlane, p } = await fresh();
             const [id] = await failedJobs(p, 'ping', [{ n: 1 }]);
             const before = await sqlane.jobs.get(id);
-            const result = await sqlane.jobs.retry({ jobIds: [id] }, { includeAffectedJobIds: true });
+            const result = await sqlane.jobs.retry(
+                { connection: testAdapter.pool, jobIds: [id], includeAffectedJobIds: true },
+            );
             const after = await sqlane.jobs.get(id);
 
             expect(result).toStrictEqual({ affectedCount: 1, affectedJobIds: [id], ignoredJobs: [] });
@@ -288,7 +290,7 @@ describe('jobs.retry()', () => {
         const { id } = await sqlane.enqueue(testAdapter.pool, flaky, {});
 
         await runnerOf(sqlane).drain();
-        await sqlane.jobs.retry({ jobIds: [id] });
+        await sqlane.jobs.retry({ connection: testAdapter.pool, jobIds: [id] });
         await runnerOf(sqlane).drain();
 
         expect(failures).toStrictEqual([1, 1]);
@@ -302,7 +304,9 @@ describe('jobs.retry()', () => {
 
             // A job that its stalls failed: stalls above its max
             await raw(`UPDATE ${p}jobs SET stalls = 3, max_stalls = 2, attempts = 0 WHERE id = ?`, [byStalls]);
-            await sqlane.jobs.retry({ jobIds: [byAttempts, byStalls] }, { budget: 'one_more' });
+            await sqlane.jobs.retry(
+                { connection: testAdapter.pool, jobIds: [byAttempts, byStalls], budget: 'one_more' },
+            );
 
             await expect(sqlane.jobs.get(byAttempts)).resolves
                 .toMatchObject({ status: 'pending', attempts: 1, maxAttempts: 2, stalls: 0, maxStalls: 2 });
@@ -310,7 +314,7 @@ describe('jobs.retry()', () => {
                 .toMatchObject({ status: 'pending', attempts: 0, maxAttempts: 1, stalls: 3, maxStalls: 3 });
 
             await raw(`UPDATE ${p}jobs SET status = 'failed' WHERE id = ?`, [byStalls]);
-            await sqlane.jobs.retry({ jobIds: [byStalls] });
+            await sqlane.jobs.retry({ connection: testAdapter.pool, jobIds: [byStalls] });
 
             await expect(sqlane.jobs.get(byStalls)).resolves
                 .toMatchObject({ attempts: 0, maxAttempts: 1, stalls: 0, maxStalls: 3 });
@@ -320,8 +324,8 @@ describe('jobs.retry()', () => {
         const { sqlane } = await fresh();
         const { id } = await sqlane.enqueue(testAdapter.pool, testLane('ping'), {}, { delay: '1h' });
 
-        await sqlane.jobs.cancel({ jobIds: [id] });
-        await sqlane.jobs.retry({ jobIds: [id] }, { budget: 'one_more' });
+        await sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [id] });
+        await sqlane.jobs.retry({ connection: testAdapter.pool, jobIds: [id], budget: 'one_more' });
 
         await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'pending', attempts: 0, maxAttempts: 1 });
     });
@@ -333,7 +337,10 @@ describe('jobs.retry()', () => {
 
         await raw(`DELETE FROM ${p}payloads WHERE id = ?`, [noPayload]);
 
-        await expect(sqlane.jobs.retry({ jobIds: ['ping:none', noPayload, pending, 'x ', failed, 'ping:none'] }))
+        await expect(sqlane.jobs.retry({
+            connection: testAdapter.pool,
+            jobIds: ['ping:none', noPayload, pending, 'x ', failed, 'ping:none'],
+        }))
             .resolves.toStrictEqual({
                 affectedCount: 1,
                 ignoredJobs: [
@@ -344,7 +351,7 @@ describe('jobs.retry()', () => {
                 ],
             });
         await raw(`UPDATE ${p}jobs SET status = 'failed' WHERE id = ?`, [failed]);
-        await expect(sqlane.jobs.retry({ lane: 'ping' })).resolves
+        await expect(sqlane.jobs.retry({ connection: testAdapter.pool, matching: { lane: 'ping' } })).resolves
             .toStrictEqual({ affectedCount: 1, ignoredJobs: [] });
         await expect(sqlane.jobs.get(noPayload)).resolves.toMatchObject({ status: 'failed' });
     });
@@ -359,11 +366,14 @@ describe('jobs.retry()', () => {
         await runnerOf(sqlane).drain();
         // It keeps its payload: the status ignores it
         await expect(sqlane.jobs.get(id)).resolves.toHaveProperty('payload', { n: 1 });
-        await expect(sqlane.jobs.retry({ jobIds: [id] })).resolves.toStrictEqual({
+        await expect(sqlane.jobs.retry({ connection: testAdapter.pool, jobIds: [id] })).resolves.toStrictEqual({
             affectedCount: 0,
             ignoredJobs: [{ jobId: id, reason: 'status', status: 'completed' }],
         });
-        await expect(sqlane.jobs.retry({ lane: 'ping', status: 'completed' })).rejects
+        await expect(sqlane.jobs.retry({
+            connection: testAdapter.pool,
+            matching: { lane: 'ping', status: 'completed' },
+        })).rejects
             .toBeInstanceOf(InvalidOptionsError);
     });
 
@@ -384,7 +394,7 @@ describe('jobs.retry()', () => {
             })]);
             await runnerOf(worker).start();
             await sleep(100);
-            await producer.jobs.retry({ jobIds: [id] });
+            await producer.jobs.retry({ connection: testAdapter.pool, jobIds: [id] });
             await waitFor(() => ran.length === 1, 3000);
 
             expect(hint.published).toContain('ping');
@@ -410,14 +420,14 @@ describe('jobs.retry()', () => {
 
         const { sqlane: admin } = sqlaneOn(p);
 
-        await admin.jobs.cancel({ jobIds: [id] });
-        await admin.jobs.retry({ jobIds: [id] });
+        await admin.jobs.cancel({ connection: testAdapter.pool, jobIds: [id] });
+        await admin.jobs.retry({ connection: testAdapter.pool, jobIds: [id] });
 
         const job = await admin.jobs.get(id);
 
         expect(Number(job?.runAt) - Date.now()).toBeGreaterThan(10_000);
         await expect(raw(`SELECT job_id FROM ${p}concurrency_slots`)).resolves.toMatchObject([{ job_id: id }]);
-        await admin.jobs.remove({ jobIds: [id] });
+        await admin.jobs.remove({ connection: testAdapter.pool, jobIds: [id] });
         await expect(raw(`SELECT job_id FROM ${p}concurrency_slots`)).resolves.toMatchObject([{ job_id: id }]);
     });
 });
@@ -438,7 +448,9 @@ describe('jobs.rerun()', () => {
             payload: { n: 1 },
         });
 
-        const result = await sqlane.jobs.rerun({ jobIds: [id] }, { includeAffectedJobIds: true });
+        const result = await sqlane.jobs.rerun(
+            { connection: testAdapter.pool, jobIds: [id], includeAffectedJobIds: true },
+        );
         const after = await sqlane.jobs.get(id);
 
         expect(result).toStrictEqual({ affectedCount: 1, affectedJobIds: [id], ignoredJobs: [] });
@@ -485,12 +497,12 @@ describe('jobs.rerun()', () => {
 
             await raw(`DELETE FROM ${p}payloads WHERE id = ?`, [noPayload]);
 
-            const call = sqlane.jobs.rerun({ jobIds: ids }, { strict: true });
+            const call = sqlane.jobs.rerun({ connection: testAdapter.pool, jobIds: ids, strict: true });
 
             await expect(call).rejects.toBeInstanceOf(IgnoredJobsError);
             await expect(call).rejects.toMatchObject({ ignoredJobs });
             await expect(sqlane.jobs.get(completed)).resolves.toMatchObject({ status: 'completed' });
-            await expect(sqlane.jobs.rerun({ jobIds: ids })).resolves
+            await expect(sqlane.jobs.rerun({ connection: testAdapter.pool, jobIds: ids })).resolves
                 .toStrictEqual({ affectedCount: 1, ignoredJobs });
             await expect(sqlane.jobs.get(completed)).resolves.toMatchObject({ status: 'pending' });
             await expect(sqlane.jobs.get(failed)).resolves.toMatchObject({ status: 'failed' });
@@ -505,12 +517,19 @@ describe('jobs.rerun()', () => {
 
             await raw(`DELETE FROM ${p}payloads WHERE id = ?`, [noPayload]);
 
-            await expect(sqlane.jobs.rerun({ lane: 'ping' }, { includeAffectedJobIds: true })).resolves
+            await expect(sqlane.jobs.rerun({
+                connection: testAdapter.pool,
+                matching: { lane: 'ping' },
+                includeAffectedJobIds: true,
+            })).resolves
                 .toStrictEqual({ affectedCount: 1, affectedJobIds: [completed], ignoredJobs: [] });
             await expect(sqlane.jobs.get(noPayload)).resolves.toMatchObject({ status: 'completed' });
             await expect(sqlane.jobs.get(other)).resolves.toMatchObject({ status: 'completed' });
             await expect(sqlane.jobs.get(failed)).resolves.toMatchObject({ status: 'failed' });
-            await expect(sqlane.jobs.rerun({ lane: 'ping', status: 'failed' })).rejects
+            await expect(sqlane.jobs.rerun({
+                connection: testAdapter.pool,
+                matching: { lane: 'ping', status: 'failed' },
+            })).rejects
                 .toBeInstanceOf(InvalidOptionsError);
         });
 
@@ -521,13 +540,13 @@ describe('jobs.rerun()', () => {
 
         try {
             await connection.begin();
-            await expect(sqlane.jobs.rerun({ jobIds: [id] }, { connection: connection.raw })).resolves
+            await expect(sqlane.jobs.rerun({ connection: connection.raw, jobIds: [id] })).resolves
                 .toMatchObject({ affectedCount: 1 });
             await connection.rollback();
             await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'completed' });
 
             await connection.begin();
-            await sqlane.jobs.rerun({ jobIds: [id] }, { connection: connection.raw });
+            await sqlane.jobs.rerun({ connection: connection.raw, jobIds: [id] });
             await connection.commit();
         } finally {
             connection.release();
@@ -553,7 +572,7 @@ describe('jobs.rerun()', () => {
             })]);
             await runnerOf(worker).start();
             await sleep(100);
-            await producer.jobs.rerun({ jobIds: [id] });
+            await producer.jobs.rerun({ connection: testAdapter.pool, jobIds: [id] });
             await waitFor(() => ran.length === 1, 3000);
 
             expect(hint.published).toContain('ping');
@@ -581,7 +600,7 @@ describe('jobs.rerun()', () => {
 
         const { sqlane: admin } = sqlaneOn(p);
 
-        await admin.jobs.rerun({ jobIds: [id] });
+        await admin.jobs.rerun({ connection: testAdapter.pool, jobIds: [id] });
 
         expect(Number((await admin.jobs.get(id))?.runAt) - Date.now()).toBeGreaterThan(10_000);
     });
@@ -604,7 +623,7 @@ describe('jobs.cancel()', () => {
 
             const before = await sqlane.jobs.get(id);
 
-            await expect(sqlane.jobs.cancel({ lane: withFailure })).resolves
+            await expect(sqlane.jobs.cancel({ connection: testAdapter.pool, matching: { lane: withFailure } })).resolves
                 .toStrictEqual({ affectedCount: 2, ignoredJobs: [] });
 
             const job = await sqlane.jobs.get(id);
@@ -632,11 +651,14 @@ describe('jobs.cancel()', () => {
         const { id } = await sqlane.enqueue(testAdapter.pool, testLane('ping'), {});
 
         await raw(`UPDATE ${p}jobs SET status = 'running' WHERE id = ?`, [id]);
-        await expect(sqlane.jobs.cancel({ jobIds: [id] })).resolves.toStrictEqual({
+        await expect(sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [id] })).resolves.toStrictEqual({
             affectedCount: 0,
             ignoredJobs: [{ jobId: id, reason: 'status', status: 'running' }],
         });
-        await expect(sqlane.jobs.cancel({ lane: 'ping', status: 'running' })).rejects
+        await expect(sqlane.jobs.cancel({
+            connection: testAdapter.pool,
+            matching: { lane: 'ping', status: 'running' },
+        })).rejects
             .toBeInstanceOf(InvalidOptionsError);
         await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'running' });
     });
@@ -645,10 +667,10 @@ describe('jobs.cancel()', () => {
         const { sqlane } = await fresh();
         const { id } = await sqlane.enqueue(testAdapter.pool, testLane('ping'), {}, { dedupeKey: 'k', delay: '1h' });
 
-        await sqlane.jobs.cancel({ jobIds: [id] });
+        await sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [id] });
         await expect(sqlane.enqueue(testAdapter.pool, testLane('ping'), {}, { dedupeKey: 'k' })).resolves
             .toMatchObject({ created: false });
-        await sqlane.jobs.remove({ jobIds: [id] });
+        await sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: [id] });
         await expect(sqlane.enqueue(testAdapter.pool, testLane('ping'), {}, { dedupeKey: 'k' })).resolves
             .toMatchObject({ created: true });
     });
@@ -668,7 +690,7 @@ describe('jobs.remove()', () => {
             await raw(`UPDATE ${p}jobs SET status = ? WHERE id = ?`, [status, ids[at]]);
         }
 
-        await expect(sqlane.jobs.remove({ jobIds: ids })).resolves.toStrictEqual({
+        await expect(sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: ids })).resolves.toStrictEqual({
             affectedCount: 4,
             ignoredJobs: [{ jobId: ids[4], reason: 'status', status: 'running' }],
         });
@@ -714,7 +736,7 @@ describe('jobs.remove()', () => {
 
             const { sqlane: admin } = sqlaneOn(p);
 
-            await admin.jobs.remove({ jobIds: [b1] });
+            await admin.jobs.remove({ connection: testAdapter.pool, jobIds: [b1] });
             await waitFor(() => ran.length === 2, 3000);
 
             expect(ran).toStrictEqual([a1, a2]);
@@ -735,7 +757,8 @@ describe('jobs.remove()', () => {
         hooks.rejectOn(/head\.max - \(SELECT count|SET status = 'pending', blocked_on = NULL, updated_at/,
             () => new Error('unblock down'));
 
-        await expect(sqlane.jobs.remove({ jobIds: [id] })).resolves.toMatchObject({ affectedCount: 1 });
+        await expect(sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: [id] })).resolves
+            .toMatchObject({ affectedCount: 1 });
         await waitFor(() => events.some(event => event.type === 'error'));
 
         expect(events).toMatchObject([{ type: 'error', operation: 'unblock', error: { message: 'unblock down' } }]);
@@ -747,24 +770,24 @@ describe('selectors, results and strict', () => {
         async () => {
             const { sqlane } = await fresh();
             const ids = Array.from({ length: 1000 }, (_, n) => `ping:none${n}`);
-            const result = await sqlane.jobs.remove({ jobIds: [...ids, ...ids] });
+            const result = await sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: [...ids, ...ids] });
 
             expect(result.affectedCount).toBe(0);
             expect(result.ignoredJobs.map(job => job.jobId)).toStrictEqual(ids);
-            await expect(sqlane.jobs.remove({ jobIds: [...ids, 'ping:more'] })).rejects
+            await expect(sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: [...ids, 'ping:more'] })).rejects
                 .toBeInstanceOf(InvalidOptionsError);
         });
 
     test('strict: any ignored id rejects with IgnoredJobsError, and nothing changes', async () => {
         const { sqlane } = await fresh();
         const { id } = await sqlane.enqueue(testAdapter.pool, testLane('ping'), {}, { delay: '1h' });
-        const call = sqlane.jobs.cancel({ jobIds: [id, 'ping:none'] }, { strict: true });
+        const call = sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [id, 'ping:none'], strict: true });
 
         await expect(call).rejects.toBeInstanceOf(IgnoredJobsError);
         await expect(call).rejects
             .toMatchObject({ code: 'IGNORED_JOBS', ignoredJobs: [{ jobId: 'ping:none', reason: 'not_found' }] });
         await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'pending' });
-        await expect(sqlane.jobs.cancel({ jobIds: [id] }, { strict: true })).resolves
+        await expect(sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [id], strict: true })).resolves
             .toMatchObject({ affectedCount: 1 });
     });
 
@@ -784,10 +807,11 @@ describe('selectors, results and strict', () => {
             `UPDATE ${p}jobs SET status = 'running' WHERE id = ?`,
             [second],
         ));
-        await expect(sqlane.jobs.cancel({ jobIds: [first, second] }, { strict: true })).rejects.toMatchObject({
-            code: 'IGNORED_JOBS',
-            ignoredJobs: [{ jobId: second, reason: 'status', status: 'running' }],
-        });
+        await expect(sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [first, second], strict: true }))
+            .rejects.toMatchObject({
+                code: 'IGNORED_JOBS',
+                ignoredJobs: [{ jobId: second, reason: 'status', status: 'running' }],
+            });
         await expect(sqlane.jobs.get(first)).resolves.toMatchObject({ status: 'pending' });
     });
 
@@ -804,24 +828,30 @@ describe('selectors, results and strict', () => {
             `UPDATE ${p}jobs SET status = 'running' WHERE id = ?`,
             [id],
         ));
-        await expect(sqlane.jobs.cancel({ jobIds: [id, 'ping:none'] })).resolves.toStrictEqual({
-            affectedCount: 0,
-            ignoredJobs: [
-                { jobId: id, reason: 'status', status: 'running' },
-                { jobId: 'ping:none', reason: 'not_found' },
-            ],
-        });
+        await expect(sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [id, 'ping:none'] }))
+            .resolves.toStrictEqual({
+                affectedCount: 0,
+                ignoredJobs: [
+                    { jobId: id, reason: 'status', status: 'running' },
+                    { jobId: 'ping:none', reason: 'not_found' },
+                ],
+            });
     });
 
     test.each([
-        { mode: 'atomic', read: /AS found FROM \S+jobs j LEFT JOIN/ },
-        { mode: 'batches', read: /AS ms\s+FROM \S+jobs j/ },
-    ])('$mode: the statuses of a filter are checked again under the lock', async ({ mode, read }) => {
+        // 'batches' runs on sqlane's own pool: no connection
+        {
+            mode: 'atomic',
+            read: /AS found FROM \S+jobs j LEFT JOIN/,
+            paramsOf: () => ({ connection: testAdapter.pool, mode: 'atomic' }),
+        },
+        { mode: 'batches', read: /AS ms\s+FROM \S+jobs j/, paramsOf: () => ({ mode: 'batches' }) },
+    ])('$mode: the statuses of a filter are checked again under the lock', async ({ read, paramsOf }) => {
         const p = nextPrefix();
         const hooks = hookAdapter(testAdapter.adapter);
         const { sqlane, events } = sqlaneOn(p, { adapter: hooks.adapter });
         // The ids and the events too: on MySQL and MariaDB they come from the lock, not from the write
-        const options = /** @type {any} */ ({ mode, includeAffectedJobIds: true });
+        const options = /** @type {any} */ ({ ...paramsOf(), includeAffectedJobIds: true });
 
         await sqlane.schema.migrate();
 
@@ -833,7 +863,7 @@ describe('selectors, results and strict', () => {
             `UPDATE ${p}jobs SET status = 'pending', blocked_on = NULL WHERE id = ?`,
             [blocked],
         ));
-        await expect(sqlane.jobs.cancel({ lane: 'ping', status: 'blocked' }, options)).resolves
+        await expect(sqlane.jobs.cancel({ ...options, matching: { lane: 'ping', status: 'blocked' } })).resolves
             .toStrictEqual({ affectedCount: 0, affectedJobIds: [], ignoredJobs: [] });
         await expect(sqlane.jobs.get(blocked)).resolves.toMatchObject({ status: 'pending' });
 
@@ -841,7 +871,7 @@ describe('selectors, results and strict', () => {
         const [failed] = await failedJobs(p, 'flop', [{}]);
 
         hooks.afterStatement(read, () => raw(`UPDATE ${p}jobs SET status = 'pending' WHERE id = ?`, [failed]));
-        await expect(sqlane.jobs.remove({ lane: 'flop', status: 'failed' }, options)).resolves
+        await expect(sqlane.jobs.remove({ ...options, matching: { lane: 'flop', status: 'failed' } })).resolves
             .toStrictEqual({ affectedCount: 0, affectedJobIds: [], ignoredJobs: [] });
         await expect(sqlane.jobs.get(failed)).resolves.toMatchObject({ status: 'pending' });
         expect(events.filter(event => event.type === 'cancelled')).toStrictEqual([]);
@@ -860,7 +890,7 @@ describe('selectors, results and strict', () => {
             `UPDATE ${p}jobs SET status = 'running' WHERE id = ?`,
             [id],
         ));
-        await expect(sqlane.jobs.cancel({ jobIds: [id] })).resolves.toStrictEqual({
+        await expect(sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [id] })).resolves.toStrictEqual({
             affectedCount: 0,
             ignoredJobs: [{ jobId: id, reason: 'status', status: 'running' }],
         });
@@ -875,12 +905,12 @@ describe('transactions', () => {
 
         try {
             await connection.begin();
-            await sqlane.jobs.cancel({ jobIds: [id] }, { connection: connection.raw });
+            await sqlane.jobs.cancel({ connection: connection.raw, jobIds: [id] });
             await connection.rollback();
             await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'pending' });
 
             await connection.begin();
-            await sqlane.jobs.cancel({ jobIds: [id] }, { connection: connection.raw });
+            await sqlane.jobs.cancel({ connection: connection.raw, jobIds: [id] });
             await connection.commit();
         } finally {
             connection.release();
@@ -902,17 +932,17 @@ describe('transactions', () => {
             return Array.prototype.push.apply(events, pushed);
         };
 
-        await expect(sqlane.jobs.cancel({ jobIds: [id] }, { connection: testAdapter.pool })).resolves
+        await expect(sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [id] })).resolves
             .toMatchObject({ affectedCount: 1 });
         expect(seen).toStrictEqual(['cancelled']);
     });
 
     test.each([
-        ['without connection', () => undefined],
-        ['with a pool as connection', () => testAdapter.pool],
+        ['in batches, on sqlane\'s own pool', () => ({ mode: 'batches', matching: { lane: 'ping' } })],
+        ['with a pool as connection', (/** @type {string} */ id) => ({ connection: testAdapter.pool, jobIds: [id] })],
     ])('%s: the cancelled event comes after the commit: another connection then reads the job failed', async (
         _,
-        connectionOf,
+        paramsOf,
     ) => {
         const p = nextPrefix();
         /** @type {{ sqlane: Sqlane | null }} */
@@ -926,7 +956,7 @@ describe('transactions', () => {
 
         const { id } = await sqlane.enqueue(testAdapter.pool, testLane('ping'), {}, { delay: '1h' });
 
-        await expect(sqlane.jobs.cancel({ jobIds: [id] }, { connection: connectionOf() })).resolves
+        await expect(sqlane.jobs.cancel(/** @type {any} */ (paramsOf(id)))).resolves
             .toMatchObject({ affectedCount: 1 });
         await expect(Promise.all(reads)).resolves.toStrictEqual(['failed']);
     });
@@ -947,7 +977,8 @@ describe('transactions', () => {
         hooks.afterStatement(/^\s*(DELETE|WITH) /, () => {
             throw new Error('down after the write');
         });
-        await expect(sqlane.jobs.remove({ jobIds: [first, second] })).rejects.toThrow('down after the write');
+        await expect(sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: [first, second] })).rejects
+            .toThrow('down after the write');
         await expect(sqlane.jobs.get(first)).resolves.toMatchObject({ status: 'pending' });
         await expect(sqlane.jobs.get(second)).resolves.toMatchObject({ status: 'pending' });
         expect(events).toStrictEqual([]);
@@ -970,7 +1001,7 @@ describe('transactions', () => {
 
         try {
             await connection.begin();
-            await sqlane.jobs.cancel({ jobIds: [id] }, { connection: connection.raw });
+            await sqlane.jobs.cancel({ connection: connection.raw, jobIds: [id] });
             await expect(runnerOf(worker).drain({ timeout: '300ms' })).resolves.toStrictEqual({ completed: 0, retried: 0, failed: 0 });
             await connection.commit();
         } finally {
@@ -1004,7 +1035,7 @@ describe('batches', () => {
         hooks.afterStatement(/SET status = 'failed', finished_at/, async () => {
             late.push((await sqlane.enqueue(testAdapter.pool, testLane('ping'), {}, { delay: '1h' })).id);
         });
-        await expect(sqlane.jobs.cancel({ lane: 'ping' }, { mode: 'batches' })).resolves
+        await expect(sqlane.jobs.cancel({ mode: 'batches', matching: { lane: 'ping' } })).resolves
             .toStrictEqual({ affectedCount: 2500, ignoredJobs: [] });
         expect(late).toHaveLength(1);
         await expect(sqlane.jobs.get(late[0])).resolves.toMatchObject({ status: 'pending' });
@@ -1025,7 +1056,7 @@ describe('batches', () => {
             ));
         });
 
-        await expect(sqlane.jobs.retry({ lane: 'flaky' }, { mode: 'batches' })).resolves
+        await expect(sqlane.jobs.retry({ mode: 'batches', matching: { lane: 'flaky' } })).resolves
             .toStrictEqual({ affectedCount: 1500, ignoredJobs: [] });
     }, 20_000);
 
@@ -1047,10 +1078,10 @@ describe('batches', () => {
         // A batch reads no payload: the lock skips this one
         await raw(`DELETE FROM ${p}payloads WHERE id = ?`, [ids[700]]);
 
-        await expect(sqlane.jobs.rerun({ lane: 'ping' }, { mode: 'batches' })).resolves
+        await expect(sqlane.jobs.rerun({ mode: 'batches', matching: { lane: 'ping' } })).resolves
             .toStrictEqual({ affectedCount: 1499, ignoredJobs: [] });
         await expect(sqlane.jobs.get(ids[700])).resolves.toMatchObject({ status: 'completed' });
-        await expect(sqlane.jobs.rerun({ lane: 'ping' }, { mode: 'batches' })).resolves
+        await expect(sqlane.jobs.rerun({ mode: 'batches', matching: { lane: 'ping' } })).resolves
             .toStrictEqual({ affectedCount: 0, ignoredJobs: [] });
     });
 });
@@ -1083,7 +1114,7 @@ describe('schedules', () => {
         await expect(nextSlot()).resolves.toBeNull();
 
         // Cancelled: the next slot adds a job
-        await sqlane.jobs.cancel({ jobIds: [first] });
+        await sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [first] });
 
         const second = /** @type {string} */ (await nextSlot());
 
@@ -1095,8 +1126,8 @@ describe('schedules', () => {
 
         try {
             await connection.begin();
-            await sqlane.jobs.cancel({ jobIds: [second] }, { connection: connection.raw });
-            await sqlane.jobs.retry({ jobIds: [second] }, { connection: connection.raw });
+            await sqlane.jobs.cancel({ connection: connection.raw, jobIds: [second] });
+            await sqlane.jobs.retry({ connection: connection.raw, jobIds: [second] });
             await connection.commit();
         } finally {
             connection.release();
@@ -1106,7 +1137,7 @@ describe('schedules', () => {
         await expect(nextSlot()).resolves.toBeNull();
 
         // Removed: the next slot adds a job
-        await sqlane.jobs.remove({ jobIds: [second] });
+        await sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: [second] });
         await expect(nextSlot()).resolves.toMatch(/^slow:schedule:/);
     }, 30_000);
 
@@ -1117,7 +1148,7 @@ describe('schedules', () => {
         const { id } = await sqlane.schedules.runSlot(nightly, { at });
 
         await expect(sqlane.schedules.runSlot(nightly, { at })).resolves.toMatchObject({ created: false });
-        await sqlane.jobs.remove({ jobIds: [id] });
+        await sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: [id] });
         await expect(sqlane.schedules.runSlot(nightly, { at })).resolves.toMatchObject({ id, created: true });
     });
 });
@@ -1137,7 +1168,7 @@ describe('wakes, hints and the work after the commit', () => {
 
         const retriedAt = Date.now();
 
-        await sqlane.jobs.retry({ jobIds: [id] });
+        await sqlane.jobs.retry({ connection: testAdapter.pool, jobIds: [id] });
         await waitFor(() => ran.length === 1, 3000);
 
         expect(Date.now() - retriedAt).toBeLessThan(2000);
@@ -1157,7 +1188,7 @@ describe('wakes, hints and the work after the commit', () => {
 
         const rerunAt = Date.now();
 
-        await sqlane.jobs.rerun({ jobIds: [id] });
+        await sqlane.jobs.rerun({ connection: testAdapter.pool, jobIds: [id] });
         await waitFor(() => ran.length === 1, 3000);
 
         expect(Date.now() - rerunAt).toBeLessThan(2000);
@@ -1180,7 +1211,7 @@ describe('wakes, hints and the work after the commit', () => {
 
         try {
             await connection.begin();
-            await sqlane.jobs.retry({ jobIds: [id] }, { connection: connection.raw });
+            await sqlane.jobs.retry({ connection: connection.raw, jobIds: [id] });
             await connection.commit();
         } finally {
             connection.release();
@@ -1208,7 +1239,7 @@ describe('wakes, hints and the work after the commit', () => {
 
         try {
             await connection.begin();
-            await sqlane.jobs.rerun({ jobIds: [id] }, { connection: connection.raw });
+            await sqlane.jobs.rerun({ connection: connection.raw, jobIds: [id] });
             await connection.commit();
         } finally {
             connection.release();
@@ -1258,7 +1289,7 @@ describe('wakes, hints and the work after the commit', () => {
 
         try {
             await connection.begin();
-            await admin.jobs.cancel({ jobIds: [b1] }, { connection: connection.raw });
+            await admin.jobs.cancel({ connection: connection.raw, jobIds: [b1] });
             await connection.commit();
         } finally {
             connection.release();
@@ -1276,7 +1307,8 @@ describe('wakes, hints and the work after the commit', () => {
         const [id] = await failedJobs(p, 'ping', [{}]);
 
         await sqlane.close();
-        await expect(sqlane.jobs.retry({ jobIds: [id] })).resolves.toMatchObject({ affectedCount: 1 });
+        await expect(sqlane.jobs.retry({ connection: testAdapter.pool, jobIds: [id] })).resolves
+            .toMatchObject({ affectedCount: 1 });
         await sleep(200);
 
         expect(hint.published).toStrictEqual([]);
@@ -1298,7 +1330,7 @@ describe('wakes, hints and the work after the commit', () => {
             try {
                 client.on('notification', (/** @type {{ payload?: string }} */ notification) => got.push(String(notification.payload)));
                 await client.query(`LISTEN ${p}ready`);
-                await sqlane.jobs.retry({ jobIds: [id] });
+                await sqlane.jobs.retry({ connection: testAdapter.pool, jobIds: [id] });
                 await waitFor(() => got.length > 0, 3000);
             } finally {
                 client.release();
@@ -1366,7 +1398,7 @@ describe('wakes, hints and the work after the commit', () => {
 
         const { sqlane: admin } = sqlaneOn(p);
 
-        await admin.jobs.cancel({ jobIds: [b1] });
+        await admin.jobs.cancel({ connection: testAdapter.pool, jobIds: [b1] });
         await waitFor(() => ran.length === 2, 3000);
 
         expect(ran).toStrictEqual([a1, a2]);
@@ -1381,13 +1413,13 @@ describe('retry, further', () => {
 
         try {
             await connection.begin();
-            await expect(sqlane.jobs.retry({ jobIds: [id] }, { connection: connection.raw })).resolves
+            await expect(sqlane.jobs.retry({ connection: connection.raw, jobIds: [id] })).resolves
                 .toMatchObject({ affectedCount: 1 });
             await connection.rollback();
             await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'failed' });
 
             await connection.begin();
-            await sqlane.jobs.retry({ jobIds: [id] }, { connection: connection.raw });
+            await sqlane.jobs.retry({ connection: connection.raw, jobIds: [id] });
             await connection.commit();
         } finally {
             connection.release();
@@ -1405,7 +1437,7 @@ describe('retry, further', () => {
             runs++;
             throw new Error('again');
         })]);
-        await sqlane.jobs.retry({ jobIds: [id] }, { budget: 'one_more' });
+        await sqlane.jobs.retry({ connection: testAdapter.pool, jobIds: [id], budget: 'one_more' });
 
         await expect(runnerOf(sqlane).drain({ includeDelayed: true })).resolves
             .toStrictEqual({ completed: 0, retried: 0, failed: 1 });
@@ -1418,7 +1450,7 @@ describe('retry, further', () => {
         const perOrder = defineConcurrencyLimit({ name: 'order', max: 2 });
         const [id] = await failedJobs(p, 'sync', [{}], { globalConcurrencyLimits: [perOrder.key(7)] });
 
-        await sqlane.jobs.retry({ jobIds: [id] });
+        await sqlane.jobs.retry({ connection: testAdapter.pool, jobIds: [id] });
 
         await expect(sqlane.jobs.get(id)).resolves.toMatchObject({
             status: 'pending',
@@ -1450,23 +1482,34 @@ describe('lifecycle', () => {
         const ids = (await sqlane.enqueueMany(testAdapter.pool, testLane('ping'), [{ payload: {} }, { payload: {} }]))
             .map(({ id }) => id);
 
-        await expect(sqlane.jobs.cancel({ jobIds: [ids[0]] })).resolves.toMatchObject({ affectedCount: 1 });
+        await expect(sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [ids[0]] })).resolves
+            .toMatchObject({ affectedCount: 1 });
         await sqlane.close();
-        await expect(sqlane.jobs.remove({ jobIds: ids })).resolves.toMatchObject({ affectedCount: 2 });
+        await expect(sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: ids })).resolves
+            .toMatchObject({ affectedCount: 2 });
         await expect(raw(`SELECT id FROM ${p}jobs`)).resolves.toStrictEqual([]);
     });
 
-    test('the options and the selector are checked before any query', async () => {
+    test('the params are checked before any query', async () => {
         const { sqlane } = await fresh();
+        const pool = testAdapter.pool;
+        const anyJobs = /** @type {any} */ (sqlane.jobs);
 
         for (const call of [
-            () => sqlane.jobs.cancel(/** @type {any} */ ({})),
-            () => sqlane.jobs.cancel({ jobIds: ['a'] }, /** @type {any} */ ({ mode: 'batches' })),
-            () => sqlane.jobs.cancel({ lane: 'ping' }, { strict: true }),
-            () => sqlane.jobs.cancel({ lane: 'ping' }, /** @type {any} */ ({ budget: 'reset' })),
-            () => sqlane.jobs.rerun({ lane: 'ping' }, /** @type {any} */ ({ budget: 'reset' })),
-            () => sqlane.jobs.rerun({ lane: 'ping', status: 'failed' }),
-            () => sqlane.jobs.remove({ lane: 'ping', status: /** @type {any} */ ('running') }),
+            () => anyJobs.cancel({ connection: pool }),
+            () => anyJobs.cancel({ jobIds: ['a'] }),
+            () => anyJobs.cancel({ mode: 'batches', jobIds: ['a'] }),
+            () => anyJobs.cancel({ mode: 'batches', connection: pool, matching: { lane: 'ping' } }),
+            () => anyJobs.cancel({ connection: pool, matching: { lane: 'ping' }, strict: true }),
+            () => anyJobs.cancel({ connection: pool, matching: { lane: 'ping' }, budget: 'reset' }),
+            () => anyJobs.rerun({ connection: pool, matching: { lane: 'ping' }, budget: 'reset' }),
+            () => anyJobs.cancel({ lane: 'ping', status: 'blocked' }),
+            () => anyJobs.cancel({ jobIds: ['a'] }, { connection: pool }),
+            () => sqlane.jobs.rerun({ connection: testAdapter.pool, matching: { lane: 'ping', status: 'failed' } }),
+            () => sqlane.jobs.remove({
+                connection: testAdapter.pool,
+                matching: { lane: 'ping', status: /** @type {any} */ ('running') },
+            }),
         ]) {
             // oxlint-disable-next-line no-await-in-loop -- one call after the other
             await expect(call()).rejects.toBeInstanceOf(InvalidOptionsError);
@@ -1499,20 +1542,27 @@ describe('the replyLane filter', () => {
                 await failing.close();
             };
 
-            const atomic = await sqlane.jobs.retry({ replyLane: built }, { includeAffectedJobIds: true });
+            const atomic = await sqlane.jobs.retry(
+                { connection: testAdapter.pool, matching: { replyLane: built }, includeAffectedJobIds: true },
+            );
 
             expect(atomic.affectedJobIds?.toSorted()).toStrictEqual([a1, b1].toSorted());
             await failAgain();
-            await expect(sqlane.jobs.retry({ lane: 'step_a', replyLane: 'built' }, { includeAffectedJobIds: true }))
+            await expect(sqlane.jobs.retry({
+                connection: testAdapter.pool,
+                matching: { lane: 'step_a', replyLane: 'built' },
+                includeAffectedJobIds: true,
+            }))
                 .resolves.toStrictEqual({ affectedCount: 1, affectedJobIds: [a1], ignoredJobs: [] });
             await failAgain();
             await expect(sqlane.jobs.retry(
-                { lane: 'step_b', replyLane: built },
-                { mode: 'batches', includeAffectedJobIds: true },
+                { mode: 'batches', matching: { lane: 'step_b', replyLane: built }, includeAffectedJobIds: true },
             )).resolves.toStrictEqual({ affectedCount: 1, affectedJobIds: [b1], ignoredJobs: [] });
             await failAgain();
 
-            const batches = await sqlane.jobs.retry({ replyLane: built }, { mode: 'batches', includeAffectedJobIds: true });
+            const batches = await sqlane.jobs.retry(
+                { mode: 'batches', matching: { replyLane: built }, includeAffectedJobIds: true },
+            );
 
             expect(batches.affectedJobIds?.toSorted()).toStrictEqual([a1, b1].toSorted());
 
@@ -1670,9 +1720,9 @@ async function cancelOnOlderSnapshot(snapshotIsolation) {
         await connection.begin();
         // The snapshot: the job pending, its address without a reply
         await connection.execute(`SELECT count(*) FROM ${p}jobs`);
-        await sqlane.jobs.cancel({ jobIds: [id] });
-        await sqlane.jobs.retry({ jobIds: [id] });
-        cancel = sqlane.jobs.cancel({ jobIds: [id] }, { connection: connection.raw });
+        await sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [id] });
+        await sqlane.jobs.retry({ connection: testAdapter.pool, jobIds: [id] });
+        cancel = sqlane.jobs.cancel({ connection: connection.raw, jobIds: [id] });
 
         try {
             await cancel;
@@ -1699,7 +1749,8 @@ describe('the replies of cancel and remove', () => {
         const { id: plain } = await sqlane.enqueue(testAdapter.pool, testLane('ping'), {}, { delay: '1h' });
 
         await raw(`UPDATE ${p}jobs SET status = 'blocked', blocked_on = 'order:1' WHERE id = ?`, [second]);
-        await expect(sqlane.jobs.cancel({ lane: 'ping' })).resolves.toStrictEqual({ affectedCount: 3, ignoredJobs: [] });
+        await expect(sqlane.jobs.cancel({ connection: testAdapter.pool, matching: { lane: 'ping' } })).resolves
+            .toStrictEqual({ affectedCount: 3, ignoredJobs: [] });
 
         const replies = await repliesOn(sqlane);
 
@@ -1729,7 +1780,8 @@ describe('the replies of cancel and remove', () => {
                 + 'CURRENT_TIMESTAMP)', [ids[at]]);
         }
 
-        await expect(sqlane.jobs.remove({ jobIds: ids })).resolves.toStrictEqual({ affectedCount: 4, ignoredJobs: [] });
+        await expect(sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: ids })).resolves
+            .toStrictEqual({ affectedCount: 4, ignoredJobs: [] });
         await expect(repliesOn(sqlane)).resolves.toStrictEqual([
             { id: expect.any(String), status: 'pending', replyTo: null, payload: replyOf(ids[0], 0, REMOVED) },
             { id: expect.any(String), status: 'pending', replyTo: null, payload: replyOf(ids[1], 1, REMOVED) },
@@ -1749,7 +1801,8 @@ describe('the replies of cancel and remove', () => {
         await raw(`UPDATE ${p}jobs SET status = 'failed' WHERE id = ?`, [ids[1]]);
         // The read of lockAddresses
         hooks.rejectOn(/r\.request_job_id AS requestid/, () => new Error('an address read'));
-        await expect(sqlane.jobs.remove({ jobIds: ids })).resolves.toStrictEqual({ affectedCount: 2, ignoredJobs: [] });
+        await expect(sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: ids })).resolves
+            .toStrictEqual({ affectedCount: 2, ignoredJobs: [] });
         await expect(repliesOn(sqlane)).resolves.toStrictEqual([]);
         await expect(addresses(p)).resolves.toStrictEqual([]);
     });
@@ -1760,7 +1813,7 @@ describe('the replies of cancel and remove', () => {
         const [id] = await addressed(sqlane, 1);
 
         await raw(`UPDATE ${p}jobs SET reply_lane = NULL WHERE id = ?`, [id]);
-        await expect(sqlane.jobs.remove({ jobIds: [id] })).resolves
+        await expect(sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: [id] })).resolves
             .toStrictEqual({ affectedCount: 1, ignoredJobs: [] });
         await expect(repliesOn(sqlane)).resolves.toStrictEqual([]);
         await expect(raw(`SELECT id FROM ${p}jobs`)).resolves.toStrictEqual([]);
@@ -1775,13 +1828,13 @@ describe('the replies of cancel and remove', () => {
 
         try {
             await connection.begin();
-            await sqlane.jobs.cancel({ jobIds: [id] }, { connection: connection.raw });
+            await sqlane.jobs.cancel({ connection: connection.raw, jobIds: [id] });
             await connection.rollback();
             await expect(repliesOn(sqlane)).resolves.toStrictEqual([]);
             await expect(addresses(p)).resolves.toStrictEqual([{ id, count: 0, last: null }]);
 
             await connection.begin();
-            await sqlane.jobs.cancel({ jobIds: [id] }, { connection: connection.raw });
+            await sqlane.jobs.cancel({ connection: connection.raw, jobIds: [id] });
             await connection.commit();
         } finally {
             connection.release();
@@ -1812,7 +1865,7 @@ describe('the replies of cancel and remove', () => {
 
         await refuseLane(p);
         await raw(`UPDATE ${p}jobs SET attempts = 2, fair_group = 'g1' WHERE id = ?`, [refused]);
-        await expect(sqlane.jobs.cancel({ jobIds: [refused, other] }, { connection: testAdapter.pool })).resolves
+        await expect(sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [refused, other] })).resolves
             .toStrictEqual({ affectedCount: 2, ignoredJobs: [] });
 
         await expect(sqlane.jobs.get(refused)).resolves.toMatchObject({ status: 'failed', lastError: CANCELLED });
@@ -1853,7 +1906,7 @@ describe('the replies of cancel and remove', () => {
 
         try {
             await connection.begin();
-            await expect(sqlane.jobs.remove({ jobIds: [refused, other] }, { connection: connection.raw })).resolves
+            await expect(sqlane.jobs.remove({ connection: connection.raw, jobIds: [refused, other] })).resolves
                 .toStrictEqual({ affectedCount: 2, ignoredJobs: [] });
             await connection.commit();
         } finally {
@@ -1871,7 +1924,7 @@ describe('the replies of cancel and remove', () => {
         const [id] = await addressed(sqlane, 1);
 
         await raw(`DELETE FROM ${p}replies WHERE id = ?`, [id]);
-        await expect(sqlane.jobs.cancel({ jobIds: [id] })).resolves
+        await expect(sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [id] })).resolves
             .toStrictEqual({ affectedCount: 1, ignoredJobs: [] });
         await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'failed' });
         await expect(repliesOn(sqlane)).resolves.toStrictEqual([]);
@@ -1897,7 +1950,7 @@ describe('the replies of cancel and remove', () => {
 
         const cancelledAt = Date.now();
 
-        await sqlane.jobs.cancel({ jobIds: [id] });
+        await sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [id] });
         await waitFor(() => ran.length === 1, 3000);
 
         expect(Date.now() - cancelledAt).toBeLessThan(2000);
@@ -1920,7 +1973,7 @@ describe('the replies of cancel and remove', () => {
             try {
                 client.on('notification', (/** @type {{ payload?: string }} */ notification) => got.push(String(notification.payload)));
                 await client.query(`LISTEN ${p}ready`);
-                await sqlane.jobs.cancel({ jobIds: [id] });
+                await sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [id] });
                 await waitFor(() => got.length > 0, 3000);
             } finally {
                 client.release();
@@ -1986,10 +2039,17 @@ describe('the replies of cancel and remove', () => {
             });
             const sentSql = (/** @type {RegExp} */ pattern) => sent.filter(({ sql }) => pattern.test(sql));
             const { adapter } = testAdapter;
+            // The pool given as connection: a transaction of sqlane's own on it
+            const poolTransaction = /** @type {NonNullable<typeof adapter.poolTransaction>} */ (
+                adapter.poolTransaction
+            );
             const { sqlane } = sqlaneOn(p, {
                 adapter: {
                     ...adapter,
-                    queueTransaction: func => adapter.queueTransaction(executor => func(capture(executor))),
+                    poolTransaction: (connection, func) => poolTransaction(
+                        connection,
+                        executor => func(capture(executor)),
+                    ),
                 },
             });
 
@@ -1997,7 +2057,8 @@ describe('the replies of cancel and remove', () => {
 
             await addressed(sqlane, 500);
             await addressed(sqlane, 100);
-            await expect(sqlane.jobs.cancel({ lane: 'ping' })).resolves.toStrictEqual({ affectedCount: 600, ignoredJobs: [] });
+            await expect(sqlane.jobs.cancel({ connection: testAdapter.pool, matching: { lane: 'ping' } })).resolves
+                .toStrictEqual({ affectedCount: 600, ignoredJobs: [] });
 
             const locks = sentSql(/LEFT JOIN \S+replies r/);
 

@@ -355,7 +355,7 @@ describe('a job that fails for good replies with its error, in the transaction o
             throw new FatalJobError('broken');
         });
 
-        await sqlane.jobs.retry({ jobIds: [id] });
+        await sqlane.jobs.retry({ connection: testAdapter.pool, jobIds: [id] });
         await waitFor(() => events.filter(event => event.type === 'failed').length === 2);
 
         const replies = await readLane(p, 'build_done');
@@ -606,8 +606,8 @@ describe('a job that completes replies with its result, in the transaction of th
             await runnerOf(sqlane).start();
             await waitFor(() => events.filter(event => ['completed', 'failed'].includes(event.type)).length === 2);
             runs.set(2, () => ({ n: 2 }));
-            await sqlane.jobs.rerun({ jobIds: [a.id] });
-            await sqlane.jobs.retry({ jobIds: [b.id] });
+            await sqlane.jobs.rerun({ connection: testAdapter.pool, jobIds: [a.id] });
+            await sqlane.jobs.retry({ connection: testAdapter.pool, jobIds: [b.id] });
             await waitFor(() => events.filter(event => event.type === 'completed').length === 3);
 
             const replies = await readLane(p, 'build_done');

@@ -66,8 +66,9 @@ export declare function laneFilterOf(lane: unknown, replyLane: unknown, where: s
 };
 /**
  * @param {import('./store/store.js').Store} store
- * @param {(operation: 'retry' | 'rerun' | 'cancel' | 'remove', selector: unknown, options: unknown)
- *     => Promise<import('./types.js').BulkResult>} bulk The bulk methods (jobs_bulk.js).
+ * @param {(operation: 'retry' | 'rerun' | 'cancel' | 'remove', params: unknown, extra: number)
+ *     => Promise<import('./types.js').BulkResult>} bulk The bulk methods (jobs_bulk.js): the params, and the count of
+ *     the arguments after them.
  * @returns {import('./sqlane.js').SqlaneJobs}
  */
-export declare function createJobsApi(store: import('./store/store.js').Store, bulk: (operation: 'retry' | 'rerun' | 'cancel' | 'remove', selector: unknown, options: unknown) => Promise<import('./types.js').BulkResult>): import('./sqlane.js').SqlaneJobs;
+export declare function createJobsApi(store: import('./store/store.js').Store, bulk: (operation: 'retry' | 'rerun' | 'cancel' | 'remove', params: unknown, extra: number) => Promise<import('./types.js').BulkResult>): import('./sqlane.js').SqlaneJobs;

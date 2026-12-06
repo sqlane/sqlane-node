@@ -16,7 +16,7 @@ import type {
     JobError,
     JobFilter,
     JobRecord,
-    JobSelector,
+    JobScope,
     JsonValue,
     LaneDefinition,
     ReplyPayload,
@@ -333,16 +333,19 @@ export async function replyTypes() {
 
     const filter: JobFilter = { replyLane: invoiceRendered };
 
-    await sqlane.jobs.cancel({ replyLane: invoiceRendered });
-    await sqlane.jobs.remove({ lane: renderInvoice, replyLane: 'shop.invoice_rendered', status: 'pending' });
-    await sqlane.jobs.retry({ replyLane: invoiceRendered }, { budget: 'one_more' });
-    await sqlane.jobs.rerun(filter);
-    // @ts-expect-error jobIds with replyLane
-    await sqlane.jobs.cancel({ jobIds: ['a'], replyLane: invoiceRendered });
+    await sqlane.jobs.cancel({ connection: pool, matching: { replyLane: invoiceRendered } });
+    await sqlane.jobs.remove({
+        connection: pool,
+        matching: { lane: renderInvoice, replyLane: 'shop.invoice_rendered', status: 'pending' },
+    });
+    await sqlane.jobs.retry({ mode: 'batches', matching: { replyLane: invoiceRendered }, budget: 'one_more' });
+    await sqlane.jobs.rerun({ connection: pool, matching: filter });
+    // @ts-expect-error jobIds with a reply lane in matching: ids or matching, not both
+    await sqlane.jobs.cancel({ connection: pool, jobIds: ['a'], matching: { replyLane: invoiceRendered } });
 
-    const selector: JobSelector = { jobIds: ['a'], replyLane: undefined };
+    const scope: JobScope = { replyLane: invoiceRendered, lane: undefined };
 
-    await sqlane.jobs.cancel(selector);
+    await sqlane.jobs.cancel({ connection: pool, matching: scope });
 
     // ---- The instance options
     createSqlane({ adapter: mysql2Adapter(pool, { dialect: 'mysql' }), progressInterval: '1s', maxProgressBytes: 1024 });

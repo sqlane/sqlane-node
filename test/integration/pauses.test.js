@@ -764,9 +764,9 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         const ran = [];
         const runner = runnerOf(sqlane);
 
-        await sqlane.lanes.pauseGlobally(lane);
-        await sqlane.lanes.pauseGlobally('not_deployed');
-        await sqlane.lanes.pauseGlobally(lane);
+        await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane });
+        await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane: 'not_deployed' });
+        await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane });
 
         const paused = await sqlane.enqueue(testAdapter.pool, lane, {});
         const other = await sqlane.enqueue(testAdapter.pool, testLane('other'), {});
@@ -784,8 +784,8 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
             { name: 'paused', pending: 1, due: 1, pausedGlobally: true },
         ]);
 
-        await sqlane.lanes.resumeGlobally('paused');
-        await sqlane.lanes.resumeGlobally('paused');
+        await sqlane.lanes.resumeGlobally({ connection: testAdapter.pool, lane: 'paused' });
+        await sqlane.lanes.resumeGlobally({ connection: testAdapter.pool, lane: 'paused' });
         await expect(runner.drain()).resolves.toStrictEqual({ completed: 1, retried: 0, failed: 0 });
         expect(ran).toStrictEqual([other.id, paused.id]);
         await expect(sqlane.lanes.stats()).resolves.toMatchObject([
@@ -807,7 +807,7 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         runner.mount([handle('woken', ({ job }) => {
             ran.push(job.id);
         })]);
-        await sqlane.lanes.pauseGlobally('woken');
+        await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane: 'woken' });
         await runner.start();
 
         const job = await sqlane.enqueue(testAdapter.pool, testLane('woken'), {});
@@ -817,7 +817,7 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         // This process could start it: the enqueue sent no hint
         expect(published).toStrictEqual([]);
 
-        await sqlane.lanes.resumeGlobally('woken');
+        await sqlane.lanes.resumeGlobally({ connection: testAdapter.pool, lane: 'woken' });
         expect(published).toStrictEqual(['woken']);
         await waitUntil(() => ran.length > 0);
         expect(ran).toStrictEqual([job.id]);
@@ -829,13 +829,13 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
 
         try {
             await connection.begin();
-            await sqlane.lanes.pauseGlobally('tx', { connection: connection.raw });
+            await sqlane.lanes.pauseGlobally({ connection: connection.raw, lane: 'tx' });
             await expect(sqlane.lanes.stats()).resolves.toStrictEqual([]);
             await connection.commit();
             await expect(sqlane.lanes.stats()).resolves.toMatchObject([{ name: 'tx', pausedGlobally: true }]);
 
             await connection.begin();
-            await sqlane.lanes.resumeGlobally('tx', { connection: connection.raw });
+            await sqlane.lanes.resumeGlobally({ connection: connection.raw, lane: 'tx' });
             await connection.rollback();
             await expect(sqlane.lanes.stats()).resolves.toMatchObject([{ name: 'tx', pausedGlobally: true }]);
         } finally {
@@ -852,11 +852,11 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
             });
 
             await block(p, 'order:1', [job.id]);
-            await sqlane.lanes.pauseGlobally('keyed');
+            await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane: 'keyed' });
             // A sweep or a release while paused: the job stays blocked
             await expect(createStore(testAdapter.adapter, p).unblock(['order:1'])).resolves.toStrictEqual([]);
 
-            await sqlane.lanes.resumeGlobally('keyed');
+            await sqlane.lanes.resumeGlobally({ connection: testAdapter.pool, lane: 'keyed' });
             await expect(statuses(p)).resolves.toStrictEqual({ [job.id]: 'pending' });
         });
 
@@ -874,10 +874,10 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         runner.mount([handle(lane, () => {})]);
         await block(p, '@api', [rated.id]);
         await block(p, 'order:1', [keyed.id]);
-        await sqlane.lanes.pauseGlobally(lane);
+        await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane });
         await expect(runner.drain()).resolves.toStrictEqual({ completed: 0, retried: 0, failed: 0 });
 
-        await sqlane.lanes.resumeGlobally(lane);
+        await sqlane.lanes.resumeGlobally({ connection: testAdapter.pool, lane });
         await expect(statuses(p)).resolves.toStrictEqual({ [rated.id]: 'pending', [keyed.id]: 'pending' });
         await expect(runner.drain()).resolves.toStrictEqual({ completed: 2, retried: 0, failed: 0 });
     });
@@ -890,8 +890,8 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
 
             runnerOf(sqlane).mount([handle('idle_rated', () => {})]);
             await block(p, '@api', [job.id]);
-            await sqlane.lanes.pauseGlobally('idle_rated');
-            await sqlane.lanes.resumeGlobally('idle_rated');
+            await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane: 'idle_rated' });
+            await sqlane.lanes.resumeGlobally({ connection: testAdapter.pool, lane: 'idle_rated' });
             await expect(statuses(p)).resolves.toStrictEqual({ [job.id]: 'pending' });
         });
 
@@ -915,12 +915,12 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
             ran.push(job.id);
         })]);
         await block(p, 'order:1', [keyed.id]);
-        await sqlane.lanes.pauseGlobally(lane);
+        await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane });
         await runner.start();
 
         try {
             await connection.begin();
-            await sqlane.lanes.resumeGlobally(lane, { connection: connection.raw });
+            await sqlane.lanes.resumeGlobally({ connection: connection.raw, lane });
             await sleep(100);
             await connection.commit();
         } finally {
@@ -938,8 +938,8 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
             const job = await sqlane.enqueue(testAdapter.pool, testLane('rated'), {}, { globalRateLimits: [api] });
 
             await block(p, '@api', [job.id]);
-            await sqlane.lanes.pauseGlobally('rated');
-            await sqlane.lanes.resumeGlobally('rated');
+            await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane: 'rated' });
+            await sqlane.lanes.resumeGlobally({ connection: testAdapter.pool, lane: 'rated' });
             await expect(statuses(p)).resolves.toStrictEqual({ [job.id]: 'pending' });
         });
 
@@ -959,18 +959,18 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         })]);
         await block(p, '@api', [rated.id]);
         await block(p, 'order:1', [keyed.id]);
-        await sqlane.lanes.pauseGlobally(lane);
-        await sqlane.lanes.resumeGlobally(lane);
+        await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane });
+        await sqlane.lanes.resumeGlobally({ connection: testAdapter.pool, lane });
         await expect(runner.drain()).resolves.toStrictEqual({ completed: 2, retried: 0, failed: 0 });
         expect(ran.toSorted()).toStrictEqual([rated.id, keyed.id].toSorted());
 
         // Started: the rate key's timer unblocks at once
         const later = await sqlane.enqueue(testAdapter.pool, lane, {}, { globalRateLimits: [api] });
 
-        await sqlane.lanes.pauseGlobally(lane);
+        await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane });
         await block(p, '@api', [later.id]);
         await runner.start();
-        await sqlane.lanes.resumeGlobally(lane);
+        await sqlane.lanes.resumeGlobally({ connection: testAdapter.pool, lane });
         await waitUntil(() => ran.length > 2);
         expect(ran.at(-1)).toBe(later.id);
     });
@@ -985,8 +985,14 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         instances.push(sqlane);
         await sqlane.schema.migrate({ targetVersion: '9.0.0' });
         await sqlane.enqueue(testAdapter.pool, testLane('a'), {});
-        await expect(sqlane.lanes.pauseGlobally('a')).rejects.toThrow(`lanes.pauseGlobally(): ${message}`);
-        await expect(sqlane.lanes.resumeGlobally('a')).rejects.toThrow(ConfigError);
+        await expect(sqlane.lanes.pauseGlobally({
+            connection: testAdapter.pool,
+            lane: 'a',
+        })).rejects.toThrow(`lanes.pauseGlobally(): ${message}`);
+        await expect(sqlane.lanes.resumeGlobally({
+            connection: testAdapter.pool,
+            lane: 'a',
+        })).rejects.toThrow(ConfigError);
         await expect(sqlane.lanes.stats()).rejects.toThrow(`lanes.stats(): ${message}`);
         await expect(sqlane.schedules.pauseGlobally('a:k')).rejects.toThrow(`schedules.pauseGlobally(): ${message}`);
         await expect(sqlane.schedules.resumeGlobally('a:k')).rejects.toThrow(ConfigError);
@@ -1034,7 +1040,7 @@ describe('sqlane.schedules.pauseGlobally(), resumeGlobally() and remove()', { ti
         const { p, sqlane, events } = await freshSqlane();
 
         runnerOf(sqlane).mount([schedule('quiet', { every: '1s' }), handle('quiet', () => {})]);
-        await sqlane.lanes.pauseGlobally('quiet');
+        await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane: 'quiet' });
         await runnerOf(sqlane).start();
         await waitUntil(() => firesOf(events) > 0);
         await sleep(300);

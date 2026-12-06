@@ -15,7 +15,7 @@ export type SqlaneSchema = import('./sqlane.js').SqlaneSchema;
 export type SqlaneOptions<C> = import('./types.js').SqlaneOptions<C>;
 export type Jsonable<T> = import('./types.js').Jsonable<T>;
 export type Backoff = import('./types.js').Backoff;
-export type BulkOptions<C = any> = import('./types.js').BulkOptions<C>;
+export type BulkParams<C = any> = import('./types.js').BulkParams<C>;
 export type BulkResult = import('./types.js').BulkResult;
 export type CloseOptions = import('./types.js').CloseOptions;
 export type ConcurrencyLimit = import('./types.js').ConcurrencyLimit;
@@ -50,7 +50,9 @@ export type JsonValue = import('./types.js').JsonValue;
 export type JobPage<P = any> = import('./types.js').JobPage<P>;
 export type JobRecord<P = any> = import('./types.js').JobRecord<P>;
 export type LaneOptions<P = any> = import('./types.js').LaneOptions<P>;
-export type JobSelector = import('./types.js').JobSelector;
+export type JobScope = import('./types.js').JobScope;
+export type JobTargets<C = any> = import('./types.js').JobTargets<C>;
+export type LanePauseParams<C = any> = import('./types.js').LanePauseParams<C>;
 export type LaneStats = import('./types.js').LaneStats;
 export type LaneRunStatus = import('./types.js').LaneRunStatus;
 export type Mount = import('./sqlane.js').Mount;
@@ -81,7 +83,7 @@ export type ReplyPayload<R = any, Correlation = null> = import('./types.js').Rep
 export type ReplyResult<R> = import('./types.js').ReplyResult<R>;
 export type ReplyTo<R, Correlation = null, V = Correlation> = import('./types.js').ReplyTo<R, Correlation, V>;
 export type Retention = import('./types.js').Retention;
-export type RetryOptions<C = any> = import('./types.js').RetryOptions<C>;
+export type RetryParams<C = any> = import('./types.js').RetryParams<C>;
 export type ScheduleFiredEvent = import('./types.js').ScheduleFiredEvent;
 export type ScheduleDefinition<P = any> = import('./types.js').ScheduleDefinition<P>;
 export type ScheduleInfo = import('./types.js').ScheduleInfo;
@@ -116,7 +118,7 @@ export type SqlaneEvent = import('./types.js').SqlaneEvent;
  */
 /** @typedef {import('./types.js').Backoff} Backoff */
 /**
- * @typedef {import('./types.js').BulkOptions<C>} BulkOptions
+ * @typedef {import('./types.js').BulkParams<C>} BulkParams
  * @template [C=any]
  */
 /** @typedef {import('./types.js').BulkResult} BulkResult */
@@ -203,7 +205,15 @@ export type SqlaneEvent = import('./types.js').SqlaneEvent;
  * @typedef {import('./types.js').LaneOptions<P>} LaneOptions
  * @template [P=any]
  */
-/** @typedef {import('./types.js').JobSelector} JobSelector */
+/** @typedef {import('./types.js').JobScope} JobScope */
+/**
+ * @typedef {import('./types.js').JobTargets<C>} JobTargets
+ * @template [C=any]
+ */
+/**
+ * @typedef {import('./types.js').LanePauseParams<C>} LanePauseParams
+ * @template [C=any]
+ */
 /** @typedef {import('./types.js').LaneStats} LaneStats */
 /** @typedef {import('./types.js').LaneRunStatus} LaneRunStatus */
 /** @typedef {import('./sqlane.js').Mount} Mount */
@@ -253,7 +263,7 @@ export type SqlaneEvent = import('./types.js').SqlaneEvent;
  */
 /** @typedef {import('./types.js').Retention} Retention */
 /**
- * @typedef {import('./types.js').RetryOptions<C>} RetryOptions
+ * @typedef {import('./types.js').RetryParams<C>} RetryParams
  * @template [C=any]
  */
 /** @typedef {import('./types.js').ScheduleFiredEvent} ScheduleFiredEvent */

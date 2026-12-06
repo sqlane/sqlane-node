@@ -4,12 +4,13 @@
 // Global pauses.
 import { isScheduleDefinition, scheduleEntryOf } from './define_schedule.js';
 import { ConfigError, InvalidOptionsError } from './errors.js';
+import { isLaneDefinition } from './local_settings.js';
 import { isRateKey } from './rate_keys.js';
 import { isSlotKey } from './schedule.js';
 import { shown } from './jobs_api.js';
 import { isMissingColumnError, isMissingTableError } from './transient_error.js';
 import { checkedLaneName } from './lane_names.js';
-import { checkObject, NAME_REGEXP } from './validate.js';
+import { checkConnection, checkObject, NAME_REGEXP } from './validate.js';
 
 /**
  * The spec of a row that a pause created from an id: no timing reads it (`timingOfSpec`), so `schedules.list()` gives
@@ -61,6 +62,28 @@ function connectionOf(options, where) {
     });
 
     return connection;
+}
+
+/**
+ * The params of `lanes.pauseGlobally()` and `resumeGlobally()`.
+ * @param {unknown} params `{ connection, lane }`: both required.
+ * @param {number} extra The count of the arguments after the params.
+ * @param {string} where
+ * @returns {{ name: string, connection: unknown }} The name of the lane, and the connection.
+ */
+function laneParamsOf(params, extra, where) {
+    const scope = { where, ErrorClass: InvalidOptionsError };
+
+    // The form of 10.x: (lane, options)
+    if (extra > 0 || typeof params === 'string' || isLaneDefinition(params)) {
+        throw new InvalidOptionsError(`${where}: takes one object, { connection, lane }, not (lane, options)`);
+    }
+
+    const { connection, lane } = checkObject(params, ['connection', 'lane'], 'params', scope);
+
+    checkConnection(connection, scope);
+
+    return { name: checkedLaneName(lane, where, '"lane"'), connection };
 }
 
 /**
@@ -175,39 +198,46 @@ export function createGlobalPauses({ store, adapter, attached, hintChannel, unbl
      * Runs the work of a resume after the commit of the connection when the adapter knows it, else at once.
      * @param {unknown} connection
      * @param {string} lane
-     * @returns {Promise<void>} At once: when the work ends.
+     * @returns {Promise<void>} When the work ends, if it runs during the call: a pool, committed already, or a commit
+     *     that the adapter cannot tell. At once when it waits for the caller's commit.
      */
     async function resumeAfterCommit(connection, lane) {
         let hooked = false;
+        /** @type {Promise<void> | null} */
+        let running = null;
+        let during = true;
 
-        if (connection !== undefined) {
-            try {
-                hooked = adapter.afterCommit?.(/** @type {any} */ (connection), () => {
-                    void afterResume(lane, true);
-                }) ?? false;
-            } catch (error) {
-                reportError('after_commit', error);
-            }
+        try {
+            hooked = adapter.afterCommit?.(/** @type {any} */ (connection), () => {
+                const work = afterResume(lane, true);
+
+                if (during) {
+                    running = work;
+                }
+            }) ?? false;
+        } catch (error) {
+            reportError('after_commit', error);
         }
 
-        if (!hooked) {
-            await afterResume(lane, connection === undefined);
+        during = false;
+
+        if (running) {
+            await running;
+        } else if (!hooked) {
+            await afterResume(lane, false);
         }
     }
 
     return {
         lanes: {
-            pauseGlobally: async (lane, options) => {
-                const where = 'lanes.pauseGlobally()';
-                const name = checkedLaneName(lane, where);
-                const connection = connectionOf(options, where);
+            pauseGlobally: async (params, ...extra) => {
+                const { name, connection } = laneParamsOf(params, extra.length, 'lanes.pauseGlobally()');
 
-                await withSchemaError(where, () => store.pauseLane(name, connection));
+                await withSchemaError('lanes.pauseGlobally()', () => store.pauseLane(name, connection));
             },
-            resumeGlobally: async (lane, options) => {
+            resumeGlobally: async (params, ...extra) => {
                 const where = 'lanes.resumeGlobally()';
-                const name = checkedLaneName(lane, where);
-                const connection = connectionOf(options, where);
+                const { name, connection } = laneParamsOf(params, extra.length, where);
 
                 // Not paused: nothing to unblock nor to wake
                 if (await withSchemaError(where, () => store.resumeLane(name, connection))) {

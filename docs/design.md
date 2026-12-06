@@ -1176,9 +1176,9 @@ scheduled lane, and it breaks when that job is deleted or a deploy changes the s
 
 ### Global pauses
 
-`sqlane.lanes.pauseGlobally(lane)` writes a row of `<prefix>paused_lanes` (an upsert that keeps the first `paused_at`);
-`resumeGlobally` deletes it. Every statement that chooses a lane skips the paused ones, with a filter
-`NOT EXISTS (SELECT 1 FROM <prefix>paused_lanes WHERE lane = …)`:
+`sqlane.lanes.pauseGlobally({ connection, lane })` writes a row of `<prefix>paused_lanes` (an upsert that keeps the
+first `paused_at`); `resumeGlobally` deletes it. Every statement that chooses a lane skips the paused ones, with a
+filter `NOT EXISTS (SELECT 1 FROM <prefix>paused_lanes WHERE lane = …)`:
 
 - the probe; the search of candidates; the claim by ids; the claim of due jobs (on PostgreSQL its `request` CTE, which
   its next due times read too); the oldest blocked job of a key, which a newer job waits behind (in the search, in the
@@ -1241,8 +1241,10 @@ pause.
 ### Bulk operations
 
 `jobs.retry`, `jobs.rerun`, `jobs.cancel` and `jobs.remove` (`src/jobs_bulk.js`, SQL in `src/store/job_writes.js`)
-run in one transaction: sqlane's own on the queue's pool (READ COMMITTED), sqlane's own on a pool given as
-`connection` (the adapter's `poolTransaction`), or the caller's.
+run in one transaction: sqlane's own on a pool given as `connection` (the adapter's `poolTransaction`, READ
+COMMITTED), or the caller's. `connection` is required: there is no fallback to the queue's pool, so a call never
+writes outside the transaction its caller meant. `mode: 'batches'` is the exception: it takes no `connection` and
+runs on the queue's pool, a transaction per batch.
 
 1. **Read** the candidates, without a lock: the ids with their status and whether their payload exists, or the jobs of
    the filter. The ignored ids are decided here, and `strict` rejects before any lock.
@@ -1277,8 +1279,9 @@ with SKIP LOCKED, so the processes share the work. A deleted job adds no reply. 
 
 ### Connections
 
-- `enqueue` uses the caller's connection or transaction. A connection is a pool, an ORM instance, or a client in a
-  transaction, for every call that takes one: MySQL cannot detect a transaction safely, so sqlane does not check.
+- `enqueue` uses the caller's connection or transaction, as do the writes of `sqlane.jobs` and `sqlane.lanes`, which
+  require one (except `mode: 'batches'`). A connection is a pool, an ORM instance, or a client in a transaction, for
+  every call that takes one: MySQL cannot detect a transaction safely, so sqlane does not check.
 - All other queue work uses the adapter's pool, which should be small. `forwardReply` runs a short transaction on it
   per call, so the forwards of a runner's handlers count toward its size. The queue's transactions on this pool use
   `READ COMMITTED`. `schema.migrate()` also runs on a connection of this pool.

@@ -23,25 +23,36 @@ export async function exactOptionalTypes() {
     await sqlane.jobs.list({ lane: 'build_report' }, { cursor: null });
 
     // The bulk methods: a field set to undefined counts as absent
-    await sqlane.jobs.retry({ jobIds: ['a'], lane: undefined, status: undefined }, {
+    await sqlane.jobs.retry({
+        connection: pool,
+        jobIds: ['a'],
+        matching: undefined,
         budget: undefined,
-        connection: undefined,
         mode: undefined,
         strict: undefined,
         includeAffectedJobIds: undefined,
     });
-    await sqlane.jobs.rerun({ jobIds: ['a'], lane: undefined, status: undefined }, {
-        connection: undefined,
+    await sqlane.jobs.rerun({
+        connection: pool,
+        jobIds: ['a'],
+        matching: undefined,
         mode: undefined,
         strict: undefined,
         includeAffectedJobIds: undefined,
     });
-    await sqlane.jobs.cancel({ lane: 'build_report', status: undefined, jobIds: undefined }, { strict: undefined });
-    await sqlane.jobs.remove({ lane: 'build_report' }, { connection: undefined, mode: undefined });
+    await sqlane.jobs.cancel({
+        connection: pool,
+        matching: { lane: 'build_report', status: undefined },
+        jobIds: undefined,
+    });
+    await sqlane.jobs.remove({ mode: 'batches', connection: undefined, matching: { lane: 'build_report' } });
     // replyLane: undefined with a lane; status: undefined with a replyLane
     await sqlane.jobs.list({ lane: 'build_report', replyLane: undefined });
     await sqlane.jobs.list({ replyLane: 'shop.replies', status: undefined, lane: undefined });
-    await sqlane.jobs.cancel({ jobIds: ['a'], lane: undefined, status: undefined, replyLane: undefined });
+    await sqlane.jobs.cancel({
+        connection: pool,
+        matching: { replyLane: 'shop.replies', status: undefined, lane: undefined },
+    });
 
     // keyStats: an option set to undefined counts as absent
     await sqlane.jobs.keyStats({ limit: undefined, type: undefined, orderBy: undefined });
@@ -51,7 +62,6 @@ export async function exactOptionalTypes() {
 
     await sqlane.schedules.runSlot(tick, { at: undefined, connection: undefined });
 
-    // The global pauses: a connection set to undefined counts as absent
-    await sqlane.lanes.pauseGlobally('tick', { connection: undefined });
+    // The pauses of a schedule: a connection set to undefined counts as absent
     await sqlane.schedules.remove(tick, { connection: undefined });
 }

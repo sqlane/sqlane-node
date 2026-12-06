@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { parseDuration } from './duration.js';
 
 /** A name of a lane or of a limit: no `:` (the job id is `<lane>:<dedupeKey>`), lowercase. */
@@ -44,6 +45,51 @@ export function checkObject(value, allowedKeys, label, { where, ErrorClass }) {
     }
 
     return value;
+}
+
+/**
+ * Throws if a write has no connection: sqlane does not fall back to its own pool.
+ * @param {unknown} connection
+ * @param {Scope} scope
+ * @param {string} [alternative] Appended to the message: another way to call, e.g. `; or mode: 'batches'`.
+ */
+export function checkConnection(connection, { where, ErrorClass }, alternative = '') {
+    if (connection === undefined || connection === null) {
+        throw new ErrorClass(`${where}: "connection" is required: a client in your transaction, or a pool${
+            alternative}`);
+    }
+}
+
+/**
+ * Checks where a write runs: `InTransaction` (`mode` `'atomic'` or absent, `connection` required) or `InBatches`
+ * (`mode: 'batches'`, no `connection`: sqlane's own pool). The writes of `sqlane.jobs` take both; a write without
+ * batches takes `InTransaction` only.
+ * @param {{ connection: unknown, mode: unknown }} params The fields as given; `undefined`: absent.
+ * @param {Scope} scope
+ * @param {{ batches?: boolean }} [options] `batches`: `mode: 'batches'` is allowed. Default: true.
+ * @returns {'atomic' | 'batches'} The mode.
+ */
+export function checkWriteMode({ connection, mode = 'atomic' }, { where, ErrorClass }, { batches = true } = {}) {
+    if (mode !== 'atomic' && (mode !== 'batches' || !batches)) {
+        throw new ErrorClass(`${where}: "mode" must be ${batches ? '\'atomic\' or \'batches\'' : '\'atomic\''}, got ${
+            inspect(mode, { depth: 2, breakLength: Infinity })}`);
+    }
+
+    if (mode === 'batches') {
+        if (connection !== undefined) {
+            throw new ErrorClass(`${where}: mode 'batches' runs on sqlane's own pool: it takes no "connection"`);
+        }
+
+        return 'batches';
+    }
+
+    checkConnection(
+        connection,
+        { where, ErrorClass },
+        batches ? '; or mode: \'batches\' with "matching", on sqlane\'s own pool' : '',
+    );
+
+    return 'atomic';
 }
 
 /**

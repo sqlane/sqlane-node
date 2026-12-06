@@ -1,4 +1,4 @@
-import type { BulkOptions, BulkResult, CloseOptions, DrainOptions, DrainResult, DropOptions, EnqueueManyItem, EnqueueOptions, EnqueuePayload, EnqueueResult, GroupStatsOptions, GroupStatsPage, HandlerPayload, HandlerResult, JobFilter, JobPage, JobRecord, JobSelector, KeyStatsOptions, KeyStatsPage, LaneDefinition, LaneHandler, LaneRunStatus, LaneStats, ListJobsOptions, MigrateOptions, MigrationStatus, PauseGloballyOptions, RetryOptions, RollbackOptions, RunSlotOptions, ScheduleDefinition, ScheduleInfo, ScheduleRunStatus, SchemaProblems } from './types.js';
+import type { BulkParams, BulkResult, CloseOptions, DrainOptions, DrainResult, DropOptions, EnqueueManyItem, EnqueueOptions, EnqueuePayload, EnqueueResult, GroupStatsOptions, GroupStatsPage, HandlerPayload, HandlerResult, JobFilter, JobPage, JobRecord, KeyStatsOptions, KeyStatsPage, LaneDefinition, LanePauseParams, LaneHandler, LaneRunStatus, LaneStats, ListJobsOptions, MigrateOptions, MigrationStatus, PauseGloballyOptions, RetryParams, RollbackOptions, RunSlotOptions, ScheduleDefinition, ScheduleInfo, ScheduleRunStatus, SchemaProblems } from './types.js';
 /**
  * The tables of sqlane: `sqlane.schema`. Each migration is tagged with the lowest version of sqlane that ships it.
  * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschemamigrate | schema}
@@ -74,20 +74,23 @@ export interface SqlaneLanes<C = any> {
      * database: it holds across restarts and deploys, until `resumeGlobally()`. The running jobs finish; enqueues and
      * schedules go on, and their jobs wait pending. Its blocked jobs take no room of a key that other lanes share. A
      * lane with no job yet is fine: pause it before its first deploy. Idempotent.
-     * @param lane A lane definition, or the name of a lane.
-     * @param options `connection`: your transaction, or a pool (default: the queue's pool).
+     * @param params `connection` (required): a client in your transaction, or a pool. `lane`: a lane definition, or
+     *     the name of a lane.
+     * @returns Once the pause is written.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanelanespauseglobally-and-resumeglobally | lanes.pauseGlobally}
      */
-    pauseGlobally(lane: LaneDefinition | string, options?: PauseGloballyOptions<C>): Promise<void>;
+    pauseGlobally(params: LanePauseParams<C>): Promise<void>;
     /**
      * Resumes a lane that `pauseGlobally()` paused: its blocked jobs are unblocked as far as their keys allow, this
-     * process wakes, and the hint (if configured) wakes the others. With a `connection`, after its commit, when the
-     * adapter can tell; else at once. A lane that is not paused: nothing to resume. Idempotent.
-     * @param lane A lane definition, or the name of a lane.
-     * @param options `connection`: your transaction, or a pool (default: the queue's pool).
+     * process wakes, and the hint (if configured) wakes the others: after the commit of `connection`, when the adapter
+     * can tell; else at once. A lane that is not paused: nothing to resume. Idempotent.
+     * @param params `connection` (required): a client in your transaction, or a pool. `lane`: a lane definition, or
+     *     the name of a lane.
+     * @returns Once the resume is written; with a pool (or an ORM instance), also once the blocked jobs of the lane are
+     *     unblocked and this process is woken. In your transaction, that work waits for your commit.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanelanespauseglobally-and-resumeglobally | lanes.resumeGlobally}
      */
-    resumeGlobally(lane: LaneDefinition | string, options?: PauseGloballyOptions<C>): Promise<void>;
+    resumeGlobally(params: LanePauseParams<C>): Promise<void>;
     /**
      * Counts the jobs of each lane, for monitoring and alerts. A growing `oldestDueAgeMs` usually means that no
      * process runs the lane, or that the workers can't keep up; a growing `blocked`, that a key of a global limit
@@ -138,46 +141,50 @@ export interface SqlaneJobs<C = any> {
     /**
      * Runs failed jobs again: pending, due now, or when the lingering slots of an earlier run end, with the same id
      * and enqueue time. A job without a payload is not retried.
-     * @param selector `jobIds`, up to 1000 full ids, or a filter: `lane`, `replyLane` or both, and `status`
-     *     (`'failed'`, the default).
-     * @param options `budget` (`'reset'`, the default: attempts and stalls back to 0; `'one_more'`: one more
-     *     attempt), `connection`, `mode`, `strict`, `includeAffectedJobIds`.
+     * @param params `connection` (required: a client in your transaction, or a pool), and `jobIds`, up to 1000 full
+     *     ids, or `matching`: `lane`, `replyLane` or both, and `status` (`'failed'`, the default). Or `mode: 'batches'`
+     *     with `matching` and no `connection`: short transactions on sqlane's own pool. `budget` (`'reset'`, the
+     *     default: attempts and stalls back to 0; `'one_more'`: one more attempt), `strict` (with `jobIds`),
+     *     `includeAffectedJobIds`.
      * @returns The count of the retried jobs, their ids with `includeAffectedJobIds`, and the ignored ids.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanejobsretry | jobs.retry}
      */
-    retry(selector: JobSelector, options?: RetryOptions<C>): Promise<BulkResult>;
+    retry(params: RetryParams<C>): Promise<BulkResult>;
     /**
      * Runs completed jobs again: pending, due now, or when the lingering slots of an earlier run end, with the same
      * id, enqueue time and payload; attempts and stalls back to 0. A job without a payload is not rerun.
-     * @param selector `jobIds`, up to 1000 full ids, or a filter: `lane`, `replyLane` or both, and `status`
-     *     (`'completed'`, the default).
-     * @param options `connection`, `mode`, `strict`, `includeAffectedJobIds`.
+     * @param params `connection` (required: a client in your transaction, or a pool), and `jobIds`, up to 1000 full
+     *     ids, or `matching`: `lane`, `replyLane` or both, and `status` (`'completed'`, the default). Or
+     *     `mode: 'batches'` with `matching` and no `connection`: short transactions on sqlane's own pool. `strict`
+     *     (with `jobIds`), `includeAffectedJobIds`.
      * @returns The count of the rerun jobs, their ids with `includeAffectedJobIds`, and the ignored ids.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanejobsrerun | jobs.rerun}
      */
-    rerun(selector: JobSelector, options?: BulkOptions<C>): Promise<BulkResult>;
+    rerun(params: BulkParams<C>): Promise<BulkResult>;
     /**
      * Cancels pending and blocked jobs: they fail at once, with a `JobCancelledError`, without a failure job. A
      * running job is not changed. A job with a reply address replies an `error` with the `JobCancelledError`, in the
      * same transaction.
-     * @param selector `jobIds`, up to 1000 full ids, or a filter: `lane`, `replyLane` or both, and `status`
-     *     (`'pending'`, `'blocked'`; both by default).
-     * @param options `connection`, `mode`, `strict`, `includeAffectedJobIds`.
+     * @param params `connection` (required: a client in your transaction, or a pool), and `jobIds`, up to 1000 full
+     *     ids, or `matching`: `lane`, `replyLane` or both, and `status` (`'pending'`, `'blocked'`; both by default). Or
+     *     `mode: 'batches'` with `matching` and no `connection`: short transactions on sqlane's own pool. `strict`
+     *     (with `jobIds`), `includeAffectedJobIds`.
      * @returns The count of the cancelled jobs, their ids with `includeAffectedJobIds`, and the ignored ids.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanejobscancel | jobs.cancel}
      */
-    cancel(selector: JobSelector, options?: BulkOptions<C>): Promise<BulkResult>;
+    cancel(params: BulkParams<C>): Promise<BulkResult>;
     /**
      * Deletes jobs with their payloads, reply addresses and progress, in any status but running. Their dedupe keys are
      * free again. A pending or blocked job with a reply address replies an `error` with a `JobRemovedError`, in the
      * same transaction.
-     * @param selector `jobIds`, up to 1000 full ids, or a filter: `lane`, `replyLane` or both, and `status`
-     *     (`'pending'`, `'blocked'`, `'completed'`, `'failed'`; all four by default).
-     * @param options `connection`, `mode`, `strict`, `includeAffectedJobIds`.
+     * @param params `connection` (required: a client in your transaction, or a pool), and `jobIds`, up to 1000 full
+     *     ids, or `matching`: `lane`, `replyLane` or both, and `status` (`'pending'`, `'blocked'`, `'completed'`,
+     *     `'failed'`; all four by default). Or `mode: 'batches'` with `matching` and no `connection`: short
+     *     transactions on sqlane's own pool. `strict` (with `jobIds`), `includeAffectedJobIds`.
      * @returns The count of the removed jobs, their ids with `includeAffectedJobIds`, and the ignored ids.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanejobsremove | jobs.remove}
      */
-    remove(selector: JobSelector, options?: BulkOptions<C>): Promise<BulkResult>;
+    remove(params: BulkParams<C>): Promise<BulkResult>;
     /**
      * The keys of the global limits with blocked jobs, or with held or lingering slots, worst first: for alerts on a
      * blocked chain (`orderBy: 'blocked'`) or a key held too long (`orderBy: 'held'`). One statement, whose cost grows

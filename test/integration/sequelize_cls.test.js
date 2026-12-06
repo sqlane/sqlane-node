@@ -172,12 +172,12 @@ describe.each(SEQUELIZE_DIALECTS)('sequelize, dialect %s', (sequelizeDialect) =>
         const { id } = await sqlane.enqueue(sequelize, testLane('ping'), {}, { delay: '1h' });
 
         await expect(sequelize.transaction(async () => {
-            await expect(sqlane.jobs.cancel({ jobIds: [id] }, { connection: sequelize })).resolves
+            await expect(sqlane.jobs.cancel({ connection: sequelize, jobIds: [id] })).resolves
                 .toMatchObject({ affectedCount: 1 });
             throw new Error('rollback');
         })).rejects.toThrow('rollback');
         await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'pending' });
-        await expect(sqlane.jobs.cancel({ jobIds: [id] }, { connection: sequelize })).resolves
+        await expect(sqlane.jobs.cancel({ connection: sequelize, jobIds: [id] })).resolves
             .toMatchObject({ affectedCount: 1 });
         await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'failed' });
     });

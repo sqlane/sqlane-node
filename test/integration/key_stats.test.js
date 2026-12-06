@@ -361,7 +361,7 @@ describe('keyStats', () => {
         expect(tied.find(key => key.key === 'k:z')).toMatchObject({ max: 2, held: 2 });
 
         // The newest slot's job is removed (its slot stays): null
-        await sqlane.jobs.remove({ jobIds: [newHolder] });
+        await sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: [newHolder] });
 
         const after = /** @type {any[]} */ ((await sqlane.jobs.keyStats({ orderBy: 'held' })).keys);
 

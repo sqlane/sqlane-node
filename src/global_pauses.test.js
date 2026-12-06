@@ -6,6 +6,8 @@ import { ConfigError, InvalidOptionsError } from './errors.js';
 import { createGlobalPauses, PLACEHOLDER_SPEC, scheduleOf } from './global_pauses.js';
 
 const report = defineLane({ name: 'report' });
+/** A pool given as the connection: the fake adapter commits on it at once */
+const pool = { pool: true };
 const daily = defineSchedule(report, { key: 'daily:eu', cron: '0 6 * * *', timezone: 'Europe/Berlin' });
 
 /**
@@ -62,7 +64,15 @@ function pausesOf(params = {}) {
     const unblocked = [];
     const pauses = createGlobalPauses({
         store,
-        adapter: /** @type {any} */ ({ dialect: 'postgres' }),
+        // A pool: committed when the write returns
+        adapter: /** @type {any} */ ({
+            dialect: 'postgres',
+            afterCommit: (/** @type {unknown} */ _connection, /** @type {() => void} */ onCommit) => {
+                onCommit();
+
+                return true;
+            },
+        }),
         attached: () => null,
         hintChannel: /** @type {any} */ ({ publish: (/** @type {string} */ lane) => published.push(lane) }),
         unblockKeys: async (keys) => {
@@ -86,13 +96,13 @@ function statsOf(lane) {
     };
 }
 
-describe('the lane of a pause', () => {
-    test('a definition or a name', async () => {
+describe('the params of a pause', () => {
+    test('a definition or a name, with the connection', async () => {
         const { lanes, calls } = pausesOf();
 
-        await lanes.pauseGlobally(report);
-        await lanes.pauseGlobally('other_lane');
-        expect(calls).toStrictEqual([['pauseLane', 'report', undefined], ['pauseLane', 'other_lane', undefined]]);
+        await lanes.pauseGlobally({ connection: pool, lane: report });
+        await lanes.pauseGlobally({ lane: 'other_lane', connection: pool });
+        expect(calls).toStrictEqual([['pauseLane', 'report', pool], ['pauseLane', 'other_lane', pool]]);
     });
 
     test.each([
@@ -100,21 +110,41 @@ describe('the lane of a pause', () => {
         ['a name with an uppercase letter', 'Report'],
         ['a name with a colon', 'report:daily'],
         ['an empty name', ''],
+        ['no lane', undefined],
     ])('%s: an InvalidOptionsError, and no statement', async (_, lane) => {
         const { lanes, calls } = pausesOf();
 
-        await expect(lanes.pauseGlobally(/** @type {any} */ (lane))).rejects.toThrow(InvalidOptionsError);
-        await expect(lanes.resumeGlobally(/** @type {any} */ (lane))).rejects.toThrow(
-            'lanes.resumeGlobally(): the lane must be a lane definition or a name matching',
+        await expect(lanes.pauseGlobally({ connection: pool, lane: /** @type {any} */ (lane) }))
+            .rejects.toThrow(InvalidOptionsError);
+        await expect(lanes.resumeGlobally({ connection: pool, lane: /** @type {any} */ (lane) })).rejects.toThrow(
+            'lanes.resumeGlobally(): "lane" must be a lane definition or a name matching',
         );
         expect(calls).toStrictEqual([]);
     });
 
-    test('an unknown option: an InvalidOptionsError', async () => {
-        const { lanes } = pausesOf();
+    const required = 'lanes.pauseGlobally(): "connection" is required: a client in your transaction, or a pool';
 
-        await expect(lanes.pauseGlobally(report, /** @type {any} */ ({ transaction: {} })))
-            .rejects.toThrow(new InvalidOptionsError('lanes.pauseGlobally(): unknown options: transaction'));
+    test.each([
+        ['the form of 10.x', [report, { connection: pool }],
+            'lanes.pauseGlobally(): takes one object, { connection, lane }, not (lane, options)'],
+        ['a lane name only', ['report'],
+            'lanes.pauseGlobally(): takes one object, { connection, lane }, not (lane, options)'],
+        ['a second argument', [{ connection: pool, lane: report }, {}],
+            'lanes.pauseGlobally(): takes one object, { connection, lane }, not (lane, options)'],
+        ['no params', [], 'lanes.pauseGlobally(): params must be an object'],
+        ['an unknown param', [{ connection: pool, lane: report, transaction: {} }],
+            'lanes.pauseGlobally(): unknown params: transaction'],
+        ['no connection', [{ lane: report }], required],
+        ['a connection of undefined', [{ lane: report, connection: undefined }], required],
+        ['a connection of null', [{ lane: report, connection: null }], required],
+    ])('%s: an InvalidOptionsError, and no statement', async (_, args, message) => {
+        const { lanes, calls } = pausesOf();
+        const pause = /** @type {(...params: unknown[]) => Promise<void>} */ (lanes.pauseGlobally);
+        const resume = /** @type {(...params: unknown[]) => Promise<void>} */ (lanes.resumeGlobally);
+
+        await expect(pause(...args)).rejects.toThrow(new InvalidOptionsError(message));
+        await expect(resume(...args)).rejects.toThrow(InvalidOptionsError);
+        expect(calls).toStrictEqual([]);
     });
 });
 
@@ -206,7 +236,10 @@ describe('a schema without 0010_pause', () => {
         });
         const message = 'the schema is not migrated: run schema.migrate()';
 
-        await expect(lanes.pauseGlobally(report)).rejects.toThrow(new ConfigError(`lanes.pauseGlobally(): ${message}`));
+        await expect(lanes.pauseGlobally({
+            connection: pool,
+            lane: report,
+        })).rejects.toThrow(new ConfigError(`lanes.pauseGlobally(): ${message}`));
         await expect(lanes.stats()).rejects.toThrow(new ConfigError(`lanes.stats(): ${message}`));
         await expect(schedules.pauseGlobally(daily)).rejects.toThrow(ConfigError);
         await expect(schedules.remove(daily)).rejects.toThrow(ConfigError);
@@ -224,7 +257,7 @@ describe('a schema without 0010_pause', () => {
             },
         });
 
-        await expect(lanes.pauseGlobally(report)).rejects.toBe(down);
+        await expect(lanes.pauseGlobally({ connection: pool, lane: report })).rejects.toBe(down);
     });
 });
 
@@ -235,10 +268,10 @@ describe('lanes.resumeGlobally()', () => {
         const runner = { armRateWake: vi.fn(), wake: vi.fn(), isBusy: () => true };
         const { lanes, published, unblocked } = pausesOf({ store, attached: () => /** @type {any} */ (runner) });
 
-        await lanes.resumeGlobally(report);
+        await lanes.resumeGlobally({ connection: pool, lane: report });
         // The paused lanes that the store saw at its last probe still list it: forgotten before the unblocks
         expect(calls).toStrictEqual([
-            ['resumeLane', 'report', undefined],
+            ['resumeLane', 'report', pool],
             ['forgetPausedLanes'],
             ['blockedKeysOfLane', 'report'],
         ]);
@@ -253,7 +286,7 @@ describe('lanes.resumeGlobally()', () => {
         const runner = { armRateWake: vi.fn(), wake: vi.fn(), isBusy: () => false };
         const { lanes } = pausesOf({ store, attached: () => /** @type {any} */ (runner) });
 
-        await lanes.resumeGlobally(report);
+        await lanes.resumeGlobally({ connection: pool, lane: report });
         expect(calls.at(-1)).toStrictEqual(['unblockRates', ['@api:2']]);
         expect(runner.armRateWake).not.toHaveBeenCalled();
     });
@@ -263,8 +296,8 @@ describe('lanes.resumeGlobally()', () => {
         const runner = { armRateWake: vi.fn(), wake: vi.fn(), isBusy: () => true };
         const { lanes, published, unblocked } = pausesOf({ store, attached: () => /** @type {any} */ (runner) });
 
-        await lanes.resumeGlobally(report);
-        expect(calls).toStrictEqual([['resumeLane', 'report', undefined]]);
+        await lanes.resumeGlobally({ connection: pool, lane: report });
+        expect(calls).toStrictEqual([['resumeLane', 'report', pool]]);
         expect([unblocked, published, runner.wake.mock.calls]).toStrictEqual([[], [], []]);
     });
 
@@ -272,7 +305,7 @@ describe('lanes.resumeGlobally()', () => {
         const { store } = fakeStore();
         const { lanes, unblocked, published } = pausesOf({ store });
 
-        await lanes.resumeGlobally(report);
+        await lanes.resumeGlobally({ connection: pool, lane: report });
         expect(unblocked).toStrictEqual([]);
         expect(published).toStrictEqual(['report']);
     });
@@ -290,7 +323,7 @@ describe('lanes.resumeGlobally()', () => {
                 attached: () => /** @type {any} */ (runner),
             });
 
-            await lanes.resumeGlobally(report, { connection: {} });
+            await lanes.resumeGlobally({ connection: {}, lane: report });
             expect(runner.onEnqueued.mock.calls).toStrictEqual([[['report']]]);
             expect(runner.wake).not.toHaveBeenCalled();
             expect(published).toStrictEqual(['report']);
@@ -319,7 +352,7 @@ describe('lanes.resumeGlobally()', () => {
                 isClosed: () => closed,
             });
 
-            await lanes.resumeGlobally(report, { connection: {} });
+            await lanes.resumeGlobally({ connection: {}, lane: report });
             closed = true;
             await vi.advanceTimersByTimeAsync(10_000);
             expect(unblocked).toStrictEqual([['order:1']]);
@@ -332,7 +365,7 @@ describe('lanes.resumeGlobally()', () => {
         const { store, calls } = fakeStore({ blockedKeys: ['@api:2', '@api:1'] });
         const { lanes, published } = pausesOf({ store });
 
-        await lanes.resumeGlobally('report');
+        await lanes.resumeGlobally({ connection: pool, lane: 'report' });
         expect(calls.at(-1)).toStrictEqual(['unblockRates', ['@api:2', '@api:1']]);
         expect(published).toStrictEqual(['report']);
     });
@@ -351,7 +384,7 @@ describe('lanes.resumeGlobally()', () => {
             }),
         });
 
-        await lanes.resumeGlobally(report, { connection: {} });
+        await lanes.resumeGlobally({ connection: {}, lane: report });
         expect(calls).toStrictEqual([['resumeLane', 'report', {}]]);
         expect(published).toStrictEqual([]);
         hooks[0]();
@@ -375,7 +408,7 @@ describe('lanes.resumeGlobally()', () => {
             reportError,
         });
 
-        await lanes.resumeGlobally(report);
+        await lanes.resumeGlobally({ connection: pool, lane: report });
         expect(reportError).toHaveBeenCalledWith('resume', failure);
         expect(published).toStrictEqual(['report']);
     });
