@@ -221,6 +221,17 @@ function holdingFirst(ran) {
 }
 
 /**
+ * Settles after the next read of an unblock of concurrency keys through the hooks.
+ * @param {ReturnType<typeof hookAdapter>} hooks
+ * @returns {Promise<unknown>}
+ */
+function unblockRead(hooks) {
+    return new Promise((resolve) => {
+        hooks.afterStatement(/head\.max - \(SELECT count|WHERE s\.limit_key = h\.limit_key/, resolve);
+    });
+}
+
+/**
  * A memory pub/sub, as Redis would be.
  * @returns {import('../../src/types.js').Hint & { published: string[] }}
  */
@@ -705,8 +716,10 @@ describe('jobs.remove()', () => {
             const order = defineConcurrencyLimit({ name: 'order', max: 1 });
             const a = defineLane({ name: 'job_a', timeout: '1m', globalConcurrencyLimits: () => [order] });
             const b = defineLane({ name: 'job_b', timeout: '1m', globalConcurrencyLimits: () => [order] });
-            const { sqlane: worker } = sqlaneOn(p);
-            const { sqlane: other } = sqlaneOn(p);
+            const workerHooks = hookAdapter(testAdapter.adapter);
+            const otherHooks = hookAdapter(testAdapter.adapter);
+            const { sqlane: worker } = sqlaneOn(p, { adapter: workerHooks.adapter });
+            const { sqlane: other } = sqlaneOn(p, { adapter: otherHooks.adapter });
             /** @type {string[]} */
             const ran = [];
             const { handler, release } = holdingFirst(ran);
@@ -722,14 +735,20 @@ describe('jobs.remove()', () => {
 
             // B1 is blocked first, by a process that handles it, then that process stops
             const { id: b1 } = await worker.enqueue(testAdapter.pool, b, {});
+            const otherUnblocked = unblockRead(otherHooks);
 
             await runnerOf(other).start();
             await waitFor(async () => (await worker.jobs.get(b1))?.status === 'blocked');
+            await otherUnblocked;
             await other.close({ deadline: 0 });
 
+            // The unblock that the claim runs after it blocked A2 ends while A1 holds the slot. A later one sees the
+            // key with room (B1, pending, holds none) and makes A2 pending too, as it should
+            const workerUnblocked = unblockRead(workerHooks);
             const { id: a2 } = await worker.enqueue(testAdapter.pool, a, {});
 
             await waitFor(async () => (await worker.jobs.get(a2))?.status === 'blocked');
+            await workerUnblocked;
             release();
             // A1 ends: its key unblocks B1, the head, which no started process handles
             await waitFor(async () => (await worker.jobs.get(b1))?.status === 'pending');
