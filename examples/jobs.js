@@ -1,4 +1,5 @@
-// The lane definitions, their limits and their schedules: imported by producers and workers. Pure: no handler code.
+// The lane definitions, their limits and their code-defined schedules: imported by producers and workers. Pure: no
+// handler code.
 import { defineConcurrencyLimit, defineLane, defineRateLimit, defineSchedule } from '@sqlane/core';
 
 export const reportFailed = defineLane({
@@ -35,6 +36,7 @@ export const sendEmail = defineLane({
 
 export const nightlyReport = defineLane({ name: 'nightly_report', timeout: '10m' });
 export const syncTenant = defineLane({ name: 'sync_tenant', timeout: '1m' });
+export const sendDigest = defineLane({ name: 'send_digest', timeout: '1m' });
 
 // At 03:00 in Berlin, every day. A time missed while no runner ran is added once, late, within a day
 // (catchUp: 'latest', the default).

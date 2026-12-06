@@ -19,12 +19,12 @@ ends, in the transaction that ends it, and a handler reports its progress with `
 What breaks:
 
 - **No rolling deploy from 10.x.** Stop every 10.x process, run `schema.migrate()`, then deploy 11.0. The migrations
-  `0012_replies` and `0013_progress` are required, as is `0011_fair_groups` (10.1.0): without them `runner.start()`
-  rejects with `ConfigError`, `schema.getMigrationStatus().ok` and `findSchemaProblems().ok` are `false`; an enqueue
-  with `replyTo` and `sqlane.jobs` fail with a database error.
-- **Connections.** A `connection` passed to any call (`enqueue`, `enqueueMany`, the bulk methods of `sqlane.jobs`, the
-  pauses, `schedules.remove`) must be a pool, an ORM instance, or a client in a transaction. A raw
-  driver client outside a transaction is no longer supported: pass the pool, or begin a transaction first.
+  `0012_replies`, `0013_progress` and `0014_schedules_as_data` are required, as is `0011_fair_groups` (10.1.0): without
+  them `runner.start()` rejects with `ConfigError`, `schema.getMigrationStatus().ok` and `findSchemaProblems().ok` are
+  `false`; an enqueue with `replyTo` and `sqlane.jobs` fail with a database error.
+- **Connections.** A `connection` passed to any call (`enqueue`, `enqueueMany`, the writes of `sqlane.jobs`,
+  `sqlane.lanes` and `sqlane.schedules`) must be a pool, an ORM instance, or a client in a transaction. A raw driver
+  client outside a transaction is no longer supported: pass the pool, or begin a transaction first.
 - **A claimed job without its payload** fails at once with `MissingPayloadError`, without the 60 s wait of 10.x.
 - **TypeScript.** The handler context has `setProgress` and `forwardReply`, so a context built by hand (as in a test)
   needs both. A generic wrapper that defines its own handler over a generic lane type no longer compiles: type the

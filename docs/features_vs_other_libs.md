@@ -104,30 +104,32 @@ How long until another worker runs the job of a crashed worker.
 ## Cron
 
 What a user of each library's schedules sees: where they're defined, what happens to runs missed while no worker
-was up, and whether several instances add one job per slot.
+was up, and whether several instances add one job per scheduled time.
 
-| Library           | Defined in       | Missed runs, by default                      | Missed-run option                              | One job per slot, several instances | Time zones                             | Interval schedules    | Finest cron unit |
-| ----------------- | ---------------- | -------------------------------------------- | ---------------------------------------------- | ----------------------------------- | -------------------------------------- | --------------------- | ---------------- |
-| sqlane            | Code             | The latest one runs once ¹⁸                  | `missed`: `once`, `skip`                       | ✅                                  | `timezone`, default UTC                | `every`, 1 s to 1 day | Minute           |
-| BullMQ            | Database (Redis) | The next one runs late, once; others skipped | ❌                                             | ✅                                  | `tz`, default the process's zone       | `every`               | Second           |
-| pg-boss           | Database         | Skipped                                      | `missed`: `skip`, `once`                       | ✅                                  | `tz`, default UTC                      | 🟠 ¹⁹                 | Minute ¹⁹        |
-| Graphile Worker   | Code             | Skipped                                      | `backfillPeriod`: every missed run in a window | ✅ ²⁰                               | ❌ UTC only                            | ❌                    | Minute           |
-| Boring Node Queue | Database         | The next one runs late, once; others skipped | ❌                                             | ✅                                  | `.timezone()`, default UTC             | `.every()` ²¹         | Second ²²        |
-| River             | Code, in memory  | Skipped                                      | ❌                                             | 🟠 ²³                               | `timeZone`, default the process's zone | `every`, `@every`     | Minute           |
-| Sidequest         | Code, in memory  | Skipped                                      | ❌                                             | ❌ ²⁴                               | `timezone`, default the process's zone | ❌                    | Second           |
-| Izi Queue         | Code             | Skipped ²⁵                                   | ❌ ²⁵                                          | ✅                                  | `timezone`, default UTC                | ❌                    | Minute           |
+| Library           | Defined in           | Missed runs, by default                      | Missed-run option                              | One job per time, several instances | Time zones                             | Interval schedules    | Finest cron unit |
+| ----------------- | -------------------- | -------------------------------------------- | ---------------------------------------------- | ----------------------------------- | -------------------------------------- | --------------------- | ---------------- |
+| sqlane            | Code and database ¹⁸ | The latest one runs once ¹⁹                  | `catchUp`: `latest`, `none`                    | ✅                                  | `timeZone`, default UTC                | `every`, 1 s to 1 day | Minute           |
+| BullMQ            | Database (Redis)     | The next one runs late, once; others skipped | ❌                                             | ✅                                  | `tz`, default the process's zone       | `every`               | Second           |
+| pg-boss           | Database             | Skipped                                      | `missed`: `skip`, `once`                       | ✅                                  | `tz`, default UTC                      | 🟠 ²⁰                 | Minute ²⁰        |
+| Graphile Worker   | Code                 | Skipped                                      | `backfillPeriod`: every missed run in a window | ✅ ²¹                               | ❌ UTC only                            | ❌                    | Minute           |
+| Boring Node Queue | Database             | The next one runs late, once; others skipped | ❌                                             | ✅                                  | `.timezone()`, default UTC             | `.every()` ²²         | Second ²³        |
+| River             | Code, in memory      | Skipped                                      | ❌                                             | 🟠 ²⁴                               | `timeZone`, default the process's zone | `every`, `@every`     | Minute           |
+| Sidequest         | Code, in memory      | Skipped                                      | ❌                                             | ❌ ²⁵                               | `timezone`, default the process's zone | ❌                    | Second           |
+| Izi Queue         | Code                 | Skipped ²⁶                                   | ❌ ²⁶                                          | ✅                                  | `timezone`, default UTC                | ❌                    | Minute           |
 
-18. If it is within the catch-up reach: one period plus 1 day.
-19. No interval option; an RRULE such as `FREQ=MINUTELY;INTERVAL=5` does it. A 6-field cron is accepted, but adds at
+18. In code (`defineSchedule`), or written by the app at run time in its own transactions (`sqlane.schedules.create`),
+    with labels, pauses and the health of each schedule.
+19. If it is at most 1 day old.
+20. No interval option; an RRULE such as `FREQ=MINUTELY;INTERVAL=5` does it. A 6-field cron is accepted, but adds at
     most one job per minute.
-20. If every worker has the same crontab.
-21. Counted from when a worker claims the schedule, not aligned to the clock.
-22. Accepted by its cron parser, but not documented.
-23. Only the leader adds the jobs; its docs warn of duplicates after a leadership change and suggest `unique`.
-24. Every process that registers a schedule enqueues every run. Registering it in one process gives one job per slot,
+21. If every worker has the same crontab.
+22. Counted from when a worker claims the schedule, not aligned to the clock.
+23. Accepted by its cron parser, but not documented.
+24. Only the leader adds the jobs; its docs warn of duplicates after a leadership change and suggest `unique`.
+25. Every process that registers a schedule enqueues every run. Registering it in one process gives one job per time,
     with no failover. `unique({ period })`, which its docs recommend for several instances, rejects every run after
     the first: `schedule()` computes the unique key once, at registration.
-25. A new leader starts from its current minute. `maxCatchUpMinutes` (default 5) only covers a late tick of a running
+26. A new leader starts from its current minute. `maxCatchUpMinutes` (default 5) only covers a late tick of a running
     leader.
 
 ## Rate limits
@@ -138,11 +140,11 @@ River has no rate limit; Boring Node Queue, Sidequest and Izi Queue only throttl
 | Library         | Scope                                                                   | Per key                                     | Algorithm                                              | Over the limit                                                         | On a 429 from the handler                                                                    |
 | --------------- | ----------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | sqlane          | The cluster (`globalRateLimits`), or each process (`localRateLimits`)   | ✅ up to 10 keys per job, with a cost each  | GCRA: `max` per `per`, spread, with a `burst`          | Blocked out of the due jobs, FIFO per key, no attempt used             | `RateLimitedError`: pauses the key for every job, no attempt used                            |
-| BullMQ          | A queue, in the cluster (`limiter` on the worker, `setGlobalRateLimit`) | ❌ ²⁶                                       | Fixed window: up to `2 × max` across a window boundary | Stays waiting; the worker waits for the window to end; no attempt used | `queue.rateLimit(ms)` and `Worker.RateLimitError()`: pauses the whole queue, no attempt used |
+| BullMQ          | A queue, in the cluster (`limiter` on the worker, `setGlobalRateLimit`) | ❌ ²⁷                                       | Fixed window: up to `2 × max` across a window boundary | Stays waiting; the worker waits for the window to end; no attempt used | `queue.rateLimit(ms)` and `Worker.RateLimitError()`: pauses the whole queue, no attempt used |
 | pg-boss         | At enqueue only ¹³                                                      | 🟠 `singletonKey`: one job per key and slot | Fixed time slots, a unique index                       | Not added (`send` returns `null`), or added for the next slot          | ❌                                                                                           |
 | Graphile Worker | Not built in ¹⁴                                                         | 🟠 flags, with that package                 | Leaky bucket in Redis, with that package               | Not fetched, no attempt used                                           | ❌ a thrown error retries after the backoff and uses an attempt                              |
 
-26. Its per-key `groupKey` was removed in BullMQ 3.0; per-group limits are in BullMQ Pro.
+27. Its per-key `groupKey` was removed in BullMQ 3.0; per-group limits are in BullMQ Pro.
 
 ## Versions
 
