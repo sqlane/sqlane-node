@@ -2,6 +2,31 @@
 
 const DAY_MS = 86_400_000;
 
+/**
+ * The names of the links of the tz database (aliases such as `US/Pacific`), in their case: Intl lists only the
+ * canonical names of its ICU version, in which some current names (`Asia/Kolkata`, `Europe/Kyiv`) are links.
+ */
+const LINK_NAMES = new Map(`
+    Africa/Asmara Africa/Timbuktu America/Argentina/Buenos_Aires America/Argentina/Catamarca
+    America/Argentina/ComodRivadavia America/Argentina/Cordoba America/Argentina/Jujuy America/Argentina/Mendoza
+    America/Atikokan America/Atka America/Ensenada America/Fort_Wayne America/Indiana/Indianapolis
+    America/Kentucky/Louisville America/Knox_IN America/Montreal America/Nipigon America/Nuuk America/Pangnirtung
+    America/Porto_Acre America/Rainy_River America/Rosario America/Santa_Isabel America/Shiprock America/Thunder_Bay
+    America/Virgin America/Yellowknife Antarctica/South_Pole Asia/Ashkhabad Asia/Choibalsan Asia/Chongqing
+    Asia/Chungking Asia/Dacca Asia/Harbin Asia/Ho_Chi_Minh Asia/Istanbul Asia/Kashgar Asia/Kathmandu Asia/Kolkata
+    Asia/Macao Asia/Tel_Aviv Asia/Thimbu Asia/Ujung_Pandang Asia/Ulan_Bator Asia/Yangon Atlantic/Faroe
+    Atlantic/Jan_Mayen Australia/ACT Australia/Canberra Australia/Currie Australia/LHI Australia/NSW Australia/North
+    Australia/Queensland Australia/South Australia/Tasmania Australia/Victoria Australia/West Australia/Yancowinna
+    Brazil/Acre Brazil/DeNoronha Brazil/East Brazil/West CET Canada/Atlantic Canada/Central Canada/Eastern
+    Canada/Mountain Canada/Newfoundland Canada/Pacific Canada/Saskatchewan Canada/Yukon Chile/Continental
+    Chile/EasterIsland Cuba EET EST Egypt Eire Europe/Belfast Europe/Kyiv Europe/Nicosia Europe/Tiraspol
+    Europe/Uzhgorod Europe/Zaporozhye GB GB-Eire HST Hongkong Iceland Iran Israel Jamaica Japan Kwajalein Libya MET
+    MST Mexico/BajaNorte Mexico/BajaSur Mexico/General NZ NZ-CHAT Navajo PRC Pacific/Chuuk Pacific/Johnston
+    Pacific/Kanton Pacific/Pohnpei Pacific/Samoa Pacific/Yap Poland Portugal ROC ROK Singapore Turkey US/Alaska
+    US/Aleutian US/Arizona US/Central US/East-Indiana US/Eastern US/Hawaii US/Indiana-Starke US/Michigan US/Mountain
+    US/Pacific US/Samoa W-SU WET
+`.trim().split(/\s+/).map(name => [name.toLowerCase(), name]));
+
 /** @type {Map<string, Intl.DateTimeFormat>} */
 const formats = new Map();
 
@@ -50,15 +75,20 @@ export function isTimeZone(timeZone) {
 
 /**
  * The name of a zone in its usual case: `'utc'` gives `'UTC'`, `'europe/berlin'` gives `'Europe/Berlin'`. The UTC
- * aliases give `'UTC'`, the fast path. Other aliases stay as given: the canonical name of an alias differs between the
- * ICU versions of Node.js, and the spec of a schedule must be the same in every process.
+ * aliases give `'UTC'`, the fast path. Other aliases keep their name, in its case (`'us/pacific'` gives
+ * `'US/Pacific'`), not their canonical name: it differs between the ICU versions of Node.js, and the spec of a
+ * schedule must be the same in every process.
  * @param {string} timeZone Known to Intl.
  * @returns {string}
  */
 export function normalizeTimeZoneCase(timeZone) {
     const resolved = formatOf(timeZone).resolvedOptions().timeZone;
 
-    return resolved === 'UTC' || resolved.toLowerCase() === timeZone.toLowerCase() ? resolved : timeZone;
+    if (resolved === 'UTC' || resolved.toLowerCase() === timeZone.toLowerCase()) {
+        return resolved;
+    }
+
+    return LINK_NAMES.get(timeZone.toLowerCase()) ?? timeZone;
 }
 
 /**

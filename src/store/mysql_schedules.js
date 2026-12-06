@@ -1,9 +1,9 @@
 // The schedules on MySQL, and on MariaDB (mariadb_schedules.js): their rows, their coverage, and the fire of their
 // scheduled times. The SQL is the same on both; only the insert of the jobs differs. See docs/design.md › Schedules.
 import { scheduleJobsOf } from '../schedule_ids.js';
-import { runFire } from './fire_slots.js';
+import { runDatabaseFire, runFire } from './fire_slots.js';
 import { insertJobsMysql } from './mysql_enqueue.js';
-import { copyColumns, runRegister } from './schedule_rows.js';
+import { copyColumns, definitionOf, runRegister } from './schedule_rows.js';
 
 const EPOCH = '\'1970-01-01\'';
 const NOW_MS = `TIMESTAMPDIFF(MICROSECOND, ${EPOCH}, UTC_TIMESTAMP(3)) DIV 1000`;
@@ -16,6 +16,9 @@ const epochMs = column => `TIMESTAMPDIFF(MICROSECOND, ${EPOCH}, ${column}) DIV 1
 const ROW_COLUMNS = `s.id, s.lane, s.\`key\`, s.defined_in, s.last_job_id, s.definition_hash,
     ${epochMs('s.last_slot_at')} AS last_slot_ms, ${epochMs('s.created_at')} AS created_at_ms,
     ${epochMs('s.paused_at')} AS paused_at_ms, ${epochMs('s.next_scheduled_at')} AS next_ms`;
+/** The definition of a database-defined row, as definitionOf reads it */
+const DEFINITION_COLUMNS = `s.timing_cron, s.timing_time_zone, s.timing_every_ms, ${epochMs('s.every_from')} AS every_from_ms,
+    CAST(s.payload AS CHAR) AS payload_json, s.catch_up, s.overlap, s.jitter_ms, s.jitter_offset_ms`;
 const COPY_NAMES = ['timing_cron', 'timing_time_zone', 'timing_every_ms', 'every_from', 'payload', 'catch_up',
     'overlap', 'jitter_ms', 'jitter_offset_ms', 'definition_hash'];
 
@@ -202,6 +205,34 @@ const FIRE_STATEMENTS = {
 
         return new Set(rows.map(row => `${row.lane}:${row.schedule_key}`));
     },
+    lockDue: async (executor, p, lane, limit) => {
+        // On the index (defined_in, lane, fire_at): the rows that it locks are the ones it returns
+        const rows = await executor.query(`
+            SELECT ${ROW_COLUMNS}, ${DEFINITION_COLUMNS}, ${NOW_MS} AS db_now_ms
+              FROM ${p}schedules s FORCE INDEX (${p}schedules_firing)
+             WHERE s.defined_in = 'database' AND s.lane = ? AND s.fire_at <= UTC_TIMESTAMP(3)
+             ORDER BY s.fire_at LIMIT ${Number(limit)} FOR UPDATE SKIP LOCKED
+        `, [lane]);
+
+        if (!rows.length) {
+            return { dbNowMs: null, rows: [] };
+        }
+
+        // The coverage of the lane's scope '': a plain read, its stamps run in their own transactions
+        const [coverage] = await executor.query(`
+            SELECT ${epochMs('covered_since')} AS covered_since_ms, ${epochMs('last_fired_at')} AS last_fired_ms
+              FROM ${p}schedule_coverage WHERE lane = ? AND scope = ''
+        `, [lane]);
+
+        const covered = coverage
+            ? { coveredSinceMs: Number(coverage.covered_since_ms), lastFiredMs: msOrNull(coverage.last_fired_ms) }
+            : null;
+
+        return {
+            dbNowMs: Number(rows[0].db_now_ms),
+            rows: rows.map(row => Object.assign(toScheduleRow(row), definitionOf(row), { coverage: covered })),
+        };
+    },
     updateRows: async (executor, p, writes) => {
         const handled = writes.filter(write => write.slot !== null);
         const withJob = writes.filter(write => write.job !== null);
@@ -355,3 +386,88 @@ export function fireSlotsWith(insertJobs) {
 
 /** @type {FireSlots} */
 export const fireSlots = fireSlotsWith(insertJobsMysql);
+
+/**
+ * @typedef {(executor: Executor, p: string, params: import('./fire_slots.js').DatabaseFireParams)
+ *     => Promise<import('./fire_slots.js').FireResult>} FireDatabaseSlots Call it in a queue transaction.
+ */
+
+/**
+ * The fire of the database-defined schedules of a lane, with the insert of the jobs of a dialect.
+ * @param {typeof insertJobsMysql} insertJobs
+ * @returns {FireDatabaseSlots}
+ */
+export function fireDatabaseSlotsWith(insertJobs) {
+    /** @type {import('./fire_slots.js').FireStatements} */
+    const statements = {
+        ...FIRE_STATEMENTS,
+        insertJobs: async (executor, p, jobs, { enqueueToken }) => {
+            const created = await insertJobs(executor, p, jobs, enqueueToken);
+
+            await insertUnfinished(executor, p, created);
+
+            return created;
+        },
+    };
+
+    return (executor, p, params) => runDatabaseFire(executor, p, statements, params);
+}
+
+/** @type {FireDatabaseSlots} */
+export const fireDatabaseSlots = fireDatabaseSlotsWith(insertJobsMysql);
+
+/**
+ * @typedef {(executor: Executor, p: string, lanes: string[])
+ *     => Promise<{ dbNowMs: number | null, lanes: { lane: string, fireAtMs: number }[] }>} ReadDatabaseLanes
+ */
+
+/**
+ * The soonest `fire_at` of the database-defined schedules of each lane: a loose index scan of (defined_in, lane,
+ * fire_at), one dive per lane. The lanes without a row that fires (none, or all paused) are left out.
+ * @param {number} maxLanes The most lanes of one statement. MariaDB turns an `IN` list of 1000 values or more
+ *     (`in_predicate_conversion_threshold`) into a join that reads every database-defined row: 500 there.
+ * @returns {ReadDatabaseLanes}
+ */
+export function readDatabaseLanesBy(maxLanes) {
+    return async (executor, p, lanes) => {
+        let dbNowMs = null;
+        /** @type {{ lane: string, fireAtMs: number }[]} */
+        const found = [];
+
+        for (let start = 0; start < lanes.length; start += maxLanes) {
+            const chunk = lanes.slice(start, start + maxLanes);
+            // oxlint-disable-next-line no-await-in-loop -- one statement at a time, on the queue's pool
+            const rows = await executor.query(`
+                SELECT lane, ${epochMs('MIN(fire_at)')} AS fire_at_ms, ${NOW_MS} AS db_now_ms
+                  FROM ${p}schedules
+                 WHERE defined_in = 'database' AND lane IN (${placeholders(chunk)}) AND fire_at IS NOT NULL
+                 GROUP BY defined_in, lane
+            `, chunk);
+
+            dbNowMs = rows.length ? Number(rows[0].db_now_ms) : dbNowMs;
+            found.push(...rows.map(row => ({ lane: String(row.lane), fireAtMs: Number(row.fire_at_ms) })));
+        }
+
+        return { dbNowMs, lanes: found };
+    };
+}
+
+/** MySQL: no conversion of an `IN` list; its range optimizer takes thousands of values */
+export const readDatabaseLanes = readDatabaseLanesBy(Infinity);
+
+/**
+ * Inserts the missing coverage rows of scopes, covered from the database time.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {{ lane: string, scope: string }[]} scopes
+ * @returns {Promise<void>}
+ */
+export async function insertCoverage(executor, p, scopes) {
+    const sorted = scopes.toSorted((a, b) => (`${a.lane}:${a.scope}` < `${b.lane}:${b.scope}` ? -1 : 1));
+
+    await executor.query(`
+        INSERT INTO ${p}schedule_coverage (lane, scope, covered_since, last_fired_at)
+        VALUES ${sorted.map(() => '(?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))').join(', ')}
+        ON DUPLICATE KEY UPDATE lane = lane
+    `, sorted.flatMap(({ lane, scope }) => [lane, scope]));
+}

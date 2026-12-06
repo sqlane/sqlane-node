@@ -50,6 +50,7 @@ await runner.start();
     - [`defineConcurrencyLimit`](#defineconcurrencylimit)
     - [`defineRateLimit`](#defineratelimit)
     - [`defineSchedule`](#defineschedule)
+    - [`defineScheduleFiring`](#defineschedulefiring)
 - [sqlane instance](#sqlane-instance)
     - [`createSqlane`](#createsqlane)
     - [`sqlane.enqueue`](#sqlaneenqueue)
@@ -65,6 +66,10 @@ await runner.start();
     - [`sqlane.lanes.stats`](#sqlanelanesstats)
     - [`sqlane.lanes.groupStats`](#sqlanelanesgroupstats)
     - [`sqlane.lanes.pauseGlobally` and `resumeGlobally`](#sqlanelanespauseglobally-and-resumeglobally)
+    - [`sqlane.schedules.create` and `createMany`](#sqlaneschedulescreate-and-createmany)
+    - [`sqlane.schedules.upsert` and `upsertMany`](#sqlaneschedulesupsert-and-upsertmany)
+    - [`sqlane.schedules.update` and `updateMany`](#sqlaneschedulesupdate-and-updatemany)
+        - [`ScheduleWriteResult`](#schedulewriteresult)
     - [`sqlane.schedules.get`](#sqlaneschedulesget)
     - [`sqlane.schedules.list`](#sqlanescheduleslist)
     - [`sqlane.schedules.pauseGlobally` and `resumeGlobally`](#sqlaneschedulespauseglobally-and-resumeglobally)
@@ -736,6 +741,37 @@ export const nightlyReport = defineSchedule(buildReport, {
 });
 
 runner.mount([buildReportHandler, nightlyReport]); // in the worker
+```
+
+### `defineScheduleFiring`
+
+Makes a runner fire the database-defined schedules of a lane, without a handler of it: their jobs wait for the
+runners that handle the lane.
+
+```ts
+defineScheduleFiring(lane: LaneDefinition): ScheduleFiring
+```
+
+**Returns** a frozen `ScheduleFiring`: `{ lane }`, a part of [`runner.mount`](#runnermount).
+
+**Errors.** `ConfigError` when `lane` is not a lane definition.
+
+**Notes**
+
+- **Who fires a database-defined schedule.** A started runner that mounts a handler of its lane, or
+  `defineScheduleFiring(lane)`. Mount it in a service that stays up when the lane's workers scale to zero.
+- **No row, no cost.** A runner reads the soonest due time of its lanes once per poll, on a write's wake, and at that
+  time. Lanes without database-defined schedules cost nothing more.
+- **The lane definition** of the firing runner builds the jobs, as a handler's would.
+- [`runner.getStatus(lane).firesDatabaseSchedules`](#runnergetstatus) is `true` when a handler or a firing of the lane
+  is mounted.
+
+**Example**
+
+```ts
+import { defineScheduleFiring } from '@sqlane/core';
+
+schedulerRunner.mount([defineScheduleFiring(buildReport)]); // a service that stays up
 ```
 
 ### `nextScheduledTimes`
@@ -1542,6 +1578,175 @@ await sqlane.lanes.pauseGlobally({ connection: appPool, lane: sendEmail }); // t
 await sqlane.lanes.resumeGlobally({ connection: appPool, lane: sendEmail });
 ```
 
+### `sqlane.schedules.create` and `createMany`
+
+Creates database-defined schedules: your app writes them at run time, such as a digest a user sets up. A runner that
+mounts a handler of the lane, or [`defineScheduleFiring`](#defineschedulefiring), fires them.
+
+```ts
+sqlane.schedules.create(params: { connection, schedule, ifExists? }): Promise<ScheduleWriteResult>
+sqlane.schedules.createMany(params: { connection, schedules, ifExists?, ifInvalid? }): Promise<ScheduleWriteResult[]>
+```
+
+| Parameter    | Type                                                  | Default   | Description                                                                                                                                                                               |
+| ------------ | ----------------------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connection` | a pool, an ORM instance, or a client in a transaction | required  | In your transaction: the schedules commit with it, or not at all. A pool: sqlane's own transaction. MySQL and MariaDB, a client outside a transaction: each statement commits on its own. |
+| `schedule`   | [schedule item](#schedule-items)                      | required  | `createMany`: `schedules`, 1 to 1000 of them, of one lane, with different keys.                                                                                                           |
+| `ifExists`   | `'throw'` \| `'keep'`                                 | `'throw'` | When the lane has a schedule with the key, of either kind: throw `ScheduleAlreadyExistsError` (nothing written), or keep the stored one as it is (outcome `'kept_existing'`).             |
+| `ifInvalid`  | `'throw'` \| `'report'`                               | `'throw'` | `createMany`: one invalid item throws `InvalidScheduleError` (nothing written), or is reported as outcome `'invalid'` while the others are written.                                       |
+
+**Returns** a [`ScheduleWriteResult`](#schedulewriteresult); `createMany`, one per item, in order.
+
+**Errors.** A refused call writes nothing, and your transaction stays usable.
+
+| Error                        | When                                                                                                                                                                    |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `InvalidScheduleError`       | An invalid field: `invalidFields` lists every one of every item.                                                                                                        |
+| `ScheduleAlreadyExistsError` | `ifExists: 'throw'` and existing keys: `schedules` lists each, with its `definedIn`.                                                                                    |
+| `InvalidOptionsError`        | A missing `connection`, an unknown parameter, two lanes or a repeated key in one call; over 1000 items: `schedules.createMany takes 1 to 1000 schedules, got 52000: …`. |
+| `ConfigError`                | The schema is not migrated.                                                                                                                                             |
+
+Errors from the database or the driver pass through unchanged.
+
+#### Schedule items
+
+| Field     | Type                                   | Default    | Description                                                                                                                                                                 |
+| --------- | -------------------------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lane`    | lane definition (or name, in `update`) | required   | The lane of the jobs.                                                                                                                                                       |
+| `key`     | `string`                               | required   | 1–64 printable ASCII characters, no space at either end; case-sensitive.                                                                                                    |
+| `timing`  | `{ cron, timeZone? }` \| `{ every }`   | required   | As in [`defineSchedule`](#defineschedule), but `every` counts from the write that set it.                                                                                   |
+| `payload` | the lane's payload type                | required   | Must survive `JSON.stringify`, within `maxPayloadBytes`. With a lane definition, the write also runs the lane's `fairGroup` and limit functions on it, as an enqueue would. |
+| `labels`  | `Record<string, string>`               | `{}`       | Checked, but not stored yet: never compared, never in `changedFields`.                                                                                                      |
+| `catchUp` | `'latest'` \| `'none'`                 | `'latest'` | Times that passed while no runner fired it: one job for the latest, if at most 1 day old, or none.                                                                          |
+| `overlap` | `'allow'` \| `'prevent'`               | `'allow'`  | `'prevent'`: a time adds no job while a job of the schedule is unfinished.                                                                                                  |
+| `jitter`  | [`Duration`](#durations) \| `null`     | none       | A fixed delay per key after each scheduled time, at most `every` and at most `'1d'`.                                                                                        |
+
+**Notes**
+
+- **The first time** is the first after the write, by the database clock. A monitor created at 10:03:12 with
+  `every: '1m'` gets its first job at 10:04:12. Schedules written in one call start together: give them a `jitter`.
+- **A time before the commit.** A schedule whose time passes while its transaction is open gets one job for the
+  latest such time right after the commit, not late; a commit over 1 minute after it, late.
+- **One identity space.** A lane has at most one schedule per key, of either kind: a key of a code-defined schedule
+  (one a runner mounted, or a pause created) exists.
+- **Concurrent creates** of one key: the second waits for the first transaction, then throws (or keeps), or creates
+  it if the first rolled back.
+- **Imports**: write chunks of 1000, each in a transaction of its own or all in yours.
+- **Time zones** are stored in their IANA case: `asia/kolkata` as `Asia/Kolkata`, an alias such as `us/pacific` as
+  `US/Pacific`.
+
+**Example.** A user picks "daily at 08:00" in a form:
+
+```ts
+await db.transaction(async (tx) => {
+    await tx.insert(digestSettings).values({ userId, hour: 8 });
+    const { nextScheduledAt } = await sqlane.schedules.create({
+        connection: tx,
+        schedule: {
+            lane: sendDigest,
+            key: `user:${userId}`,
+            timing: { cron: '0 8 * * *', timeZone: user.timeZone },
+            payload: { userId },
+        },
+    });
+    return nextScheduledAt; // shown to the user
+});
+```
+
+### `sqlane.schedules.upsert` and `upsertMany`
+
+Creates each database-defined schedule, or changes the given fields of the stored one.
+
+```ts
+sqlane.schedules.upsert(params: { connection, schedule }): Promise<ScheduleWriteResult>
+sqlane.schedules.upsertMany(params: { connection, schedules, ifInvalid? }): Promise<ScheduleWriteResult[]>
+```
+
+The parameters of [`create`](#sqlaneschedulescreate-and-createmany), without `ifExists`.
+
+**Returns** outcome `'created'`, `'updated'` (with `changedFields`) or `'unchanged'` (nothing written); `upsertMany`
+also `'defined_in_code'` and, with `ifInvalid: 'report'`, `'invalid'`.
+
+**Errors.** As for `create`, without `ScheduleAlreadyExistsError`; `upsert` of a code-defined key throws
+`ScheduleDefinedInCodeError`, nothing written.
+
+**Notes**
+
+- **Omitted fields keep their value.** `lane`, `key`, `timing` and `payload` are required; an omitted optional field
+  gets its default on create, and keeps its stored value on change. It is not compared either: a sync that makes the
+  stored schedules match your rows must state every setting it owns (`catchUp`, `overlap`, `jitter: null` for none).
+- **Never touched**: pauses, `lastScheduledAt`, `lastJob` and `createdAt`.
+- **Two upserts** of one key: the second waits for the first transaction; the last commit wins.
+
+### `sqlane.schedules.update` and `updateMany`
+
+Changes the given fields of database-defined schedules.
+
+```ts
+sqlane.schedules.update(params: { connection, schedule: { lane, key, ...changes }, ifNotFound? }): Promise<ScheduleWriteResult>
+sqlane.schedules.updateMany(params: { connection, schedules, ifNotFound?, ifInvalid? }): Promise<ScheduleWriteResult[]>
+```
+
+| Parameter    | Type                                                        | Default   | Description                                                                                                             |
+| ------------ | ----------------------------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `connection` | as in `create`                                              | required  |                                                                                                                         |
+| `schedule`   | `{ lane, key }` and the [fields](#schedule-items) to change | required  | `lane`: a lane definition or a name (an untyped payload). `updateMany`: `schedules`, 1 to 1000, of one lane.            |
+| `ifNotFound` | `'throw'` \| `'report'`                                     | `'throw'` | No schedule with the key: throw `ScheduleNotFoundError` (every missing key, nothing written), or outcome `'not_found'`. |
+| `ifInvalid`  | `'throw'` \| `'report'`                                     | `'throw'` | `updateMany`: as in `createMany`.                                                                                       |
+
+**Returns** outcome `'updated'` (with `changedFields`), `'unchanged'` or `'not_found'`; `updateMany` also
+`'defined_in_code'` and `'invalid'`.
+
+**Errors.** `ScheduleNotFoundError`, `ScheduleDefinedInCodeError` (`update`), `InvalidScheduleError` (also a change
+that conflicts with a stored field, such as an `every` below the stored `jitter`), `InvalidOptionsError`,
+`ConfigError`. A refused call writes nothing, and your transaction stays usable.
+
+**What a change does**
+
+| Change               | Next scheduled time                                 | Jobs already added |
+| -------------------- | --------------------------------------------------- | ------------------ |
+| `timing`             | The first time of the new timing after the write    | Untouched          |
+| `payload`            | Unchanged; the next job gets the new payload, whole | Untouched          |
+| `jitter`             | Unchanged; its due time moves by the new offset     | Untouched          |
+| `catchUp`, `overlap` | Unchanged                                           | Untouched          |
+
+- A changed `every` counts again from the write; the same `every` restated keeps its count.
+- At 12:00, a daily 18:00 changed to 11:00 gets no job today: its next time is 11:00 tomorrow.
+- A change while a job of the schedule runs: the job finishes; the next time follows the new timing.
+- A fire and a change of one schedule wait for each other: a job has the old payload or the new one, never a mix.
+
+**Example.** The user moves the digest to 18:30:
+
+```ts
+await sqlane.schedules.update({
+    connection: tx,
+    schedule: { lane: sendDigest, key: `user:${userId}`, timing: { cron: '30 18 * * *', timeZone: user.timeZone } },
+});
+```
+
+#### `ScheduleWriteResult`
+
+| Field             | Type                     | Description                                                                                                                               |
+| ----------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `lane`, `key`     | `string`                 | The schedule.                                                                                                                             |
+| `outcome`         | below                    | What the write did.                                                                                                                       |
+| `changedFields`   | `ScheduleField[]`        | For `'updated'`: which of `'timing'`, `'payload'`, `'catchUp'`, `'overlap'`, `'jitter'` changed.                                          |
+| `nextScheduledAt` | `Date \| null`           | The next scheduled time after the write, by the database clock; `null` while paused or when nothing is stored. Valid in your transaction. |
+| `invalidFields`   | `InvalidScheduleField[]` | For `'invalid'`: `{ itemIndex, key, field, message }` per invalid field.                                                                  |
+
+| `outcome`           | Meaning                                                                        |
+| ------------------- | ------------------------------------------------------------------------------ |
+| `'created'`         | Created.                                                                       |
+| `'updated'`         | A stored field changed.                                                        |
+| `'unchanged'`       | Every given value equals the stored one. Nothing written.                      |
+| `'kept_existing'`   | `ifExists: 'keep'` found the key. The stored schedule was left as it is.       |
+| `'not_found'`       | `ifNotFound: 'report'`: no schedule with the key.                              |
+| `'defined_in_code'` | `upsertMany`, `updateMany`: the key is a code-defined schedule's. Not written. |
+| `'invalid'`         | `ifInvalid: 'report'`: not written.                                            |
+
+`itemIndex` is the index in this call: in a chunked import, add the chunk's offset, or use `key`. `field` is a path
+such as `'timing.timeZone'`. More outcomes may come in a minor version.
+
 ### `sqlane.schedules.get`
 
 Reads one schedule stored in the database. No runner is needed.
@@ -2003,12 +2208,12 @@ export const runner = createRunner(sqlane, { localMaxConcurrency: 20 });
 Adds handlers and schedules to this runner.
 
 ```ts
-runner.mount(parts: readonly (LaneHandler | ScheduleDefinition)[]): Mount
+runner.mount(parts: readonly (LaneHandler | ScheduleDefinition | ScheduleFiring)[]): Mount
 ```
 
-| Parameter | Type                            | Description                                                                                             |
-| --------- | ------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `parts`   | array of handlers and schedules | Handlers from [`defineHandler`](#definehandler) and schedules from [`defineSchedule`](#defineschedule). |
+| Parameter | Type                                     | Description                                                                                                                                                        |
+| --------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `parts`   | array of handlers, schedules and firings | Handlers from [`defineHandler`](#definehandler), schedules from [`defineSchedule`](#defineschedule), firings from [`defineScheduleFiring`](#defineschedulefiring). |
 
 **Returns** a frozen `Mount`. Its [`unmount()`](#mountunmount) removes all the parts of this call.
 
@@ -2016,7 +2221,7 @@ runner.mount(parts: readonly (LaneHandler | ScheduleDefinition)[]): Mount
 
 | Error         | When                                                                                                            |
 | ------------- | --------------------------------------------------------------------------------------------------------------- |
-| `ConfigError` | `parts` is not an array, or a part is neither a handler nor a schedule.                                         |
+| `ConfigError` | `parts` is not an array, or a part is not a handler, a schedule or a firing.                                    |
 | `ConfigError` | A lane has a handler mounted here already, or `parts` holds two handlers of one lane.                           |
 | `ConfigError` | A schedule with the same id is mounted here already, or `parts` holds it twice.                                 |
 | `ConfigError` | Two different lane definitions share one name, among the mounted lanes, their failure lanes and schedule lanes. |
@@ -2260,12 +2465,13 @@ runner.getStatus(schedule: ScheduleDefinition): ScheduleRunStatus
 
 **Returns** for a lane, a `LaneRunStatus`:
 
-| Field           | Type      | Description                                                                    |
-| --------------- | --------- | ------------------------------------------------------------------------------ |
-| `mounted`       | `boolean` | A handler of the lane is mounted in this runner.                               |
-| `pausedLocally` | `boolean` | [`runner.pauseLocally`](#runnerpauselocally-and-resumelocally) holds the lane. |
-| `running`       | `number`  | The lane's jobs that run in this runner, by any of its handlers.               |
-| `fairGroups`    | `boolean` | This runner claims the lane by [fair group](#fair-groups) now.                 |
+| Field                    | Type      | Description                                                                                                               |
+| ------------------------ | --------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `mounted`                | `boolean` | A handler of the lane is mounted in this runner.                                                                          |
+| `pausedLocally`          | `boolean` | [`runner.pauseLocally`](#runnerpauselocally-and-resumelocally) holds the lane.                                            |
+| `running`                | `number`  | The lane's jobs that run in this runner, by any of its handlers.                                                          |
+| `fairGroups`             | `boolean` | This runner claims the lane by [fair group](#fair-groups) now.                                                            |
+| `firesDatabaseSchedules` | `boolean` | This runner fires the lane's database-defined schedules: a handler or a [firing](#defineschedulefiring) of it is mounted. |
 
 For a schedule, a `ScheduleRunStatus`: `{ mounted }`, `true` when the schedule is mounted here.
 
@@ -2605,7 +2811,9 @@ export const sendEmail = defineLane<{ tenantId: string, to: string }>({
 ### Schedules
 
 A schedule adds a job to its lane at each scheduled time: for `timing: { cron: '0 3 * * *' }`, 03:00 each day. You
-define a schedule with [`defineSchedule`](#defineschedule) and fire it by mounting it in a runner.
+define a schedule with [`defineSchedule`](#defineschedule) and fire it by mounting it in a runner (code-defined), or
+write it with [`sqlane.schedules.create`](#sqlaneschedulescreate-and-createmany) at run time (database-defined): the
+runners that mount a handler of its lane, or [`defineScheduleFiring`](#defineschedulefiring), fire it.
 
 **How a scheduled time fires**
 
@@ -3064,8 +3272,8 @@ type Hint = {
 
 `createSqlane` throws `ConfigError` when `hint` is not an object or either field is not a function.
 
-**Channel and message.** The channel is `tablePrefix` + `ready` (`'sqlane_ready'` by default). A message is a lane
-name or `'*'`; pass it to `onMessage` unchanged.
+**Channel and message.** The channel is `tablePrefix` + `ready` (`'sqlane_ready'` by default). A message is an
+opaque string, such as a lane name, `'*'` or `'s:<lane>'` (a schedule write); pass it to `onMessage` unchanged.
 
 **When sqlane publishes.** Whenever a lane may have a job to run now, such as after an enqueue, a `jobs.retry` or a
 `jobs.rerun`. After an enqueue, it publishes on commit if your adapter reports commits, else at once; receivers then
@@ -3146,6 +3354,10 @@ Every error sqlane creates is a `SqlaneError` with a stable `code`. All classes 
 | `InvalidResultError`           | `INVALID_RESULT`            | A handler's return value is not JSON, or larger than `maxPayloadBytes`, or a `ForwardedReply` that this run did not make, for a job with a reply address: the job completes, and replies this error.                                                                                             |
 | `FatalJobError`                | `FATAL_JOB`                 | Thrown by your handler to fail the job at once; see [How a handler ends](#how-a-handler-ends).                                                                                                                                                                                                   |
 | `RetryJobError`                | `RETRY_JOB`                 | Thrown by your handler to retry after its own `delay` instead of the backoff.                                                                                                                                                                                                                    |
+| `InvalidScheduleError`         | `INVALID_SCHEDULE`          | A schedule item of a [`sqlane.schedules` write](#sqlaneschedulescreate-and-createmany) is invalid, or a timing of [`nextScheduledTimes`](#nextscheduledtimes).                                                                                                                                   |
+| `ScheduleAlreadyExistsError`   | `SCHEDULE_ALREADY_EXISTS`   | [`schedules.create`](#sqlaneschedulescreate-and-createmany) with `ifExists: 'throw'` found keys. Nothing written.                                                                                                                                                                                |
+| `ScheduleNotFoundError`        | `SCHEDULE_NOT_FOUND`        | [`schedules.update`](#sqlaneschedulesupdate-and-updatemany) with `ifNotFound: 'throw'` found no schedule with a key. Nothing written.                                                                                                                                                            |
+| `ScheduleDefinedInCodeError`   | `SCHEDULE_DEFINED_IN_CODE`  | `schedules.upsert` or `update` of a key of a code-defined schedule. Nothing written.                                                                                                                                                                                                             |
 | `RateLimitedError`             | `RATE_LIMITED`              | Thrown by your handler when the other side limits the rate: the job waits for its rate limit, using no attempt.                                                                                                                                                                                  |
 
 Each method lists the errors it throws. Database and driver errors pass through unchanged.
@@ -3158,8 +3370,10 @@ Each method lists the errors it throws. Database and driver errors pass through 
 | `name`  | `string`  | Such as `'ConfigError'`.                     |
 | `cause` | `unknown` | The cause passed to the constructor, if any. |
 
-Extra fields: `IgnoredJobsError.ignoredJobs` (the jobs the call would have ignored, as its result lists them),
-`RetryJobError.delay` (the wait before the next attempt), `RateLimitedError.limit` and `retryAfter` (the rate limit
+Extra fields: `InvalidScheduleError.invalidFields` (`{ itemIndex, key, field, message }[]`),
+`ScheduleAlreadyExistsError.schedules` (`{ lane, key, definedIn }[]`), `ScheduleNotFoundError.schedules` and
+`ScheduleDefinedInCodeError.schedules` (`{ lane, key }[]`), `IgnoredJobsError.ignoredJobs` (the jobs the call would
+have ignored, as its result lists them), `RetryJobError.delay` (the wait before the next attempt), `RateLimitedError.limit` and `retryAfter` (the rate limit
 the handler named, if any, and the wait it asked for), and `FatalJobError.details` (the structured data, as given).
 
 **Notes**
@@ -3235,15 +3449,15 @@ onEvent?: (event: SqlaneEvent) => void
   (`string | null`): `null` when `overlap: 'prevent'` dropped the time.
 - `operation` (`string`): what failed, such as `hint_publish` (see [`Hint`](#hint)), or one of these:
 
-| `operation`                    | When                                                                                                          |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `reply_job`                    | The database refused a reply job; a `reply_not_added` event comes too.                                        |
-| `error_details`                | A `FatalJobError`'s `details` is not JSON or larger than 16 KiB; dropped.                                     |
-| `progress_value`               | `setProgress()` got a value that is not JSON or too large; dropped.                                           |
-| `progress_write`               | A runner failed to write progress; it tries again at the next interval.                                       |
-| `write_result`                 | A runner failed to write a run's end (it retries for 10 minutes), or a `forwardReply` did not settle in time. |
-| `schedule_fire`                | A runner failed to register or fire its schedules; it retries with a backoff.                                 |
-| `schedule_defined_in_database` | A mounted schedule's lane and key belong to a database-defined schedule: the runner does not fire it.         |
+| `operation`                    | When                                                                                                                                                                         |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reply_job`                    | The database refused a reply job; a `reply_not_added` event comes too.                                                                                                       |
+| `error_details`                | A `FatalJobError`'s `details` is not JSON or larger than 16 KiB; dropped.                                                                                                    |
+| `progress_value`               | `setProgress()` got a value that is not JSON or too large; dropped.                                                                                                          |
+| `progress_write`               | A runner failed to write progress; it tries again at the next interval.                                                                                                      |
+| `write_result`                 | A runner failed to write a run's end (it retries for 10 minutes), or a `forwardReply` did not settle in time.                                                                |
+| `schedule_fire`                | A runner failed to register or fire its schedules, or to build the job of a database-defined one (such as a payload its lane definition refuses); it retries with a backoff. |
+| `schedule_defined_in_database` | A mounted schedule's lane and key belong to a database-defined schedule: the runner does not fire it.                                                                        |
 
 **Notes**
 

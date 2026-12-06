@@ -66,6 +66,8 @@ const RELEASE_EXTRA_DELAY_MS = 2000;
  * @property {import('./hint_channel.js').HintChannel} hintChannel
  * @property {boolean} hintsAfterCommit The hints come after the commit of their enqueue (PostgreSQL NOTIFY): they wake
  *     at once, with no re-probes.
+ * @property {(lane: string) => void} [onScheduleHint] A hint `s:<lane>`: a write of the database-defined schedules of
+ *     the lane (schedule_firing.js).
  * @property {Partial<Timings>} [timings] For tests.
  * @property {() => number} [random] For tests: the random start of the tie pointer.
  */
@@ -119,6 +121,7 @@ export function createRunner({
     onEvent,
     hintChannel,
     hintsAfterCommit,
+    onScheduleHint,
     timings = {},
     random = Math.random,
 }) {
@@ -484,7 +487,10 @@ export function createRunner({
             // NOTIFY comes after the commit: the job is visible. Another hint is sent before the commit of its enqueue:
             // re-probe until the job is visible.
             await hintChannel.listen((lane) => {
-                if (!hintsAfterCommit) {
+                // A lane name has no ':'
+                if (lane.startsWith('s:')) {
+                    onScheduleHint?.(lane.slice(2));
+                } else if (!hintsAfterCommit) {
                     onEnqueued([lane]);
                 } else if (state === 'started' && anyAdded([lane])) {
                     wakeUp([lane]);

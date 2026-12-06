@@ -914,6 +914,46 @@ export type InvalidScheduleField = {
      */
     message: string;
 };
+export type ScheduleItem<J extends LaneDefinition = LaneDefinition> = ScheduleRef<J> & ScheduleSettings & {
+    timing: ScheduleTiming;
+    payload: HandlerPayload<J>;
+};
+export type ScheduleChange<J extends LaneDefinition | string = LaneDefinition | string> = ScheduleRef<J> & ScheduleSettings & {
+    timing?: ScheduleTiming;
+    payload?: HandlerPayload<J>;
+};
+export type ScheduleField = 'timing' | 'payload' | 'labels' | 'catchUp' | 'overlap' | 'jitter';
+export type ScheduleWriteOutcome = 'created' | 'updated' | 'unchanged' | 'kept_existing' | 'not_found' | 'defined_in_code' | 'invalid';
+export type ScheduleWriteResult = {
+    /**
+     * The lane name.
+     */
+    lane: string;
+    /**
+     * The key of the item.
+     */
+    key: string;
+    /**
+     * What the call did with the item.
+     */
+    outcome: ScheduleWriteOutcome;
+    /**
+     * Non-empty only for `'updated'`.
+     */
+    changedFields: ScheduleField[];
+    /**
+     * The next scheduled time after the write, by the database clock. Null while
+     * paused, and for `'not_found'`, `'defined_in_code'` and `'invalid'`.
+     */
+    nextScheduledAt: Date | null;
+    /**
+     * Non-empty only for `'invalid'`.
+     */
+    invalidFields: InvalidScheduleField[];
+};
+export type ScheduleFiring<P = any> = Readonly<{
+    lane: LaneDefinition<P>;
+}>;
 export type PauseGloballyOptions<C = any> = {
     /**
      * Your transaction, or a connection in one, of the adapter's library; or a
@@ -1273,6 +1313,11 @@ export type LaneRunStatus = {
      * `fairGroup`, and no job of the lane brought global limits. False in each case where it claims the lane FIFO.
      */
     fairGroups: boolean;
+    /**
+     * A handler of the lane or a `defineScheduleFiring(lane)` is mounted here:
+     * this runner fires the lane's database-defined schedules.
+     */
+    firesDatabaseSchedules: boolean;
 };
 export type ScheduleRunStatus = {
     /**
@@ -2081,6 +2126,50 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * @property {string} message Why.
  */
 /**
+ * A full schedule stored as data: the input of `create`, `createMany`, `upsert` and `upsertMany`. The lane definition
+ * types the payload.
+ * @template {LaneDefinition} [J=LaneDefinition]
+ * @typedef {ScheduleRef<J> & ScheduleSettings & { timing: ScheduleTiming, payload: HandlerPayload<J> }} ScheduleItem
+ *     `payload`: must survive JSON, within `maxPayloadBytes`; checked against the lane's `fairGroup` and limit
+ *     functions at the write.
+ */
+/**
+ * The input of `update` and `updateMany`: the lane and key, and the fields to change. An omitted field keeps its value.
+ * @template {LaneDefinition | string} [J=LaneDefinition | string]
+ * @typedef {ScheduleRef<J> & ScheduleSettings & { timing?: ScheduleTiming, payload?: HandlerPayload<J> }}
+ *     ScheduleChange `timing` and `payload`: replaced whole, never merged.
+ */
+/**
+ * A field that a write changed. May gain members in a minor.
+ * @typedef {'timing' | 'payload' | 'labels' | 'catchUp' | 'overlap' | 'jitter'} ScheduleField
+ */
+/**
+ * What a write did to a schedule. May gain members in a minor. `'updated'`: a stored field changed (see
+ * `changedFields`). `'unchanged'`: every given value equals the stored one, nothing written. `'kept_existing'`: create
+ * with `ifExists: 'keep'` found the key. `'not_found'`: update with `ifNotFound: 'report'`. `'defined_in_code'`:
+ * `upsertMany` or `updateMany` named a code-defined schedule, not written. `'invalid'`: `ifInvalid: 'report'`, not
+ * written (see `invalidFields`).
+ * @typedef {'created' | 'updated' | 'unchanged' | 'kept_existing' | 'not_found' | 'defined_in_code' | 'invalid'}
+ *     ScheduleWriteOutcome
+ */
+/**
+ * The result of a write of one schedule: one per item, in order.
+ * @typedef {object} ScheduleWriteResult
+ * @property {string} lane The lane name.
+ * @property {string} key The key of the item.
+ * @property {ScheduleWriteOutcome} outcome What the call did with the item.
+ * @property {ScheduleField[]} changedFields Non-empty only for `'updated'`.
+ * @property {Date | null} nextScheduledAt The next scheduled time after the write, by the database clock. Null while
+ *     paused, and for `'not_found'`, `'defined_in_code'` and `'invalid'`.
+ * @property {InvalidScheduleField[]} invalidFields Non-empty only for `'invalid'`.
+ */
+/**
+ * A mount part from `defineScheduleFiring()`: the runner fires the database-defined schedules of the lane without
+ * running its jobs.
+ * @template [P=any]
+ * @typedef {Readonly<{ lane: LaneDefinition<P> }>} ScheduleFiring
+ */
+/**
  * The options of `sqlane.schedules.pauseGlobally()`, `resumeGlobally()` and `remove()`.
  * @template [C=any]
  * @typedef {object} PauseGloballyOptions
@@ -2246,6 +2335,8 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * @property {number} running Its jobs that run in this runner, by any of its handlers.
  * @property {boolean} fairGroups This runner claims the lane by fair group now: its handler's definition has
  *     `fairGroup`, and no job of the lane brought global limits. False in each case where it claims the lane FIFO.
+ * @property {boolean} firesDatabaseSchedules A handler of the lane or a `defineScheduleFiring(lane)` is mounted here:
+ *     this runner fires the lane's database-defined schedules.
  */
 /**
  * A schedule in this process: `runner.getStatus(schedule)`.

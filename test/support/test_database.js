@@ -110,9 +110,12 @@ async function dropTablesAndClose(connection, tablePrefix) {
     try {
         const tables = await connection.listTables(tablePrefix);
 
-        // One statement: a pg client runs one query at a time (pg 9 drops the queue of concurrent queries)
-        if (tables.length) {
-            await connection.dropTables(tables);
+        // One statement at a time: a pg client runs one query at a time (pg 9 drops the queue of concurrent queries).
+        // At most 100 tables each: a drop of hundreds of tables at once, in parallel files, can exhaust the shared lock
+        // table of PostgreSQL ("out of shared memory")
+        for (let start = 0; start < tables.length; start += 100) {
+            // oxlint-disable-next-line no-await-in-loop -- one statement at a time
+            await connection.dropTables(tables.slice(start, start + 100));
         }
     } finally {
         await connection.end();

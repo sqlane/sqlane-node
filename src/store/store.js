@@ -10,10 +10,12 @@ import * as mariadbSchedules from './mariadb_schedules.js';
 import * as mariadbWorker from './mariadb_worker.js';
 import * as mysqlFinal from './mysql_final.js';
 import * as mysqlProgress from './mysql_progress.js';
+import * as mysqlScheduleWrites from './mysql_schedule_writes.js';
 import * as mysqlSchedules from './mysql_schedules.js';
 import * as mysqlWorker from './mysql_worker.js';
 import * as postgresFinal from './postgres_final.js';
 import * as postgresProgress from './postgres_progress.js';
+import * as postgresScheduleWrites from './postgres_schedule_writes.js';
 import * as postgresSchedules from './postgres_schedules.js';
 import * as postgresWorker from './postgres_worker.js';
 import { createPauseStore } from './pauses.js';
@@ -318,6 +320,18 @@ const ALL_SWEEP_PARTS = { lingers: true, orphans: true, blocked: true };
  *     => Promise<void>} stampCoverage In a queue transaction of its own: SKIP LOCKED.
  * @property {(params: import('./fire_slots.js').FireParams) => Promise<import('./fire_slots.js').FireResult>}
  *     fireSlots In a queue transaction of its own.
+ * @property {(lanes: string[])
+ *     => Promise<{ dbNowMs: number | null, lanes: { lane: string, fireAtMs: number }[] }>} readDatabaseLanes One
+ *     statement on the queue's pool, no lock: the soonest `fire_at` of the database-defined schedules of each lane
+ *     that has one.
+ * @property {(lanes: { insert: string[], stamp: string[] }, limits: { gapMs: number, minAgeMs: number })
+ *     => Promise<void>} coverLanes The coverage of the scope `''` of lanes, in a queue transaction of its own: inserts
+ *     the missing rows of `insert`, stamps `stamp` (SKIP LOCKED).
+ * @property {(params: import('./fire_slots.js').DatabaseFireParams)
+ *     => Promise<import('./fire_slots.js').FireResult>} fireDatabaseSlots In a queue transaction of its own.
+ * @property {(executor: import('../types.js').Executor, call: import('./schedule_writes.js').WriteCall)
+ *     => ReturnType<typeof import('./schedule_writes.js').runScheduleWrite>} writeSchedules In the transaction of the
+ *     executor.
  */
 
 /**
@@ -640,6 +654,20 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
         listSchedules: params => listSchedules(adapter.queue, family, p, params),
         stampCoverage: (scopes, limits) => inQueue(executor => schedules.stampCoverage(executor, p, scopes, limits)),
         fireSlots: params => inQueue(executor => schedules.fireSlots(executor, p, params)),
+        readDatabaseLanes: lanes => schedules.readDatabaseLanes(adapter.queue, p, lanes),
+        coverLanes: ({ insert, stamp }, limits) => inQueue(async (executor) => {
+            if (insert.length) {
+                await schedules.insertCoverage(executor, p, insert.map(lane => ({ lane, scope: '' })));
+            }
+
+            if (stamp.length) {
+                await schedules.stampCoverage(executor, p, stamp.map(lane => ({ lane, scope: '' })), limits);
+            }
+        }),
+        fireDatabaseSlots: params => inQueue(executor => schedules.fireDatabaseSlots(executor, p, params)),
+        writeSchedules: (executor, call) => (family === 'postgres'
+            ? postgresScheduleWrites.writeSchedules(executor, p, call)
+            : mysqlScheduleWrites.writeSchedules(executor, p, call)),
         ...createPauseStore(adapter, p),
         forgetPausedLanes: () => {
             pausedSeen = null;

@@ -340,3 +340,61 @@ export class InvalidScheduleError extends SqlaneError {
         this.invalidFields = invalidFields;
     }
 }
+
+/**
+ * `sqlane.schedules.create()` or `createMany()` with `ifExists: 'throw'` found schedules with the keys: `schedules`
+ * lists each, with where it is defined. Nothing was written.
+ */
+export class ScheduleAlreadyExistsError extends SqlaneError {
+    /**
+     * @param {string} message
+     * @param {ErrorOptions & { schedules: readonly { lane: string, key: string, definedIn: 'code' | 'database' }[] }}
+     *     options
+     */
+    constructor(message, options) {
+        const { schedules, ...errorOptions } = options;
+
+        super('SCHEDULE_ALREADY_EXISTS', message, errorOptions);
+        this.name = 'ScheduleAlreadyExistsError';
+        /** @readonly */
+        this.schedules = schedules;
+    }
+}
+
+/**
+ * A call named schedules that do not exist, without `ifNotFound: 'report'`: `schedules` lists them. Nothing was
+ * written.
+ */
+export class ScheduleNotFoundError extends SqlaneError {
+    /**
+     * @param {string} message
+     * @param {ErrorOptions & { schedules: readonly { lane: string, key: string }[] }} options
+     */
+    constructor(message, options) {
+        const { schedules, ...errorOptions } = options;
+
+        super('SCHEDULE_NOT_FOUND', message, errorOptions);
+        this.name = 'ScheduleNotFoundError';
+        /** @readonly */
+        this.schedules = schedules;
+    }
+}
+
+/**
+ * A write of a definition (`upsert`, `update`) named a code-defined schedule: `schedules` lists them. Nothing was
+ * written. A code-defined schedule changes with a deploy.
+ */
+export class ScheduleDefinedInCodeError extends SqlaneError {
+    /**
+     * @param {string} message
+     * @param {ErrorOptions & { schedules: readonly { lane: string, key: string }[] }} options
+     */
+    constructor(message, options) {
+        const { schedules, ...errorOptions } = options;
+
+        super('SCHEDULE_DEFINED_IN_CODE', message, errorOptions);
+        this.name = 'ScheduleDefinedInCodeError';
+        /** @readonly */
+        this.schedules = schedules;
+    }
+}

@@ -6,6 +6,7 @@ import { ClosedError, ConfigError, InvalidOptionsError } from './errors.js';
 import { createMounts } from './mounts.js';
 import { createRegistry } from './registry.js';
 import { createRunner as createWorker } from './runner.js';
+import { createScheduleFiring } from './schedule_firing.js';
 import { createScheduler } from './scheduler.js';
 import { internalsOf } from './sqlane_internals.js';
 import { recordedIds } from './store/schema_reads.js';
@@ -65,6 +66,7 @@ async function checkMigrations(core, where) {
  * @param {{ localMaxConcurrency: number, logger: import('./types.js').Logger | undefined }} options
  * @returns {{ mounts: import('./mounts.js').Mounts, worker: ReturnType<typeof createWorker>,
  *     registry: import('./registry.js').Registry, scheduler: import('./scheduler.js').Scheduler,
+ *     scheduleFiring: import('./schedule_firing.js').ScheduleFiring,
  *     start: () => Promise<void>, close: (options?: import('./types.js').CloseOptions) => Promise<void>,
  *     checkDrain: () => Promise<void>, isStarting: () => boolean, isDraining: () => boolean }} `isStarting`: a
  *     start() runs, its check of the server or its registration. `checkDrain`: the check of the migrations of
@@ -73,6 +75,8 @@ async function checkMigrations(core, where) {
 function buildRunner(core, { localMaxConcurrency, logger }) {
     const { store, defaults, hintChannel, testTimings } = core;
     const registry = createRegistry({ defaultTimeoutMs: defaults.timeoutMs });
+    /** @type {import('./schedule_firing.js').ScheduleFiring | null} Set below: the worker routes its hints to it */
+    let firing = null;
     const worker = createWorker({
         store,
         registry,
@@ -85,6 +89,8 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
         onEvent: core.onEvent,
         hintChannel,
         hintsAfterCommit: Boolean(core.adapter.notify),
+        // A hint may come before the commit of its write, unless by NOTIFY: then the firing reads again after it
+        onScheduleHint: lane => firing?.wake(lane, Boolean(core.adapter.notify)),
         timings: { pollIntervalMs: core.pollIntervalMs, progressIntervalMs: core.progressIntervalMs, ...testTimings },
         // Undocumented, for the tests of sqlane: the random start of the tie pointer
         random: testTimings.random ?? Math.random,
@@ -99,7 +105,21 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
         logger,
         timings: testTimings.schedules,
     });
-    const mounts = createMounts({ registry, scheduler, runner: worker });
+    const scheduleFiring = createScheduleFiring({
+        store,
+        defaults,
+        maxPayloadBytes: core.maxPayloadBytes,
+        notifyChannel: core.notifyChannel,
+        pollIntervalMs: core.pollIntervalMs,
+        onCreated: lane => core.wakeFor(lane, true),
+        emit: worker.emit,
+        logger,
+        timings: testTimings.scheduleFiring,
+    });
+
+    firing = scheduleFiring;
+
+    const mounts = createMounts({ registry, scheduler, runner: worker, firing: scheduleFiring });
     /** @type {Promise<void> | null} */
     let startPromise = null;
     /** start() runs: its registration of the schedules writes */
@@ -188,6 +208,7 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
 
                     if (!worker.isClosed()) {
                         scheduler.startRegistering();
+                        scheduleFiring.start();
                     }
                 },
             });
@@ -200,6 +221,7 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
         // close() ran during worker.start()
         if (!worker.isClosed()) {
             scheduler.start(read);
+            scheduleFiring.start();
         }
     }
 
@@ -239,7 +261,12 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
         closePromise ??= (async () => {
             const workerClosed = worker.close(closeOptions);
 
-            await Promise.all([scheduler.stop(), startPromise?.catch(() => {}), workerClosed]);
+            await Promise.all([
+                scheduler.stop(),
+                scheduleFiring.stop(),
+                startPromise?.catch(() => {}),
+                workerClosed,
+            ]);
         })();
 
         return closePromise;
@@ -273,6 +300,7 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
         isBusy: () => starting || drainChecking || worker.isBusy(),
         close,
         schedules: scheduler.entries,
+        onScheduleWrite: (lane, committed) => scheduleFiring.wake(lane, committed),
     };
 
     core.attach(attached);
@@ -282,6 +310,7 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
         worker,
         registry,
         scheduler,
+        scheduleFiring,
         start,
         close,
         checkDrain,
@@ -313,7 +342,7 @@ export function createRunner(sqlane, options = {}) {
     }
 
     const built = buildRunner(core, { localMaxConcurrency, logger });
-    const { worker, mounts, registry, scheduler } = built;
+    const { worker, mounts, registry, scheduler, scheduleFiring } = built;
     const { isDraining } = built;
 
     /**
@@ -373,6 +402,7 @@ export function createRunner(sqlane, options = {}) {
                 pausedLocally: worker.isPausedLocally(name),
                 running: registry.runningOf(name),
                 fairGroups: worker.claimsByGroup(name),
+                firesDatabaseSchedules: scheduleFiring.firesLane(name),
             };
         })),
         start: async () => {

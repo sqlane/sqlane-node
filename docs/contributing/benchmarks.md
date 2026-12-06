@@ -24,7 +24,11 @@ sends no statement more, which `run` checks.
 supported version in a container, and counts the statements, the rows and the blocks from the database's own
 statistics (`pg_stat_statements`, `performance_schema`). It runs one more: `paused_lane_blocked`, a lane that shares a
 key with a globally paused lane of 1000 blocked jobs, so each unblock of the key reads past them (its setup blocks
-them with one `UPDATE`). CI fails when a count leaves the range of
+them with one `UPDATE`). And two of the database-defined schedules: `schedule_database`, one time of 1000 of them
+(`every: '10s'`, one lane, fired by a `defineScheduleFiring`), and `idle_poll`, the read that a started runner with
+handlers of 1000 lanes and no such schedule makes at each poll (one statement; MariaDB two, 500 lanes each, below its
+`in_predicate_conversion_threshold`; its polls for due jobs are left out).
+CI fails when a count leaves the range of
 `bench/regression/snapshot.json`, with a margin of 2% for statements and 20% for rows and blocks; one more statement
 per operation leaves it in every scenario. A change of a hot path that adds or removes statements on purpose updates
 the snapshot: `pnpm bench:statements:update` runs each scenario 10 times and keeps the range (about 20 minutes).

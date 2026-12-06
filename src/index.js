@@ -7,6 +7,7 @@ export { defineHandler } from './define_handler.js';
 export { defineLane } from './define_lane.js';
 export { defineRateLimit } from './define_rate_limit.js';
 export { defineSchedule } from './define_schedule.js';
+export { defineScheduleFiring } from './define_schedule_firing.js';
 export { nextScheduledTimes } from './schedule_timing.js';
 export {
     ClosedError,
@@ -28,6 +29,9 @@ export {
     PayloadTooLargeError,
     RateLimitedError,
     RetryJobError,
+    ScheduleAlreadyExistsError,
+    ScheduleDefinedInCodeError,
+    ScheduleNotFoundError,
     ShutdownError,
     SqlaneError,
 } from './errors.js';
@@ -228,6 +232,21 @@ export {
  * @template {import('./types.js').LaneDefinition | string} [L=import('./types.js').LaneDefinition | string]
  */
 /** @typedef {import('./types.js').InvalidScheduleField} InvalidScheduleField */
+/**
+ * @typedef {import('./types.js').ScheduleItem<J>} ScheduleItem
+ * @template {import('./types.js').LaneDefinition} [J=import('./types.js').LaneDefinition]
+ */
+/**
+ * @typedef {import('./types.js').ScheduleChange<J>} ScheduleChange
+ * @template {import('./types.js').LaneDefinition | string} [J=import('./types.js').LaneDefinition | string]
+ */
+/** @typedef {import('./types.js').ScheduleField} ScheduleField */
+/** @typedef {import('./types.js').ScheduleWriteOutcome} ScheduleWriteOutcome */
+/** @typedef {import('./types.js').ScheduleWriteResult} ScheduleWriteResult */
+/**
+ * @typedef {import('./types.js').ScheduleFiring<P>} ScheduleFiring
+ * @template [P=any]
+ */
 /** @typedef {import('./types.js').SchedulePause} SchedulePause */
 /** @typedef {import('./types.js').ScheduleLastJob} ScheduleLastJob */
 /** @typedef {import('./types.js').FiringProblem} FiringProblem */

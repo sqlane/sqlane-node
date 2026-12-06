@@ -4,6 +4,7 @@ import { createSqlane } from './create_sqlane.js';
 import { defineHandler } from './define_handler.js';
 import { defineLane } from './define_lane.js';
 import { defineSchedule } from './define_schedule.js';
+import { defineScheduleFiring } from './define_schedule_firing.js';
 import { ClosedError, ConfigError, InvalidOptionsError } from './errors.js';
 
 /**
@@ -394,8 +395,10 @@ function recordSql(adapter) {
 }
 
 describe('getStatus', () => {
-    const IDLE_STATUS = { mounted: false, pausedLocally: false, running: 0, fairGroups: false };
-    const PAUSED_STATUS = { mounted: true, pausedLocally: true, running: 0, fairGroups: false };
+    const IDLE_STATUS = { mounted: false, pausedLocally: false, running: 0, fairGroups: false,
+        firesDatabaseSchedules: false };
+    const PAUSED_STATUS = { mounted: true, pausedLocally: true, running: 0, fairGroups: false,
+        firesDatabaseSchedules: true };
 
     test('a lane: mounted, paused here, its running jobs; a typo: not mounted', () => {
         const runner = createRunner(createSqlane({ adapter: fakeAdapter() }));
@@ -425,6 +428,20 @@ describe('getStatus', () => {
         expect(runner.getStatus(report).mounted).toBe(false);
         mount.unmount();
         expect(runner.getStatus(daily)).toStrictEqual({ mounted: false });
+    });
+
+    test('firesDatabaseSchedules: a handler of the lane or defineScheduleFiring(lane); a schedule alone does not', () => {
+        const runner = createRunner(createSqlane({ adapter: fakeAdapter() }));
+        const scheduleOnly = runner.mount([daily]);
+
+        expect(runner.getStatus(report).firesDatabaseSchedules).toBe(false);
+        scheduleOnly.unmount();
+
+        const firing = runner.mount([defineScheduleFiring(report)]);
+
+        expect(runner.getStatus(report)).toStrictEqual({ ...IDLE_STATUS, firesDatabaseSchedules: true });
+        firing.unmount();
+        expect(runner.getStatus(report).firesDatabaseSchedules).toBe(false);
     });
 });
 

@@ -1,4 +1,4 @@
-import type { BulkParams, BulkResult, CloseOptions, DrainOptions, DrainResult, DropOptions, EnqueueManyItem, EnqueueOptions, EnqueuePayload, EnqueueResult, GroupStatsOptions, GroupStatsPage, HandlerPayload, HandlerResult, JobFilter, JobPage, JobRecord, KeyStatsOptions, KeyStatsPage, LaneDefinition, LanePauseParams, LaneHandler, LaneRunStatus, LaneStats, ListJobsOptions, MigrateOptions, MigrationStatus, PauseGloballyOptions, RetryParams, RollbackOptions, ListSchedulesOptions, ScheduleDefinition, SchedulePage, ScheduleRecord, ScheduleRef, ScheduleRunStatus, SchemaProblems } from './types.js';
+import type { BulkParams, BulkResult, CloseOptions, DrainOptions, DrainResult, DropOptions, EnqueueManyItem, EnqueueOptions, EnqueuePayload, EnqueueResult, GroupStatsOptions, GroupStatsPage, HandlerPayload, HandlerResult, JobFilter, JobPage, JobRecord, KeyStatsOptions, KeyStatsPage, LaneDefinition, LanePauseParams, LaneHandler, LaneRunStatus, LaneStats, ListJobsOptions, MigrateOptions, MigrationStatus, PauseGloballyOptions, RetryParams, RollbackOptions, ListSchedulesOptions, ScheduleChange, ScheduleDefinition, ScheduleFiring, ScheduleItem, SchedulePage, ScheduleRecord, ScheduleRef, ScheduleRunStatus, ScheduleWriteResult, SchemaProblems } from './types.js';
 /**
  * The tables of sqlane: `sqlane.schema`. Each migration is tagged with the lowest version of sqlane that ships it.
  * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschemamigrate | schema}
@@ -222,6 +222,85 @@ export interface SqlaneSchedules<C = any> {
      */
     list(params?: ListSchedulesOptions): Promise<SchedulePage>;
     /**
+     * Creates a database-defined schedule: its first scheduled time is the first after the write, by the database
+     * clock (an `every` counts from the write). In your transaction, under a savepoint: a refusal writes nothing and
+     * leaves the transaction usable. The runners that mount a handler of the lane, or `defineScheduleFiring(lane)`,
+     * fire it.
+     * @param params `connection`: your transaction, or a pool (required). `schedule`: its lane definition, key, timing
+     *     and payload; `labels`, `catchUp`, `overlap`, `jitter`. `ifExists`: when the lane has a schedule with the key,
+     *     of either kind: `'throw'` (default, `ScheduleAlreadyExistsError`) or `'keep'` (outcome `'kept_existing'`).
+     * @returns Its outcome and next scheduled time.
+     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulescreate-and-createmany | schedules.create}
+     */
+    create<J extends LaneDefinition>(params: {
+        readonly connection: C;
+        readonly schedule: ScheduleItem<J>;
+        readonly ifExists?: 'throw' | 'keep';
+    }): Promise<ScheduleWriteResult>;
+    /**
+     * Creates 1 to 1000 database-defined schedules of one lane, with different keys, in one call.
+     * @param params As `create`, with `schedules`; `ifInvalid`: `'throw'` (default: one invalid item rejects the call,
+     *     nothing written) or `'report'` (outcome `'invalid'`, the others written).
+     * @returns One result per item, in order.
+     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulescreate-and-createmany | schedules.createMany}
+     */
+    createMany<J extends LaneDefinition>(params: {
+        readonly connection: C;
+        readonly schedules: readonly ScheduleItem<J>[];
+        readonly ifExists?: 'throw' | 'keep';
+        readonly ifInvalid?: 'throw' | 'report';
+    }): Promise<ScheduleWriteResult[]>;
+    /**
+     * Creates the schedule, or changes the given fields of the stored database-defined one. An omitted optional field
+     * gets its default on create and keeps its value on change. Never touches pauses or history. Throws
+     * `ScheduleDefinedInCodeError` for a code-defined key.
+     * @param params `connection` (required), `schedule`: as in `create`.
+     * @returns `'created'`, `'updated'` (with `changedFields`) or `'unchanged'` (nothing written).
+     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulesupsert-and-upsertmany | schedules.upsert}
+     */
+    upsert<J extends LaneDefinition>(params: {
+        readonly connection: C;
+        readonly schedule: ScheduleItem<J>;
+    }): Promise<ScheduleWriteResult>;
+    /**
+     * `upsert` of 1 to 1000 schedules of one lane, with different keys. A code-defined key: outcome
+     * `'defined_in_code'`, not written.
+     * @param params `connection` (required), `schedules`, `ifInvalid` (`'throw'` or `'report'`).
+     * @returns One result per item, in order.
+     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulesupsert-and-upsertmany | schedules.upsertMany}
+     */
+    upsertMany<J extends LaneDefinition>(params: {
+        readonly connection: C;
+        readonly schedules: readonly ScheduleItem<J>[];
+        readonly ifInvalid?: 'throw' | 'report';
+    }): Promise<ScheduleWriteResult[]>;
+    /**
+     * Changes the given fields of a database-defined schedule. `timing` and `payload` are replaced whole; a changed
+     * timing starts from the write. Throws `ScheduleNotFoundError` (unless `ifNotFound: 'report'`: outcome
+     * `'not_found'`) and `ScheduleDefinedInCodeError`.
+     * @param params `connection` (required), `schedule`: its lane (definition or name), key, and the fields to change.
+     * @returns `'updated'` (with `changedFields`), `'unchanged'` or `'not_found'`.
+     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulesupdate-and-updatemany | schedules.update}
+     */
+    update<J extends LaneDefinition | string>(params: {
+        readonly connection: C;
+        readonly schedule: ScheduleChange<J>;
+        readonly ifNotFound?: 'throw' | 'report';
+    }): Promise<ScheduleWriteResult>;
+    /**
+     * `update` of 1 to 1000 schedules of one lane, with different keys. A code-defined key: outcome
+     * `'defined_in_code'`.
+     * @param params `connection` (required), `schedules`, `ifNotFound`, `ifInvalid`.
+     * @returns One result per item, in order.
+     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulesupdate-and-updatemany | schedules.updateMany}
+     */
+    updateMany<J extends LaneDefinition | string>(params: {
+        readonly connection: C;
+        readonly schedules: readonly ScheduleChange<J>[];
+        readonly ifNotFound?: 'throw' | 'report';
+        readonly ifInvalid?: 'throw' | 'report';
+    }): Promise<ScheduleWriteResult[]>;
+    /**
      * Pauses a schedule in every process: no runner fires it; its scheduled times during the pause are skipped, with
      * no event. Stored in its row: it holds across restarts and deploys. No row yet: creates it, paused (pause before
      * the first deploy; `remove()` deletes the row of a typo). Idempotent.
@@ -335,11 +414,12 @@ export interface Runner {
      * with one name among the mounted lanes and their failure lanes, two maxes of one local limit, global limits
      * without a `timeout`, or a schedule whose job would be refused (payload size, limits); nothing is mounted then.
      * During `drain()`: a `ConfigError`. After `close()`: a `ClosedError`.
-     * @param parts Handlers from `defineHandler()` and schedules from `defineSchedule()`.
+     * @param parts Handlers from `defineHandler()`, schedules from `defineSchedule()`, and firings from
+     *     `defineScheduleFiring()`. A handler of a lane also fires its database-defined schedules.
      * @returns The mount: `unmount()` removes all its parts.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#runnermount | runner.mount}
      */
-    mount(parts: readonly (LaneHandler<any> | ScheduleDefinition<any>)[]): Mount;
+    mount(parts: readonly (LaneHandler<any> | ScheduleDefinition<any> | ScheduleFiring<any>)[]): Mount;
     /**
      * This process stops claiming the jobs of the lane, for the life of the runner: before it is mounted too, and
      * across an unmount and a mount. Its running jobs finish; its schedules go on; the enqueues of the lane in this

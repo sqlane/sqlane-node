@@ -65,3 +65,36 @@ export declare function stampCoverage(executor: Executor, p: string, scopes: {
  * @returns {Promise<import('./fire_slots.js').FireResult>}
  */
 export declare function fireSlots(executor: Executor, p: string, params: import('./fire_slots.js').FireParams): Promise<import('./fire_slots.js').FireResult>;
+/**
+ * @param {Executor} executor In a queue transaction.
+ * @param {string} p
+ * @param {import('./fire_slots.js').DatabaseFireParams} params
+ * @returns {Promise<import('./fire_slots.js').FireResult>}
+ */
+export declare function fireDatabaseSlots(executor: Executor, p: string, params: import('./fire_slots.js').DatabaseFireParams): Promise<import('./fire_slots.js').FireResult>;
+/**
+ * The soonest `fire_at` of the database-defined schedules of each lane: one index descent per lane. The lanes without
+ * a row that fires (none, or all paused) are left out.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {string[]} lanes
+ * @returns {Promise<{ dbNowMs: number | null, lanes: { lane: string, fireAtMs: number }[] }>}
+ */
+export declare function readDatabaseLanes(executor: Executor, p: string, lanes: string[]): Promise<{
+    dbNowMs: number | null;
+    lanes: {
+        lane: string;
+        fireAtMs: number;
+    }[];
+}>;
+/**
+ * Inserts the missing coverage rows of scopes, covered from the database time.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {{ lane: string, scope: string }[]} scopes
+ * @returns {Promise<void>}
+ */
+export declare function insertCoverage(executor: Executor, p: string, scopes: {
+    lane: string;
+    scope: string;
+}[]): Promise<void>;

@@ -149,6 +149,36 @@
                 "min": 5106,
                 "max": 5144
             }
+        },
+        "schedule_database": {
+            "operations": 1000,
+            "statements": {
+                "min": 64,
+                "max": 64
+            },
+            "rows": {
+                "min": 3012,
+                "max": 3012
+            },
+            "blocks": {
+                "min": 38884,
+                "max": 40864
+            }
+        },
+        "idle_poll": {
+            "operations": 10,
+            "statements": {
+                "min": 10,
+                "max": 10
+            },
+            "rows": {
+                "min": 0,
+                "max": 0
+            },
+            "blocks": {
+                "min": 20000,
+                "max": 20000
+            }
         }
     },
     "mysql-8.4": {
@@ -296,6 +326,36 @@
             "rows": {
                 "min": 1505,
                 "max": 1507
+            },
+            "blocks": {
+                "min": 0,
+                "max": 0
+            }
+        },
+        "schedule_database": {
+            "operations": 1000,
+            "statements": {
+                "min": 116,
+                "max": 116
+            },
+            "rows": {
+                "min": 3012,
+                "max": 3012
+            },
+            "blocks": {
+                "min": 0,
+                "max": 0
+            }
+        },
+        "idle_poll": {
+            "operations": 10,
+            "statements": {
+                "min": 10,
+                "max": 10
+            },
+            "rows": {
+                "min": 0,
+                "max": 0
             },
             "blocks": {
                 "min": 0,
@@ -453,6 +513,36 @@
                 "min": 0,
                 "max": 0
             }
+        },
+        "schedule_database": {
+            "operations": 1000,
+            "statements": {
+                "min": 115,
+                "max": 116
+            },
+            "rows": {
+                "min": 13012,
+                "max": 14012
+            },
+            "blocks": {
+                "min": 0,
+                "max": 0
+            }
+        },
+        "idle_poll": {
+            "operations": 10,
+            "statements": {
+                "min": 20,
+                "max": 20
+            },
+            "rows": {
+                "min": 0,
+                "max": 0
+            },
+            "blocks": {
+                "min": 0,
+                "max": 0
+            }
         }
     },
     "mariadb-11.8": {
@@ -600,6 +690,36 @@
             "rows": {
                 "min": 1505,
                 "max": 1507
+            },
+            "blocks": {
+                "min": 0,
+                "max": 0
+            }
+        },
+        "schedule_database": {
+            "operations": 1000,
+            "statements": {
+                "min": 116,
+                "max": 116
+            },
+            "rows": {
+                "min": 3023,
+                "max": 3023
+            },
+            "blocks": {
+                "min": 0,
+                "max": 0
+            }
+        },
+        "idle_poll": {
+            "operations": 10,
+            "statements": {
+                "min": 20,
+                "max": 20
+            },
+            "rows": {
+                "min": 0,
+                "max": 0
             },
             "blocks": {
                 "min": 0,
@@ -756,6 +876,36 @@
             "blocks": {
                 "min": 5112,
                 "max": 5161
+            }
+        },
+        "schedule_database": {
+            "operations": 1000,
+            "statements": {
+                "min": 64,
+                "max": 64
+            },
+            "rows": {
+                "min": 3012,
+                "max": 3012
+            },
+            "blocks": {
+                "min": 38884,
+                "max": 40864
+            }
+        },
+        "idle_poll": {
+            "operations": 10,
+            "statements": {
+                "min": 10,
+                "max": 10
+            },
+            "rows": {
+                "min": 0,
+                "max": 0
+            },
+            "blocks": {
+                "min": 20000,
+                "max": 20000
             }
         }
     }

@@ -5,6 +5,7 @@ import { defineConcurrencyLimit } from './define_concurrency_limit.js';
 import { defineHandler } from './define_handler.js';
 import { defineLane } from './define_lane.js';
 import { defineSchedule } from './define_schedule.js';
+import { defineScheduleFiring } from './define_schedule_firing.js';
 import { ConfigError } from './errors.js';
 import { createHintChannel } from './hint_channel.js';
 import { createMounts } from './mounts.js';
@@ -34,6 +35,8 @@ const NO_RECOVERY_WORK = { stale: [], lingers: false, orphans: false, blocked: f
  *     holds Held awaits of the store.
  * @property {{ onProbe: ((lanes: string[] | null) => void) | null }} hooks Called by the store.
  * @property {() => number} turns The full turns of the dispatcher so far: its reads of the handled lanes.
+ * @property {Map<string, number>} firing The lanes whose database-defined schedules this process fires, with their
+ *     count of mounts.
  */
 
 /** @type {Harness[]} */
@@ -182,9 +185,20 @@ function harness({ localMaxConcurrency = 10, random = () => 0 } = {}) {
         emit: () => {},
         logger: undefined,
     });
-    const mounts = createMounts({ registry, scheduler, runner });
+    /** @type {Map<string, number>} */
+    const firing = new Map();
+    const mounts = createMounts({
+        registry,
+        scheduler,
+        runner,
+        firing: {
+            add: ({ name }) => firing.set(name, (firing.get(name) ?? 0) + 1),
+            remove: ({ name }) => firing.set(name, (firing.get(name) ?? 0) - 1),
+        },
+    });
     /** @type {Harness} */
     const made = {
+        firing,
         runner,
         registry,
         scheduler,
@@ -263,6 +277,20 @@ const ping = defineLane({ name: 'ping' });
 const pong = defineLane({ name: 'pong' });
 
 describe('mount and unmount', () => {
+    test('a handler and a firing part fire the lane\'s database-defined schedules, until their unmount', () => {
+        const { mounts, firing, registry } = harness();
+        const reports = defineLane({ name: 'reports' });
+        const handled = mounts.mount([defineHandler(ping, async () => {})]);
+        const fired = mounts.mount([defineScheduleFiring(reports), defineScheduleFiring(ping)]);
+
+        expect(Object.fromEntries(firing)).toStrictEqual({ ping: 2, reports: 1 });
+        // A firing part runs no job
+        expect(registry.getEntry('reports')).toBeUndefined();
+        handled.unmount();
+        fired.unmount();
+        expect(Object.fromEntries(firing)).toStrictEqual({ ping: 0, reports: 0 });
+    });
+
     test('a mount after start() claims its due jobs at once, before the next poll', async () => {
         const { runner, mounts, addJob } = harness();
         const { handler, calls, release } = heldHandler();

@@ -319,8 +319,11 @@ export function postgresMigrations(p) {
                     AND length(id) > length(lane) + 35
                     AND id ~ ':[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
                  ON CONFLICT DO NOTHING`,
+                // The fire of the database-defined schedules of a lane: its due rows, the soonest first
+                `CREATE INDEX IF NOT EXISTS ${p}schedules_firing ON ${p}schedules (defined_in, lane, fire_at)`,
             ],
             down: [
+                `DROP INDEX IF EXISTS ${p}schedules_firing`,
                 `DROP TABLE IF EXISTS ${p}schedule_coverage`,
                 `DROP TABLE IF EXISTS ${p}schedule_unfinished_jobs`,
                 `DROP INDEX IF EXISTS ${p}schedules_lane_key`,

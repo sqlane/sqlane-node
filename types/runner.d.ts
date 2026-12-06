@@ -60,6 +60,11 @@ export type RunnerParams = {
      */
     hintsAfterCommit: boolean;
     /**
+     * A hint `s:<lane>`: a write of the database-defined schedules of
+     * the lane (schedule_firing.js).
+     */
+    onScheduleHint?: (lane: string) => void;
+    /**
      * For tests.
      */
     timings?: Partial<Timings>;
@@ -163,6 +168,8 @@ export type Runner = {
  * @property {import('./hint_channel.js').HintChannel} hintChannel
  * @property {boolean} hintsAfterCommit The hints come after the commit of their enqueue (PostgreSQL NOTIFY): they wake
  *     at once, with no re-probes.
+ * @property {(lane: string) => void} [onScheduleHint] A hint `s:<lane>`: a write of the database-defined schedules of
+ *     the lane (schedule_firing.js).
  * @property {Partial<Timings>} [timings] For tests.
  * @property {() => number} [random] For tests: the random start of the tie pointer.
  */
@@ -202,4 +209,4 @@ export type Runner = {
  * @param {RunnerParams} params
  * @returns {Runner}
  */
-export declare function createRunner({ store, registry, localMaxConcurrency, defaults, maxPayloadBytes, maxProgressBytes, cleanup, logger, onEvent, hintChannel, hintsAfterCommit, timings, random, }: RunnerParams): Runner;
+export declare function createRunner({ store, registry, localMaxConcurrency, defaults, maxPayloadBytes, maxProgressBytes, cleanup, logger, onEvent, hintChannel, hintsAfterCommit, onScheduleHint, timings, random, }: RunnerParams): Runner;

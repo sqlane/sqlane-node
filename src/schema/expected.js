@@ -96,8 +96,13 @@ const MYSQL = {
             ['last_job_scheduled_at', 'datetime(3)', false, SCHEDULES],
             ['last_job_late', 'tinyint', false, SCHEDULES],
             ['definition_hash', `varchar(64)${ASCII}`, false, SCHEDULES],
+            ['write_token', `varchar(26)${ASCII}`, false, SCHEDULES],
         ],
-        indexes: [['PRIMARY', 'unique (id)'], ['schedules_lane_key', 'unique (lane, key)', SCHEDULES]],
+        indexes: [
+            ['PRIMARY', 'unique (id)'],
+            ['schedules_lane_key', 'unique (lane, key)', SCHEDULES],
+            ['schedules_firing', '(defined_in, lane, fire_at)', SCHEDULES],
+        ],
     },
     schedule_unfinished_jobs: {
         migration: SCHEDULES,
@@ -263,7 +268,11 @@ const POSTGRES = {
             ['last_job_late', 'boolean', false, SCHEDULES],
             ['definition_hash', `${VARCHAR}(64)${C}`, false, SCHEDULES],
         ],
-        indexes: [['schedules_pkey', 'unique (id)'], ['schedules_lane_key', 'unique (lane, key)', SCHEDULES]],
+        indexes: [
+            ['schedules_pkey', 'unique (id)'],
+            ['schedules_lane_key', 'unique (lane, key)', SCHEDULES],
+            ['schedules_firing', '(defined_in, lane, fire_at)', SCHEDULES],
+        ],
     },
     schedule_unfinished_jobs: {
         migration: SCHEDULES,

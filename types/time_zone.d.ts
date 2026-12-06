@@ -5,8 +5,9 @@
 export declare function isTimeZone(timeZone: unknown): boolean;
 /**
  * The name of a zone in its usual case: `'utc'` gives `'UTC'`, `'europe/berlin'` gives `'Europe/Berlin'`. The UTC
- * aliases give `'UTC'`, the fast path. Other aliases stay as given: the canonical name of an alias differs between the
- * ICU versions of Node.js, and the spec of a schedule must be the same in every process.
+ * aliases give `'UTC'`, the fast path. Other aliases keep their name, in its case (`'us/pacific'` gives
+ * `'US/Pacific'`), not their canonical name: it differs between the ICU versions of Node.js, and the spec of a
+ * schedule must be the same in every process.
  * @param {string} timeZone Known to Intl.
  * @returns {string}
  */

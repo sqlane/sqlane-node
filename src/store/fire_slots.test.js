@@ -139,6 +139,9 @@ describe('runFire', () => {
             ],
             busy: ['report:c'],
             deferred: [],
+            failed: [],
+            unreadable: [],
+            locked: 2,
         });
     });
 
@@ -229,6 +232,7 @@ describe('runFire', () => {
 
         expect(calls.insertMissing).toStrictEqual([['report:a']]);
         expect(calls.insertJobs).toStrictEqual([]);
-        expect(result).toStrictEqual({ clock: null, decided: [], busy: ['report:a', 'report:b'], deferred: [] });
+        expect(result).toStrictEqual({ clock: null, decided: [], busy: ['report:a', 'report:b'], deferred: [], failed: [],
+            unreadable: [], locked: 0 });
     });
 });

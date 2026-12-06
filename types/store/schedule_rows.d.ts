@@ -54,43 +54,12 @@ export type RowStatements = {
         scope: string;
     }[], nowMs: number) => Promise<void>;
 };
-/** @typedef {import('../types.js').Executor} Executor */
-/** @typedef {import('./fire_slots.js').ScheduleRow} ScheduleRow */
-/** @typedef {import('./fire_slots.js').ClockSample} ClockSample */
-/** @typedef {import('../schedule.js').ScheduleCopy} ScheduleCopy */
 /**
- * A new row of a code-defined schedule.
- * @typedef {object} NewRow
- * @property {string} id
- * @property {string} lane
- * @property {string} key
- * @property {ScheduleCopy} copy
- * @property {number | null} nextMs
- * @property {number | null} nextDueMs
- * @property {number} createdAtMs Scheduled times at or before it never fire.
+ * @param {Record<string, unknown>} row The definition columns of a row (`<dialect>_schedules.js`), `payload` as
+ *     `payload_json` text.
+ * @returns {import('./fire_slots.js').DefinitionColumns}
  */
-/**
- * A definition copy to write to an existing code-defined row, with its next time (none while paused).
- * @typedef {object} CopyWrite
- * @property {string} id
- * @property {ScheduleCopy} copy
- * @property {number | null} nextMs
- * @property {number | null} nextDueMs
- * @property {{ lastSlotMs: number | null } | null} ifUnchanged A registration: the row's latest handled time, as read
- *     without a lock; the next time is written only while it holds (a fire that committed since wrote its own). Null:
- *     always (the fire, under the row's lock).
- */
-/**
- * @typedef {object} RowStatements
- * @property {(executor: Executor, p: string, ids: string[], now: () => number)
- *     => Promise<{ clock: ClockSample, rows: ScheduleRow[] }>} readRows No lock; the clock also when no row matches.
- * @property {(executor: Executor, p: string, rows: NewRow[]) => Promise<void>} insertRows An existing row (same id,
- *     or same lane and key) stays.
- * @property {(executor: Executor, p: string, writes: CopyWrite[]) => Promise<void>} writeCopies Code-defined rows
- *     only; the next time only while not paused.
- * @property {(executor: Executor, p: string, scopes: { lane: string, scope: string }[], nowMs: number)
- *     => Promise<void>} insertCoverage The missing rows, covered from now.
- */
+export declare function definitionOf(row: Record<string, unknown>): import('./fire_slots.js').DefinitionColumns;
 /**
  * @param {ScheduleCopy} copy
  * @returns {Record<string, unknown>} The columns of the definition copy, by name.

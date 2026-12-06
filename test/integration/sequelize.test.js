@@ -9,6 +9,7 @@ import { createSqlane, defineConcurrencyLimit, defineLane } from '../../src/inde
 import { poolTransactionIsolation, readCommitted, readsAcrossCommit } from './helpers/isolation.js';
 import { preparedAfterAJob, SQLANE_STATEMENTS_SQL } from './helpers/prepared_statements.js';
 import { checkJobsBulk } from './helpers/jobs_bulk_checks.js';
+import { checkScheduleWrites } from './helpers/schedule_write_checks.js';
 import { checkJobsRead } from './helpers/jobs_read_checks.js';
 import { checkForwardAndProgress, checkReplyEnd, checkReplyEnqueue } from './helpers/reply_checks.js';
 import { checkSchemaChanges, SCHEMA_CHANGES } from './helpers/schema_checks.js';
@@ -179,6 +180,16 @@ describe.each(SEQUELIZE_DIALECTS)('sequelize, dialect %s', (sequelizeDialect) =>
         const { sqlane } = await freshSqlane();
 
         await expect(checkJobsBulk(
+            sqlane,
+            sequelize,
+            func => sequelize.transaction(t => func(t)),
+        )).resolves.toBeUndefined();
+    });
+
+    test('sqlane.schedules: writes through the adapter; a refusal in its transaction leaves it usable', async () => {
+        const { sqlane } = await freshSqlane();
+
+        await expect(checkScheduleWrites(
             sqlane,
             sequelize,
             func => sequelize.transaction(t => func(t)),

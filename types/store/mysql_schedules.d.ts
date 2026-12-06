@@ -60,3 +60,48 @@ export type FireSlots = (executor: Executor, p: string, params: import('./fire_s
 export declare function fireSlotsWith(insertJobs: typeof insertJobsMysql): FireSlots;
 /** @type {FireSlots} */
 export declare const fireSlots: FireSlots;
+export type FireDatabaseSlots = (executor: Executor, p: string, params: import('./fire_slots.js').DatabaseFireParams) => Promise<import('./fire_slots.js').FireResult>;
+/**
+ * @typedef {(executor: Executor, p: string, params: import('./fire_slots.js').DatabaseFireParams)
+ *     => Promise<import('./fire_slots.js').FireResult>} FireDatabaseSlots Call it in a queue transaction.
+ */
+/**
+ * The fire of the database-defined schedules of a lane, with the insert of the jobs of a dialect.
+ * @param {typeof insertJobsMysql} insertJobs
+ * @returns {FireDatabaseSlots}
+ */
+export declare function fireDatabaseSlotsWith(insertJobs: typeof insertJobsMysql): FireDatabaseSlots;
+/** @type {FireDatabaseSlots} */
+export declare const fireDatabaseSlots: FireDatabaseSlots;
+export type ReadDatabaseLanes = (executor: Executor, p: string, lanes: string[]) => Promise<{
+    dbNowMs: number | null;
+    lanes: {
+        lane: string;
+        fireAtMs: number;
+    }[];
+}>;
+/**
+ * @typedef {(executor: Executor, p: string, lanes: string[])
+ *     => Promise<{ dbNowMs: number | null, lanes: { lane: string, fireAtMs: number }[] }>} ReadDatabaseLanes
+ */
+/**
+ * The soonest `fire_at` of the database-defined schedules of each lane: a loose index scan of (defined_in, lane,
+ * fire_at), one dive per lane. The lanes without a row that fires (none, or all paused) are left out.
+ * @param {number} maxLanes The most lanes of one statement. MariaDB turns an `IN` list of 1000 values or more
+ *     (`in_predicate_conversion_threshold`) into a join that reads every database-defined row: 500 there.
+ * @returns {ReadDatabaseLanes}
+ */
+export declare function readDatabaseLanesBy(maxLanes: number): ReadDatabaseLanes;
+/** MySQL: no conversion of an `IN` list; its range optimizer takes thousands of values */
+export declare const readDatabaseLanes: ReadDatabaseLanes;
+/**
+ * Inserts the missing coverage rows of scopes, covered from the database time.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {{ lane: string, scope: string }[]} scopes
+ * @returns {Promise<void>}
+ */
+export declare function insertCoverage(executor: Executor, p: string, scopes: {
+    lane: string;
+    scope: string;
+}[]): Promise<void>;

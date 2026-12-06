@@ -5,8 +5,9 @@ export { defineHandler } from './define_handler.js';
 export { defineLane } from './define_lane.js';
 export { defineRateLimit } from './define_rate_limit.js';
 export { defineSchedule } from './define_schedule.js';
+export { defineScheduleFiring } from './define_schedule_firing.js';
 export { nextScheduledTimes } from './schedule_timing.js';
-export { ClosedError, ConfigError, DrainTimeoutError, FatalJobError, IgnoredJobsError, InvalidConcurrencyLimitError, InvalidOptionsError, InvalidRateLimitError, InvalidResultError, InvalidScheduleError, JobCancelledError, JobRemovedError, JobTimeoutError, LeaseLostError, MigrationLockTimeoutError, MissingPayloadError, PayloadTooLargeError, RateLimitedError, RetryJobError, ShutdownError, SqlaneError, } from './errors.js';
+export { ClosedError, ConfigError, DrainTimeoutError, FatalJobError, IgnoredJobsError, InvalidConcurrencyLimitError, InvalidOptionsError, InvalidRateLimitError, InvalidResultError, InvalidScheduleError, JobCancelledError, JobRemovedError, JobTimeoutError, LeaseLostError, MigrationLockTimeoutError, MissingPayloadError, PayloadTooLargeError, RateLimitedError, RetryJobError, ScheduleAlreadyExistsError, ScheduleDefinedInCodeError, ScheduleNotFoundError, ShutdownError, SqlaneError, } from './errors.js';
 export type Adapter<C> = import('./types.js').Adapter<C>;
 export type Sqlane<C> = import('./types.js').Sqlane<C>;
 export type SqlaneJobs<C = any> = import('./sqlane.js').SqlaneJobs<C>;
@@ -98,6 +99,12 @@ export type Overlap = import('./types.js').Overlap;
 export type DefinedIn = import('./types.js').DefinedIn;
 export type ScheduleRef<L extends import('./types.js').LaneDefinition | string = import('./types.js').LaneDefinition | string> = import('./types.js').ScheduleRef<L>;
 export type InvalidScheduleField = import('./types.js').InvalidScheduleField;
+export type ScheduleItem<J extends import('./types.js').LaneDefinition = import('./types.js').LaneDefinition> = import('./types.js').ScheduleItem<J>;
+export type ScheduleChange<J extends import('./types.js').LaneDefinition | string = import('./types.js').LaneDefinition | string> = import('./types.js').ScheduleChange<J>;
+export type ScheduleField = import('./types.js').ScheduleField;
+export type ScheduleWriteOutcome = import('./types.js').ScheduleWriteOutcome;
+export type ScheduleWriteResult = import('./types.js').ScheduleWriteResult;
+export type ScheduleFiring<P = any> = import('./types.js').ScheduleFiring<P>;
 export type SchedulePause = import('./types.js').SchedulePause;
 export type ScheduleLastJob = import('./types.js').ScheduleLastJob;
 export type FiringProblem = import('./types.js').FiringProblem;
@@ -305,6 +312,21 @@ export type SqlaneEvent = import('./types.js').SqlaneEvent;
  * @template {import('./types.js').LaneDefinition | string} [L=import('./types.js').LaneDefinition | string]
  */
 /** @typedef {import('./types.js').InvalidScheduleField} InvalidScheduleField */
+/**
+ * @typedef {import('./types.js').ScheduleItem<J>} ScheduleItem
+ * @template {import('./types.js').LaneDefinition} [J=import('./types.js').LaneDefinition]
+ */
+/**
+ * @typedef {import('./types.js').ScheduleChange<J>} ScheduleChange
+ * @template {import('./types.js').LaneDefinition | string} [J=import('./types.js').LaneDefinition | string]
+ */
+/** @typedef {import('./types.js').ScheduleField} ScheduleField */
+/** @typedef {import('./types.js').ScheduleWriteOutcome} ScheduleWriteOutcome */
+/** @typedef {import('./types.js').ScheduleWriteResult} ScheduleWriteResult */
+/**
+ * @typedef {import('./types.js').ScheduleFiring<P>} ScheduleFiring
+ * @template [P=any]
+ */
 /** @typedef {import('./types.js').SchedulePause} SchedulePause */
 /** @typedef {import('./types.js').ScheduleLastJob} ScheduleLastJob */
 /** @typedef {import('./types.js').FiringProblem} FiringProblem */

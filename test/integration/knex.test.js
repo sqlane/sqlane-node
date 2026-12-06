@@ -9,6 +9,7 @@ import { knexAdapter } from '../../src/adapters/knex.js';
 import { poolTransactionIsolation, readCommitted, readsAcrossCommit } from './helpers/isolation.js';
 import { preparedAfterAJob, SQLANE_STATEMENTS_SQL } from './helpers/prepared_statements.js';
 import { checkJobsBulk } from './helpers/jobs_bulk_checks.js';
+import { checkScheduleWrites } from './helpers/schedule_write_checks.js';
 import { checkJobsRead } from './helpers/jobs_read_checks.js';
 import { checkForwardAndProgress, checkReplyEnd, checkReplyEnqueue } from './helpers/reply_checks.js';
 import { checkSchemaChanges, SCHEMA_CHANGES } from './helpers/schema_checks.js';
@@ -166,6 +167,16 @@ describe.each(CLIENTS)('knex, client %s', (client) => {
         const { sqlane } = await freshSqlane();
 
         await expect(checkJobsBulk(
+            sqlane,
+            knex,
+            func => knex.transaction(trx => func(trx)),
+        )).resolves.toBeUndefined();
+    });
+
+    test('sqlane.schedules: writes through the adapter; a refusal in its transaction leaves it usable', async () => {
+        const { sqlane } = await freshSqlane();
+
+        await expect(checkScheduleWrites(
             sqlane,
             knex,
             func => knex.transaction(trx => func(trx)),
