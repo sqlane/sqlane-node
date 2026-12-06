@@ -325,7 +325,9 @@ describe('pause and resume', () => {
         const { pauses } = /** @type {any} */ (await get(sqlane, 'a'));
 
         expect(pauses.map((/** @type {any} */ pause) => pause.reason)).toStrictEqual(['later', 'waited']);
-        expect(pauses[0].pausedAt.getTime()).toBeLessThan(pauses[1].pausedAt.getTime());
+        // The waited pause reads its time after the lock: never before the later one (the same millisecond when the
+        // commit and its read come within one)
+        expect(pauses[0].pausedAt.getTime()).toBeLessThanOrEqual(pauses[1].pausedAt.getTime());
     });
 
     test('upsert and update of a paused schedule keep its reasons and no next time (Q5 in the scenarios)', async () => {
