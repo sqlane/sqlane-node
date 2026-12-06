@@ -308,6 +308,131 @@ export function mysqlMigrations(p) {
             ],
             down: [`DROP TABLE IF EXISTS ${p}progress`],
         },
+        {
+            // 11.0: schedules stored as data. The row of a schedule holds its key, its definition (for a
+            // code-defined one, a copy that its runners write), its next time and its last job. The 10.x rows are
+            // converted: the key from the id, the timing from the spec ('unknown': none), a keyless 9.x row
+            // deleted (inert). Then the unfinished jobs of each schedule (for `overlap: 'prevent'`), filled from
+            // the jobs with the id of a scheduled time, and the coverage of each scope: when runners fired it.
+            // Each step runs again after a cut run: its guard, or a WHERE that matches nothing the second time.
+            // Its down puts the spec back from the timing, 'unknown' without one.
+            id: '0014_schedules_as_data',
+            version: '11.0.0',
+            statements: [
+                {
+                    unlessColumnExists: [`${p}schedules`, 'key'],
+                    sql: `ALTER TABLE ${p}schedules
+                    ADD COLUMN \`key\` VARCHAR(64) ${ASCII} NULL,
+                    ADD COLUMN defined_in VARCHAR(8) ${ASCII} NOT NULL DEFAULT 'code',
+                    ADD COLUMN timing_cron VARCHAR(256) ${ASCII} NULL,
+                    ADD COLUMN timing_time_zone VARCHAR(64) ${ASCII} NULL,
+                    ADD COLUMN timing_every_ms BIGINT NULL,
+                    ADD COLUMN every_from DATETIME(3) NULL,
+                    ADD COLUMN payload JSON NULL,
+                    ADD COLUMN catch_up VARCHAR(8) ${ASCII} NOT NULL DEFAULT 'latest',
+                    ADD COLUMN overlap VARCHAR(8) ${ASCII} NOT NULL DEFAULT 'allow',
+                    ADD COLUMN jitter_ms BIGINT NULL,
+                    ADD COLUMN jitter_offset_ms BIGINT NOT NULL DEFAULT 0,
+                    ADD COLUMN next_scheduled_at DATETIME(3) NULL,
+                    ADD COLUMN fire_at DATETIME(3) NULL,
+                    ADD COLUMN last_job_scheduled_at DATETIME(3) NULL,
+                    ADD COLUMN last_job_late BOOLEAN NULL,
+                    ADD COLUMN definition_hash VARCHAR(64) ${ASCII} NULL,
+                    MODIFY last_slot_at DATETIME(3) NULL`,
+                },
+                {
+                    ifColumnExists: [`${p}schedules`, 'spec'],
+                    sql: `DELETE FROM ${p}schedules WHERE LOCATE(':', id) = 0`,
+                },
+                {
+                    ifColumnExists: [`${p}schedules`, 'spec'],
+                    sql: `UPDATE ${p}schedules
+                        SET \`key\` = SUBSTRING(id, LOCATE(':', id) + 1),
+                            timing_time_zone = CASE WHEN spec LIKE 'cron %' THEN SUBSTRING_INDEX(spec, ' ', -1) END,
+                            timing_cron = CASE WHEN spec LIKE 'cron %'
+                                THEN SUBSTRING(spec, 6, CHAR_LENGTH(spec) - 6 - CHAR_LENGTH(SUBSTRING_INDEX(spec, ' ', -1)))
+                            END,
+                            timing_every_ms = CASE WHEN spec REGEXP '^every [0-9]+$' THEN CAST(SUBSTRING(spec, 7) AS UNSIGNED) END,
+                            every_from = CASE WHEN spec REGEXP '^every [0-9]+$' THEN '1970-01-01' END
+                      WHERE \`key\` IS NULL`,
+                },
+                {
+                    unlessIndexExists: [`${p}schedules`, `${p}schedules_lane_key`],
+                    sql: `ALTER TABLE ${p}schedules MODIFY \`key\` VARCHAR(64) ${ASCII} NOT NULL,
+                        ADD UNIQUE KEY ${p}schedules_lane_key (lane, \`key\`)`,
+                },
+                {
+                    ifColumnExists: [`${p}schedules`, 'spec'],
+                    sql: `ALTER TABLE ${p}schedules DROP COLUMN spec`,
+                },
+                `CREATE TABLE IF NOT EXISTS ${p}schedule_unfinished_jobs (
+                    lane VARCHAR(128) ${ASCII} NOT NULL,
+                    schedule_key VARCHAR(64) ${ASCII} NOT NULL,
+                    job_id VARCHAR(255) ${ASCII} NOT NULL,
+                    PRIMARY KEY (lane, schedule_key, job_id)
+                ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_bin`,
+                `CREATE TABLE IF NOT EXISTS ${p}schedule_coverage (
+                    lane VARCHAR(128) ${ASCII} NOT NULL,
+                    scope VARCHAR(64) ${ASCII} NOT NULL,
+                    covered_since DATETIME(3) NOT NULL,
+                    last_fired_at DATETIME(3) NULL,
+                    PRIMARY KEY (lane, scope)
+                ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_bin`,
+                // The id of a scheduled time: <lane>:schedule:<key>:<ISO time>, the key between them
+                `INSERT IGNORE INTO ${p}schedule_unfinished_jobs (lane, schedule_key, job_id)
+                 SELECT lane, SUBSTRING(id, CHAR_LENGTH(lane) + 11, CHAR_LENGTH(id) - CHAR_LENGTH(lane) - 35), id
+                   FROM ${p}jobs
+                  WHERE status IN ('pending', 'blocked', 'running')
+                    AND LEFT(id, CHAR_LENGTH(lane) + 10) = CONCAT(lane, ':schedule:')
+                    AND CHAR_LENGTH(id) > CHAR_LENGTH(lane) + 35
+                    AND id REGEXP ':[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'`,
+            ],
+            down: [
+                `DROP TABLE IF EXISTS ${p}schedule_coverage`,
+                `DROP TABLE IF EXISTS ${p}schedule_unfinished_jobs`,
+                {
+                    ifIndexExists: [`${p}schedules`, `${p}schedules_lane_key`],
+                    sql: `ALTER TABLE ${p}schedules DROP KEY ${p}schedules_lane_key`,
+                },
+                {
+                    unlessColumnExists: [`${p}schedules`, 'spec'],
+                    sql: `ALTER TABLE ${p}schedules ADD COLUMN spec VARCHAR(512) ${ASCII} NULL`,
+                },
+                {
+                    ifColumnExists: [`${p}schedules`, 'key'],
+                    sql: `UPDATE ${p}schedules
+                        SET spec = CASE
+                                WHEN timing_cron IS NOT NULL THEN CONCAT('cron ', timing_cron, ' ', timing_time_zone)
+                                WHEN timing_every_ms IS NOT NULL THEN CONCAT('every ', timing_every_ms)
+                                ELSE 'unknown'
+                            END,
+                            last_slot_at = COALESCE(last_slot_at, created_at)
+                      WHERE spec IS NULL`,
+                },
+                {
+                    ifColumnExists: [`${p}schedules`, 'key'],
+                    sql: `ALTER TABLE ${p}schedules
+                        MODIFY spec VARCHAR(512) ${ASCII} NOT NULL,
+                        MODIFY last_slot_at DATETIME(3) NOT NULL,
+                        DROP COLUMN \`key\`,
+                        DROP COLUMN defined_in,
+                        DROP COLUMN timing_cron,
+                        DROP COLUMN timing_time_zone,
+                        DROP COLUMN timing_every_ms,
+                        DROP COLUMN every_from,
+                        DROP COLUMN payload,
+                        DROP COLUMN catch_up,
+                        DROP COLUMN overlap,
+                        DROP COLUMN jitter_ms,
+                        DROP COLUMN jitter_offset_ms,
+                        DROP COLUMN next_scheduled_at,
+                        DROP COLUMN fire_at,
+                        DROP COLUMN last_job_scheduled_at,
+                        DROP COLUMN last_job_late,
+                        DROP COLUMN definition_hash`,
+                },
+            ],
+        },
     ];
 }
 

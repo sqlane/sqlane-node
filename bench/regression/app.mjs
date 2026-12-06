@@ -543,7 +543,11 @@ if (role === 'setup') {
 } else if (role === 'scheduler') {
     // The schedules of all names, no handler; a key: the schedules of 10.0 have one
     if (runner) {
-        runner.mount(definitions.map(definition => lib.defineSchedule(definition, { key: 's', every: String(args.every) })));
+        // 11.0 (with nextScheduledTimes): a timing; before, `every` at the top
+        const every = String(args.every);
+        const options = lib.nextScheduledTimes ? { key: 's', timing: { every } } : { key: 's', every };
+
+        runner.mount(definitions.map(definition => lib.defineSchedule(definition, options)));
         await runner.start();
     } else {
         for (const definition of definitions) {

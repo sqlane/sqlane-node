@@ -114,16 +114,16 @@ export const adapter = {
 
             definitions.set(name, definition);
             runner.mount([defineHandler(definition, ({ job, payload, signal }) => (
-                handler(job.lane, payload, signal, job.scheduledAt?.getTime())
+                handler(job.lane, payload, signal, job.schedule?.scheduledAt.getTime())
             ))]);
         }
 
-        // Schedules in code, in each worker: no jitter, `missed: 'once'` (the defaults), UTC
+        // Schedules in code, in each worker: no jitter, `catchUp: 'latest'` (the defaults), UTC
         if (schedules && role !== 'setup') {
             const [definition] = definitions.values();
 
             runner.mount(scheduleKeys(schedules.count).map(key => defineSchedule(definition, {
-                cron: schedules.cron,
+                timing: { cron: schedules.cron },
                 key,
                 payload: { s: key },
             })));

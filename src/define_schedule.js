@@ -1,74 +1,63 @@
 import { ConfigError } from './errors.js';
 import { isLaneDefinition } from './local_settings.js';
-import { serializePayload } from './payload.js';
-import { checkSchedule } from './schedule.js';
+import { checkSchedule, scheduleEntryOf as entryOf } from './schedule.js';
 import { isPlainObject } from './validate.js';
 
 // Returns the alias of index.js, not of types.js: the declaration of an exported definition then names '@sqlane/core'
 // (scripts/check_declaration_emit.js)
 /**
- * Defines a schedule: a cron or an interval that adds a job of the lane at each slot. A runner fires it while it is
- * mounted (`runner.mount([schedule])`); `sqlane.schedules.runSlot(schedule)` runs a slot by hand. It holds no handler
- * code: define it next to its lane.
+ * Defines a code-defined schedule: a timing that adds a job of the lane at each scheduled time. A runner fires it
+ * while it is mounted (`runner.mount([schedule])`). It holds no handler code: define it next to its lane.
  * @template {import('./types.js').LaneDefinition} J
  * @template P
  * @param {J} lane The lane definition, from `defineLane()`.
- * @param {import('./types.js').ScheduleSettings & import('./types.js').ScheduleTiming
- *     & import('./types.js').SchedulePayload<J, P>} options `key` (required), `cron` with an optional `timezone`, or
- *     `every`; `payload`, `missed`, `overlap` and `jitter`.
- * @returns {import('./index.js').ScheduleDefinition<import('./types.js').HandlerPayload<J>>} Frozen. Its id is
- *     `<lane>:<key>`.
+ * @param {import('./types.js').ScheduleOptions<J, P>} options `key` and `timing` (required); `payload`, `labels`,
+ *     `catchUp`, `overlap` and `jitter`.
+ * @returns {import('./index.js').ScheduleDefinition<import('./types.js').HandlerPayload<J>>} Frozen.
  */
 export function defineSchedule(lane, options) {
     const name = isLaneDefinition(lane) ? lane.name : '';
-    const where = `defineSchedule(${JSON.stringify(name)})`;
 
     if (!isLaneDefinition(lane)) {
-        throw new ConfigError(`${where}: the lane must be a lane definition, from defineLane()`);
+        throw new ConfigError(`defineSchedule(${JSON.stringify(name)}): the lane must be a lane definition, from `
+            + 'defineLane()');
     }
 
-    const entry = checkSchedule(lane, options);
+    const checked = checkSchedule(lane, options);
     const given = /** @type {Record<string, unknown>} */ (options);
-    let payloadJson;
-
-    try {
-        payloadJson = serializePayload(entry.payload, Infinity, where);
-    } catch (error) {
-        throw new ConfigError(/** @type {Error} */ (error).message, { cause: error });
-    }
-
-    return /** @type {any} */ (Object.freeze({
-        id: entry.id,
+    const timing = /** @type {Record<string, unknown>} */ (given.timing);
+    const definition = Object.freeze({
         lane,
-        key: entry.key,
-        ...(given.cron !== undefined && { cron: given.cron }),
-        ...(given.timezone !== undefined && { timezone: given.timezone }),
-        ...(given.every !== undefined && { every: given.every }),
-        payload: deepFreeze(JSON.parse(payloadJson)),
-        missed: entry.missed,
-        overlap: entry.overlap,
-        ...(given.jitter !== undefined && { jitter: given.jitter }),
-    }));
+        key: checked.key,
+        timing: Object.freeze(Object.fromEntries(Object.entries(timing).filter(([, value]) => value !== undefined))),
+        payload: deepFreeze(structuredClone(checked.payload)),
+        labels: Object.freeze({ ...checked.labels }),
+        catchUp: checked.catchUp,
+        overlap: checked.overlap,
+        jitter: given.jitter ?? null,
+    });
+
+    return /** @type {any} */ (definition);
 }
 
 /**
  * @param {unknown} value
- * @returns {value is import('./types.js').ScheduleDefinition} A schedule as `defineSchedule()` makes it: frozen, with
- *     an id, a key and a lane definition.
+ * @returns {value is import('./types.js').ScheduleDefinition} A schedule as `defineSchedule()` makes it.
  */
 export function isScheduleDefinition(value) {
-    return isPlainObject(value) && Object.isFrozen(value) && typeof value.id === 'string'
-        && typeof value.key === 'string' && isLaneDefinition(value.lane);
+    return isPlainObject(value) && Object.isFrozen(value) && typeof value.key === 'string'
+        && isPlainObject(value.timing) && typeof value.catchUp === 'string' && isLaneDefinition(value.lane);
 }
 
 /**
- * A new entry of the scheduler for a schedule: each mount gets its own, with its slots in memory.
- * @param {import('./types.js').ScheduleDefinition} schedule
+ * A new entry of the scheduler for a schedule: each mount gets its own, with its times in memory.
+ * @param {import('./types.js').ScheduleDefinition} schedule From `defineSchedule()`.
  * @returns {import('./schedule.js').ScheduleEntry}
  */
 export function scheduleEntryOf(schedule) {
-    const { id: _id, lane, ...options } = schedule;
-    return checkSchedule(lane, options);
+    const { lane, key, timing, payload, labels, catchUp, overlap, jitter } = schedule;
+
+    return entryOf(checkSchedule(lane, { key, timing, payload, labels, catchUp, overlap, jitter }), lane);
 }
 
 /**

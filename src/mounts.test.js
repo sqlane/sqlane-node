@@ -132,10 +132,14 @@ function harness({ localMaxConcurrency = 10, random = () => 0 } = {}) {
         releaseJob: async () => true,
         unblock: async () => [],
         findRecoveryWork: async () => NO_RECOVERY_WORK,
-        registerSchedules: async (/** @type {{ id: string, lane: string, spec: string }[]} */ entries) => ({
+        registerSchedules: async (/** @type {import('./schedule.js').ScheduleEntry[]} */ entries) => ({
             clock: { dbNowMs: Date.now(), sentAt: Date.now(), receivedAt: Date.now() },
-            rows: entries.map(({ id, lane, spec }) => ({ id, lane, spec, lastSlotMs: Date.now(), lastJobId: null })),
+            rows: entries.map(({ id, lane, key, copy }) => ({
+                id, lane, key, definedIn: 'code', lastSlotMs: Date.now(), createdAtMs: Date.now(), lastJobId: null,
+                pausedAtMs: null, definitionHash: copy.hash, nextMs: null,
+            })),
         }),
+        stampCoverage: async () => {},
         fireSlots: async (/** @type {import('./store/fire_slots.js').FireParams} */ { candidates, buildJob }) => {
             fires.push(...candidates.map(({ id }) => id));
 
@@ -144,9 +148,10 @@ function harness({ localMaxConcurrency = 10, random = () => 0 } = {}) {
                 decided: candidates.map(candidate => ({
                     id: candidate.id,
                     lane: candidate.lane,
+                    key: candidate.key,
                     slot: candidate.slot,
                     late: false,
-                    outcome: /** @type {const} */ ('enqueued'),
+                    outcome: /** @type {const} */ ('add'),
                     jobId: buildJob(candidate, false).id,
                     created: true,
                 })),
@@ -367,7 +372,7 @@ describe('mount and unmount', () => {
 
     test('a schedule mounted without the handler of its lane fires; its unmount stops it', async () => {
         const { scheduler, mounts, fires, registry } = harness();
-        const tick = defineSchedule(ping, { key: 'tick', every: '1s' });
+        const tick = defineSchedule(ping, { key: 'tick', timing: { every: '1s' } });
 
         scheduler.start(null);
 
@@ -409,11 +414,11 @@ describe('the checks of a mount: a ConfigError, and nothing is mounted', () => {
         ['a lane twice in one mount', () => [[defineHandler(ping, () => {}), defineHandler(ping, () => {})]],
             'the lane "ping" is handled here already'],
         ['a schedule mounted here already', () => [
-            [defineSchedule(ping, { key: 'a', every: '1m' })],
-            [defineSchedule(ping, { key: 'a', every: '1h' })],
-        ], 'the schedule "ping:a" is mounted here already'],
+            [defineSchedule(ping, { key: 'a', timing: { every: '1m' } })],
+            [defineSchedule(ping, { key: 'a', timing: { every: '1h' } })],
+        ], 'the schedule "a" of lane "ping" is mounted here already'],
         ['two definitions of one lane, in a schedule and a handler', () => [
-            [defineSchedule(ping, { key: 'a', every: '1m' })],
+            [defineSchedule(ping, { key: 'a', timing: { every: '1m' } })],
             [defineHandler(otherPing, () => {})],
         ], 'two different definitions of the lane "ping"'],
         ['two definitions of one lane, as a failure lane', () => [
@@ -426,8 +431,8 @@ describe('the checks of a mount: a ConfigError, and nothing is mounted', () => {
         ], 'the concurrency limit "heavy" has the max 3 here and 2 in another handler'],
         ['global limits without a timeout', () => [[defineHandler(keyed, () => {})]], 'needs a timeout'],
         ['a schedule whose job is too large', () => [[
-            defineSchedule(ping, { key: 'big', every: '1m', payload: { text: 'x'.repeat(2000) } }),
-        ]], 'the schedule "ping:big"'],
+            defineSchedule(ping, { key: 'big', timing: { every: '1m' }, payload: { text: 'x'.repeat(2000) } }),
+        ]], 'the schedule "big" of lane "ping"'],
     ])('%s', (_, partsOf, message) => {
         const { mounts, registry, scheduler } = harness();
         const all = partsOf();
@@ -445,13 +450,13 @@ describe('the checks of a mount: a ConfigError, and nothing is mounted', () => {
     test('the same definition in several mounts is fine; a definition is free again after its last unmount', () => {
         const { mounts } = harness();
         const first = mounts.mount([defineHandler(ping, () => {})]);
-        const second = mounts.mount([defineSchedule(ping, { key: 'a', every: '1m' })]);
+        const second = mounts.mount([defineSchedule(ping, { key: 'a', timing: { every: '1m' } })]);
 
-        expect(() => mounts.mount([defineSchedule(otherPing, { key: 'b', every: '1m' })])).toThrow(ConfigError);
+        expect(() => mounts.mount([defineSchedule(otherPing, { key: 'b', timing: { every: '1m' } })])).toThrow(ConfigError);
         first.unmount();
-        expect(() => mounts.mount([defineSchedule(otherPing, { key: 'b', every: '1m' })])).toThrow(ConfigError);
+        expect(() => mounts.mount([defineSchedule(otherPing, { key: 'b', timing: { every: '1m' } })])).toThrow(ConfigError);
         second.unmount();
-        expect(() => mounts.mount([defineSchedule(otherPing, { key: 'b', every: '1m' })])).not.toThrow();
+        expect(() => mounts.mount([defineSchedule(otherPing, { key: 'b', timing: { every: '1m' } })])).not.toThrow();
     });
 });
 

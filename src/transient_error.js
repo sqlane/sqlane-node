@@ -14,6 +14,10 @@ const MISSING_TABLE_KINDS = new Set(['TableDoesNotExist']);
 const MISSING_COLUMN_CODES = new Set(['42703', 'ER_BAD_FIELD_ERROR', 'P2022']);
 const MISSING_COLUMN_ERRNOS = new Set([1054]);
 const MISSING_COLUMN_KINDS = new Set(['ColumnNotFound']);
+/** MySQL, MariaDB: the index that `FORCE INDEX` names does not exist */
+const MISSING_INDEX_CODES = new Set(['ER_KEY_DOES_NOT_EXITS']);
+const MISSING_INDEX_ERRNOS = new Set([1176]);
+const MISSING_INDEX_KINDS = new Set();
 /**
  * The database cannot be reached: sockets, PostgreSQL connection errors and shutdowns, too many connections, Prisma
  * connection errors and pool timeouts.
@@ -124,6 +128,19 @@ export function isMissingColumnError(error) {
     }));
 }
 
+/**
+ * An index that a statement forces is missing: a migration has not run.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+export function isMissingIndexError(error) {
+    return someError(error, fields => matches(fields, {
+        codes: MISSING_INDEX_CODES,
+        errnos: MISSING_INDEX_ERRNOS,
+        kinds: MISSING_INDEX_KINDS,
+    }));
+}
+
 /** MySQL, MariaDB: a lock wait timeout (`innodb_lock_wait_timeout`, 50 s by default) */
 const LOCK_WAIT_TIMEOUT_CODES = new Set(['ER_LOCK_WAIT_TIMEOUT']);
 const LOCK_WAIT_TIMEOUT_ERRNOS = new Set([1205]);
@@ -138,7 +155,7 @@ export function isQuickRetryError(error) {
     return isTransientDbError(error) && !someError(error, fields => matches(fields, {
         codes: LOCK_WAIT_TIMEOUT_CODES,
         errnos: LOCK_WAIT_TIMEOUT_ERRNOS,
-        kinds: new Set(),
+        kinds: MISSING_INDEX_KINDS,
     }));
 }
 
@@ -155,7 +172,7 @@ export function isLockTimeoutError(error) {
     return someError(error, fields => matches(fields, {
         codes: LOCK_TIMEOUT_CODES,
         errnos: LOCK_WAIT_TIMEOUT_ERRNOS,
-        kinds: new Set(),
+        kinds: MISSING_INDEX_KINDS,
     }));
 }
 
@@ -172,7 +189,7 @@ export function isUnknownSystemVariableError(error) {
     return someError(error, fields => matches(fields, {
         codes: UNKNOWN_VARIABLE_CODES,
         errnos: UNKNOWN_VARIABLE_ERRNOS,
-        kinds: new Set(),
+        kinds: MISSING_INDEX_KINDS,
     }));
 }
 

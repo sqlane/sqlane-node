@@ -451,6 +451,7 @@ describe('a pipeline', () => {
             lane: 'fwd_first',
             attempt: 1,
             fairGroup: null,
+            schedule: null,
             replyLane: 'fwd_done',
             error: expect.objectContaining({ message: expect.stringContaining('is missing') }),
         }]);

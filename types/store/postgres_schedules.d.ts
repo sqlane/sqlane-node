@@ -1,11 +1,17 @@
 export type Executor = import('../types.js').Executor;
 export type ScheduleRow = import('./fire_slots.js').ScheduleRow;
 /**
- * Inserts the jobs of slots of several lanes, in one statement, with one NOTIFY per lane that got a job. The CTE of
- * `insertJobsPostgres` with another NOTIFY step: the enqueue statement stays as it is.
+ * @param {Record<string, unknown>} row
+ * @returns {ScheduleRow}
+ */
+export declare function toScheduleRow(row: Record<string, unknown>): ScheduleRow;
+/**
+ * Inserts the jobs of scheduled times of several lanes, in one statement, with the rows of their unfinished jobs and
+ * one NOTIFY per lane that got a job. The CTE of `insertJobsPostgres` with more steps: the enqueue statement stays as
+ * it is.
  * @param {Executor} executor
  * @param {string} p The table prefix.
- * @param {import('../new_job.js').NewJob[]} jobs Their ids are distinct.
+ * @param {import('../new_job.js').NewJob[]} jobs Their ids are distinct, of the form of a scheduled time.
  * @param {{ enqueueToken: string, notifyChannel: string | null }} options
  * @returns {Promise<Set<string>>} The ids that this call created.
  */
@@ -17,30 +23,41 @@ export declare function insertScheduledJobsPostgres(executor: Executor, p: strin
  * Reads rows of schedules, without a lock, and the database clock: also when no row matches.
  * @param {Executor} executor
  * @param {string} p
- * @param {string[] | null} ids Null: every row.
+ * @param {string[]} ids
  * @param {() => number} now The clock of the process.
  * @returns {Promise<{ clock: import('./fire_slots.js').ClockSample, rows: ScheduleRow[] }>} Sorted by id.
  */
-export declare function readSchedules(executor: Executor, p: string, ids: string[] | null, now: () => number): Promise<{
+export declare function readSchedules(executor: Executor, p: string, ids: string[], now: () => number): Promise<{
     clock: import('./fire_slots.js').ClockSample;
     rows: ScheduleRow[];
 }>;
 /**
- * Inserts the missing rows of the schedules, with the database time as their cursor, then reads them all.
  * @param {Executor} executor
  * @param {string} p
- * @param {{ id: string, lane: string, spec: string }[]} schedules
+ * @param {import('../schedule.js').ScheduleEntry[]} entries
  * @param {() => number} now
  * @returns {Promise<{ clock: import('./fire_slots.js').ClockSample, rows: ScheduleRow[] }>}
  */
-export declare function registerSchedules(executor: Executor, p: string, schedules: {
-    id: string;
-    lane: string;
-    spec: string;
-}[], now: () => number): Promise<{
+export declare function registerSchedules(executor: Executor, p: string, entries: import('../schedule.js').ScheduleEntry[], now: () => number): Promise<{
     clock: import('./fire_slots.js').ClockSample;
     rows: ScheduleRow[];
 }>;
+/**
+ * Stamps the coverage of scopes that a runner fires: the rows that no other transaction holds and that no runner
+ * stamped in the last `minAgeMs`. A row last stamped more than `gapMs` ago starts a new continuous coverage.
+ * @param {Executor} executor In a queue transaction.
+ * @param {string} p
+ * @param {{ lane: string, scope: string }[]} scopes
+ * @param {{ gapMs: number, minAgeMs: number }} limits
+ * @returns {Promise<void>}
+ */
+export declare function stampCoverage(executor: Executor, p: string, scopes: {
+    lane: string;
+    scope: string;
+}[], { gapMs, minAgeMs }: {
+    gapMs: number;
+    minAgeMs: number;
+}): Promise<void>;
 /**
  * @param {Executor} executor In a queue transaction.
  * @param {string} p

@@ -2,6 +2,7 @@
 import { readGroupStats } from './group_stats.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { getJob, listJobs } from './job_reads.js';
+import { getSchedule, listSchedules } from './schedule_reads.js';
 import { keyStats } from './key_stats.js';
 import * as mariadbFinal from './mariadb_final.js';
 import * as mariadbProgress from './mariadb_progress.js';
@@ -305,10 +306,16 @@ const ALL_SWEEP_PARTS = { lingers: true, orphans: true, blocked: true };
  * @property {(params: import('./group_stats.js').GroupStatsParams)
  *     => Promise<import('../types.js').GroupStatsPage>} groupStats One statement on the queue's pool, no lock. Needs
  *     `0011_fair_groups`.
- * @property {(schedules: { id: string, lane: string, spec: string }[], now: () => number)
- *     => Promise<ScheduleRead>} registerSchedules Inserts the missing rows (2 statements per 500), then reads them.
- * @property {(ids: string[] | null, now: () => number) => Promise<ScheduleRead>} readSchedules A plain read, no
- *     lock; null: every row.
+ * @property {(entries: import('../schedule.js').ScheduleEntry[], now: () => number)
+ *     => Promise<ScheduleRead>} registerSchedules Reads the rows, inserts the missing ones, writes the definition
+ *     copies that differ, inserts the missing coverage rows: 3 or 4 statements per 500.
+ * @property {(ids: string[], now: () => number) => Promise<ScheduleRead>} readSchedules A plain read, no lock.
+ * @property {(schedule: { lane: string, key: string })
+ *     => Promise<import('../types.js').ScheduleRecord | null>} getSchedule A plain read, no lock.
+ * @property {(params: import('./schedule_reads.js').ListSchedulesParams)
+ *     => Promise<import('./schedule_reads.js').SchedulesPage>} listSchedules A plain read, no lock.
+ * @property {(scopes: { lane: string, scope: string }[], limits: { gapMs: number, minAgeMs: number })
+ *     => Promise<void>} stampCoverage In a queue transaction of its own: SKIP LOCKED.
  * @property {(params: import('./fire_slots.js').FireParams) => Promise<import('./fire_slots.js').FireResult>}
  *     fireSlots In a queue transaction of its own.
  */
@@ -629,6 +636,9 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
         keyStats: params => keyStats(adapter.queue, family, p, params),
         registerSchedules: (entries, now) => schedules.registerSchedules(adapter.queue, p, entries, now),
         readSchedules: (ids, now) => schedules.readSchedules(adapter.queue, p, ids, now),
+        getSchedule: schedule => getSchedule(adapter.queue, family, p, schedule),
+        listSchedules: params => listSchedules(adapter.queue, family, p, params),
+        stampCoverage: (scopes, limits) => inQueue(executor => schedules.stampCoverage(executor, p, scopes, limits)),
         fireSlots: params => inQueue(executor => schedules.fireSlots(executor, p, params)),
         ...createPauseStore(adapter, p),
         forgetPausedLanes: () => {

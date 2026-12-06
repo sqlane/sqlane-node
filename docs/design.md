@@ -245,19 +245,37 @@ row per job whose run wrote progress. A read shows it only while the job is `run
 
 ### `sqlane_schedules`
 
-| Column                     | Type              | Notes                                                                                         |
-| -------------------------- | ----------------- | --------------------------------------------------------------------------------------------- |
-| `id`                       | varchar(255), PK  | `<lane>` or `<lane>:<key>`. ASCII and case-sensitive.                                         |
-| `lane`                     | varchar(128)      |                                                                                               |
-| `spec`                     | varchar(512)      | The normalized spec: `cron <fields> <timezone>` or `every <ms>`. A late catch-up compares it. |
-| `last_slot_at`             | ts(3)             | The cursor: the last decided slot. It only moves forward. Slots at or before it never run.    |
-| `last_job_id`              | varchar(255) null | The job of the last enqueued slot. `overlap: 'skip'` reads it.                                |
-| `created_at`, `updated_at` | ts(3)             |                                                                                               |
-| `paused_at`                | ts(3) null        | The global pause of the schedule: no process fires it. Null: not paused.                      |
+| Column                                                  | Type               | Notes                                                                                  |
+| ------------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------- |
+| `id`                                                    | varchar(255), PK   | `<lane>:<key>`. ASCII and case-sensitive.                                              |
+| `lane`, `key`                                           | varchar(128), (64) | Unique together (`schedules_lane_key`).                                                |
+| `defined_in`                                            | varchar(8)         | `'code'` or `'database'`: a code-defined mount never fires a `'database'` row.         |
+| `timing_cron`, `timing_time_zone`                       | varchar null       | A cron timing, normalized.                                                             |
+| `timing_every_ms`, `every_from`                         | bigint, ts(3) null | An interval: times `every_from + n × every`. Code-defined: `every_from` is 1970.       |
+| `payload`                                               | json null          | The definition copy; null until a runner writes it.                                    |
+| `catch_up`, `overlap`, `jitter_ms`                      |                    | The settings of the copy. `jitter_offset_ms`: the fixed offset of the key.             |
+| `definition_hash`                                       | varchar(64) null   | SHA-256 of the copy: a runner writes the copy only when its hash differs.              |
+| `last_slot_at`                                          | ts(3) null         | The latest handled time. It only moves forward; times at or before it never get a job. |
+| `next_scheduled_at`, `fire_at`                          | ts(3) null         | The next time and its due time (plus the offset). Null while paused.                   |
+| `last_job_id`, `last_job_scheduled_at`, `last_job_late` | null               | The job of the latest handled time that added one.                                     |
+| `created_at`, `updated_at`                              | ts(3)              | Times at or before `created_at` never get a job.                                       |
+| `paused_at`                                             | ts(3) null         | The global pause: no process fires it.                                                 |
 
-One small row per schedule, and no secondary index: each access is by primary key, or reads the whole table
-(`schedules.list`). An app without schedules never touches it. sqlane deletes a row only at `schedules.remove()`:
-services that share the table each know only their own schedules.
+Each fire reads and writes by primary key; the reads (`schedules.get`, `list`) seek `(lane, key)`. An app without
+schedules never touches it. sqlane deletes a row only at `schedules.remove()`: services that share the table each know
+only their own schedules.
+
+### `sqlane_schedule_unfinished_jobs`
+
+`(lane, schedule_key, job_id)`, PK. One row per pending, blocked or running job of a schedule: inserted with the job
+(the fire, `jobs.retry`, `jobs.rerun`), deleted in the transaction of its final write (complete, fail for good, cancel,
+remove). `overlap: 'prevent'` reads it, joined to the jobs. A job whose id has not the schedule form pays no statement.
+
+### `sqlane_schedule_coverage`
+
+`(lane, scope)`, PK; `covered_since`, `last_fired_at` (ts(3)). The scope of a code-defined schedule is its key. While
+a runner mounts a scope, it stamps `last_fired_at`; a stamp more than 60 s after the previous one starts a new
+`covered_since`. A time due more than 60 s before `covered_since` passed with no runner ([Schedules](#schedules)).
 
 ### Migrations
 
@@ -285,6 +303,7 @@ it).
 | `0011_fair_groups`        | 10.1.0     | 10.1.0 | 10.1.0  |
 | `0012_replies`            | 11.0.0     | 11.0.0 | 11.0.0  |
 | `0013_progress`           | 11.0.0     | 11.0.0 | 11.0.0  |
+| `0014_schedules_as_data`  | 11.0.0     | 11.0.0 | 11.0.0  |
 
 A migration merged before its release is tagged with the version that its changeset gives: the next minor, or the next
 major. If the release turns out higher, because a major is cut after it, the tag stays lower than the real release.
@@ -422,6 +441,13 @@ ends, cancels or removes a job writes its reply, and every claim reads `reply_la
 `runner.drain()` reject without them, with the check of `0010_pause`; an enqueue and `sqlane.jobs` do not check, and
 fail on the missing table or column. The downs drop the tables and the column, and the addresses and progress with
 them: a job then never replies, and its progress is gone.
+
+`0014_schedules_as_data` adds the definition columns of `<prefix>schedules` and `(lane, key)` unique, makes
+`last_slot_at` nullable, drops `spec`, and creates `<prefix>schedule_unfinished_jobs` and `<prefix>schedule_coverage`.
+It converts the rows of 10.x in place: `key` from the id (a row without `:`, of 9.x, is deleted), the timing from
+`spec` (`unknown` gives a null timing), and a row of each unfinished job whose id has the schedule form. Each step runs
+again without change (`WHERE key IS NULL`, `ON CONFLICT DO NOTHING` / `INSERT IGNORE`, guards on the catalog on MySQL).
+Required in 11.0. The down drops the tables and the columns, and writes `spec` back from the timing.
 
 ### Versions
 
@@ -1106,73 +1132,75 @@ and the hint subscription. It never ends the app's pool.
 
 ### Schedules
 
-`defineSchedule(lane, options)` defines a schedule next to its lane, and a runner fires it while it mounts it, before or
-after `start()`. A schedule produces **slots**: the instants of a 5-field cron in an IANA time zone, or of a fixed
-`every` interval counted from the Unix epoch. Its id is `<lane>:<key>`: the key is required, so the id of a schedule
-never changes when a second schedule of its lane comes. A mount after `start()` fires its schedules at once; an unmount
-stops them, and a fire in flight completes. `sqlane.schedules.runSlot()` enqueues a slot by hand, with the job id of the
-slot, without a runner.
+`defineSchedule(lane, { key, timing, … })` defines a code-defined schedule next to its lane, and a runner fires it
+while it mounts it, before or after `start()`. A timing gives the **scheduled times**: the instants of a 5-field cron
+in an IANA time zone, or of an `every` interval counted from 1970 (`schedule_timing.js`). Its row is
+`<lane>:<key>`. A mount after `start()` registers and fires its schedules at once; an unmount stops them, and a fire in
+flight completes.
 
-**The timer.** Each started process keeps one timer for the earliest slot of all its schedules. It sleeps at most 1
-minute, which covers wall-clock jumps and the `setTimeout` limit. While no slot is due, a schedule costs no query,
-whatever the number of schedules. With no schedules, `start()` runs no new statement and arms no timer.
+**The registration.** At `start()` and at each mount, a runner reads the rows of its schedules by primary key, inserts
+the missing ones (`created_at` = the database time, so earlier times never fire), writes its definition copy where
+the row has another `definition_hash`, and inserts the coverage rows of its scopes. A row that a database-defined
+schedule holds is reported once (`error` event `schedule_defined_in_database`) and never fired.
 
-**The fire.** At a slot, every process that has the schedule opens one short queue transaction for up to 100 due
-slots:
+**The timer.** Each started process keeps one timer for the earliest due time of all its schedules. It sleeps at most
+15 s, for the coverage stamps; with no schedules, `start()` runs no new statement and arms no timer.
 
-1. It locks the schedule rows in id order with `SELECT … FOR UPDATE SKIP LOCKED` (`FORCE INDEX (PRIMARY)` on MySQL and
-   MariaDB). The same statement reads the database clock.
-2. It decides each slot in JS, with that database time: a slot wins if it is after the row's cursor (`last_slot_at`)
-   and it is on time (the database time minus the slot is at most 1 minute), or it is a late catch-up. A slot more
-   than 1 s ahead of the database time is deferred. A slot of a paused row (`paused_at`) is decided, not fired: no job,
-   no event, and the cursor stays.
-3. With `overlap: 'skip'`, it reads the status of the last job of each winner.
-4. It inserts the jobs of all winners, of all lanes, in one statement on PostgreSQL, with one NOTIFY per lane. On
-   MySQL and MariaDB, it uses the enqueue insert. On-time jobs get `runAt` = their due time (the slot, plus the
-   jitter), late ones are due now (plus the jitter's offset).
-5. It moves the cursors of the winners in one `UPDATE`.
+**The coverage.** At each tick (at most every 5 s, at least every 15 s) a runner stamps the coverage of its scopes, in
+transactions of 500 scopes with `FOR UPDATE SKIP LOCKED`: `last_fired_at` = now, and `covered_since` = now when the
+last stamp is more than 60 s old. A held row is skipped: another runner stamps it.
+
+**The fire.** At a due time, every process that has the schedule opens one short queue transaction for up to 100
+schedules ([`store/fire_slots.js`](../src/store/fire_slots.js), the SQL of each dialect in `<dialect>_schedules.js`):
+
+1. It locks the rows in id order with `SELECT … FOR UPDATE SKIP LOCKED`, with the coverage of each scope (read, not
+   locked) and the database clock. It reads the coverage as the next stamp would write it: a row whose last stamp is
+   more than 60 s old starts now (`coverageStartOf`). The stamp that restarts it may not have run: a mount just after
+   a stamp, a failed stamp, or the stamp of another process not committed yet.
+2. It decides each time in JS with that database time (`decideScheduledTime` in `schedule_decision.js`), in this
+   order: more than 1 s ahead: deferred; a `'database'` row; paused; at or before the floor (`last_slot_at`, else
+   `created_at`): lost; no runner (no coverage, or `covered_since` more than 60 s after the due time) with
+   `catchUp: 'none'` or a time over 1 day old: skipped (`last_slot_at` stays, the next time moves on); `overlap: 'prevent'` with an unfinished job
+   (one read of `schedule_unfinished_jobs`): dropped, handled without a job; else added. `late`: added more than
+   60 s after the due time.
+3. It inserts the jobs of all added times, of all lanes, with their unfinished rows: one statement on PostgreSQL
+   (CTEs, one NOTIFY per lane); the enqueue insert and one insert of the unfinished rows on MySQL and MariaDB. On-time
+   jobs are due at their due time; late ones now, plus the offset.
+4. It writes the rows of the handled times in one `UPDATE`: `last_slot_at`, `next_scheduled_at`, `fire_at`, the last
+   job, and the definition copy where its hash differs.
 
 A row that another process holds is skipped, never waited for: it is **busy**. About 1 s later, the process reads the
-cursor with one plain `SELECT`. If the cursor moved, the slot is taken. If not, the holder rolled back or still holds
-the row, and the process fires again, with a backoff of up to 60 s. A row that stays locked longer than 1 minute logs
-a warning. A missing row (after `schedules.remove()`) is inserted again by an on-time slot only, not paused. The busy
-fires of the later slots of the schedule do not put the pending recheck off: a schedule faster than the recheck would
-never read its row again.
+row with one plain `SELECT`. If it moved, the time is taken. If not, the process fires again, with a backoff of up to
+60 s. A missing row (after `schedules.remove()`) is inserted again, created just before the time, so the time fires.
 
-**Why at most one job per slot.** A slot is decided only while the transaction holds the row lock, and the lock pass
-reads the latest committed row. The cursor and the jobs commit together, so a crash leaves neither. The cursor
-outlives the job's retention, so the dedupe is permanent. The deterministic job id `<lane>:schedule:[<key>:]<ISO>` is
-a second guard, and it makes a manual run with the `slot` enqueue option dedupe with the scheduler.
+**Why at most one job per time.** A time is decided only while the transaction holds the row lock. The row and the
+jobs commit together. `last_slot_at` outlives the job's retention, so the dedupe is permanent. The job id
+`<lane>:schedule:<key>:<ISO>` is a second guard; `job.schedule`, `jobs.list({ scheduleKey })` and the unfinished rows
+read the key from it.
 
-**The clock.** The decisions use the database time of the fire transaction, so the clock of a process changes only when
-it tries, never what it writes. The process estimates its skew from the statements that it runs anyway: it keeps the
-sample with the smallest round trip of the last 10 minutes, and only round trips up to 50 ms count. While none counts, a
-slower sample stands in, once per 10 minutes. A step of the process clock (NTP), seen against a monotonic clock, drops
-the older samples. A backward step moves the estimate by the step. A forward jump is a step or a suspend (the monotonic
-clock stops in a sleep or a VM pause), so the estimate stays, and the next fire corrects it. It logs a warning above
-5 s. The cursor of a new row is the plain database time, so slots before the first registration never run.
+**The clock.** The decisions use the database time of the fire transaction. The process estimates its skew from the
+statements that it runs anyway (the sample with the smallest round trip of the last 10 minutes, up to 50 ms), only to
+time its timer. It logs a warning above 5 s.
 
-**Missed slots.** Each tick adds at most one job per schedule: the latest due slot. A stall never makes a burst. With
-`missed: 'once'`, a late slot runs if the stored spec equals the spec of the process and the cursor is at most one
-period plus 1 day older than the slot (the catch-up reach).
+**Late times.** Each tick adds at most one job per schedule: the latest due time. A stall never makes a burst. A time
+missed while runners fired (the coverage holds) is added, late; one that passed with no runner follows `catchUp`.
 
-**DST.** A spec with all 24 hours counts elapsed time: it skips a skipped hour and fires at both passes of a repeated
-hour. Any other spec is an appointment: a time in a gap fires once at the end of the gap, and a repeated time fires at
+**DST.** A cron with all 24 hours counts elapsed time: it skips a skipped hour and fires at both passes of a repeated
+hour. Any other cron is an appointment: a time in a gap fires once at the end of the gap, and a repeated time fires at
 its first pass. The search works on wall-clock times from `Intl.DateTimeFormat`, and it is checked against a
 brute-force oracle around every transition of 2026 in 10 zones.
 
-**Jitter.** With `jitter`, the scheduler fires each slot at `slot + offset`, where the offset is clamped below the next
-slot, so the jobs never wait as future pending rows and the slots stay in order. The offset is a hash of the schedule
-id and the slot, so every process agrees. The slot stays the identity: the cursor, the job id and `scheduledAt`.
+**Jitter.** The offset is fixed by the key (cyrb53), in whole seconds from a jitter of 1 s, and cut below the next
+time, so the due times keep the order of the times. The time stays the identity: `last_slot_at`, the job id and
+`job.schedule.scheduledAt`.
 
 **Errors.** A transient error retries the chunk once. A connection error fails the whole chunk and the rest of the
-tick, with one error log per outage. Any other error splits the chunk in halves, down to the bad schedule, so one bad
-schedule does not block the others. A bad schedule logs one error until a slot of it succeeds. Failed slots back off
-from 5 s to 60 s.
+tick, with one `schedule_fire` error per outage. Any other error splits the chunk in halves, down to the bad schedule,
+so one bad schedule does not block the others. Failed times back off from 5 s to 60 s.
 
 **Why no leader, and no chained pending job.** A leader adds a moving part, and the row lock already picks one
-process per slot. A future pending job per schedule (as BullMQ does) would make every probe read one index entry per
-scheduled lane, and it breaks when that job is deleted or a deploy changes the spec.
+process per time. A future pending job per schedule would make every probe read one index entry per scheduled lane,
+and it breaks when that job is deleted or a deploy changes the timing.
 
 ### Global pauses
 
@@ -1230,13 +1258,11 @@ commit, when the adapter can tell. Else (a raw client in a transaction) it runs 
 of this process re-probes until it sees the lane, the hint makes the others re-probe, and the unblocks run again 1 s
 and 5 s later, after the commit can have happened.
 
-**Schedules.** `sqlane.schedules.pauseGlobally()` sets `paused_at` of the row; with no row, it inserts one, paused, with
-its cursor at now and the spec of the definition (a placeholder, `unknown`, from an id: no timing reads it, so
-`schedules.list()` shows no next slot, and the first fire writes the spec). The fire decides the slots of a paused row
-without firing them; the scheduler of each process moves on to the next slot, as for a lost one. The resume clears
-`paused_at` and moves the cursor to now (`GREATEST`, so a cursor ahead stays): the slots of the pause are lost, never
-caught up. A resume of a row that is not paused changes nothing, so it cannot drop a due slot. `runSlot()` ignores the
-pause.
+**Schedules.** `sqlane.schedules.pauseGlobally({ lane, key })` sets `paused_at` of the row; with no row, it inserts
+one, paused, without a timing (the first registration writes the copy). The fire decides the times of a paused row
+without firing them; the scheduler of each process moves on to the next time, as for a lost one. The resume clears
+`paused_at` and moves `last_slot_at` to now (`GREATEST`, so a later one stays): the times of the pause are lost, never
+caught up. A resume of a row that is not paused changes nothing, so it cannot drop a due time.
 
 ### Bulk operations
 
@@ -1338,7 +1364,7 @@ The table lists each guarantee and the mechanism that keeps it.
 | In one runner with one slot and no other process on the lane's rows, between two starts of a fair group of a lane, every other group of the lane that was due gets one turn (a start, or a claim that fails or puts back its job). | The claim locks the oldest due jobs of the groups that `fair_groups.js` ranks (fewest running here, then the rotation from the last tie winner), and ranks them as `fill()` over the groups; a property test replays it. |
 | A lost hint does not lose a job.                                                                                                                                                                                                   | Hints only wake processes, and the database keeps the jobs.                                                                                                                                                              |
 | Each slot of a schedule adds at most one job, ever.                                                                                                                                                                                | The cursor in `sqlane_schedules`, locked and moved in the transaction of the enqueue.                                                                                                                                    |
-| A slot adds a job if a started process with the schedule is up within 1 minute after it, or, with `missed: 'once'`, at the next start within the catch-up reach (the latest missed slot only).                                     | The timer of each process, the lock pass and the cursor. If a fire rolls back and a later slot of the schedule is decided first, the earlier slot is skipped.                                                            |
+| A scheduled time adds a job if a started process with the schedule is up within 1 minute after it, or, with `catchUp: 'latest'`, at a later fire within 1 day (the latest due time only).                                          | The timer of each process, the lock pass, `last_slot_at` and the coverage. If a fire rolls back and a later time of the schedule is decided first, the earlier time is lost.                                             |
 
 ## Observability
 
@@ -1435,9 +1461,11 @@ The source files in `src/` have snake_case names. These are the main ones:
 - `server_check.js` checks the server at the first `start()` or `schema.migrate()`: the database of `dialect`, its
   version, and the `sql_mode` of MySQL and MariaDB. `create_runner.js` checks the migrations at `start()` and
   `drain()`.
-- `cron.js` parses cron expressions and finds their slots, `time_zone.js` reads wall-clock times from `Intl`,
-  `schedule.js` checks the options of a schedule and computes its slots, and `scheduler.js` runs the timer and the
-  fires of the schedules. `schedule_list.js` implements `schedules.list()`, `run_slot.js` `schedules.runSlot()`.
+- `cron.js` parses cron expressions and finds their times, `time_zone.js` reads wall-clock times from `Intl`,
+  `schedule_timing.js` checks timings and computes their times, `schedule.js` checks the fields of a schedule,
+  `schedule_decision.js` decides a time (pure), `schedule_ids.js` reads `job.schedule` from a job id, and
+  `scheduler.js` runs the timer, the coverage stamps and the fires. `schedule_reads.js` implements `schedules.get()`
+  and `list()`.
 - `global_pauses.js` implements the global pauses of `sqlane.lanes` and `sqlane.schedules`, `schedules.remove()` and
   `lanes.stats()`; `store/pauses.js` holds their SQL, and the filter of the claims.
 - `errors.js` defines the error classes.

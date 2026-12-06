@@ -13,6 +13,7 @@ import { insertJobsMariadb } from './mariadb_enqueue.js';
 import { insertReplyJobs, lockAddresses, moveAddress } from './mariadb_replies.js';
 import { addReplies, completeWithReplies, forwardWithAddress, jobEndsOf } from '../reply_payload.js';
 import { rateLimitsTable } from './mariadb_worker.js';
+import { deleteEndedUnfinished } from './schedule_unfinished.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('./store.js').OwnedJob} OwnedJob */
@@ -130,6 +131,9 @@ async function completeOwned(executor, p, jobs) {
                updated_at = ${NOW}
          WHERE id IN (${placeholders(ids.length)}) AND (id, lock_token) IN (${jobs.map(() => '(?, ?)').join(', ')})
     `, [...ids, ...jobs.flatMap(job => [job.id, job.lockToken])]);
+
+    // A job of a schedule: its row of an unfinished job goes
+    await deleteEndedUnfinished(executor, 'mysql', p, ids);
 
     const withKeys = jobs.filter(job => job.limits?.length);
 
@@ -292,6 +296,7 @@ export async function failJob(executor, p, job, params) {
          WHERE id = ?
     `, [JSON.stringify(params.error), job.id]);
     await deleteHolds(executor, p, job);
+    await deleteEndedUnfinished(executor, 'mysql', p, [job.id]);
 
     const failureResult = await addFailureJob(executor, p, row, params);
     const replies = await addReplies(

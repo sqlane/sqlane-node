@@ -33,7 +33,7 @@ const JOB_LIST = ['0008_job_list'];
 const LANES = ['0009_lanes'];
 const PAUSE = ['0010_pause'];
 const FAIR_GROUPS = ['0011_fair_groups'];
-const REPLIES = ['0012_replies', '0013_progress'];
+const REPLIES = ['0012_replies', '0013_progress', '0014_schedules_as_data'];
 /** The migrations of 11.0, in the order of their revert */
 const REPLIES_REVERTED = REPLIES.toReversed();
 /** The migrations of 9.0 and later */
@@ -221,7 +221,7 @@ test('applies the migrations once', async () => {
     await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: ALL_MIGRATIONS });
     await expect(listTables(tablePrefix)).resolves.toStrictEqual(
         ['concurrency_slots', 'jobs', 'migrations', 'paused_lanes', 'payloads', 'progress', 'rate_limits', 'replies',
-            'schedules']
+            'schedule_coverage', 'schedule_unfinished_jobs', 'schedules']
             .map(table => `${tablePrefix}${table}`).toSorted(),
     );
     await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: [] });
@@ -316,14 +316,14 @@ const EIGHT_ROWS_SQL = {
          VALUES ('j1', 'build', 'pending', UTC_TIMESTAMP(3), 3, 2, 't', 0, 0, 'report', UTC_TIMESTAMP(3),
             UTC_TIMESTAMP(3))`,
         `INSERT INTO ${p}schedules (id, job_name, spec, last_slot_at, created_at, updated_at)
-         VALUES ('nightly', 'build', 'cron:0 3 * * *', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))`,
+         VALUES ('build:nightly', 'build', 'cron 0 3 * * * UTC', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))`,
     ],
     postgres: p => [
         `INSERT INTO ${p}jobs (id, job_name, status, run_at, max_attempts, max_stalls, enqueue_token,
             completed_retention_ms, failed_retention_ms, failure_job, created_at, updated_at)
          VALUES ('j1', 'build', 'pending', now(), 3, 2, 't', 0, 0, 'report', now(), now())`,
         `INSERT INTO ${p}schedules (id, job_name, spec, last_slot_at, created_at, updated_at)
-         VALUES ('nightly', 'build', 'cron:0 3 * * *', now(), now(), now())`,
+         VALUES ('build:nightly', 'build', 'cron 0 3 * * * UTC', now(), now(), now())`,
     ],
 };
 
@@ -358,9 +358,9 @@ async function laneNames(tablePrefix) {
     const params = database.family === 'mysql' ? [tablePrefix, tablePrefix] : [tablePrefix];
     const rows = [...await database.query(columns, params), ...indexes ? await database.query(indexes, params) : []];
 
-    // paused_lanes (0010) has a lane of its own: not a column of 0009
+    // paused_lanes (0010) and the tables of 0014 have a lane of their own: not a column of 0009
     return rows.map(row => `${String(row.t)}.${String(row.c)}`.replaceAll(tablePrefix, ''))
-        .filter(name => !name.startsWith('paused_lanes.')).toSorted();
+        .filter(name => !/^(paused_lanes|schedule_unfinished_jobs|schedule_coverage)\./.test(name)).toSorted();
 }
 
 const NAMES_OF_8 = isMysqlFamily
@@ -381,12 +381,44 @@ async function laneRows(tablePrefix) {
     ];
 }
 
-const LANE_ROWS = [{ id: 'j1', lane: 'build', failure_lane: 'report' }, { id: 'nightly', lane: 'build' }];
+const LANE_ROWS = [{ id: 'j1', lane: 'build', failure_lane: 'report' }, { id: 'build:nightly', lane: 'build' }];
 const STATUS_OF_9 = {
     ok: true, missingRequired: [], missingOptional: [...PAUSE, ...FAIR_GROUPS, ...REPLIES], unknownApplied: [],
 };
 const NO_PROBLEM = { ok: true, problems: [] };
 const STATUS_OK = { ok: true, missingRequired: [], missingOptional: [], unknownApplied: [] };
+
+/** The columns that 0014 adds to the schedules */
+const SCHEDULE_COLUMNS_OF_14 = [
+    'key', 'defined_in', 'timing_cron', 'timing_time_zone', 'timing_every_ms', 'every_from', 'payload', 'catch_up',
+    'overlap', 'jitter_ms', 'jitter_offset_ms', 'next_scheduled_at', 'fire_at', 'last_job_scheduled_at',
+    'last_job_late', 'definition_hash',
+];
+
+/**
+ * @param {string} p
+ * @param {boolean} required
+ * @returns {import('../../src/types.js').SchemaProblem[]} Of a schema without 0014, in the order of the check: first
+ *     the nullable cursor (before paused_at, by the order of the columns).
+ */
+function schedulesProblems(p, required) {
+    return [
+        {
+            table: `${p}schedules`,
+            column: 'last_slot_at',
+            issue: 'wrong_nullability',
+            expected: 'null',
+            found: 'not null',
+            required,
+        },
+        ...SCHEDULE_COLUMNS_OF_14.map(column => ({
+            table: `${p}schedules`, column, issue: /** @type {const} */ ('missing_column'), required,
+        })),
+        { table: `${p}schedules`, index: `${p}schedules_lane_key`, issue: 'missing_index', required },
+        { table: `${p}schedule_unfinished_jobs`, issue: 'missing_table', required },
+        { table: `${p}schedule_coverage`, issue: 'missing_table', required },
+    ];
+}
 
 /**
  * @param {string} p
@@ -402,7 +434,9 @@ const problemsOf9 = p => ({ ok: true, problems: [
         issue: 'missing_index',
         required: false,
     },
+    schedulesProblems(p, false)[0],
     { table: `${p}schedules`, column: 'paused_at', issue: 'missing_column', required: false },
+    ...schedulesProblems(p, false).slice(1),
     { table: `${p}paused_lanes`, issue: 'missing_table', required: false },
     { table: `${p}replies`, issue: 'missing_table', required: false },
     { table: `${p}progress`, issue: 'missing_table', required: false },
@@ -541,7 +575,7 @@ test('a database of 9.0: 0010 adds the paused lanes and the pause of the schedul
     await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: [...PAUSE, ...FAIR_GROUPS, ...REPLIES] });
     await expect(pauseParts(tablePrefix)).resolves.toStrictEqual(PAUSE_COLUMNS);
     await expect(database.query(`SELECT id, lane, paused_at FROM ${tablePrefix}schedules`))
-        .resolves.toStrictEqual([{ id: 'nightly', lane: 'build', paused_at: null }]);
+        .resolves.toStrictEqual([{ id: 'build:nightly', lane: 'build', paused_at: null }]);
     await expect(database.query(`SELECT lane FROM ${tablePrefix}paused_lanes`)).resolves.toStrictEqual([]);
     await expect(sqlane.schema.getMigrationStatus()).resolves.toStrictEqual(STATUS_OK);
     await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual(NO_PROBLEM);
@@ -573,9 +607,156 @@ test('a database of 10.0 under 11.0: 0011 to 0013 are required; the status and t
             issue: 'missing_index',
             required: true,
         },
+        ...schedulesProblems(tablePrefix, true),
         ...replyProblems(tablePrefix),
     ] });
 });
+
+/** The jobs of TEN_X_SCHEDULES_SQL: of the schedule tick:a:b, unfinished or not, and an ordinary one */
+const TEN_X_JOBS = [
+    ['tick:schedule:a:b:2026-01-01T00:00:00.000Z', 'pending'],
+    ['tick:schedule:a:b:2026-01-01T00:01:00.000Z', 'running'],
+    ['tick:schedule:a:b:2025-12-31T23:59:00.000Z', 'completed'],
+    ['tick:schedule', 'pending'],
+    ['tick:ordinary', 'blocked'],
+];
+
+/** @type {Record<'mysql' | 'postgres', (p: string) => string[]>} Schedules and jobs as 11.0 before 0014 left them */
+const TEN_X_SCHEDULES_SQL = {
+    mysql: p => [
+        `INSERT INTO ${p}schedules (id, lane, spec, last_slot_at, created_at, updated_at, paused_at) VALUES
+            ('report:k', 'report', 'cron 0 3 * * * Europe/Berlin', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3),
+                UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)),
+            ('tick:a:b', 'tick', 'every 60000', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), NULL),
+            ('odd:k', 'odd', 'unknown', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), NULL),
+            ('keyless', 'keyless', 'every 1000', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), NULL)`,
+        ...TEN_X_JOBS.map(([id, status]) => `INSERT INTO ${p}jobs (id, lane, status, run_at, max_attempts, max_stalls,
+            enqueue_token, completed_retention_ms, failed_retention_ms, created_at, updated_at)
+            VALUES ('${id}', 'tick', '${status}', UTC_TIMESTAMP(3), 3, 2, 't', 0, 0, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))`),
+    ],
+    postgres: p => [
+        `INSERT INTO ${p}schedules (id, lane, spec, last_slot_at, created_at, updated_at, paused_at) VALUES
+            ('report:k', 'report', 'cron 0 3 * * * Europe/Berlin', now(), now(), now(), now()),
+            ('tick:a:b', 'tick', 'every 60000', now(), now(), now(), NULL),
+            ('odd:k', 'odd', 'unknown', now(), now(), now(), NULL),
+            ('keyless', 'keyless', 'every 1000', now(), now(), now(), NULL)`,
+        ...TEN_X_JOBS.map(([id, status]) => `INSERT INTO ${p}jobs (id, lane, status, run_at, max_attempts, max_stalls,
+            enqueue_token, completed_retention_ms, failed_retention_ms, created_at, updated_at)
+            VALUES ('${id}', 'tick', '${status}', now(), 3, 2, 't', 0, 0, now(), now())`),
+    ],
+};
+
+/** @type {Record<'mysql' | 'postgres', string>} The interval start, in ms */
+const EVERY_FROM_MS_SQL = {
+    mysql: 'TIMESTAMPDIFF(MICROSECOND, \'1970-01-01\', every_from) DIV 1000',
+    postgres: '(extract(epoch FROM every_from) * 1000)::bigint',
+};
+
+/**
+ * @param {string} tablePrefix
+ * @returns {Promise<Record<string, unknown>[]>} The rows of the schedules after 0014, numbers as numbers.
+ */
+async function convertedRows(tablePrefix) {
+    const quote = isMysqlFamily ? '`' : '"';
+    const rows = await database.query(`
+        SELECT id, lane, ${quote}key${quote}, defined_in, timing_cron, timing_time_zone, timing_every_ms,
+               ${EVERY_FROM_MS_SQL[database.family]} AS every_from_ms, catch_up, overlap, paused_at IS NOT NULL AS paused,
+               payload IS NULL AND definition_hash IS NULL AND next_scheduled_at IS NULL AND fire_at IS NULL
+                   AS no_copy,
+               last_slot_at = created_at AS slot_kept
+          FROM ${tablePrefix}schedules ORDER BY id`);
+
+    return rows.map(row => Object.assign(row, {
+        timing_every_ms: row.timing_every_ms === null ? null : Number(row.timing_every_ms),
+        every_from_ms: row.every_from_ms === null ? null : Number(row.every_from_ms),
+        paused: Boolean(Number(row.paused)),
+        no_copy: Boolean(Number(row.no_copy)),
+        slot_kept: Boolean(Number(row.slot_kept)),
+    }));
+}
+
+/** The rows of TEN_X_SCHEDULES_SQL after 0014: no definition copy, no next time yet, the latest handled time kept */
+const CONVERTED = [
+    {
+        id: 'odd:k', lane: 'odd', key: 'k', defined_in: 'code', timing_cron: null, timing_time_zone: null,
+        timing_every_ms: null, every_from_ms: null, catch_up: 'latest', overlap: 'allow', paused: false,
+    },
+    {
+        id: 'report:k', lane: 'report', key: 'k', defined_in: 'code', timing_cron: '0 3 * * *',
+        timing_time_zone: 'Europe/Berlin', timing_every_ms: null, every_from_ms: null, catch_up: 'latest',
+        overlap: 'allow', paused: true,
+    },
+    {
+        id: 'tick:a:b', lane: 'tick', key: 'a:b', defined_in: 'code', timing_cron: null, timing_time_zone: null,
+        timing_every_ms: 60_000, every_from_ms: 0, catch_up: 'latest', overlap: 'allow', paused: false,
+    },
+].map(row => Object.assign(row, { no_copy: true, slot_kept: true }));
+
+/**
+ * @param {string} tablePrefix
+ * @returns {Promise<Record<string, unknown>[]>} The rows of the unfinished jobs.
+ */
+function unfinishedRows(tablePrefix) {
+    return database.query(
+        `SELECT lane, schedule_key, job_id FROM ${tablePrefix}schedule_unfinished_jobs ORDER BY job_id`,
+    );
+}
+
+/** The unfinished rows of TEN_X_JOBS: the pending and the running job of tick:a:b */
+const UNFINISHED_OF_TEN_X = TEN_X_JOBS.slice(0, 2).toSorted().map(([jobId]) => ({
+    lane: 'tick', schedule_key: 'a:b', job_id: jobId,
+}));
+
+test('a database of 11.0 before 0014: the rows of 10.x convert, keyless rows go, unfinished jobs are found; '
+    + 'rollback brings the spec back', async () => {
+    const tablePrefix = nextPrefix();
+    const sqlane = sqlaneOf(tablePrefix, '11.0.0');
+
+    await migrateAllBut(tablePrefix, 1, TEN_X_SCHEDULES_SQL[database.family](tablePrefix));
+    await expect(sqlane.schema.getMigrationStatus())
+        .resolves.toMatchObject({ ok: false, missingRequired: ['0014_schedules_as_data'] });
+    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: ['0014_schedules_as_data'] });
+
+    await expect(convertedRows(tablePrefix)).resolves.toStrictEqual(CONVERTED);
+    await expect(unfinishedRows(tablePrefix)).resolves.toStrictEqual(UNFINISHED_OF_TEN_X);
+    await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual(NO_PROBLEM);
+
+    await expect(sqlane.schema.rollback({ targetVersion: '10.1.0' }))
+        .resolves.toStrictEqual({ reverted: REPLIES_REVERTED });
+    await expect(database.query(`SELECT id, spec FROM ${tablePrefix}schedules ORDER BY id`)).resolves.toStrictEqual([
+        { id: 'odd:k', spec: 'unknown' },
+        { id: 'report:k', spec: 'cron 0 3 * * * Europe/Berlin' },
+        { id: 'tick:a:b', spec: 'every 60000' },
+    ]);
+    await expect(listTables(tablePrefix)).resolves.not.toContain(`${tablePrefix}schedule_coverage`);
+    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: REPLIES });
+    await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual(NO_PROBLEM);
+});
+
+test.runIf(isMysqlFamily)('0014 cut after each of its steps (no record): migrate() runs it again, the rows convert '
+    + 'once', async () => {
+    const steps = migrationOf('', '0014_schedules_as_data').statements.length;
+
+    for (let cut = 1; cut < steps; cut++) {
+        const tablePrefix = nextPrefix();
+        const sqlane = sqlaneOf(tablePrefix, '11.0.0');
+        const done = migrationOf(tablePrefix, '0014_schedules_as_data').statements.slice(0, cut);
+
+        // oxlint-disable-next-line no-await-in-loop -- one cut after the other
+        await migrateAllBut(tablePrefix, 1, [
+            ...TEN_X_SCHEDULES_SQL[database.family](tablePrefix),
+            ...done.map(stepSql),
+        ]);
+        // oxlint-disable-next-line no-await-in-loop -- one cut after the other
+        await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: ['0014_schedules_as_data'] });
+        // oxlint-disable-next-line no-await-in-loop -- one cut after the other
+        await expect(convertedRows(tablePrefix)).resolves.toStrictEqual(CONVERTED);
+        // oxlint-disable-next-line no-await-in-loop -- one cut after the other
+        await expect(unfinishedRows(tablePrefix)).resolves.toStrictEqual(UNFINISHED_OF_TEN_X);
+        // oxlint-disable-next-line no-await-in-loop -- one cut after the other
+        await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual(NO_PROBLEM);
+    }
+}, 120_000);
 
 test('a database of 10.1 under 11.0: 0012 and 0013 are required; migrate() adds them; the jobs stay', async () => {
     const tablePrefix = nextPrefix();
@@ -588,6 +769,7 @@ test('a database of 10.1 under 11.0: 0012 and 0013 are required; migrate() adds 
     });
     await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual({ ok: false, problems: [
         { table: `${tablePrefix}jobs`, column: 'reply_lane', issue: 'missing_column', required: true },
+        ...schedulesProblems(tablePrefix, true),
         ...replyProblems(tablePrefix),
     ] });
 
@@ -657,7 +839,10 @@ test.runIf(isMysqlFamily)('a rollback of 0012 cut after the DROP TABLE (column a
     const sqlane = sqlaneOf(tablePrefix, '11.0.0');
 
     await sqlane.schema.migrate();
-    // 0013 reverted, then 0012 cut after its first step
+    // 0014 and 0013 reverted, then 0012 cut after its first step
+    await database.query(`DROP TABLE ${tablePrefix}schedule_coverage`);
+    await database.query(`DROP TABLE ${tablePrefix}schedule_unfinished_jobs`);
+    await database.query(`DELETE FROM ${tablePrefix}migrations WHERE id = '0014_schedules_as_data'`);
     await database.query(`DROP TABLE ${tablePrefix}progress`);
     await database.query(`DELETE FROM ${tablePrefix}migrations WHERE id = '0013_progress'`);
     await database.query(`DROP TABLE ${tablePrefix}replies`);
@@ -690,7 +875,7 @@ test('rollback to 9.0.0: the paused lanes and the pause of the schedules are dro
 
     await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: [...PAUSE, ...FAIR_GROUPS, ...REPLIES] });
     await expect(database.query(`SELECT id, paused_at FROM ${tablePrefix}schedules`))
-        .resolves.toStrictEqual([{ id: 'nightly', paused_at: null }]);
+        .resolves.toStrictEqual([{ id: 'build:nightly', paused_at: null }]);
     await expect(database.query(`SELECT lane FROM ${tablePrefix}paused_lanes`)).resolves.toStrictEqual([]);
 });
 
@@ -965,7 +1150,8 @@ test.runIf(isMysqlFamily)('rollback: the lock_wait_timeout of the session is res
 const TABLES_OF_6 = ['jobs', 'payloads', 'schedules', 'concurrency_slots', 'rate_limits', 'migrations'];
 /** The tables of a full migrate, in the order that drop() names them: migrations last */
 const ALL_TABLES = [
-    'jobs', 'payloads', 'schedules', 'concurrency_slots', 'rate_limits', 'paused_lanes', 'replies', 'progress', 'migrations',
+    'jobs', 'payloads', 'schedules', 'schedule_unfinished_jobs', 'schedule_coverage', 'concurrency_slots', 'rate_limits',
+    'paused_lanes', 'replies', 'progress', 'migrations',
 ];
 
 test('drop: every table of the prefix, migrations last; migrate() works again', async () => {
@@ -1218,11 +1404,10 @@ test('an empty prefix: every table missing, every migration missing; no throw', 
     await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual({
         ok: false,
         problems: [
-            ...['jobs', 'payloads', 'schedules', 'concurrency_slots', 'rate_limits']
-                .map(table => ({ table: `${tablePrefix}${table}`, issue: 'missing_table', required: true })),
-            ...['paused_lanes', 'replies', 'progress']
-                .map(table => ({ table: `${tablePrefix}${table}`, issue: 'missing_table', required: false })),
-        ],
+            ['jobs', true], ['payloads', true], ['schedules', true], ['schedule_unfinished_jobs', false],
+            ['schedule_coverage', false], ['concurrency_slots', true], ['rate_limits', true], ['paused_lanes', false],
+            ['replies', false], ['progress', false],
+        ].map(([table, required]) => ({ table: `${tablePrefix}${table}`, issue: 'missing_table', required })),
     });
     await expect(sqlane.schema.getMigrationStatus()).resolves.toStrictEqual({
         ok: false,

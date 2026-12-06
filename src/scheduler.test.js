@@ -1,42 +1,81 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { resolveDefaults } from './defaults.js';
 import { parseCron } from './cron.js';
-import { ConfigError } from './errors.js';
-import { PLACEHOLDER_SPEC } from './global_pauses.js';
+import { resolveDefaults } from './defaults.js';
 import { defineLane } from './define_lane.js';
-import { checkSchedule, dueOf } from './schedule.js';
-import { listSchedules } from './schedule_list.js';
+import { checkSchedule, scheduleEntryOf } from './schedule.js';
+import { dueOf } from './schedule_decision.js';
+import { nextTime } from './schedule_timing.js';
 import { createScheduler } from './scheduler.js';
-import { decideSlot } from './store/fire_slots.js';
+import { runFire } from './store/fire_slots.js';
+import { runRegister } from './store/schedule_rows.js';
 
 /** @typedef {import('./store/fire_slots.js').ScheduleRow} ScheduleRow */
 /** @typedef {import('./store/fire_slots.js').FireParams} FireParams */
 /** @typedef {import('./store/fire_slots.js').FireResult} FireResult */
+/** @typedef {import('./schedule.js').ScheduleEntry} ScheduleEntry */
 
 const START = Date.parse('2026-06-01T12:00:00.000Z');
 const SECOND_MS = 1000;
 const MINUTE_MS = 60_000;
+const HOUR_MS = 3_600_000;
+
+/**
+ * The entry of a schedule of a lane, with the key `k` unless the options give one. `every`, `cron` and `timeZone` go
+ * into `timing`.
+ * @param {string} name
+ * @param {Record<string, unknown>} options
+ * @returns {ScheduleEntry}
+ */
+function entryOf(name, { every, cron, timeZone, ...rest }) {
+    const lane = defineLane({ name });
+    const timing = Object.fromEntries(Object.entries({ every, cron, timeZone })
+        .filter(([, value]) => value !== undefined));
+
+    return scheduleEntryOf(checkSchedule(lane, { key: 'k', timing, ...rest }), lane);
+}
+
+/**
+ * @param {string} name
+ * @param {Record<string, unknown>} options
+ * @param {string} slot
+ * @returns {number} The due time of the scheduled time: plus the jitter offset of the key.
+ */
+function dueTime(name, options, slot) {
+    const entry = entryOf(name, options);
+    const at = Date.parse(slot);
+
+    return dueOf(at, entry.offsetMs, nextTime(entry.timing, at));
+}
+
+/**
+ * @typedef {object} Coverage
+ * @property {number} coveredSinceMs
+ * @property {number | null} lastFiredMs
+ */
 
 /**
  * @typedef {object} FakeDatabase
  * @property {Map<string, ScheduleRow>} rows
+ * @property {Map<string, Coverage>} coverage By `<lane>:<scope>`.
  * @property {Set<string>} locked The ids that another transaction holds.
  * @property {string[]} jobs The ids of the added jobs.
- * @property {Set<string>} unfinished
+ * @property {Set<string>} unfinished The `<lane>:<key>` of the schedules with an unfinished job.
  * @property {FireParams[]} fires
  * @property {(string[] | null)[]} reads
  * @property {string[][]} registers
+ * @property {string[][]} stamps The scopes of each stamp.
  * @property {number} rttMs The round trip of each statement, on the process clock.
  * @property {((params: FireParams) => Promise<FireResult> | FireResult) | null} failFire Replaces a fire.
  * @property {unknown} failRead Thrown by the reads.
+ * @property {unknown} failStamp Thrown by the stamps.
  * @property {Promise<void> | null} holdRead Awaited by the reads of the rows.
- * @property {(params: FireParams) => FireResult} fire The fire of the fake store.
- * @property {{ job: import('./new_job.js').NewJob, firedAt: number }[]} built The jobs of the slots, when they were
- *     inserted.
+ * @property {(params: FireParams) => Promise<FireResult>} fire The fire of the fake store.
+ * @property {{ job: import('./new_job.js').NewJob, firedAt: number }[]} built The jobs added, when.
  */
 
 /**
- * A store over rows in memory, with the decision of the real store. The database clock is Date.now() (fake timers).
+ * A store over rows in memory, with the steps of the real store (runRegister, runFire): its decisions. The database
+ * clock is Date.now() (fake timers).
  * @param {() => number} now
  * @returns {{ database: FakeDatabase, store: import('./store/store.js').Store }}
  */
@@ -44,107 +83,126 @@ function fakeStore(now) {
     /** @type {FakeDatabase} */
     const database = {
         rows: new Map(),
+        coverage: new Map(),
         locked: new Set(),
         jobs: [],
         unfinished: new Set(),
         fires: [],
         reads: [],
         registers: [],
+        stamps: [],
         rttMs: 0,
         failFire: null,
         failRead: null,
+        failStamp: null,
         holdRead: null,
-        fire: params => fire(params),
+        fire: async () => {
+            throw new Error('set below');
+        },
         built: [],
     };
     /** @returns {import('./store/fire_slots.js').ClockSample} */
     const clock = () => ({ dbNowMs: Date.now(), sentAt: now(), receivedAt: now() + database.rttMs });
     /**
-     * @param {string[] | null} ids
-     * @returns {import('./store/store.js').ScheduleRead}
+     * @param {import('./store/schedule_rows.js').NewRow[]} rows
      */
-    const read = ids => ({
-        clock: clock(),
-        rows: [...database.rows.values()].filter(row => ids === null || ids.includes(row.id))
-            .toSorted((a, b) => (a.id < b.id ? -1 : 1)),
-    });
-
-    /**
-     * @param {FireParams} params
-     * @returns {FireResult}
-     */
-    function fire(params) {
-        /** @type {FireResult} */
-        const result = { clock: clock(), decided: [], busy: [], deferred: [] };
-
-        for (const candidate of params.candidates) {
-            if (candidate.insertMissing && !database.rows.has(candidate.id)) {
-                database.rows.set(candidate.id, {
-                    id: candidate.id, lane: candidate.lane, spec: candidate.spec, lastSlotMs: 0, lastJobId: null,
-                });
-            }
-
-            const row = database.rows.get(candidate.id);
-
-            if (!row || database.locked.has(candidate.id)) {
-                result.busy.push(candidate.id);
-                continue;
-            }
-
-            const decision = decideSlot(candidate, row, Date.now(), params);
-            const late = Date.now() - candidate.slot > params.graceMs;
-
-            if (decision === 'deferred') {
-                result.deferred.push(candidate.id);
-            } else if (decision === 'lost' || decision === 'dropped' || decision === 'paused') {
-                result.decided.push({ ...candidate, late, outcome: decision, jobId: null, created: false });
-            } else {
-                const skip = candidate.overlap === 'skip' && row.lastJobId !== null && database.unfinished.has(row.lastJobId);
-                const job = skip ? null : params.buildJob(candidate, decision === 'late');
-                const jobId = job?.id ?? null;
-
-                if (job) {
-                    database.jobs.push(job.id);
-                    database.built.push({ job, firedAt: Date.now() });
-                }
-
+    const insertRows = (rows) => {
+        for (const row of rows) {
+            if (!database.rows.has(row.id)) {
                 database.rows.set(row.id, {
-                    ...row, spec: candidate.spec, lastSlotMs: candidate.slot, lastJobId: jobId ?? row.lastJobId,
-                });
-                result.decided.push({
-                    id: candidate.id,
-                    lane: candidate.lane,
-                    slot: candidate.slot,
-                    late: decision === 'late',
-                    outcome: skip ? 'skipped' : 'enqueued',
-                    jobId,
-                    created: Boolean(jobId),
+                    id: row.id, lane: row.lane, key: row.key, definedIn: 'code', lastSlotMs: null,
+                    createdAtMs: row.createdAtMs, lastJobId: null, pausedAtMs: null, definitionHash: row.copy.hash,
+                    nextMs: row.nextMs,
                 });
             }
         }
+    };
+    /** @type {import('./store/schedule_rows.js').RowStatements} */
+    const ROWS = {
+        readRows: async (_, __, ids) => ({
+            clock: clock(),
+            rows: ids.filter(id => database.rows.has(id))
+                .map(id => structuredClone(/** @type {ScheduleRow} */ (database.rows.get(id)))),
+        }),
+        insertRows: async (_, __, rows) => insertRows(rows),
+        writeCopies: async (_, __, writes) => {
+            for (const write of writes) {
+                const row = /** @type {ScheduleRow} */ (database.rows.get(write.id));
 
-        return result;
-    }
+                row.definitionHash = write.copy.hash;
+                row.nextMs = row.pausedAtMs === null ? write.nextMs : row.nextMs;
+            }
+        },
+        insertCoverage: async (_, __, scopes, nowMs) => {
+            for (const { lane, scope } of scopes) {
+                if (!database.coverage.has(`${lane}:${scope}`)) {
+                    database.coverage.set(`${lane}:${scope}`, { coveredSinceMs: nowMs, lastFiredMs: nowMs });
+                }
+            }
+        },
+    };
+    /** @type {import('./store/fire_slots.js').FireStatements} */
+    const FIRE = {
+        insertMissing: async (_, __, candidates) => insertRows(candidates.map(candidate => ({
+            id: candidate.id,
+            lane: candidate.lane,
+            key: candidate.key,
+            copy: candidate.copy,
+            nextMs: candidate.nextMs,
+            nextDueMs: candidate.nextDueMs,
+            createdAtMs: candidate.slot - 1,
+        }))),
+        lockRows: async (_, __, ids) => {
+            const rows = ids.filter(id => database.rows.has(id) && !database.locked.has(id)).map((id) => {
+                const row = /** @type {ScheduleRow} */ (database.rows.get(id));
+
+                return Object.assign(structuredClone(row), {
+                    coverage: structuredClone(database.coverage.get(`${row.lane}:${row.key}`) ?? null),
+                });
+            });
+
+            return { dbNowMs: Date.now(), rows };
+        },
+        findUnfinished: async (_, __, schedules) => new Set(schedules.map(({ lane, key }) => `${lane}:${key}`)
+            .filter(id => database.unfinished.has(id))),
+        insertJobs: async (_, __, jobs) => {
+            const created = new Set();
+
+            for (const job of jobs) {
+                if (!database.jobs.includes(job.id)) {
+                    database.jobs.push(job.id);
+                    database.built.push({ job, firedAt: Date.now() });
+                    created.add(job.id);
+                }
+            }
+
+            return created;
+        },
+        updateRows: async (_, __, writes) => {
+            for (const write of writes) {
+                const row = /** @type {ScheduleRow} */ (database.rows.get(write.id));
+
+                row.lastSlotMs = write.slot ?? row.lastSlotMs;
+                row.nextMs = write.nextMs;
+                row.lastJobId = write.job?.id ?? row.lastJobId;
+                row.definitionHash = write.copy?.hash ?? row.definitionHash;
+            }
+        },
+    };
+
+    database.fire = params => runFire(/** @type {any} */ ({}), 'q_', FIRE, params);
 
     const store = /** @type {import('./store/store.js').Store} */ (/** @type {unknown} */ ({
-        registerSchedules: async (/** @type {{ id: string, lane: string, spec: string }[]} */ entries) => {
+        registerSchedules: async (/** @type {ScheduleEntry[]} */ entries) => {
             database.registers.push(entries.map(({ id }) => id));
 
             if (database.failRead) {
                 throw database.failRead;
             }
 
-            for (const entry of entries) {
-                if (!database.rows.has(entry.id)) {
-                    database.rows.set(entry.id, {
-                        id: entry.id, lane: entry.lane, spec: entry.spec, lastSlotMs: Date.now(), lastJobId: null,
-                    });
-                }
-            }
-
-            return read(entries.map(({ id }) => id));
+            return runRegister({ executor: /** @type {any} */ ({}), p: 'q_', statements: ROWS }, entries, now);
         },
-        readSchedules: async (/** @type {string[] | null} */ ids) => {
+        readSchedules: async (/** @type {string[]} */ ids) => {
             database.reads.push(ids);
             await database.holdRead;
 
@@ -152,16 +210,57 @@ function fakeStore(now) {
                 throw database.failRead;
             }
 
-            return read(ids);
+            return ROWS.readRows(/** @type {any} */ ({}), 'q_', ids, now);
+        },
+        stampCoverage: async (
+            /** @type {{ lane: string, scope: string }[]} */ scopes,
+            /** @type {{ gapMs: number, minAgeMs: number }} */ { gapMs, minAgeMs },
+        ) => {
+            database.stamps.push(scopes.map(({ lane, scope }) => `${lane}:${scope}`));
+
+            if (database.failStamp) {
+                throw database.failStamp;
+            }
+
+            const nowMs = Date.now();
+
+            for (const { lane, scope } of scopes) {
+                const coverage = database.coverage.get(`${lane}:${scope}`);
+
+                if (coverage && (coverage.lastFiredMs === null || coverage.lastFiredMs < nowMs - minAgeMs)) {
+                    if (coverage.lastFiredMs === null || coverage.lastFiredMs < nowMs - gapMs) {
+                        coverage.coveredSinceMs = nowMs;
+                    }
+
+                    coverage.lastFiredMs = nowMs;
+                }
+            }
         },
         fireSlots: async (/** @type {FireParams} */ params) => {
             database.fires.push(params);
 
-            return database.failFire ? database.failFire(params) : fire(params);
+            return database.failFire ? database.failFire(params) : database.fire(params);
         },
     }));
 
     return { database, store };
+}
+
+/**
+ * The row of a schedule of `<lane>:k` that a process wrote before, and the coverage of its scope.
+ * @param {FakeDatabase} database
+ * @param {string} lane
+ * @param {Partial<ScheduleRow>} fields
+ * @param {Partial<Coverage>} [coverage] Default: covered for long, last stamped just now.
+ */
+function seedRow(database, lane, fields, coverage = {}) {
+    const entry = entryOf(lane, { every: '1m' });
+
+    database.rows.set(`${lane}:k`, {
+        id: `${lane}:k`, lane, key: 'k', definedIn: 'code', lastSlotMs: null, createdAtMs: 0, lastJobId: null,
+        pausedAtMs: null, definitionHash: entry.copy.hash, nextMs: null, ...fields,
+    });
+    database.coverage.set(`${lane}:k`, { coveredSinceMs: 0, lastFiredMs: Date.now(), ...coverage });
 }
 
 /**
@@ -197,7 +296,7 @@ function failUntil(database, until) {
 
 /**
  * The first fire is busy (another process holds the row), then the database clock is behind the process by `behindMs`
- * for the fires that follow, so they are deferred until the database reaches the slot.
+ * for the fires that follow, so they are deferred until the database reaches the time.
  * @param {FakeDatabase} database
  * @param {number} behindMs
  */
@@ -214,7 +313,7 @@ function deferBehind(database, behindMs) {
             return { clock: null, decided: [], busy: [candidate.id], deferred: [] };
         }
 
-        if (candidate.due > dbNowMs + params.futureMs) {
+        if (candidate.due > dbNowMs + params.limits.futureMs) {
             const clock = { dbNowMs, sentAt: Date.now(), receivedAt: Date.now() + 100 };
 
             return { clock, decided: [], busy: [], deferred: [candidate.id] };
@@ -255,9 +354,7 @@ function failWith(database, id) {
  * @property {{ debug: import('vitest').Mock, info: import('vitest').Mock, warn: import('vitest').Mock,
  *     error: import('vitest').Mock }} logger
  * @property {() => Promise<void>} start Registers and starts, as createSqlane.start() does.
- * @property {import('./schedule.js').ScheduleEntry[]} entries
- * @property {() => Promise<import('./types.js').ScheduleInfo[]>} list As `sqlane.schedules.list()` lists them, with the
- *     schedules of this scheduler.
+ * @property {ScheduleEntry[]} entries
  */
 
 /**
@@ -279,14 +376,12 @@ function setup({ schedules, localOffsetMs = 0, offset = { ms: localOffsetMs }, t
         maxPayloadBytes: 1024,
         notifyChannel: null,
         onCreated: name => created.push(name),
-        emit: event => events.push(event),
+        emit: event => events.push(/** @type {import('./types.js').SqlaneEvent} */ (event)),
         logger,
         // The fake timers move Date.now() only: as the monotonic clock too, so setSystemTime() is a stall, not a step
         timings: { now, monotonic: () => Date.now(), ...timings },
     });
-
-    // The key `k` of each schedule, unless its options give one: its id is `<lane>:k`
-    const entries = schedules.map(([name, options]) => checkSchedule(defineLane({ name }), { key: 'k', ...options }));
+    const entries = schedules.map(([name, options]) => entryOf(name, /** @type {Record<string, unknown>} */ (options)));
 
     for (const entry of entries) {
         scheduler.add(entry);
@@ -298,14 +393,12 @@ function setup({ schedules, localOffsetMs = 0, offset = { ms: localOffsetMs }, t
         await vi.advanceTimersByTimeAsync(0);
     };
 
-    const list = () => listSchedules({ store, local: scheduler.entries() });
-
-    return { scheduler, database, events, created, logger, start, entries, list };
+    return { scheduler, database, events, created, logger, start, entries };
 }
 
 /**
  * @param {FakeDatabase} database
- * @returns {string[][]} The schedule ids and slots of each fire.
+ * @returns {string[][]} The schedule ids and scheduled times of each fire.
  */
 function firedSlots(database) {
     return database.fires.map(({ candidates }) => candidates.map(({ id, slot }) => `${id}@${new Date(slot).toISOString()}`));
@@ -344,58 +437,147 @@ describe('start', () => {
         await vi.advanceTimersByTimeAsync(10 * MINUTE_MS);
 
         expect(vi.getTimerCount()).toBe(0);
-        expect([database.registers, database.reads, database.fires]).toStrictEqual([[], [], []]);
+        expect([database.registers, database.reads, database.fires, database.stamps]).toStrictEqual([[], [], [], []]);
     });
 
-    test('a new row: no slot before the registration runs', async () => {
-        const { database, start } = started({ schedules: [['tick', { every: '1m' }]] });
+    test('a new row: no time before the registration; its definition copy and coverage written', async () => {
+        const { database, start, entries } = started({ schedules: [['tick', { every: '1m' }]] });
 
         await start();
 
         expect(database.registers).toStrictEqual([['tick:k']]);
+        expect(database.rows.get('tick:k')).toMatchObject({
+            createdAtMs: START, definitionHash: entries[0].copy.hash, nextMs: START + MINUTE_MS,
+        });
+        expect(database.coverage.get('tick:k')).toStrictEqual({ coveredSinceMs: START, lastFiredMs: START });
         expect(database.fires).toStrictEqual([]);
         await vi.advanceTimersByTimeAsync(MINUTE_MS);
         expect(firedSlots(database)).toStrictEqual([['tick:k@2026-06-01T12:01:00.000Z']]);
     });
 
-    test('a slot missed during a restart: on time, late with once and the same spec, none otherwise', async () => {
+    test('a changed definition: the registration writes its copy and the next time from the last handled one',
+        async () => {
+            const { database, start, entries } = started({ schedules: [['tick', { every: '1h' }]] });
+
+            seedRow(database, 'tick', { definitionHash: 'old', lastSlotMs: START, nextMs: START + MINUTE_MS });
+            await start();
+
+            expect(database.rows.get('tick:k')).toMatchObject({
+                definitionHash: entries[0].copy.hash, nextMs: START + HOUR_MS,
+            });
+        });
+
+    test('a restart: a time missed briefly is added; one missed with no runner, by catchUp', async () => {
         const { database, start } = started({
             schedules: [
                 ['on_time', { every: '1m' }],
-                ['late_once', { every: '1h' }],
-                ['late_skip', { every: '1h', missed: 'skip' }],
-                ['late_other_spec', { every: '1h' }],
+                ['brief', { every: '1h', catchUp: 'none' }],
+                ['latest', { every: '1h' }],
+                ['none', { every: '1h', catchUp: 'none' }],
                 ['done', { every: '1m' }],
             ],
         });
-        const row = (/** @type {string} */ id, /** @type {number} */ lastSlotMs, spec = 'every 3600000') => {
-            database.rows.set(id, { id, lane: id, spec, lastSlotMs, lastJobId: null });
-        };
 
-        // 12:00:30: the slot 12:00 of `on_time` is 30 s old, the slot 12:00 of the others too
-        vi.setSystemTime(START + (30 * SECOND_MS));
-        row('on_time:k', START - MINUTE_MS, 'every 60000');
-        row('done:k', START + (2 * MINUTE_MS), 'every 60000');
         vi.setSystemTime(START + (2 * MINUTE_MS));
-        row('late_once:k', START - 3_600_000);
-        row('late_skip:k', START - 3_600_000);
-        row('late_other_spec:k', START - 3_600_000, 'every 60');
+        // The process before stopped stamping at 12:00:30; another one stamped `brief` 30 s ago
+        seedRow(database, 'on_time', { lastSlotMs: START - MINUTE_MS }, { lastFiredMs: START + (30 * SECOND_MS) });
+        seedRow(database, 'brief', { lastSlotMs: START - HOUR_MS }, { lastFiredMs: START + (90 * SECOND_MS) });
+        seedRow(database, 'latest', { lastSlotMs: START - HOUR_MS }, { lastFiredMs: START + (30 * SECOND_MS) });
+        seedRow(database, 'none', { lastSlotMs: START - HOUR_MS }, { lastFiredMs: START + (30 * SECOND_MS) });
+        seedRow(database, 'done', { lastSlotMs: START + (2 * MINUTE_MS) });
         await start();
 
         expect(firedSlots(database)).toStrictEqual([[
-            'late_once:k@2026-06-01T12:00:00.000Z',
+            'brief:k@2026-06-01T12:00:00.000Z',
+            'latest:k@2026-06-01T12:00:00.000Z',
+            'none:k@2026-06-01T12:00:00.000Z',
             'on_time:k@2026-06-01T12:02:00.000Z',
         ]]);
         expect(database.jobs).toStrictEqual([
-            'late_once:schedule:k:2026-06-01T12:00:00.000Z',
+            'brief:schedule:k:2026-06-01T12:00:00.000Z',
+            'latest:schedule:k:2026-06-01T12:00:00.000Z',
             'on_time:schedule:k:2026-06-01T12:02:00.000Z',
         ]);
+        // Skipped: the next time moves on, the handled one stays
+        expect(database.rows.get('none:k')).toMatchObject({ lastSlotMs: START - HOUR_MS, nextMs: START + HOUR_MS });
+    });
+
+    test('a schedule whose lane and key a database-defined schedule holds: not fired, one error event', async () => {
+        const { database, start, events, logger } = started({ schedules: [['tick', { every: '1m' }]] });
+
+        seedRow(database, 'tick', { definedIn: 'database' });
+        await start();
+        await vi.advanceTimersByTimeAsync(5 * MINUTE_MS);
+
+        expect(database.fires).toStrictEqual([]);
+        expect(database.stamps.flat()).not.toContain('tick:k');
+        expect(events).toStrictEqual([{ type: 'error', operation: 'schedule_defined_in_database', error: expect.any(Error) }]);
+        expect(logger.error).toHaveBeenCalledTimes(1);
+    });
+
+    test('a row that becomes database-defined after the start: reported once at its fire, then not fired', async () => {
+        const { database, start, events } = started({ schedules: [['tick', { every: '1m' }]] });
+
+        await start();
+        /** @type {ScheduleRow} */ (database.rows.get('tick:k')).definedIn = 'database';
+        await vi.advanceTimersByTimeAsync(5 * MINUTE_MS);
+
+        expect(database.fires).toHaveLength(1);
+        expect(database.jobs).toStrictEqual([]);
+        expect(events.map(event => event.type)).toStrictEqual(['error']);
+    });
+});
+
+describe('coverage', () => {
+    test('stamped before the first fire, then at least every 15 s while a schedule is mounted', async () => {
+        const { database, start } = started({ schedules: [['a', { every: '1h' }], ['b', { cron: '0 0 * * *' }]] });
+
+        await start();
+        expect(database.stamps).toStrictEqual([['a:k', 'b:k']]);
+        await vi.advanceTimersByTimeAsync(MINUTE_MS);
+        expect(database.stamps).toHaveLength(5);
+        expect(database.coverage.get('a:k')).toStrictEqual({ coveredSinceMs: START, lastFiredMs: START + MINUTE_MS });
+    });
+
+    test('at most once per 5 s: a schedule each second stamps every 5 s', async () => {
+        const { database, start } = started({ schedules: [['tick', { every: '1s' }]] });
+
+        await start();
+        await vi.advanceTimersByTimeAsync(20 * SECOND_MS);
+
+        expect(database.stamps).toHaveLength(5);
+        expect(database.jobs).toHaveLength(20);
+    });
+
+    test('1200 schedules: chunks of 500', async () => {
+        const schedules = /** @type {[string, object][]} */ (
+            Array.from({ length: 1200 }, (_, index) => [`job_${String(index).padStart(4, '0')}`, { every: '1h' }])
+        );
+        const { database, start } = started({ schedules });
+
+        await start();
+
+        expect(database.stamps.map(scopes => scopes.length)).toStrictEqual([500, 500, 200]);
+    });
+
+    test('a failed stamp: logged once, tried again at the next tick', async () => {
+        const { database, start, logger, events } = started({ schedules: [['tick', { every: '1h' }]] });
+
+        database.failStamp = Object.assign(new Error('down'), { code: 'ECONNREFUSED' });
+        await start();
+        await vi.advanceTimersByTimeAsync(15 * SECOND_MS);
+        expect(database.stamps).toHaveLength(2);
+        expect(logger.error).toHaveBeenCalledTimes(1);
+        expect(events).toMatchObject([{ type: 'error', operation: 'schedule_fire' }]);
+        database.failStamp = null;
+        await vi.advanceTimersByTimeAsync(15 * SECOND_MS);
+        expect(database.stamps).toHaveLength(3);
     });
 });
 
 describe('tick', () => {
     test('the schedules due at the same instant go in one fire; nextAt advances', async () => {
-        const { database, start, events, created, list } = started({
+        const { database, start, events, created, entries } = started({
             schedules: [['a', { every: '1m' }], ['b', { cron: '* * * * *' }], ['c', { every: '1h' }]],
         });
 
@@ -409,21 +591,24 @@ describe('tick', () => {
         expect(events.filter(({ type }) => type === 'schedule_fired')).toHaveLength(4);
         expect(events[0]).toStrictEqual({
             type: 'schedule_fired',
-            scheduleId: 'a:k',
             lane: 'a',
+            scheduleKey: 'k',
             scheduledAt: new Date('2026-06-01T12:01:00.000Z'),
             late: false,
             jobId: 'a:schedule:k:2026-06-01T12:01:00.000Z',
         });
         expect(created).toStrictEqual(['a', 'b', 'a', 'b']);
-        await expect(list()).resolves.toMatchObject([
-            { id: 'a:k', nextAt: new Date('2026-06-01T12:03:00.000Z'), lastSlotAt: new Date('2026-06-01T12:02:00.000Z') },
-            { id: 'b:k', nextAt: new Date('2026-06-01T12:03:00.000Z') },
-            { id: 'c:k', nextAt: new Date('2026-06-01T13:00:00.000Z'), lastJobId: null },
+        expect(entries.map(entry => entry.nextAt)).toStrictEqual([
+            START + (3 * MINUTE_MS), START + (3 * MINUTE_MS), START + HOUR_MS,
         ]);
+        expect(database.rows.get('a:k')).toMatchObject({
+            lastSlotMs: START + (2 * MINUTE_MS),
+            nextMs: START + (3 * MINUTE_MS),
+            lastJobId: 'a:schedule:k:2026-06-01T12:02:00.000Z',
+        });
     });
 
-    test('on-time jobs are due at their slot, late ones now', async () => {
+    test('on-time jobs are due at their time, late ones now', async () => {
         const { database, start } = started({ schedules: [['tick', { every: '1m' }]] });
 
         await start();
@@ -447,7 +632,7 @@ describe('tick', () => {
         expect(fireParams[0].buildJob(candidate, true)).toMatchObject({ runAt: null, delayMs: 0 });
     });
 
-    test('a stall of 30 s on every 1s fires the latest slot, once', async () => {
+    test('a stall of 30 s on every 1s adds the latest time, once', async () => {
         const { database, start } = started({ schedules: [['tick', { every: '1s' }]] });
 
         await start();
@@ -456,26 +641,27 @@ describe('tick', () => {
         await vi.advanceTimersByTimeAsync(SECOND_MS);
 
         expect(firedSlots(database)).toStrictEqual([['tick:k@2026-06-01T12:00:30.000Z']]);
+        expect(database.jobs).toStrictEqual(['tick:schedule:k:2026-06-01T12:00:30.000Z']);
     });
 
     test.each([
-        ['once', ['tick:k@2026-06-01T15:00:00.000Z']],
-        ['skip', []],
-    ])('a stall past the grace, missed %s', async (missed, expected) => {
-        const { database, start } = started({ schedules: [['tick', { every: '1h', missed }]] });
+        ['latest', ['tick:schedule:k:2026-06-01T15:00:00.000Z']],
+        ['none', []],
+    ])('a stall of 3.5 h (no runner then), catchUp %s', async (catchUp, expected) => {
+        const { database, start } = started({ schedules: [['tick', { every: '1h', catchUp }]] });
 
         await start();
-        // The timer sleeps 1 minute at most
-        vi.setSystemTime(Date.now() + (3.5 * 3_600_000) - MINUTE_MS);
+        vi.setSystemTime(Date.now() + (3.5 * HOUR_MS) - MINUTE_MS);
         await vi.advanceTimersByTimeAsync(MINUTE_MS);
 
-        expect(firedSlots(database).flat()).toStrictEqual(expected);
+        expect(database.jobs).toStrictEqual(expected);
     });
 
-    test('a deferred slot keeps its next slot, and fires when the database reaches it', async () => {
+    test('a deferred time keeps its next time, and fires when the database reaches it', async () => {
         const { database, start } = started({ schedules: [['tick', { every: '1m' }]] });
+
         await start();
-        // The database clock is behind the slot, once
+        // The database clock is behind the time, once
         failNext(database, 1, params => ({
             clock: null, decided: [], busy: [], deferred: params.candidates.map(({ id }) => id),
         }));
@@ -488,43 +674,43 @@ describe('tick', () => {
         expect(database.jobs).toStrictEqual(['tick:schedule:k:2026-06-01T12:01:00.000Z']);
     });
 
-    test('overlap skip: the event has no job', async () => {
-        const { database, start, events, created } = started({ schedules: [['tick', { every: '1m', overlap: 'skip' }]] });
+    test('overlap prevent: a time handled without a job while a job is unfinished; its event has no job', async () => {
+        const { database, start, events, created } = started({ schedules: [['tick', { every: '1m', overlap: 'prevent' }]] });
 
         await start();
         await vi.advanceTimersByTimeAsync(MINUTE_MS);
-        database.unfinished.add('tick:schedule:k:2026-06-01T12:01:00.000Z');
+        database.unfinished.add('tick:k');
         await vi.advanceTimersByTimeAsync(MINUTE_MS);
 
         /** @type {import('./types.js').ScheduleFiredEvent[]} */
         const fired = /** @type {any[]} */ (events);
 
-        expect(fired.map(event => event.jobId)).toStrictEqual([
-            'tick:schedule:k:2026-06-01T12:01:00.000Z',
-            null,
-        ]);
+        expect(fired.map(event => event.jobId)).toStrictEqual(['tick:schedule:k:2026-06-01T12:01:00.000Z', null]);
         expect(created).toStrictEqual(['tick']);
+        expect(database.rows.get('tick:k')).toMatchObject({
+            lastSlotMs: START + (2 * MINUTE_MS), lastJobId: 'tick:schedule:k:2026-06-01T12:01:00.000Z',
+        });
     });
 
-    test('a slot 30 days away, beyond the limit of setTimeout, fires', async () => {
-        const { database, start } = started({ schedules: [['monthly', { cron: '0 0 1 * *' }]] });
+    test('a time 30 days away: the timer sleeps 15 s at most, for the stamps', async () => {
+        const { start } = started({ schedules: [['monthly', { cron: '0 0 1 * *' }]] });
 
         await start();
-        await vi.advanceTimersByTimeAsync(30 * 24 * 60 * MINUTE_MS);
+        await vi.advanceTimersToNextTimerAsync();
 
-        expect(firedSlots(database)).toStrictEqual([['monthly:k@2026-07-01T00:00:00.000Z']]);
+        expect(Date.now() - START).toBe(15 * SECOND_MS);
     });
 
-    test('a schedule with no slot within the horizon is left out of the timer', async () => {
-        const { database, start, entries, list } = started({ schedules: [['never', { cron: '0 0 1 1 *' }]] });
+    test('a schedule with no time within the horizon is left out of the timer', async () => {
+        const { database, start, entries } = started({ schedules: [['never', { cron: '0 0 1 1 *' }]] });
 
-        // As if the cron had no slot within the horizon
+        // As if the cron had no time within the horizon
         Object.assign(entries[0].timing, { cron: parseCron('0 0 30 2 *') });
         await start();
         await vi.advanceTimersByTimeAsync(10 * MINUTE_MS);
 
         expect(database.fires).toStrictEqual([]);
-        await expect(list()).resolves.toMatchObject([{ id: 'never:k', nextAt: null }]);
+        expect(entries[0].nextAt).toBeNull();
     });
 });
 
@@ -533,7 +719,7 @@ describe('the clock of the database', () => {
         ['30 s behind', -30_000],
         ['30 s ahead', 30_000],
         ['1 h ahead', 3_600_000],
-    ])('a process clock %s fires at the slot of the database', async (_, localOffsetMs) => {
+    ])('a process clock %s fires at the time of the database', async (_, localOffsetMs) => {
         const { database, start, logger } = started({ schedules: [['tick', { every: '1m' }]], localOffsetMs });
 
         await start();
@@ -559,39 +745,37 @@ describe('the clock of the database', () => {
         // 9 minutes: the good sample of the start stays in its window of 10 minutes
         await vi.advanceTimersByTimeAsync((9 * MINUTE_MS) + 100);
 
-        expect(database.fires.map(({ candidates }) => candidates[0].slot - Date.parse('2026-06-01T12:00:00Z')))
+        expect(database.fires.map(({ candidates }) => candidates[0].slot - START))
             .toStrictEqual(Array.from({ length: 9 }, (_, index) => (index + 1) * MINUTE_MS));
         expect(database.jobs).toHaveLength(9);
         expect(logger.warn).not.toHaveBeenCalled();
     });
 
-    test('the registration seeds the skew, even with a slow round trip: a deferred slot at start still fires', async () => {
-        const { database, start, logger } = started({ schedules: [['tick', { every: '1m' }]], localOffsetMs: 5000 });
+    test('the registration seeds the skew, even with a slow round trip: a deferred time at start still fires',
+        async () => {
+            const { database, start, logger } = started({ schedules: [['tick', { every: '1m' }]], localOffsetMs: 5000 });
 
-        database.rows.set('tick:k', { id: 'tick:k', lane: 'tick', spec: 'every 60000', lastSlotMs: START - MINUTE_MS, lastJobId: null });
-        database.rttMs = 60;
-        vi.setSystemTime(START + (59.5 * SECOND_MS));
-        await start();
-        await vi.advanceTimersByTimeAsync(2 * MINUTE_MS);
+            seedRow(database, 'tick', { lastSlotMs: START - MINUTE_MS });
+            database.rttMs = 60;
+            vi.setSystemTime(START + (59.5 * SECOND_MS));
+            await start();
+            await vi.advanceTimersByTimeAsync(2 * MINUTE_MS);
 
-        expect(database.jobs.slice(0, 2)).toStrictEqual([
-            'tick:schedule:k:2026-06-01T12:00:00.000Z',
-            'tick:schedule:k:2026-06-01T12:01:00.000Z',
-        ]);
-        expect(logger.warn).not.toHaveBeenCalled();
-    });
+            expect(database.jobs.slice(0, 2)).toStrictEqual([
+                'tick:schedule:k:2026-06-01T12:00:00.000Z',
+                'tick:schedule:k:2026-06-01T12:01:00.000Z',
+            ]);
+            expect(logger.warn).not.toHaveBeenCalled();
+        });
 });
 
 describe('paused rows', () => {
-    test('a slot of a paused row is decided, not fired: no job, no event; the next slot is tried at its time',
+    test('a time of a paused row is decided, not added: no job, no event; the next time is tried at its time',
         async () => {
             const { database, start, events } = started({ schedules: [['tick', { every: '1m' }]] });
 
             await start();
-
-            const row = /** @type {ScheduleRow} */ (database.rows.get('tick:k'));
-
-            database.rows.set('tick:k', { ...row, pausedAtMs: Date.now() });
+            /** @type {ScheduleRow} */ (database.rows.get('tick:k')).pausedAtMs = Date.now();
             await vi.advanceTimersByTimeAsync(3 * MINUTE_MS);
 
             expect(firedSlots(database)).toStrictEqual([
@@ -602,19 +786,26 @@ describe('paused rows', () => {
             expect(database.jobs).toStrictEqual([]);
             expect(events).toStrictEqual([]);
         });
+
+    test('a paused row at start: no fire of its missed time', async () => {
+        const { database, start } = started({ schedules: [['tick', { every: '1h' }]] });
+
+        seedRow(database, 'tick', { lastSlotMs: START - HOUR_MS, pausedAtMs: START - HOUR_MS });
+        await start();
+
+        expect(database.fires).toStrictEqual([]);
+    });
 });
 
 describe('busy rows', () => {
-    test('a busy row is read again after 1 s: the holder took the slot', async () => {
+    test('a busy row is read again after 1 s: the holder took the time', async () => {
         const { database, start, events } = started({ schedules: [['tick', { every: '1m' }]] });
 
         await start();
         database.locked.add('tick:k');
         await vi.advanceTimersByTimeAsync(MINUTE_MS);
-        // The holder moves the cursor, and commits
-        const row = /** @type {ScheduleRow} */ (database.rows.get('tick:k'));
-
-        database.rows.set('tick', { ...row, lastSlotMs: START + MINUTE_MS });
+        // The holder handles the time, and commits
+        /** @type {ScheduleRow} */ (database.rows.get('tick:k')).lastSlotMs = START + MINUTE_MS;
         database.locked.delete('tick:k');
         await vi.advanceTimersByTimeAsync(SECOND_MS);
 
@@ -623,7 +814,7 @@ describe('busy rows', () => {
         expect(events).toStrictEqual([]);
     });
 
-    test('the holder rolled back: the recheck fires the slot again', async () => {
+    test('the holder rolled back: the recheck fires the time again', async () => {
         const { database, start } = started({ schedules: [['tick', { every: '1m' }]] });
 
         await start();
@@ -650,16 +841,13 @@ describe('busy rows', () => {
         expect(database.jobs).toStrictEqual(['tick:schedule:k:2026-06-01T12:01:00.000Z']);
     });
 
-    test('a row paused while busy: the recheck reads it paused, and drops the slot: no fire again', async () => {
+    test('a row paused while busy: the recheck reads it paused, and drops the time: no fire again', async () => {
         const { database, start, events } = started({ schedules: [['tick', { every: '1m' }]] });
 
         await start();
         database.locked.add('tick:k');
         await vi.advanceTimersByTimeAsync(MINUTE_MS);
-
-        const row = /** @type {ScheduleRow} */ (database.rows.get('tick:k'));
-
-        database.rows.set('tick:k', { ...row, pausedAtMs: Date.now() });
+        /** @type {ScheduleRow} */ (database.rows.get('tick:k')).pausedAtMs = Date.now();
         database.locked.delete('tick:k');
         await vi.advanceTimersByTimeAsync(10 * SECOND_MS);
 
@@ -669,16 +857,16 @@ describe('busy rows', () => {
         expect(events).toStrictEqual([]);
     });
 
-    test('a missing row of a schedule each second, whose fires take 5 ms: the next slots do not put its recheck off',
+    test('a missing row of a schedule each second, whose fires take 5 ms: the next times do not put its recheck off',
         async () => {
             const { database, start } = started({ schedules: [['tick', { every: '1s' }]] });
 
             await start();
             database.rows.delete('tick:k');
-            database.failFire = (params) => {
-                const result = database.fire(params);
+            database.failFire = async (params) => {
+                const result = await database.fire(params);
 
-                // The fire took 5 ms: the clock is past its slot when the scheduler applies it
+                // The fire took 5 ms: the clock is past its time when the scheduler applies it
                 vi.setSystemTime(Date.now() + 5);
 
                 return result;
@@ -690,7 +878,7 @@ describe('busy rows', () => {
             expect(database.jobs.length).toBeGreaterThanOrEqual(3);
         });
 
-    test('a row that stays busy: the rechecks back off, up to 60 s, and warn once past the grace', async () => {
+    test('a row that stays busy: the rechecks back off, up to 60 s, and warn once past 60 s', async () => {
         const { database, start, logger } = started({ schedules: [['daily', { cron: '0 0 * * *' }]] });
         const firedAt = /** @type {number[]} */ ([]);
 
@@ -723,7 +911,6 @@ describe('errors', () => {
         const { database, start } = started({ schedules: [['tick', { every: '1m' }]] });
 
         await start();
-
         failNext(database, 1, () => {
             throw transient;
         });
@@ -733,7 +920,7 @@ describe('errors', () => {
         expect(database.jobs).toStrictEqual(['tick:schedule:k:2026-06-01T12:01:00.000Z']);
     });
 
-    test('a connection error with 500 due slots: one fire per backoff step, one error, then recovery', async () => {
+    test('a connection error with 500 due times: one fire per backoff step, one error, then recovery', async () => {
         const schedules = /** @type {[string, object][]} */ (
             Array.from({ length: 500 }, (_, index) => [`job_${String(index).padStart(3, '0')}`, { every: '1m' }])
         );
@@ -758,7 +945,7 @@ describe('errors', () => {
         }
 
         expect(logger.error).toHaveBeenCalledTimes(1);
-        expect(events.filter(({ type }) => type === 'error')).toHaveLength(1);
+        expect(events.filter(({ type }) => type === 'error')).toMatchObject([{ operation: 'schedule_fire' }]);
         expect(logger.debug).toHaveBeenCalledTimes(6);
 
         database.failFire = null;
@@ -782,7 +969,7 @@ describe('errors', () => {
         expect(vi.getTimerCount()).toBe(0);
     });
 
-    test('another error of one schedule in a chunk of 100: the bisect finds it, the 99 others are enqueued', async () => {
+    test('another error of one schedule in a chunk of 100: the bisect finds it, the 99 others are added', async () => {
         const schedules = /** @type {[string, object][]} */ (
             Array.from({ length: 100 }, (_, index) => [`job_${String(index).padStart(3, '0')}`, { every: '1m' }])
         );
@@ -802,6 +989,48 @@ describe('errors', () => {
             expect.objectContaining({ scheduleId: 'job_042:k' }),
             'sqlane: a schedule could not enqueue its slot',
         );
+    });
+
+    test('a schedule that keeps failing logs one error and one event, and no recovery, until it succeeds', async () => {
+        const schedules = /** @type {[string, object][]} */ ([['bad', { every: '1m' }], ['good', { every: '1m' }]]);
+        const { database, start, logger, events } = started({ schedules });
+
+        await start();
+        failWith(database, 'bad:k');
+        await vi.advanceTimersByTimeAsync(5 * MINUTE_MS);
+
+        expect(logger.error).toHaveBeenCalledTimes(1);
+        expect(events.filter(({ type }) => type === 'error')).toHaveLength(1);
+        expect(logger.info).not.toHaveBeenCalled();
+        expect(database.jobs.filter(id => id.startsWith('good:'))).toHaveLength(5);
+
+        // It succeeds, then fails again: a new error
+        database.failFire = null;
+        await vi.advanceTimersByTimeAsync(MINUTE_MS);
+        failWith(database, 'bad:k');
+        await vi.advanceTimersByTimeAsync(MINUTE_MS);
+
+        expect(logger.error).toHaveBeenCalledTimes(2);
+    });
+
+    test('a failure after fires that were only busy logs an error again', async () => {
+        const { database, start, logger } = started({ schedules: [['tick', { every: '1m' }]] });
+
+        await start();
+        failNext(database, 1, () => {
+            throw Object.assign(new Error('down'), { code: 'ECONNREFUSED' });
+        });
+        await vi.advanceTimersByTimeAsync(MINUTE_MS);
+        // The next fires succeed, but another process takes the times
+        database.locked.add('tick:k');
+        await vi.advanceTimersByTimeAsync(2 * MINUTE_MS);
+        database.locked.delete('tick:k');
+        failNext(database, 1, () => {
+            throw Object.assign(new Error('down'), { code: 'ECONNREFUSED' });
+        });
+        await vi.advanceTimersByTimeAsync(MINUTE_MS);
+
+        expect(logger.error).toHaveBeenCalledTimes(2);
     });
 });
 
@@ -861,147 +1090,64 @@ describe('stop', () => {
     });
 });
 
-describe('add and list', () => {
-    test('a row whose spec is not the one of the schedule here: its next slot by its spec, without the jitter of here',
-        async () => {
-            const { list, database } = setup({ schedules: [['tick', { every: '1h', jitter: '30m' }]] });
+test('a second schedule with the same lane and key throws', () => {
+    const { scheduler } = setup({ schedules: [['tick', { every: '1m' }]] });
 
-            database.rows.set('tick:k', { id: 'tick:k', lane: 'tick', spec: 'every 60000', lastSlotMs: 5, lastJobId: null });
+    expect(() => scheduler.add(entryOf('tick', { every: '1h' })))
+        .toThrow('mount(): the schedule "k" of lane "tick" is mounted here already');
+    expect(() => scheduler.add(entryOf('tick', { every: '1h', key: 'other' }))).not.toThrow();
+});
 
-            await expect(list()).resolves.toMatchObject([{
-                id: 'tick:k',
-                spec: 'every 60000',
-                nextAt: new Date('2026-06-01T12:01:00.000Z'),
-                nextRunAt: new Date('2026-06-01T12:01:00.000Z'),
+describe('jitter', () => {
+    // job_0:k, every 1h, jitter 59m: a fixed offset of the key
+    const hourly = { every: '1h', jitter: '59m' };
+
+    test.each(['latest', 'none'])('a restart inside the window, catchUp %s: the time fires at its due time, on time',
+        async (catchUp) => {
+            const options = { ...hourly, catchUp };
+            const { database, start, entries } = started({ schedules: [['job_0', options]] });
+            const due = dueTime('job_0', options, '2026-06-01T10:00:00Z');
+
+            vi.setSystemTime(Date.parse('2026-06-01T10:20:00Z'));
+            seedRow(database, 'job_0', { lastSlotMs: Date.parse('2026-06-01T09:00:00Z') });
+            await start();
+
+            expect(database.fires).toStrictEqual([]);
+            expect(entries[0].nextAt).toBe(Date.parse('2026-06-01T10:00:00Z'));
+            await vi.advanceTimersByTimeAsync(due - Date.now());
+
+            expect(database.built).toStrictEqual([{
+                job: expect.objectContaining({ id: 'job_0:schedule:k:2026-06-01T10:00:00.000Z', runAt: new Date(due) }),
+                firedAt: due,
             }]);
         });
 
-    test('a second schedule with the same id throws', () => {
-        const { scheduler } = setup({ schedules: [['tick', { every: '1m' }]] });
-
-        expect(() => scheduler.add(checkSchedule(defineLane({ name: 'tick' }), { every: '1h', key: 'k' }))).toThrow(/is mounted here already/);
-        expect(() => scheduler.add(checkSchedule(defineLane({ name: 'tick' }), { every: '1h', key: 'other' }))).not.toThrow();
-    });
-
-    test('lists the rows only, of other services too, with their next slot by their spec', async () => {
-        const { list, database } = setup({ schedules: [['tick', { every: '1m' }]] });
-
-        database.rows.set('gone:k', { id: 'gone:k', lane: 'gone', spec: 'every 1000', lastSlotMs: 5, lastJobId: 'gone:x' });
-
-        // The schedule of here has no row before its registration: not listed
-        await expect(list()).resolves.toStrictEqual([
-            {
-                id: 'gone:k',
-                lane: 'gone',
-                spec: 'every 1000',
-                // By its stored spec: the jitter of a schedule of another process is not known
-                nextAt: new Date('2026-06-01T12:00:01.000Z'),
-                nextRunAt: new Date('2026-06-01T12:00:01.000Z'),
-                lastSlotAt: new Date(5),
-                lastJobId: 'gone:x',
-                pausedGlobally: false,
-            },
-        ]);
-    });
-
-    test('a missing table is an empty one', async () => {
-        const { list, database } = setup({ schedules: [] });
-
-        database.failRead = Object.assign(new Error('no table'), { code: '42P01' });
-
-        await expect(list()).resolves.toStrictEqual([]);
-    });
-
-    test('a table without the pause of 0010 (a missing column): a ConfigError', async () => {
-        const { list, database } = setup({ schedules: [] });
-
-        database.failRead = Object.assign(new Error('no column'), { code: 'ER_BAD_FIELD_ERROR', errno: 1054 });
-
-        await expect(list()).rejects.toThrow(new ConfigError(
-            'schedules.list(): the schema is not migrated: run schema.migrate()',
-        ));
-    });
-
-    test('a paused schedule, and a row that a pause created from an id: pausedGlobally, no next slot', async () => {
-        const { list, database } = setup({ schedules: [] });
-
-        database.rows.set('a:k', {
-            id: 'a:k', lane: 'a', spec: 'every 1000', lastSlotMs: 5, lastJobId: null, pausedAtMs: 5,
-        });
-        database.rows.set('b:k', {
-            id: 'b:k', lane: 'b', spec: PLACEHOLDER_SPEC, lastSlotMs: 5, lastJobId: null, pausedAtMs: null,
-        });
-
-        await expect(list()).resolves.toMatchObject([
-            { id: 'a:k', spec: 'every 1000', nextAt: null, nextRunAt: null, pausedGlobally: true },
-            { id: 'b:k', spec: 'unknown', nextAt: null, nextRunAt: null, pausedGlobally: false },
-        ]);
-    });
-});
-
-/**
- * @param {string} id
- * @param {object} options
- * @param {string} slot
- * @returns {number} The due time of the slot.
- */
-function dueTime(id, options, slot) {
-    return dueOf(checkSchedule(defineLane({ name: id }), { key: 'k', ...options }), Date.parse(slot));
-}
-
-describe('jitter', () => {
-    // job_0:k, every 1h, jitter 59m: the slot 10:00 is due at 10:55:48
-    const hourly = { every: '1h', jitter: '59m' };
-
-    test.each(['once', 'skip'])('a restart inside the window, missed %s: the slot fires at its due time, on time', async (missed) => {
-        const options = { ...hourly, missed };
-        const { database, start, list } = started({ schedules: [['job_0', options]] });
-        const due = dueTime('job_0', options, '2026-06-01T10:00:00Z');
-
-        database.rows.set('job_0:k', {
-            id: 'job_0:k', lane: 'job_0', spec: 'every 3600000', lastSlotMs: Date.parse('2026-06-01T09:00:00Z'), lastJobId: null,
-        });
-        vi.setSystemTime(Date.parse('2026-06-01T10:20:00Z'));
-        await start();
-
-        expect(database.fires).toStrictEqual([]);
-        await expect(list()).resolves.toMatchObject([{
-            nextAt: new Date('2026-06-01T10:00:00Z'),
-            nextRunAt: new Date(due),
-        }]);
-        await vi.advanceTimersByTimeAsync(due - Date.now());
-
-        expect(database.built).toStrictEqual([{
-            job: expect.objectContaining({ id: 'job_0:schedule:k:2026-06-01T10:00:00.000Z', runAt: new Date(due) }),
-            firedAt: due,
-        }]);
-    });
-
-    test('a fire that retries past the next slot: the next slot still fires at its due time', async () => {
+    test('a fire that retries past the next time: the next time still fires at its due time', async () => {
         const { database, start } = started({ schedules: [['job_0', hourly]] });
+        const due10 = dueTime('job_0', hourly, '2026-06-01T10:00:00Z');
         const due11 = dueTime('job_0', hourly, '2026-06-01T11:00:00Z');
 
         vi.setSystemTime(Date.parse('2026-06-01T09:59:00Z'));
         await start();
         failUntil(database, Date.parse('2026-06-01T11:00:30Z'));
-        await vi.advanceTimersByTimeAsync(2 * 3_600_000);
+        await vi.advanceTimersByTimeAsync(2 * HOUR_MS);
 
         expect(database.built.map(({ job, firedAt }) => [job.id, job.delayMs, firedAt === due11])).toStrictEqual([
-            ['job_0:schedule:k:2026-06-01T10:00:00.000Z', dueTime('job_0', hourly, '2026-06-01T10:00:00Z') - Date.parse('2026-06-01T10:00:00Z'), false],
+            ['job_0:schedule:k:2026-06-01T10:00:00.000Z', due10 - Date.parse('2026-06-01T10:00:00Z'), false],
             ['job_0:schedule:k:2026-06-01T11:00:00.000Z', 0, true],
         ]);
     });
 
-    test('a gap below the jitter: 0,5 * * * * with jitter 10m fires every slot, in order, at its due time', async () => {
+    test('a gap below the jitter: 0,5 * * * * with jitter 10m fires every time, in order, at its due time', async () => {
         const options = { cron: '0,5 * * * *', jitter: '10m' };
         const { database, start } = started({ schedules: [['report', options]] });
 
         await start();
-        await vi.advanceTimersByTimeAsync(12 * 3_600_000);
+        await vi.advanceTimersByTimeAsync(12 * HOUR_MS);
 
         // 12:05, then :00 and :05 of 13:00 to 23:00
         const slots = ['2026-06-01T12:05:00.000Z', ...Array.from({ length: 22 }, (_, index) => new Date(
-            START + ((Math.floor(index / 2) + 1) * 3_600_000) + ((index % 2) * 300_000),
+            START + ((Math.floor(index / 2) + 1) * HOUR_MS) + ((index % 2) * 300_000),
         ).toISOString())];
 
         expect(database.built.map(({ job, firedAt }) => [job.id, firedAt])).toStrictEqual(
@@ -1012,11 +1158,9 @@ describe('jitter', () => {
     test('a late catch-up keeps its offset as a delay', async () => {
         const { database, start } = started({ schedules: [['job_0', hourly]] });
 
-        database.rows.set('job_0:k', {
-            id: 'job_0:k', lane: 'job_0', spec: 'every 3600000', lastSlotMs: Date.parse('2026-06-01T08:00:00Z'), lastJobId: null,
-        });
-        // After the due time of the slot 10:00 (10:55:48), more than 1 minute: late
+        // After the due time of 10:00, more than 1 minute: late
         vi.setSystemTime(Date.parse('2026-06-01T10:59:30Z'));
+        seedRow(database, 'job_0', { lastSlotMs: Date.parse('2026-06-01T08:00:00Z') });
         await start();
 
         expect(database.built.map(({ job }) => [job.id, job.delayMs, job.runAt])).toStrictEqual([[
@@ -1026,14 +1170,12 @@ describe('jitter', () => {
         ]]);
     });
 
-    test('a deferred slot at start stays tracked', async () => {
+    test('a deferred time at start stays tracked', async () => {
         const { database, start } = started({ schedules: [['job_0', hourly]] });
         const due = dueTime('job_0', hourly, '2026-06-01T10:00:00Z');
 
-        database.rows.set('job_0:k', {
-            id: 'job_0:k', lane: 'job_0', spec: 'every 3600000', lastSlotMs: Date.parse('2026-06-01T09:00:00Z'), lastJobId: null,
-        });
         vi.setSystemTime(due + 500);
+        seedRow(database, 'job_0', { lastSlotMs: Date.parse('2026-06-01T09:00:00Z') });
         failNext(database, 1, params => ({
             clock: null, decided: [], busy: [], deferred: params.candidates.map(({ id }) => id),
         }));
@@ -1043,33 +1185,33 @@ describe('jitter', () => {
         expect(database.jobs).toStrictEqual(['job_0:schedule:k:2026-06-01T10:00:00.000Z']);
     });
 
-    test('without jitter: no due time is computed', async () => {
-        const { start, entries } = started({ schedules: [['tick', { cron: '* * * * *' }], ['every', { every: '1m' }]] });
+    test('the row: its next time and due time (fire_at)', async () => {
+        const { database, start, entries } = started({ schedules: [['job_0', hourly]] });
 
         await start();
-        await vi.advanceTimersByTimeAsync(5 * MINUTE_MS);
 
-        expect(entries.map(entry => entry.dueCache)).toStrictEqual([null, null]);
+        expect(database.rows.get('job_0:k')?.nextMs).toBe(START + HOUR_MS);
+        expect(entries[0].copy).toMatchObject({ jitterMs: 59 * MINUTE_MS, offsetMs: entries[0].offsetMs });
     });
 });
 
-describe('review fixes', () => {
-    test('a busy slot whose recheck comes back deferred waits: no read and fire in a loop', async () => {
+describe('the clock of the process', () => {
+    test('a busy time whose recheck comes back deferred waits: no read and fire in a loop', async () => {
         const { database, start } = started({ schedules: [['tick', { every: '1m' }]] });
 
         await start();
         deferBehind(database, 3000);
         await vi.advanceTimersByTimeAsync(MINUTE_MS + (5 * SECOND_MS));
 
-        // The busy fire, the recheck read and its deferred fire, the fire at the slot of the database
+        // The busy fire, the recheck read and its deferred fire, the fire at the time of the database
         expect(database.fires.length).toBeLessThanOrEqual(4);
         expect(database.reads.length).toBeLessThanOrEqual(2);
         expect(database.jobs).toStrictEqual(['tick:schedule:k:2026-06-01T12:01:00.000Z']);
     });
 
-    test('a step of the process clock moves the skew: the next slot fires on time', async () => {
+    test('a step of the process clock moves the skew: the next time fires on time', async () => {
         const offset = { ms: 0 };
-        const { database, start } = started({ schedules: [['tick', { every: '1m', missed: 'skip' }]], offset });
+        const { database, start } = started({ schedules: [['tick', { every: '1m', catchUp: 'none' }]], offset });
 
         await start();
         await vi.advanceTimersByTimeAsync(MINUTE_MS);
@@ -1078,7 +1220,7 @@ describe('review fixes', () => {
         database.rttMs = 10;
         await vi.advanceTimersByTimeAsync((2 * MINUTE_MS) + SECOND_MS);
 
-        // Each within a round trip of its slot
+        // Each within a round trip of its time
         const lateness = database.built.map(({ job, firedAt }) => firedAt - Date.parse(job.id.slice(-24)));
 
         expect(database.built.map(({ job }) => job.id)).toStrictEqual([
@@ -1089,47 +1231,10 @@ describe('review fixes', () => {
         expect(Math.max(...lateness)).toBeLessThan(100);
     });
 
-    test('a failure after fires that were only busy logs an error again', async () => {
-        const { database, start, logger } = started({ schedules: [['tick', { every: '1m' }]] });
-
-        await start();
-        failNext(database, 1, () => {
-            throw Object.assign(new Error('down'), { code: 'ECONNREFUSED' });
-        });
-        await vi.advanceTimersByTimeAsync(MINUTE_MS);
-        // The next fires succeed, but another process takes the slots
-        database.locked.add('tick:k');
-        await vi.advanceTimersByTimeAsync(2 * MINUTE_MS);
-        database.locked.delete('tick:k');
-        failNext(database, 1, () => {
-            throw Object.assign(new Error('down'), { code: 'ECONNREFUSED' });
-        });
-        await vi.advanceTimersByTimeAsync(MINUTE_MS);
-
-        expect(logger.error).toHaveBeenCalledTimes(2);
-    });
-
-    test('schedules.list() of a schedule mounted here, with jitter: a slot that has come and is not due yet', async () => {
-        const { list, database } = setup({ schedules: [['job_0', { every: '1h', jitter: '59m' }]] });
-        const due = dueTime('job_0', { every: '1h', jitter: '59m' }, '2026-06-01T10:00:00Z');
-
-        database.rows.set('job_0:k', {
-            id: 'job_0:k', lane: 'job_0', spec: 'every 3600000', lastSlotMs: Date.parse('2026-06-01T09:00:00Z'), lastJobId: null,
-        });
-        vi.setSystemTime(Date.parse('2026-06-01T10:20:00Z'));
-
-        await expect(list()).resolves.toMatchObject([{
-            nextAt: new Date('2026-06-01T10:00:00Z'),
-            nextRunAt: new Date(due),
-        }]);
-    });
-});
-
-describe('review 2 fixes', () => {
-    test('a suspend (the monotonic clock stops, the wall clock goes on): the first slot after it fires on time', async () => {
+    test('a suspend (the monotonic clock stops, the wall clock goes on): the first time after it fires', async () => {
         const suspended = { ms: 0 };
         const { database, start } = started({
-            schedules: [['tick', { every: '1m', missed: 'skip' }]],
+            schedules: [['tick', { every: '1m', catchUp: 'none' }]],
             timings: { monotonic: () => Date.now() - suspended.ms },
         });
 
@@ -1137,7 +1242,7 @@ describe('review 2 fixes', () => {
         // The host sleeps 10 min 50 s: no timer runs, the monotonic clock stands still
         vi.setSystemTime(Date.now() + (10 * MINUTE_MS) + (50 * SECOND_MS));
         suspended.ms += (10 * MINUTE_MS) + (50 * SECOND_MS);
-        // The timer runs late, after the resume; then the next slot
+        // The timer runs late, after the resume; then the next time
         await vi.advanceTimersByTimeAsync(2 * MINUTE_MS);
 
         expect(database.built.map(({ job }) => job.id).slice(0, 2)).toStrictEqual([
@@ -1146,44 +1251,22 @@ describe('review 2 fixes', () => {
         ]);
     });
 
-    test('a schedule that keeps failing logs one error and one event, and no recovery, until it succeeds', async () => {
-        const schedules = /** @type {[string, object][]} */ ([['bad', { every: '1m' }], ['good', { every: '1m' }]]);
-        const { database, start, logger, events } = started({ schedules });
+    test('a forward step of the process clock keeps every time of a short period', async () => {
+        // The process clock is 10 s behind the database, with good samples; then NTP steps it forward
+        const offset = { ms: -10_000 };
+        const { database, start } = started({ schedules: [['tick', { every: '2s', catchUp: 'none' }]], offset });
 
         await start();
-        failWith(database, 'bad:k');
-        await vi.advanceTimersByTimeAsync(5 * MINUTE_MS);
+        await vi.advanceTimersByTimeAsync(5 * SECOND_MS);
+        offset.ms = 0;
+        await vi.advanceTimersByTimeAsync(20 * SECOND_MS);
 
-        expect(logger.error).toHaveBeenCalledTimes(1);
-        expect(events.filter(({ type }) => type === 'error')).toHaveLength(1);
-        expect(logger.info).not.toHaveBeenCalled();
-        expect(database.jobs.filter(id => id.startsWith('good:'))).toHaveLength(5);
+        const slots = database.jobs.map(id => Date.parse(id.slice(-24)));
+        const gaps = slots.slice(1).map((slot, index) => slot - slots[index]);
 
-        // It succeeds, then fails again: a new error
-        database.failFire = null;
-        await vi.advanceTimersByTimeAsync(MINUTE_MS);
-        failWith(database, 'bad:k');
-        await vi.advanceTimersByTimeAsync(MINUTE_MS);
-
-        expect(logger.error).toHaveBeenCalledTimes(2);
+        expect(slots.length).toBeGreaterThanOrEqual(11);
+        expect(gaps.filter(gap => gap !== 2 * SECOND_MS)).toStrictEqual([]);
     });
-});
-
-test('a forward step of the process clock keeps every slot of a short period', async () => {
-    // The process clock is 10 s behind the database, with good samples; then NTP steps it forward
-    const offset = { ms: -10_000 };
-    const { database, start } = started({ schedules: [['tick', { every: '2s', missed: 'skip' }]], offset });
-
-    await start();
-    await vi.advanceTimersByTimeAsync(5 * SECOND_MS);
-    offset.ms = 0;
-    await vi.advanceTimersByTimeAsync(20 * SECOND_MS);
-
-    const slots = database.jobs.map(id => Date.parse(id.slice(-24)));
-    const gaps = slots.slice(1).map((slot, index) => slot - slots[index]);
-
-    expect(slots.length).toBeGreaterThanOrEqual(11);
-    expect(gaps.filter(gap => gap !== 2 * SECOND_MS)).toStrictEqual([]);
 });
 
 describe('runtime add and remove', () => {
@@ -1191,7 +1274,7 @@ describe('runtime add and remove', () => {
         const { database, scheduler } = started({ schedules: [] });
 
         // As runner.start() does: it found no schedule to register, then a mount came during its start
-        scheduler.add(checkSchedule(defineLane({ name: 'tick' }), { every: '1m', key: 'a' }));
+        scheduler.add(entryOf('tick', { every: '1m', key: 'a' }));
         scheduler.start(null);
         await vi.advanceTimersByTimeAsync(0);
         expect(database.registers).toStrictEqual([['tick:a']]);
@@ -1202,7 +1285,7 @@ describe('runtime add and remove', () => {
             const { database, scheduler } = started({ schedules: [['old', { every: '1m' }]] });
             const read = await scheduler.register();
 
-            scheduler.add(checkSchedule(defineLane({ name: 'tick' }), { every: '1m', key: 'a' }));
+            scheduler.add(entryOf('tick', { every: '1m', key: 'a' }));
             scheduler.start(read);
             await vi.advanceTimersByTimeAsync(MINUTE_MS);
             expect(database.registers).toStrictEqual([['old:k'], ['tick:a']]);
@@ -1218,16 +1301,19 @@ describe('runtime add and remove', () => {
         database.locked.add('tick:k');
         await vi.advanceTimersByTimeAsync(MINUTE_MS);
         database.locked.delete('tick:k');
-        database.holdRead = held.promise;
+        database.holdRead = /** @type {Promise<any>} */ (held.promise);
         await vi.advanceTimersByTimeAsync(SECOND_MS);
         expect(database.reads).toStrictEqual([['tick:k']]);
         scheduler.remove(entries[0]);
-        scheduler.add(checkSchedule(defineLane({ name: 'tick' }), { key: 'k', every: '2m' }));
+
+        const next = entryOf('tick', { every: '2m' });
+
+        scheduler.add(next);
         held.resolve(undefined);
         await vi.advanceTimersByTimeAsync(0);
-        // The candidate of the old entry (every 1m, the slot 12:01) is gone with it
-        expect(database.fires.slice(1).flatMap(({ candidates }) => candidates.map(({ spec }) => spec)))
-            .not.toContain('every 60000');
+        // The candidate of the old entry (every 1m, the time 12:01) is gone with it
+        expect(database.fires.slice(1).flatMap(({ candidates }) => candidates.map(({ copy }) => copy.hash)))
+            .not.toContain(entries[0].copy.hash);
     });
 
     test('the first schedule after a start with none: registered at once, then fired', async () => {
@@ -1235,7 +1321,7 @@ describe('runtime add and remove', () => {
 
         // As createSqlane.start() does: no registration without a schedule
         scheduler.start(null);
-        scheduler.add(checkSchedule(defineLane({ name: 'tick' }), { every: '1m', key: 'a' }));
+        scheduler.add(entryOf('tick', { every: '1m', key: 'a' }));
         await vi.advanceTimersByTimeAsync(0);
         expect(database.registers).toStrictEqual([['tick:a']]);
         await vi.advanceTimersByTimeAsync(MINUTE_MS);
@@ -1245,7 +1331,7 @@ describe('runtime add and remove', () => {
     test('an add during a failed check of the server (not started yet) registers once the check passes', async () => {
         const { database, scheduler } = started({ schedules: [['old', { every: '1m' }]] });
 
-        scheduler.add(checkSchedule(defineLane({ name: 'tick' }), { every: '1m', key: 'a' }));
+        scheduler.add(entryOf('tick', { every: '1m', key: 'a' }));
         await vi.advanceTimersByTimeAsync(MINUTE_MS);
         expect(database.registers).toStrictEqual([]);
         scheduler.startRegistering();
@@ -1261,7 +1347,7 @@ describe('runtime add and remove', () => {
         scheduler.reportFailure(database.failRead);
         scheduler.start(null);
         await vi.advanceTimersByTimeAsync(SECOND_MS);
-        scheduler.add(checkSchedule(defineLane({ name: 'tick' }), { every: '1m', key: 'a' }));
+        scheduler.add(entryOf('tick', { every: '1m', key: 'a' }));
         await vi.advanceTimersByTimeAsync(0);
         expect(database.registers).toStrictEqual([]);
         database.failRead = null;
@@ -1289,7 +1375,7 @@ describe('runtime add and remove', () => {
         expect(events.map(({ type }) => type)).toStrictEqual(['schedule_fired']);
         await vi.advanceTimersByTimeAsync(5 * MINUTE_MS);
         expect(database.fires).toHaveLength(1);
-        expect(scheduler.has('tick')).toBe(false);
+        expect(scheduler.has('tick:k')).toBe(false);
     });
 
     test('a remove during a recheck: no read and no fire after it', async () => {
@@ -1311,7 +1397,7 @@ describe('runtime add and remove', () => {
 
             await start();
             scheduler.remove(entries[0]);
-            scheduler.add(checkSchedule(defineLane({ name: 'tick' }), { every: '1m', key: 'k' }));
+            scheduler.add(entryOf('tick', { every: '1m' }));
             scheduler.remove(entries[0]);
             await vi.advanceTimersByTimeAsync(MINUTE_MS);
             expect(database.registers).toStrictEqual([['tick:k'], ['tick:k']]);

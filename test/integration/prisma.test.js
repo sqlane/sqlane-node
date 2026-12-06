@@ -144,11 +144,12 @@ test('schema.migrate() through Prisma: the tables, once', async () => {
 
 /**
  * The migrations that a rollback to 6.0.0 reverts after one that timed out on the lock of the jobs. PostgreSQL rolls
- * back the whole timed-out run: all of them. On MySQL and MariaDB each DDL commits: the timed-out run reverted 0013 (a
- * table the app did not read) and dropped the table of 0012, then timed out on its ALTER of the jobs, record kept.
+ * back the whole timed-out run: all of them. On MySQL and MariaDB each DDL commits: the timed-out run reverted 0014 and
+ * 0013 (tables the app did not read) and dropped the table of 0012, then timed out on its ALTER of the jobs, record
+ * kept.
  */
 const REVERTED_AFTER_TIMEOUT = [
-    ...dialect === 'postgres' ? ['0013_progress'] : [],
+    ...dialect === 'postgres' ? ['0014_schedules_as_data', '0013_progress'] : [],
     '0012_replies', '0011_fair_groups', '0010_pause', '0009_lanes', '0008_job_list',
 ];
 

@@ -13,6 +13,7 @@ import {
 import { MAX_STACK_LENGTH } from '../../src/error_json.js';
 import { listJobs } from '../../src/store/job_reads.js';
 import { readBatch } from '../../src/store/job_writes.js';
+import { addScheduledJob } from './helpers/schedule_time.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
 import { handle, runnerOf, schedule, testLane } from '../support/runners.js';
@@ -223,7 +224,7 @@ describe('jobs.get()', () => {
             startedAt: null,
             finishedAt: null,
             expiresAt: null,
-            scheduledAt: null,
+            schedule: null,
             stuck: false,
             lastError: null,
             globalConcurrencyLimits: [],
@@ -333,7 +334,7 @@ describe('jobs.get()', () => {
             globalRateLimits: [sms.cost(2), github.key('t1')],
         });
         const at = new Date('2026-11-11T02:00:00.000Z');
-        const slot = await sqlane.schedules.runSlot(schedule('nightly_report', { cron: '0 2 * * *' }), { at });
+        const slot = await addScheduledJob(sqlane, schedule('nightly_report', { cron: '0 2 * * *' }), { at });
 
         await expect(sqlane.jobs.get(id)).resolves.toMatchObject({
             globalConcurrencyLimits: [{ key: 'all', max: 100 }, { key: 'client:42', max: 2 }],
@@ -341,11 +342,11 @@ describe('jobs.get()', () => {
                 { limit: 'github', key: 't1', max: 5000, per: 3_600_000, burst: 10, cost: 1 },
                 { limit: 'sms', key: null, max: 10, per: 1000, burst: 3, cost: 2 },
             ],
-            scheduledAt: null,
+            schedule: null,
         });
         await expect(sqlane.jobs.get(slot.id)).resolves.toMatchObject({
             id: 'nightly_report:schedule:k:2026-11-11T02:00:00.000Z',
-            scheduledAt: at,
+            schedule: { key: 'k', scheduledAt: at, addedBy: 'scheduled_time' },
         });
     });
 

@@ -23,7 +23,7 @@ What breaks:
   rejects with `ConfigError`, `schema.getMigrationStatus().ok` and `findSchemaProblems().ok` are `false`; an enqueue
   with `replyTo` and `sqlane.jobs` fail with a database error.
 - **Connections.** A `connection` passed to any call (`enqueue`, `enqueueMany`, the bulk methods of `sqlane.jobs`, the
-  pauses, `schedules.runSlot`, `schedules.remove`) must be a pool, an ORM instance, or a client in a transaction. A raw
+  pauses, `schedules.remove`) must be a pool, an ORM instance, or a client in a transaction. A raw
   driver client outside a transaction is no longer supported: pass the pool, or begin a transaction first.
 - **A claimed job without its payload** fails at once with `MissingPayloadError`, without the 60 s wait of 10.x.
 - **TypeScript.** The handler context has `setProgress` and `forwardReply`, so a context built by hand (as in a test)

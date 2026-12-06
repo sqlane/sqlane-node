@@ -1,40 +1,70 @@
-// The schedules on PostgreSQL: their rows, and the fire of their slots. See docs/design.md › Schedules.
+// The schedules on PostgreSQL: their rows, their coverage, and the fire of their scheduled times. See docs/design.md ›
+// Schedules.
 import { runFire } from './fire_slots.js';
 import { fairGroupColumn, toJobInput } from './postgres_enqueue.js';
+import { copyColumns, runRegister } from './schedule_rows.js';
 
-/** Rows per statement of the registration */
-const CHUNK_SIZE = 500;
 const NOW_MS = 'floor(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint';
+const NOW = 'date_trunc(\'milliseconds\', clock_timestamp())';
 /**
  * @param {string} column
  * @returns {string} Its epoch ms.
  */
 const epochMs = column => `floor(EXTRACT(EPOCH FROM ${column}) * 1000)::bigint`;
+/** The columns of a row, as toScheduleRow reads them */
+const ROW_COLUMNS = `s.id, s.lane, s.key, s.defined_in, s.last_job_id, s.definition_hash,
+    ${epochMs('s.last_slot_at')} AS last_slot_ms, ${epochMs('s.created_at')} AS created_at_ms,
+    ${epochMs('s.paused_at')} AS paused_at_ms, ${epochMs('s.next_scheduled_at')} AS next_ms`;
+/** The definition copy, as jsonb_to_recordset reads copyColumns() */
+const COPY_RECORD = `timing_cron text, timing_time_zone text, timing_every_ms bigint, every_from timestamptz,
+    payload text, catch_up text, overlap text, jitter_ms bigint, jitter_offset_ms bigint, definition_hash text`;
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('./fire_slots.js').ScheduleRow} ScheduleRow */
 
 /**
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+const msOrNull = value => (value === null || value === undefined ? null : Number(value));
+
+/**
  * @param {Record<string, unknown>} row
  * @returns {ScheduleRow}
  */
-function toScheduleRow(row) {
+export function toScheduleRow(row) {
     return {
         id: String(row.id),
         lane: String(row.lane),
-        spec: String(row.spec),
-        lastSlotMs: Number(row.last_slot_ms),
+        key: String(row.key),
+        definedIn: row.defined_in === 'database' ? 'database' : 'code',
+        lastSlotMs: msOrNull(row.last_slot_ms),
+        createdAtMs: Number(row.created_at_ms),
         lastJobId: row.last_job_id === null ? null : String(row.last_job_id),
-        pausedAtMs: row.paused_at_ms === null ? null : Number(row.paused_at_ms),
+        pausedAtMs: msOrNull(row.paused_at_ms),
+        definitionHash: row.definition_hash === null ? null : String(row.definition_hash),
+        nextMs: msOrNull(row.next_ms),
+        ...(row.covered_since_ms !== undefined && {
+            coverage: row.covered_since_ms === null
+                ? null
+                : { coveredSinceMs: Number(row.covered_since_ms), lastFiredMs: msOrNull(row.last_fired_ms) },
+        }),
     };
 }
 
 /**
- * Inserts the jobs of slots of several lanes, in one statement, with one NOTIFY per lane that got a job. The CTE of
- * `insertJobsPostgres` with another NOTIFY step: the enqueue statement stays as it is.
+ * @param {number | null} ms
+ * @returns {string | null}
+ */
+const isoOrNull = ms => (ms === null ? null : new Date(ms).toISOString());
+
+/**
+ * Inserts the jobs of scheduled times of several lanes, in one statement, with the rows of their unfinished jobs and
+ * one NOTIFY per lane that got a job. The CTE of `insertJobsPostgres` with more steps: the enqueue statement stays as
+ * it is.
  * @param {Executor} executor
  * @param {string} p The table prefix.
- * @param {import('../new_job.js').NewJob[]} jobs Their ids are distinct.
+ * @param {import('../new_job.js').NewJob[]} jobs Their ids are distinct, of the form of a scheduled time.
  * @param {{ enqueueToken: string, notifyChannel: string | null }} options
  * @returns {Promise<Set<string>>} The ids that this call created.
  */
@@ -65,6 +95,13 @@ export async function insertScheduledJobsPostgres(executor, p, jobs, { enqueueTo
             SELECT input.id, input.payload::jsonb FROM input JOIN inserted ON inserted.id = input.id
             ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload
         ),
+        -- The id is <lane>:schedule:<key>:<ISO time>: the key lies between them
+        unfinished AS (
+            INSERT INTO ${p}schedule_unfinished_jobs (lane, schedule_key, job_id)
+            SELECT lane, substr(id, length(lane) + 11, length(id) - length(lane) - 35), id FROM inserted
+             WHERE substr(id, length(lane) + 2, 9) = 'schedule:' AND length(id) > length(lane) + 35
+            ON CONFLICT DO NOTHING
+        ),
         -- One NOTIFY per lane that got a job: PostgreSQL drops only a repeat of the same channel and message
         notified AS (
             SELECT pg_notify($3, d.lane)
@@ -78,48 +115,138 @@ export async function insertScheduledJobsPostgres(executor, p, jobs, { enqueueTo
     return new Set(rows.map(row => String(row.id)));
 }
 
-/** @type {import('./fire_slots.js').FireStatements} */
-const STATEMENTS = {
-    insertMissing: async (executor, p, candidates) => {
+/** @type {import('./schedule_rows.js').RowStatements} */
+const ROW_STATEMENTS = {
+    readRows: (executor, p, ids, now) => readSchedules(executor, p, ids, now),
+    insertRows: async (executor, p, rows) => {
         await executor.query(`
-            INSERT INTO ${p}schedules (id, lane, spec, last_slot_at, created_at, updated_at)
-            SELECT i.id, i.lane, i.spec, 'epoch'::timestamptz, clock_timestamp(), clock_timestamp()
-              FROM jsonb_to_recordset($1::text::jsonb) AS i(id text, lane text, spec text) ORDER BY i.id
-            ON CONFLICT (id) DO NOTHING
-        `, [JSON.stringify(candidates.map(({ id, lane, spec }) => ({ id, lane, spec })))]);
+            INSERT INTO ${p}schedules (id, lane, key, timing_cron, timing_time_zone, timing_every_ms, every_from,
+                payload, catch_up, overlap, jitter_ms, jitter_offset_ms, definition_hash, next_scheduled_at, fire_at,
+                created_at, updated_at)
+            SELECT i.id, i.lane, i.key, i.timing_cron, i.timing_time_zone, i.timing_every_ms, i.every_from,
+                   i.payload::jsonb, i.catch_up, i.overlap, i.jitter_ms, i.jitter_offset_ms, i.definition_hash,
+                   i.next_at, i.fire_at, i.created_at, clock_timestamp()
+              FROM jsonb_to_recordset($1::text::jsonb) AS i(id text, lane text, key text, ${COPY_RECORD},
+                   next_at timestamptz, fire_at timestamptz, created_at timestamptz)
+             ORDER BY i.id
+            ON CONFLICT DO NOTHING
+        `, [JSON.stringify(rows.map(row => ({
+            id: row.id,
+            lane: row.lane,
+            key: row.key,
+            ...copyColumns(row.copy),
+            next_at: isoOrNull(row.nextMs),
+            fire_at: isoOrNull(row.nextDueMs),
+            created_at: new Date(row.createdAtMs).toISOString(),
+        })))]);
     },
+    writeCopies: async (executor, p, writes) => {
+        await executor.query(`
+            UPDATE ${p}schedules AS s
+               SET timing_cron = i.timing_cron, timing_time_zone = i.timing_time_zone,
+                   timing_every_ms = i.timing_every_ms, every_from = i.every_from, payload = i.payload::jsonb,
+                   catch_up = i.catch_up, overlap = i.overlap, jitter_ms = i.jitter_ms,
+                   jitter_offset_ms = i.jitter_offset_ms, definition_hash = i.definition_hash,
+                   next_scheduled_at = CASE
+                       WHEN s.paused_at IS NOT NULL THEN NULL
+                       WHEN NOT i.guarded OR s.last_slot_at IS NOT DISTINCT FROM i.last_slot_at THEN i.next_at
+                       ELSE s.next_scheduled_at
+                   END,
+                   fire_at = CASE
+                       WHEN s.paused_at IS NOT NULL THEN NULL
+                       WHEN NOT i.guarded OR s.last_slot_at IS NOT DISTINCT FROM i.last_slot_at THEN i.fire_at
+                       ELSE s.fire_at
+                   END,
+                   updated_at = clock_timestamp()
+              FROM jsonb_to_recordset($1::text::jsonb) AS i(id text, ${COPY_RECORD}, next_at timestamptz,
+                   fire_at timestamptz, guarded boolean, last_slot_at timestamptz)
+             WHERE s.id = i.id AND s.defined_in = 'code'
+        `, [JSON.stringify(writes.map(write => ({
+            id: write.id,
+            ...copyColumns(write.copy),
+            next_at: isoOrNull(write.nextMs),
+            fire_at: isoOrNull(write.nextDueMs),
+            guarded: write.ifUnchanged !== null,
+            last_slot_at: isoOrNull(write.ifUnchanged?.lastSlotMs ?? null),
+        })))]);
+    },
+    insertCoverage: async (executor, p, scopes, nowMs) => {
+        await executor.query(`
+            INSERT INTO ${p}schedule_coverage (lane, scope, covered_since, last_fired_at)
+            SELECT i.lane, i.scope, $3::timestamptz, $3::timestamptz
+              FROM unnest($1::text[], $2::text[]) AS i(lane, scope) ORDER BY i.lane, i.scope
+            ON CONFLICT DO NOTHING
+        `, [scopes.map(({ lane }) => lane), scopes.map(({ scope }) => scope), new Date(nowMs).toISOString()]);
+    },
+};
+
+/** @type {import('./fire_slots.js').FireStatements} */
+const FIRE_STATEMENTS = {
+    insertMissing: (executor, p, candidates) => ROW_STATEMENTS.insertRows(executor, p, candidates.map(candidate => ({
+        id: candidate.id,
+        lane: candidate.lane,
+        key: candidate.key,
+        copy: candidate.copy,
+        nextMs: candidate.nextMs,
+        nextDueMs: candidate.nextDueMs,
+        // Created just before the time: it fires
+        createdAtMs: candidate.slot - 1,
+    }))),
     lockRows: async (executor, p, ids) => {
+        // The coverage of the scope (the key) is read, not locked: its stamps run in their own transactions
         const rows = await executor.query(`
-            SELECT id, lane, spec, last_job_id, ${epochMs('last_slot_at')} AS last_slot_ms,
-                   ${epochMs('paused_at')} AS paused_at_ms, ${NOW_MS} AS db_now_ms
-              FROM ${p}schedules WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE SKIP LOCKED
+            SELECT ${ROW_COLUMNS}, ${epochMs('c.covered_since')} AS covered_since_ms,
+                   ${epochMs('c.last_fired_at')} AS last_fired_ms, ${NOW_MS} AS db_now_ms
+              FROM ${p}schedules AS s
+              LEFT JOIN ${p}schedule_coverage AS c ON c.lane = s.lane AND c.scope = s.key
+             WHERE s.id = ANY($1::text[]) ORDER BY s.id FOR UPDATE OF s SKIP LOCKED
         `, [ids]);
 
         return { dbNowMs: rows.length ? Number(rows[0].db_now_ms) : null, rows: rows.map(toScheduleRow) };
     },
-    findUnfinishedJobs: async (executor, p, jobIds) => {
+    findUnfinished: async (executor, p, schedules) => {
         const rows = await executor.query(`
-            SELECT id FROM ${p}jobs WHERE id = ANY($1::text[]) AND status IN ('pending', 'running')
-        `, [jobIds]);
+            SELECT DISTINCT u.lane, u.schedule_key
+              FROM ${p}schedule_unfinished_jobs AS u
+              JOIN ${p}jobs AS j ON j.id = u.job_id AND j.status IN ('pending', 'blocked', 'running')
+             WHERE (u.lane, u.schedule_key) IN (SELECT * FROM unnest($1::text[], $2::text[]))
+        `, [schedules.map(({ lane }) => lane), schedules.map(({ key }) => key)]);
 
-        return new Set(rows.map(row => String(row.id)));
+        return new Set(rows.map(row => `${row.lane}:${row.schedule_key}`));
     },
     insertJobs: insertScheduledJobsPostgres,
-    updateCursors: async (executor, p, winners) => {
+    updateRows: async (executor, p, writes) => {
         await executor.query(`
             UPDATE ${p}schedules AS s
-               SET last_slot_at = w.slot_at, spec = w.spec, lane = w.lane,
-                   last_job_id = COALESCE(w.job_id, s.last_job_id), updated_at = clock_timestamp()
-              FROM jsonb_to_recordset($1::text::jsonb) AS w(id text, slot_at timestamptz, spec text, lane text,
-                   job_id text)
+               SET last_slot_at = COALESCE(w.slot_at, s.last_slot_at),
+                   next_scheduled_at = w.next_at, fire_at = w.fire_at,
+                   last_job_id = COALESCE(w.job_id, s.last_job_id),
+                   last_job_scheduled_at = CASE WHEN w.job_id IS NULL THEN s.last_job_scheduled_at ELSE w.slot_at END,
+                   last_job_late = CASE WHEN w.job_id IS NULL THEN s.last_job_late ELSE w.job_late END,
+                   updated_at = clock_timestamp()
+              FROM jsonb_to_recordset($1::text::jsonb) AS w(id text, slot_at timestamptz, next_at timestamptz,
+                   fire_at timestamptz, job_id text, job_late boolean)
              WHERE s.id = w.id
-        `, [JSON.stringify(winners.map(winner => ({
-            id: winner.id,
-            slot_at: new Date(winner.slot).toISOString(),
-            spec: winner.spec,
-            lane: winner.lane,
-            job_id: winner.jobId,
+        `, [JSON.stringify(writes.map(write => ({
+            id: write.id,
+            slot_at: isoOrNull(write.slot),
+            next_at: isoOrNull(write.nextMs),
+            fire_at: isoOrNull(write.fireAtMs),
+            job_id: write.job?.id ?? null,
+            job_late: write.job?.late ?? null,
         })))]);
+
+        const copies = writes.filter(write => write.copy !== null);
+
+        if (copies.length) {
+            await ROW_STATEMENTS.writeCopies(executor, p, copies.map(write => ({
+                id: write.id,
+                copy: /** @type {import('../schedule.js').ScheduleCopy} */ (write.copy),
+                nextMs: write.nextMs,
+                nextDueMs: write.fireAtMs,
+                ifUnchanged: null,
+            })));
+        }
     },
 };
 
@@ -127,17 +254,16 @@ const STATEMENTS = {
  * Reads rows of schedules, without a lock, and the database clock: also when no row matches.
  * @param {Executor} executor
  * @param {string} p
- * @param {string[] | null} ids Null: every row.
+ * @param {string[]} ids
  * @param {() => number} now The clock of the process.
  * @returns {Promise<{ clock: import('./fire_slots.js').ClockSample, rows: ScheduleRow[] }>} Sorted by id.
  */
 export async function readSchedules(executor, p, ids, now) {
     const sentAt = now();
     const rows = await executor.query(`
-        SELECT s.id, s.lane, s.spec, s.last_job_id, ${epochMs('s.last_slot_at')} AS last_slot_ms,
-               ${epochMs('s.paused_at')} AS paused_at_ms, ${NOW_MS} AS db_now_ms
+        SELECT ${ROW_COLUMNS}, ${NOW_MS} AS db_now_ms
           FROM (SELECT 1) AS one
-          LEFT JOIN ${p}schedules AS s ON $1::text[] IS NULL OR s.id = ANY($1::text[])
+          LEFT JOIN ${p}schedules AS s ON s.id = ANY($1::text[])
          ORDER BY s.id
     `, [ids]);
     const receivedAt = now();
@@ -149,39 +275,41 @@ export async function readSchedules(executor, p, ids, now) {
 }
 
 /**
- * Inserts the missing rows of the schedules, with the database time as their cursor, then reads them all.
  * @param {Executor} executor
  * @param {string} p
- * @param {{ id: string, lane: string, spec: string }[]} schedules
+ * @param {import('../schedule.js').ScheduleEntry[]} entries
  * @param {() => number} now
  * @returns {Promise<{ clock: import('./fire_slots.js').ClockSample, rows: ScheduleRow[] }>}
  */
-export async function registerSchedules(executor, p, schedules, now) {
-    const sorted = schedules.toSorted((a, b) => (a.id < b.id ? -1 : 1));
-    /** @type {ScheduleRow[]} */
-    const rows = [];
-    let clock = null;
+export function registerSchedules(executor, p, entries, now) {
+    return runRegister({ executor, p, statements: ROW_STATEMENTS }, entries, now);
+}
 
-    for (let start = 0; start < sorted.length; start += CHUNK_SIZE) {
-        const chunk = sorted.slice(start, start + CHUNK_SIZE);
-
-        // oxlint-disable-next-line no-await-in-loop -- one chunk after the other, in id order
-        await executor.query(`
-            INSERT INTO ${p}schedules (id, lane, spec, last_slot_at, created_at, updated_at)
-            SELECT i.id, i.lane, i.spec, date_trunc('milliseconds', clock_timestamp()), clock_timestamp(),
-                   clock_timestamp()
-              FROM jsonb_to_recordset($1::text::jsonb) AS i(id text, lane text, spec text) ORDER BY i.id
-            ON CONFLICT (id) DO NOTHING
-        `, [JSON.stringify(chunk.map(({ id, lane, spec }) => ({ id, lane, spec })))]);
-
-        // oxlint-disable-next-line no-await-in-loop -- one chunk after the other
-        const read = await readSchedules(executor, p, chunk.map(({ id }) => id), now);
-
-        rows.push(...read.rows);
-        clock = read.clock;
-    }
-
-    return { clock: /** @type {import('./fire_slots.js').ClockSample} */ (clock), rows };
+/**
+ * Stamps the coverage of scopes that a runner fires: the rows that no other transaction holds and that no runner
+ * stamped in the last `minAgeMs`. A row last stamped more than `gapMs` ago starts a new continuous coverage.
+ * @param {Executor} executor In a queue transaction.
+ * @param {string} p
+ * @param {{ lane: string, scope: string }[]} scopes
+ * @param {{ gapMs: number, minAgeMs: number }} limits
+ * @returns {Promise<void>}
+ */
+export async function stampCoverage(executor, p, scopes, { gapMs, minAgeMs }) {
+    await executor.query(`
+        WITH locked AS (
+            SELECT c.lane, c.scope FROM ${p}schedule_coverage AS c
+             WHERE (c.lane, c.scope) IN (SELECT * FROM unnest($1::text[], $2::text[]))
+               AND (c.last_fired_at IS NULL OR c.last_fired_at < clock_timestamp() - $4 * interval '1 millisecond')
+             ORDER BY c.lane, c.scope FOR UPDATE SKIP LOCKED
+        )
+        UPDATE ${p}schedule_coverage AS c
+           SET covered_since = CASE
+                   WHEN c.last_fired_at IS NULL OR c.last_fired_at < clock_timestamp() - $3 * interval '1 millisecond'
+                   THEN ${NOW} ELSE c.covered_since
+               END,
+               last_fired_at = ${NOW}
+          FROM locked WHERE c.lane = locked.lane AND c.scope = locked.scope
+    `, [scopes.map(({ lane }) => lane), scopes.map(({ scope }) => scope), gapMs, minAgeMs]);
 }
 
 /**
@@ -191,5 +319,5 @@ export async function registerSchedules(executor, p, schedules, now) {
  * @returns {Promise<import('./fire_slots.js').FireResult>}
  */
 export function fireSlots(executor, p, params) {
-    return runFire(executor, p, STATEMENTS, params);
+    return runFire(executor, p, FIRE_STATEMENTS, params);
 }

@@ -64,3 +64,27 @@ export function createMonotonicUlid({ now = () => Date.now(), random = () => ran
         return encode(BigInt(lastTime), 10) + encode(suffix, 16);
     };
 }
+
+/**
+ * @param {string} ulid A 26-character ULID, uppercase.
+ * @returns {number | null} The milliseconds of its time part. Null: not a ULID.
+ */
+export function ulidTimeOf(ulid) {
+    if (ulid.length !== 26) {
+        return null;
+    }
+
+    let time = 0;
+
+    for (let index = 0; index < 10; index++) {
+        const digit = ALPHABET.indexOf(ulid[index]);
+
+        if (digit === -1) {
+            return null;
+        }
+
+        time = (time * 32) + digit;
+    }
+
+    return time <= MAX_TIME ? time : null;
+}

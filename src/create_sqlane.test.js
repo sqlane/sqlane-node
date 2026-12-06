@@ -72,7 +72,7 @@ function fakeAdapter({
     allowUnsupportedDbConfiguration = false,
     sqlMode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,'
         + 'NO_ENGINE_SUBSTITUTION',
-    migrations = ['0010_pause', '0012_replies', '0013_progress'],
+    migrations = ['0010_pause', '0012_replies', '0013_progress', '0014_schedules_as_data'],
 } = {}) {
     /** @type {string[]} */
     const statements = [];
@@ -104,7 +104,7 @@ function fakeAdapter({
                 throw Object.assign(new Error('relation "sqlane_schedules" does not exist'), { code: '42P01' });
             }
 
-            return sql.includes('LEFT JOIN') ? [{ id: null, db_now_ms: Date.now() }] : [];
+            return sql.includes('db_now_ms') ? [{ id: null, db_now_ms: Date.now() }] : [];
         },
         run: async () => 0,
     };
@@ -157,7 +157,7 @@ describe('schedules and start()', () => {
         const job = defineLane({ name: 'keyed', timeout: '1m', globalConcurrencyLimits: () => [bad.key(' bad')] });
         const sqlane = createSqlane({ adapter: fakeAdapter().adapter });
 
-        expect(() => runnerOf(sqlane).mount([schedule(job, { every: '1m' })])).toThrow(/the schedule "keyed:k"/);
+        expect(() => runnerOf(sqlane).mount([schedule(job, { every: '1m' })])).toThrow(/the schedule "k" of lane "keyed"/);
     });
 
     test('a schema of 9.0: start() throws a ConfigError that says to run schema.migrate(), before any statement on '
@@ -223,15 +223,22 @@ describe('schedules and start()', () => {
         expect(statements.filter(sql => sql.includes('FOR UPDATE'))).toStrictEqual([]);
     });
 
-    test('schedules.list(): the rows only; a missing table is an empty one', async () => {
-        const sqlane = createSqlane({ adapter: fakeAdapter({ missingTable: true }).adapter });
+    test('schedules.list() and get(): the rows only; a missing table: a ConfigError that asks for schema.migrate()',
+        async () => {
+            const sqlane = createSqlane({ adapter: fakeAdapter().adapter });
 
-        expect(Object.isFrozen(sqlane.schedules)).toBe(true);
-        await expect(sqlane.schedules.list()).resolves.toStrictEqual([]);
-        // Mounted, not registered yet: no row
-        runnerOf(sqlane).mount([schedule('tick', { every: '1m', key: 'a' })]);
-        await expect(sqlane.schedules.list()).resolves.toStrictEqual([]);
-    });
+            expect(Object.isFrozen(sqlane.schedules)).toBe(true);
+            // Mounted, not registered: no row
+            runnerOf(sqlane).mount([schedule('tick', { every: '1m', key: 'a' })]);
+            await expect(sqlane.schedules.list()).resolves.toStrictEqual({ schedules: [], nextCursor: null });
+
+            const missing = createSqlane({ adapter: fakeAdapter({ missingTable: true }).adapter });
+
+            await expect(missing.schedules.list()).rejects.toThrow(
+                new ConfigError('schedules.list: the schema is not migrated: run schema.migrate()'),
+            );
+            await expect(missing.schedules.get({ schedule: { lane: 'tick', key: 'a' } })).rejects.toThrow(ConfigError);
+        });
 });
 
 /**

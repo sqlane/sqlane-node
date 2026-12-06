@@ -14,6 +14,7 @@ import * as mariadbReplies from './mariadb_replies.js';
 import * as mysqlReplies from './mysql_replies.js';
 import * as postgresReplies from './postgres_replies.js';
 import { arrayParam } from './postgres_worker.js';
+import { deleteEndedUnfinished, insertUnfinished } from './schedule_unfinished.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('../types.js').JobStatus} JobStatus */
@@ -34,6 +35,8 @@ import { arrayParam } from './postgres_worker.js';
 const CHUNK_SIZE = 500;
 /** The statuses of the jobs that reply to a cancel or a remove: those that wait */
 const WAITING = /** @type {readonly JobStatus[]} */ (['pending', 'blocked']);
+/** The statuses in which a job of a schedule has a row of an unfinished job */
+const UNFINISHED_STATUSES = new Set(['pending', 'blocked', 'running']);
 /** The reply store of each dialect */
 const REPLIES = { mariadb: mariadbReplies, mysql: mysqlReplies, postgres: postgresReplies };
 const replyJobId = createMonotonicUlid();
@@ -412,6 +415,9 @@ export async function retryJobs({ executor, family, p }, { ids, from, budget }) 
         `, [ids]);
         const changed = rows.map(row => String(row.id));
 
+        // Unfinished again: the rows of the jobs of schedules come back
+        await insertUnfinished(executor, family, p, changed);
+
         return { count: changed.length, ids: changed };
     }
 
@@ -425,6 +431,8 @@ export async function retryJobs({ executor, family, p }, { ids, from, budget }) 
         `,
         params: chunk,
     }));
+
+    await insertUnfinished(executor, family, p, ids);
 
     return { count: changed, ids: null };
 }
@@ -440,16 +448,34 @@ export async function retryJobs({ executor, family, p }, { ids, from, budget }) 
 export function cancelJobs(db, { jobs, statuses, error }) {
     const ids = jobs.map(job => job.id);
     const errorJson = JSON.stringify(error);
+    const unfinished = unfinishedIdsOf(jobs);
 
-    return withReplies(db, jobs, { error, updateAddress: true }, () => cancelLocked(db, { ids, statuses, errorJson }));
+    return withReplies(db, jobs, { error, updateAddress: true }, () => cancelLocked(db, {
+        ids,
+        statuses,
+        errorJson,
+        unfinished,
+    }));
+}
+
+/**
+ * The jobs that may have a row of an unfinished job: locked while pending, blocked or running. Only those get the
+ * delete of their rows: on MySQL and MariaDB, a delete by the key of an absent row takes a gap lock, which would block
+ * the inserts of the fires.
+ * @param {readonly LockedJob[]} jobs
+ * @returns {Set<string>}
+ */
+function unfinishedIdsOf(jobs) {
+    return new Set(jobs.filter(job => UNFINISHED_STATUSES.has(job.status)).map(job => job.id));
 }
 
 /**
  * @param {Db} db
- * @param {{ ids: readonly string[], statuses: readonly JobStatus[], errorJson: string }} target
+ * @param {{ ids: readonly string[], statuses: readonly JobStatus[], errorJson: string, unfinished: Set<string> }}
+ *     target `unfinished`: the ids locked while unfinished.
  * @returns {Promise<Written>}
  */
-async function cancelLocked({ executor, family, p }, { ids, statuses, errorJson }) {
+async function cancelLocked({ executor, family, p }, { ids, statuses, errorJson, unfinished }) {
     if (family === 'postgres') {
         const rows = await executor.query(`
             UPDATE ${p}jobs
@@ -460,6 +486,8 @@ async function cancelLocked({ executor, family, p }, { ids, statuses, errorJson 
             RETURNING id AS id
         `, [ids, errorJson, statuses]);
         const changed = rows.map(row => String(row.id));
+
+        await deleteEndedUnfinished(executor, family, p, changed.filter(id => unfinished.has(id)));
 
         return { count: changed.length, ids: changed };
     }
@@ -475,6 +503,8 @@ async function cancelLocked({ executor, family, p }, { ids, statuses, errorJson 
         params: [errorJson, ...chunk, ...statuses],
     }));
 
+    await deleteEndedUnfinished(executor, family, p, [...unfinished]);
+
     return { count: changed, ids: null };
 }
 
@@ -489,17 +519,23 @@ async function cancelLocked({ executor, family, p }, { ids, statuses, errorJson 
  */
 export function removeJobs(db, { jobs, statuses, error }) {
     const ids = jobs.map(job => job.id);
+    const unfinished = unfinishedIdsOf(jobs);
 
     // The address rows are deleted by the write: their replies do not count on them
-    return withReplies(db, jobs, { error, updateAddress: false }, () => removeLocked(db, { ids, statuses }));
+    return withReplies(db, jobs, { error, updateAddress: false }, () => removeLocked(db, {
+        ids,
+        statuses,
+        unfinished,
+    }));
 }
 
 /**
  * @param {Db} db
- * @param {{ ids: readonly string[], statuses: readonly JobStatus[] }} target
+ * @param {{ ids: readonly string[], statuses: readonly JobStatus[], unfinished: Set<string> }} target `unfinished`:
+ *     the ids locked while unfinished.
  * @returns {Promise<Written>}
  */
-async function removeLocked({ executor, family, p }, { ids, statuses }) {
+async function removeLocked({ executor, family, p }, { ids, statuses, unfinished }) {
     if (family === 'postgres') {
         // The job ids, not the payloads: a job may have no payload row (a payload that went missing)
         const rows = await executor.query(`
@@ -513,6 +549,8 @@ async function removeLocked({ executor, family, p }, { ids, statuses }) {
             SELECT id AS id FROM d
         `, [ids, statuses]);
         const changed = rows.map(row => String(row.id));
+
+        await deleteEndedUnfinished(executor, family, p, changed.filter(id => unfinished.has(id)));
 
         return { count: changed.length, ids: changed };
     }
@@ -533,6 +571,8 @@ async function removeLocked({ executor, family, p }, { ids, statuses }) {
             params: chunk,
         }));
     }
+
+    await deleteEndedUnfinished(executor, family, p, [...unfinished]);
 
     return { count: changed, ids: null };
 }

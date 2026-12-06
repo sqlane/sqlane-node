@@ -1,42 +1,63 @@
 export type SlotCandidate = {
     /**
-     * The schedule id.
+     * The id of the schedule's row: `<lane>:<key>`.
      */
     id: string;
     lane: string;
+    key: string;
     /**
-     * The normalized spec of this process.
+     * The scheduled time.
      */
-    spec: string;
     slot: number;
     /**
-     * When its job is due: the slot plus its jitter; the slot without jitter.
+     * The scheduled time plus the jitter offset.
      */
     due: number;
-    missed: 'once' | 'skip';
-    overlap: 'allow' | 'skip';
     /**
-     * A late slot runs only if the cursor is at least this.
+     * The scheduled time after it: the row's next once it is handled.
      */
-    catchUpFrom: number;
+    nextMs: number | null;
     /**
-     * The row is missing (after a recheck): insert it first.
+     * The due time of `nextMs`: the row's `fire_at`.
+     */
+    nextDueMs: number | null;
+    catchUp: 'latest' | 'none';
+    overlap: 'allow' | 'prevent';
+    /**
+     * The definition of this process: written when the row has
+     * another hash.
+     */
+    copy: import('../schedule.js').ScheduleCopy;
+    /**
+     * The row is missing (after a recheck): insert it first, so this time fires.
      */
     insertMissing?: boolean;
 };
 export type ScheduleRow = {
     id: string;
     lane: string;
-    spec: string;
+    key: string;
+    definedIn: 'code' | 'database';
     /**
-     * The cursor: the last decided slot.
+     * The latest handled scheduled time.
      */
-    lastSlotMs: number;
+    lastSlotMs: number | null;
+    createdAtMs: number;
     lastJobId: string | null;
     /**
-     * When `schedules.pauseGlobally()` paused it. Null or none: not paused.
+     * Null: not paused.
      */
-    pausedAtMs?: number | null;
+    pausedAtMs: number | null;
+    definitionHash: string | null;
+    nextMs: number | null;
+    /**
+     * Under the lock of a fire:
+     * the coverage row of its scope, as stored; null: none.
+     */
+    coverage?: {
+        coveredSinceMs: number;
+        lastFiredMs: number | null;
+    } | null;
 };
 export type ClockSample = {
     dbNowMs: number;
@@ -46,11 +67,15 @@ export type ClockSample = {
 export type DecidedSlot = {
     id: string;
     lane: string;
+    key: string;
     slot: number;
     late: boolean;
-    outcome: 'enqueued' | 'skipped' | 'lost' | 'dropped' | 'paused';
     /**
-     * The job of the slot: null unless enqueued.
+     * Not `deferred`.
+     */
+    outcome: import('../schedule_decision.js').Decision;
+    /**
+     * The job of the time: null unless added.
      */
     jobId: string | null;
     /**
@@ -69,7 +94,7 @@ export type FireResult = {
      */
     busy: string[];
     /**
-     * The ids whose slot is ahead of the database clock.
+     * The ids whose due time is ahead of the database clock.
      */
     deferred: string[];
 };
@@ -87,14 +112,7 @@ export type FireParams = {
      * The clock of the process, for the samples.
      */
     now: () => number;
-    /**
-     * A slot is on time while the database time minus the slot is at most this.
-     */
-    graceMs: number;
-    /**
-     * A slot more than this ahead of the database time is deferred.
-     */
-    futureMs: number;
+    limits: import('../schedule_decision.js').DecisionLimits;
     /**
      * For tests.
      */
@@ -103,27 +121,53 @@ export type FireParams = {
         afterInsert?: () => Promise<void>;
     };
 };
+export type RowWrite = {
+    id: string;
+    /**
+     * The new latest handled time; null: keep it.
+     */
+    slot: number | null;
+    nextMs: number | null;
+    fireAtMs: number | null;
+    /**
+     * The new last job; null: keep it.
+     */
+    job: {
+        id: string;
+        late: boolean;
+    } | null;
+    /**
+     * Null: keep the row's copy.
+     */
+    copy: import('../schedule.js').ScheduleCopy | null;
+};
 export type FireStatements = {
     /**
      * Inserts
-     * the missing rows with a cursor at 1970, sorted by id: an existing row stays.
+     * the missing rows, created just before their time, sorted by id: an existing row stays.
      */
     insertMissing: (executor: Executor, p: string, candidates: SlotCandidate[]) => Promise<void>;
     /**
      * `FOR UPDATE SKIP
-     * LOCKED`, in id order.
+     * LOCKED`, in id order, with the coverage of each row's scope (not locked).
      */
     lockRows: (executor: Executor, p: string, ids: string[]) => Promise<LockedRows>;
     /**
-     * The ids
-     * of the jobs that are pending or running.
+     * The `<lane>:<key>` of the schedules with a pending, blocked or running
+     * job.
      */
-    findUnfinishedJobs: (executor: Executor, p: string, jobIds: string[]) => Promise<Set<string>>;
+    findUnfinished: (executor: Executor, p: string, schedules: {
+        lane: string;
+        key: string;
+    }[]) => Promise<Set<string>>;
     /**
-     * All lanes in one call. The ids that it created.
+     * All lanes in one call, with the rows of their unfinished jobs. The ids that it created.
      */
     insertJobs: (executor: Executor, p: string, jobs: NewJob[], options: InsertOptions) => Promise<Set<string>>;
-    updateCursors: (executor: Executor, p: string, winners: Winner[]) => Promise<void>;
+    /**
+     * Sorted by id.
+     */
+    updateRows: (executor: Executor, p: string, writes: RowWrite[]) => Promise<void>;
 };
 export type Executor = import('../types.js').Executor;
 export type NewJob = import('../new_job.js').NewJob;
@@ -135,115 +179,9 @@ export type LockedRows = {
     dbNowMs: number | null;
     rows: ScheduleRow[];
 };
-export type Winner = {
-    id: string;
-    lane: string;
-    spec: string;
-    slot: number;
-    /**
-     * Null: keep the last job.
-     */
-    jobId: string | null;
-};
 /**
- * A slot that a process tries to enqueue.
- * @typedef {object} SlotCandidate
- * @property {string} id The schedule id.
- * @property {string} lane
- * @property {string} spec The normalized spec of this process.
- * @property {number} slot
- * @property {number} due When its job is due: the slot plus its jitter; the slot without jitter.
- * @property {'once' | 'skip'} missed
- * @property {'allow' | 'skip'} overlap
- * @property {number} catchUpFrom A late slot runs only if the cursor is at least this.
- * @property {boolean} [insertMissing] The row is missing (after a recheck): insert it first.
- */
-/**
- * The row of a schedule.
- * @typedef {object} ScheduleRow
- * @property {string} id
- * @property {string} lane
- * @property {string} spec
- * @property {number} lastSlotMs The cursor: the last decided slot.
- * @property {string | null} lastJobId
- * @property {number | null} [pausedAtMs] When `schedules.pauseGlobally()` paused it. Null or none: not paused.
- */
-/**
- * A sample of the database clock: the local time before and after the statement that read it.
- * @typedef {object} ClockSample
- * @property {number} dbNowMs
- * @property {number} sentAt
- * @property {number} receivedAt
- */
-/**
- * @typedef {object} DecidedSlot
- * @property {string} id
- * @property {string} lane
- * @property {number} slot
- * @property {boolean} late
- * @property {'enqueued' | 'skipped' | 'lost' | 'dropped' | 'paused'} outcome
- * @property {string | null} jobId The job of the slot: null unless enqueued.
- * @property {boolean} created The job was added by this fire: false when it existed already.
- */
-/**
- * @typedef {object} FireResult
- * @property {ClockSample | null} clock Null: no row came back from the lock pass.
- * @property {DecidedSlot[]} decided
- * @property {string[]} busy The ids that another transaction holds, or whose row is missing.
- * @property {string[]} deferred The ids whose slot is ahead of the database clock.
- */
-/**
- * @typedef {object} FireParams
- * @property {SlotCandidate[]} candidates Sorted by id, distinct.
- * @property {(candidate: SlotCandidate, late: boolean) => import('../new_job.js').NewJob} buildJob
- * @property {string | null} notifyChannel PostgreSQL NOTIFY.
- * @property {() => number} now The clock of the process, for the samples.
- * @property {number} graceMs A slot is on time while the database time minus the slot is at most this.
- * @property {number} futureMs A slot more than this ahead of the database time is deferred.
- * @property {{ afterLock?: () => Promise<void>, afterInsert?: () => Promise<void> }} [hooks] For tests.
- */
-/**
- * The SQL of a dialect.
- * @typedef {object} FireStatements
- * @property {(executor: Executor, p: string, candidates: SlotCandidate[]) => Promise<void>} insertMissing Inserts
- *     the missing rows with a cursor at 1970, sorted by id: an existing row stays.
- * @property {(executor: Executor, p: string, ids: string[]) => Promise<LockedRows>} lockRows `FOR UPDATE SKIP
- *     LOCKED`, in id order.
- * @property {(executor: Executor, p: string, jobIds: string[]) => Promise<Set<string>>} findUnfinishedJobs The ids
- *     of the jobs that are pending or running.
- * @property {(executor: Executor, p: string, jobs: NewJob[], options: InsertOptions) => Promise<Set<string>>}
- *     insertJobs All lanes in one call. The ids that it created.
- * @property {(executor: Executor, p: string, winners: Winner[]) => Promise<void>} updateCursors
- */
-/** @typedef {import('../types.js').Executor} Executor */
-/** @typedef {import('../new_job.js').NewJob} NewJob */
-/** @typedef {{ enqueueToken: string, notifyChannel: string | null }} InsertOptions */
-/** @typedef {{ dbNowMs: number | null, rows: ScheduleRow[] }} LockedRows */
-/**
- * @typedef {object} Winner
- * @property {string} id
- * @property {string} lane
- * @property {string} spec
- * @property {number} slot
- * @property {string | null} jobId Null: keep the last job.
- */
-/**
- * The decision on a slot, under the lock of its row, with the database clock. The cursor and the catch-up reach count
- * in slots; on time and deferred, from the due time.
- * @param {SlotCandidate} candidate
- * @param {ScheduleRow} row
- * @param {number} dbNowMs
- * @param {{ graceMs: number, futureMs: number }} limits
- * @returns {'deferred' | 'paused' | 'lost' | 'on_time' | 'late' | 'dropped'} `paused`: the schedule is paused, in
- *     every process: decided, not fired, and its cursor stays (its resume moves it).
- */
-export declare function decideSlot(candidate: SlotCandidate, row: ScheduleRow, dbNowMs: number, { graceMs, futureMs }: {
-    graceMs: number;
-    futureMs: number;
-}): 'deferred' | 'paused' | 'lost' | 'on_time' | 'late' | 'dropped';
-/**
- * Locks the rows of the candidates, decides each slot, inserts the jobs of the winners and moves their cursors. Call it
- * in a queue transaction.
+ * Locks the rows of the candidates, decides each time, inserts the jobs of the added times and writes the rows. Call
+ * it in a queue transaction.
  * @param {import('../types.js').Executor} executor
  * @param {string} p The table prefix.
  * @param {FireStatements} statements

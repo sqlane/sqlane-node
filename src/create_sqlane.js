@@ -1,3 +1,4 @@
+import { withJobSchedule } from './schedule_ids.js';
 import { resolveDefaults } from './defaults.js';
 import { createEnqueuer } from './enqueue.js';
 import { createHintChannel } from './hint_channel.js';
@@ -6,8 +7,7 @@ import { createGlobalPauses } from './global_pauses.js';
 import { dropTables, rollbackMigrations, runMigrations } from './migrations.js';
 import { findSchemaProblems, getMigrationStatus } from './schema_status.js';
 import { DEFAULT_MAX_PAYLOAD_BYTES, DEFAULT_MAX_PROGRESS_BYTES } from './payload.js';
-import { createRunSlot } from './run_slot.js';
-import { listSchedules } from './schedule_list.js';
+import { createScheduleReads } from './schedule_reads.js';
 import { checkServer } from './server_check.js';
 import { createJobsApi } from './jobs_api.js';
 import { createBulk } from './jobs_bulk.js';
@@ -101,11 +101,11 @@ export function createSqlane(options) {
     };
     /**
      * Calls `onEvent`; logs what it throws.
-     * @param {import('./types.js').SqlaneEvent} event
+     * @param {import('./types.js').EmittedEvent} event
      */
     const emit = (event) => {
         try {
-            onEvent?.(event);
+            onEvent?.(withJobSchedule(event));
         } catch (error) {
             logger?.error({ error }, 'sqlane: onEvent threw');
         }
@@ -203,13 +203,6 @@ export function createSqlane(options) {
         unblockKeys,
         reportError,
         isClosed: () => closed,
-    });
-    const runSlot = createRunSlot({
-        enqueuer,
-        defaults,
-        maxPayloadBytes,
-        // No connection: committed on the queue's pool
-        onCreated: (connection, lane) => (connection === undefined ? wakeFor(lane, true) : onCreated(connection, lane)),
     });
 
     /** @type {Promise<void> | null} The check of the server: once per instance, again after a failure */
@@ -356,8 +349,7 @@ export function createSqlane(options) {
             notifyChannel,
         })),
         schedules: Object.freeze({
-            list: () => listSchedules({ store, local: attached?.schedules() ?? new Map() }),
-            runSlot,
+            ...createScheduleReads({ store }),
             ...pauses.schedules,
         }),
     };

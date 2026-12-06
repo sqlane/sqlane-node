@@ -259,6 +259,101 @@ export function postgresMigrations(p) {
             ],
             down: [`DROP TABLE IF EXISTS ${p}progress`],
         },
+        {
+            // 11.0: schedules stored as data. The row of a schedule holds its key, its definition (for a
+            // code-defined one, a copy that its runners write), its next time and its last job. The 10.x rows are
+            // converted: the key from the id, the timing from the spec ('unknown': none), a keyless 9.x row
+            // deleted (inert). Then the unfinished jobs of each schedule (for `overlap: 'prevent'`), filled from
+            // the jobs with the id of a scheduled time, and the coverage of each scope: when runners fired it. One
+            // transaction. Its down puts the spec back from the timing, 'unknown' without one.
+            id: '0014_schedules_as_data',
+            version: '11.0.0',
+            statements: [
+                `ALTER TABLE ${p}schedules
+                    ADD COLUMN IF NOT EXISTS key varchar(64) COLLATE "C",
+                    ADD COLUMN IF NOT EXISTS defined_in varchar(8) COLLATE "C" NOT NULL DEFAULT 'code',
+                    ADD COLUMN IF NOT EXISTS timing_cron varchar(256) COLLATE "C",
+                    ADD COLUMN IF NOT EXISTS timing_time_zone varchar(64) COLLATE "C",
+                    ADD COLUMN IF NOT EXISTS timing_every_ms bigint,
+                    ADD COLUMN IF NOT EXISTS every_from timestamptz(3),
+                    ADD COLUMN IF NOT EXISTS payload jsonb,
+                    ADD COLUMN IF NOT EXISTS catch_up varchar(8) COLLATE "C" NOT NULL DEFAULT 'latest',
+                    ADD COLUMN IF NOT EXISTS overlap varchar(8) COLLATE "C" NOT NULL DEFAULT 'allow',
+                    ADD COLUMN IF NOT EXISTS jitter_ms bigint,
+                    ADD COLUMN IF NOT EXISTS jitter_offset_ms bigint NOT NULL DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS next_scheduled_at timestamptz(3),
+                    ADD COLUMN IF NOT EXISTS fire_at timestamptz(3),
+                    ADD COLUMN IF NOT EXISTS last_job_scheduled_at timestamptz(3),
+                    ADD COLUMN IF NOT EXISTS last_job_late boolean,
+                    ADD COLUMN IF NOT EXISTS definition_hash varchar(64) COLLATE "C",
+                    ALTER COLUMN last_slot_at DROP NOT NULL`,
+                `DELETE FROM ${p}schedules WHERE strpos(id, ':') = 0`,
+                `UPDATE ${p}schedules
+                    SET key = substr(id, strpos(id, ':') + 1),
+                        timing_cron = substring(spec from '^cron (.+) [^ ]+$'),
+                        timing_time_zone = substring(spec from '^cron .+ ([^ ]+)$'),
+                        timing_every_ms = substring(spec from '^every ([0-9]+)$')::bigint,
+                        every_from = CASE WHEN spec ~ '^every [0-9]+$' THEN 'epoch'::timestamptz END
+                  WHERE key IS NULL`,
+                `ALTER TABLE ${p}schedules ALTER COLUMN key SET NOT NULL, DROP COLUMN IF EXISTS spec`,
+                `CREATE UNIQUE INDEX IF NOT EXISTS ${p}schedules_lane_key ON ${p}schedules (lane, key)`,
+                `CREATE TABLE IF NOT EXISTS ${p}schedule_unfinished_jobs (
+                    lane varchar(128) COLLATE "C" NOT NULL,
+                    schedule_key varchar(64) COLLATE "C" NOT NULL,
+                    job_id varchar(255) COLLATE "C" NOT NULL,
+                    PRIMARY KEY (lane, schedule_key, job_id)
+                )`,
+                `CREATE TABLE IF NOT EXISTS ${p}schedule_coverage (
+                    lane varchar(128) COLLATE "C" NOT NULL,
+                    scope varchar(64) COLLATE "C" NOT NULL,
+                    covered_since timestamptz(3) NOT NULL,
+                    last_fired_at timestamptz(3),
+                    PRIMARY KEY (lane, scope)
+                )`,
+                // The id of a scheduled time: <lane>:schedule:<key>:<ISO time>, the key between them
+                `INSERT INTO ${p}schedule_unfinished_jobs (lane, schedule_key, job_id)
+                 SELECT lane, substr(id, length(lane) + 11, length(id) - length(lane) - 35), id
+                   FROM ${p}jobs
+                  WHERE status IN ('pending', 'blocked', 'running')
+                    AND left(id, length(lane) + 10) = lane || ':schedule:'
+                    AND length(id) > length(lane) + 35
+                    AND id ~ ':[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
+                 ON CONFLICT DO NOTHING`,
+            ],
+            down: [
+                `DROP TABLE IF EXISTS ${p}schedule_coverage`,
+                `DROP TABLE IF EXISTS ${p}schedule_unfinished_jobs`,
+                `DROP INDEX IF EXISTS ${p}schedules_lane_key`,
+                `ALTER TABLE ${p}schedules ADD COLUMN IF NOT EXISTS spec varchar(512) COLLATE "C"`,
+                `UPDATE ${p}schedules
+                    SET spec = CASE
+                            WHEN timing_cron IS NOT NULL THEN 'cron ' || timing_cron || ' ' || timing_time_zone
+                            WHEN timing_every_ms IS NOT NULL THEN 'every ' || timing_every_ms
+                            ELSE 'unknown'
+                        END,
+                        last_slot_at = COALESCE(last_slot_at, created_at)
+                  WHERE spec IS NULL`,
+                `ALTER TABLE ${p}schedules
+                    ALTER COLUMN spec SET NOT NULL,
+                    ALTER COLUMN last_slot_at SET NOT NULL,
+                    DROP COLUMN IF EXISTS key,
+                    DROP COLUMN IF EXISTS defined_in,
+                    DROP COLUMN IF EXISTS timing_cron,
+                    DROP COLUMN IF EXISTS timing_time_zone,
+                    DROP COLUMN IF EXISTS timing_every_ms,
+                    DROP COLUMN IF EXISTS every_from,
+                    DROP COLUMN IF EXISTS payload,
+                    DROP COLUMN IF EXISTS catch_up,
+                    DROP COLUMN IF EXISTS overlap,
+                    DROP COLUMN IF EXISTS jitter_ms,
+                    DROP COLUMN IF EXISTS jitter_offset_ms,
+                    DROP COLUMN IF EXISTS next_scheduled_at,
+                    DROP COLUMN IF EXISTS fire_at,
+                    DROP COLUMN IF EXISTS last_job_scheduled_at,
+                    DROP COLUMN IF EXISTS last_job_late,
+                    DROP COLUMN IF EXISTS definition_hash`,
+            ],
+        },
     ];
 }
 

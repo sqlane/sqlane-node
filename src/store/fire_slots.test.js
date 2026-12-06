@@ -1,27 +1,32 @@
 import { describe, expect, test } from 'vitest';
-import { decideSlot, runFire } from './fire_slots.js';
+import { DEFAULT_DECISION_LIMITS } from '../schedule_decision.js';
+import { runFire } from './fire_slots.js';
 
 /** @typedef {import('./fire_slots.js').SlotCandidate} SlotCandidate */
 /** @typedef {import('./fire_slots.js').ScheduleRow} ScheduleRow */
 
-const LIMITS = { graceMs: 60_000, futureMs: 1000 };
 const NOW = 1_000_000_000;
+const COPY = /** @type {import('../schedule.js').ScheduleCopy} */ ({ hash: 'h1' });
 
 /**
  * @param {Partial<SlotCandidate>} fields
  * @returns {SlotCandidate}
  */
 function candidate(fields = {}) {
+    const key = fields.key ?? 'k';
+
     return {
-        id: 'report',
+        id: `report:${key}`,
         lane: 'report',
-        spec: 'every 60000',
+        key,
         slot: NOW - 1000,
-        missed: 'once',
+        due: fields.slot ?? NOW - 1000,
+        nextMs: NOW + 59_000,
+        nextDueMs: NOW + 59_000,
+        catchUp: 'latest',
         overlap: 'allow',
-        catchUpFrom: -Infinity,
+        copy: COPY,
         ...fields,
-        due: fields.due ?? fields.slot ?? NOW - 1000,
     };
 }
 
@@ -30,52 +35,33 @@ function candidate(fields = {}) {
  * @returns {ScheduleRow}
  */
 function row(fields = {}) {
-    return { id: 'report', lane: 'report', spec: 'every 60000', lastSlotMs: 0, lastJobId: null, ...fields };
-}
+    const key = fields.key ?? 'k';
 
-describe('decideSlot', () => {
-    test.each([
-        ['a slot ahead of the database clock', candidate({ slot: NOW + 1001 }), row(), 'deferred'],
-        ['a slot just ahead of it', candidate({ slot: NOW + 1000 }), row(), 'on_time'],
-        ['a slot whose jitter is ahead', candidate({ slot: NOW - 5000, due: NOW + 1001 }), row(), 'deferred'],
-        ['a late slot whose jitter is on time', candidate({ slot: NOW - 120_000, due: NOW - 1000 }), row(), 'on_time'],
-        ['a slot whose jitter is late', candidate({ slot: NOW - 120_000, due: NOW - 60_001 }), row(), 'late'],
-        ['a slot at the cursor', candidate(), row({ lastSlotMs: NOW - 1000 }), 'lost'],
-        ['a slot before the cursor', candidate(), row({ lastSlotMs: NOW }), 'lost'],
-        ['a slot within the grace', candidate({ slot: NOW - 60_000 }), row(), 'on_time'],
-        ['a late slot, once', candidate({ slot: NOW - 60_001 }), row(), 'late'],
-        ['a late slot, skip', candidate({ slot: NOW - 60_001, missed: 'skip' }), row(), 'dropped'],
-        ['a late slot of another spec', candidate({ slot: NOW - 60_001 }), row({ spec: 'every 1000' }), 'dropped'],
-        [
-            'a late slot beyond the catch-up reach',
-            candidate({ slot: NOW - 60_001, catchUpFrom: 5 }),
-            row({ lastSlotMs: 4 }),
-            'dropped',
-        ],
-        [
-            'a late slot within the catch-up reach',
-            candidate({ slot: NOW - 60_001, catchUpFrom: 5 }),
-            row({ lastSlotMs: 5 }),
-            'late',
-        ],
-        ['a slot of a paused schedule', candidate(), row({ pausedAtMs: NOW - 5000 }), 'paused'],
-        ['a slot of a paused schedule, at its cursor', candidate(), row({ pausedAtMs: 1, lastSlotMs: NOW }), 'paused'],
-        ['a slot of a paused schedule, ahead', candidate({ slot: NOW + 1001 }), row({ pausedAtMs: 1 }), 'deferred'],
-        ['a slot of a schedule not paused', candidate(), row({ pausedAtMs: null }), 'on_time'],
-    ])('%s: %s', (_, slot, scheduleRow, expected) => {
-        expect(decideSlot(slot, scheduleRow, NOW, LIMITS)).toBe(expected);
-    });
-});
+    return {
+        id: `report:${key}`,
+        lane: 'report',
+        key,
+        definedIn: 'code',
+        lastSlotMs: null,
+        createdAtMs: 0,
+        lastJobId: null,
+        pausedAtMs: null,
+        definitionHash: 'h1',
+        nextMs: null,
+        coverage: { coveredSinceMs: 0, lastFiredMs: NOW },
+        ...fields,
+    };
+}
 
 /**
  * Statements over rows in memory: what they were called with.
  * @param {ScheduleRow[]} rows The rows that the lock pass returns.
- * @param {string[]} [unfinished]
+ * @param {string[]} [unfinished] The `<lane>:<key>` of the schedules with an unfinished job.
  * @returns {{ statements: import('./fire_slots.js').FireStatements, calls: Record<string, unknown[]> }}
  */
 function stubStatements(rows, unfinished = []) {
     /** @type {Record<string, unknown[]>} */
-    const calls = { insertMissing: [], lockRows: [], findUnfinishedJobs: [], insertJobs: [], updateCursors: [] };
+    const calls = { insertMissing: [], lockRows: [], findUnfinished: [], insertJobs: [], updateRows: [] };
 
     return {
         calls,
@@ -88,18 +74,18 @@ function stubStatements(rows, unfinished = []) {
 
                 return { dbNowMs: rows.length ? NOW : null, rows: rows.filter(({ id }) => ids.includes(id)) };
             },
-            findUnfinishedJobs: async (_, __, jobIds) => {
-                calls.findUnfinishedJobs.push(jobIds);
+            findUnfinished: async (_, __, schedules) => {
+                calls.findUnfinished.push(schedules);
 
-                return new Set(jobIds.filter(id => unfinished.includes(id)));
+                return new Set(schedules.map(({ lane, key }) => `${lane}:${key}`).filter(id => unfinished.includes(id)));
             },
             insertJobs: async (_, __, jobs) => {
                 calls.insertJobs.push(jobs.map(({ id }) => id));
 
                 return new Set(jobs.map(({ id }) => id).filter(id => !id.includes('exists')));
             },
-            updateCursors: async (_, __, winners) => {
-                calls.updateCursors.push(winners);
+            updateRows: async (_, __, writes) => {
+                calls.updateRows.push(writes);
             },
         },
     };
@@ -113,91 +99,136 @@ function stubStatements(rows, unfinished = []) {
 function fire(statements, candidates) {
     return runFire(/** @type {any} */ ({}), 'q_', statements, {
         candidates,
-        buildJob: (slot, late) => /** @type {any} */ ({ id: `${slot.lane}:${slot.id}:${late ? 'late' : 'on_time'}` }),
+        buildJob: (time, late) => /** @type {any} */ ({ id: `${time.id}:${late ? 'late' : 'on_time'}` }),
         notifyChannel: null,
         now: () => 0,
-        ...LIMITS,
+        limits: DEFAULT_DECISION_LIMITS,
     });
 }
 
 describe('runFire', () => {
-    test('one lock pass, one insert of all the names, one update; losers write nothing', async () => {
+    test('one lock pass, one insert, one update by id; the lost and missing write nothing', async () => {
         const { statements, calls } = stubStatements([
-            row({ id: 'a', lane: 'a' }),
-            row({ id: 'b', lane: 'b', lastSlotMs: NOW }),
-            row({ id: 'c', lane: 'c', spec: 'other' }),
+            row({ key: 'b' }),
+            row({ key: 'a', lastSlotMs: NOW }),
         ]);
         const result = await fire(statements, [
-            candidate({ id: 'a', lane: 'a' }),
-            candidate({ id: 'b', lane: 'b' }),
-            candidate({ id: 'c', lane: 'c', slot: NOW - 120_000 }),
-            candidate({ id: 'd', lane: 'd' }),
+            candidate({ key: 'a' }),
+            candidate({ key: 'b' }),
+            candidate({ key: 'c' }),
         ]);
 
-        expect(calls.lockRows).toStrictEqual([['a', 'b', 'c', 'd']]);
-        expect(calls.insertJobs).toStrictEqual([['a:a:on_time']]);
-        expect(calls.updateCursors).toStrictEqual([[
-            { id: 'a', lane: 'a', spec: 'every 60000', slot: NOW - 1000, jobId: 'a:a:on_time' },
-        ]]);
+        expect(calls.lockRows).toStrictEqual([['report:a', 'report:b', 'report:c']]);
+        expect(calls.findUnfinished).toStrictEqual([]);
+        expect(calls.insertJobs).toStrictEqual([['report:b:on_time']]);
+        expect(calls.updateRows).toStrictEqual([[{
+            id: 'report:b',
+            slot: NOW - 1000,
+            nextMs: NOW + 59_000,
+            fireAtMs: NOW + 59_000,
+            job: { id: 'report:b:on_time', late: false },
+            copy: null,
+        }]]);
         expect(result).toStrictEqual({
             clock: { dbNowMs: NOW, sentAt: 0, receivedAt: 0 },
             decided: [
-                { id: 'b', lane: 'b', slot: NOW - 1000, late: false, outcome: 'lost', jobId: null, created: false },
-                { id: 'c', lane: 'c', slot: NOW - 120_000, late: true, outcome: 'dropped', jobId: null, created: false },
-                { id: 'a', lane: 'a', slot: NOW - 1000, late: false, outcome: 'enqueued', jobId: 'a:a:on_time', created: true },
+                { id: 'report:a', lane: 'report', key: 'a', slot: NOW - 1000, late: false, outcome: 'lost', jobId: null,
+                    created: false },
+                { id: 'report:b', lane: 'report', key: 'b', slot: NOW - 1000, late: false, outcome: 'add',
+                    jobId: 'report:b:on_time', created: true },
             ],
-            busy: ['d'],
+            busy: ['report:c'],
             deferred: [],
         });
     });
 
-    test('overlap skip: the slot wins without a job while the last job is not done', async () => {
-        const { statements, calls } = stubStatements([
-            row({ id: 'a', lastJobId: 'report:running' }),
-            row({ id: 'b', lastJobId: 'report:done' }),
-        ], ['report:running']);
+    test('a definition that differs: its copy is written with the time', async () => {
+        const { statements, calls } = stubStatements([row({ definitionHash: 'old' })]);
+
+        await fire(statements, [candidate()]);
+
+        expect(calls.updateRows).toMatchObject([[{ id: 'report:k', copy: COPY }]]);
+    });
+
+    test('overlap prevent: handled without a job while a job is unfinished; probed for those only', async () => {
+        const { statements, calls } = stubStatements([row({ key: 'a' }), row({ key: 'b' }), row({ key: 'c' })],
+            ['report:a']);
         const result = await fire(statements, [
-            candidate({ id: 'a', overlap: 'skip' }),
-            candidate({ id: 'b', overlap: 'skip' }),
+            candidate({ key: 'a', overlap: 'prevent' }),
+            candidate({ key: 'b', overlap: 'prevent' }),
+            candidate({ key: 'c' }),
         ]);
 
-        expect(calls.findUnfinishedJobs).toStrictEqual([['report:running', 'report:done']]);
-        expect(calls.insertJobs).toStrictEqual([['report:b:on_time']]);
+        expect(calls.findUnfinished).toStrictEqual([[{ lane: 'report', key: 'a' }, { lane: 'report', key: 'b' }]]);
+        expect(calls.insertJobs).toStrictEqual([['report:b:on_time', 'report:c:on_time']]);
         expect(result.decided.map(({ id, outcome, jobId }) => ({ id, outcome, jobId }))).toStrictEqual([
-            { id: 'a', outcome: 'skipped', jobId: null },
-            { id: 'b', outcome: 'enqueued', jobId: 'report:b:on_time' },
+            { id: 'report:a', outcome: 'overlap_dropped', jobId: null },
+            { id: 'report:b', outcome: 'add', jobId: 'report:b:on_time' },
+            { id: 'report:c', outcome: 'add', jobId: 'report:c:on_time' },
         ]);
-        expect(calls.updateCursors).toStrictEqual([[
-            { id: 'a', lane: 'report', spec: 'every 60000', slot: NOW - 1000, jobId: null },
-            { id: 'b', lane: 'report', spec: 'every 60000', slot: NOW - 1000, jobId: 'report:b:on_time' },
+        expect(calls.updateRows).toMatchObject([[
+            { id: 'report:a', slot: NOW - 1000, job: null },
+            { id: 'report:b', slot: NOW - 1000 },
+            { id: 'report:c', slot: NOW - 1000 },
         ]]);
     });
 
-    test('a job that exists already is the job of the slot', async () => {
-        const { statements } = stubStatements([row({ id: 'exists' })]);
-        const result = await fire(statements, [candidate({ id: 'exists' })]);
+    test.each([
+        ['no coverage row', null],
+        ['a coverage whose last stamp is over 60 s old: its firing ended', { coveredSinceMs: 0, lastFiredMs: NOW - 61_000 }],
+    ])('%s: no runner, catchUp none skips the time', async (_, coverage) => {
+        const { statements } = stubStatements([row({ coverage })]);
+        const result = await fire(statements, [candidate({ catchUp: 'none', slot: NOW - 120_000 })]);
 
-        expect(result.decided).toMatchObject([{ outcome: 'enqueued', jobId: 'report:exists:on_time', created: false }]);
+        expect(result.decided).toMatchObject([{ outcome: 'skipped_no_runner', jobId: null }]);
     });
 
-    test('a late catch-up gets a late job; a deferred slot writes nothing', async () => {
-        const { statements, calls } = stubStatements([row({ id: 'a' }), row({ id: 'b' })]);
+    test('no runner, catchUp none: the next time moves on, the handled time stays', async () => {
+        const { statements, calls } = stubStatements([row({ coverage: null })]);
+        const result = await fire(statements, [candidate({ catchUp: 'none' })]);
+
+        expect(calls.insertJobs).toStrictEqual([]);
+        expect(result.decided).toMatchObject([{ outcome: 'skipped_no_runner', jobId: null }]);
+        expect(calls.updateRows).toStrictEqual([[{
+            id: 'report:k', slot: null, nextMs: NOW + 59_000, fireAtMs: NOW + 59_000, job: null, copy: null,
+        }]]);
+    });
+
+    test('paused, database-defined: no write', async () => {
+        const { statements, calls } = stubStatements([row({ key: 'a', pausedAtMs: 1 }),
+            row({ key: 'b', definedIn: 'database' })]);
+        const result = await fire(statements, [candidate({ key: 'a' }), candidate({ key: 'b' })]);
+
+        expect(result.decided.map(({ outcome }) => outcome)).toStrictEqual(['paused', 'defined_in_database']);
+        expect(calls.updateRows).toStrictEqual([]);
+    });
+
+    test('a job that exists already is the job of the time', async () => {
+        const { statements } = stubStatements([row({ key: 'exists' })]);
+        const result = await fire(statements, [candidate({ key: 'exists' })]);
+
+        expect(result.decided).toMatchObject([{ outcome: 'add', jobId: 'report:exists:on_time', created: false }]);
+    });
+
+    test('a late time gets a late job; a deferred time writes nothing', async () => {
+        const { statements, calls } = stubStatements([row({ key: 'a' }), row({ key: 'b' })]);
         const result = await fire(statements, [
-            candidate({ id: 'a', slot: NOW - 3_600_000 }),
-            candidate({ id: 'b', slot: NOW + 5000 }),
+            candidate({ key: 'a', slot: NOW - 3_600_000 }),
+            candidate({ key: 'b', slot: NOW + 5000 }),
         ]);
 
         expect(calls.insertJobs).toStrictEqual([['report:a:late']]);
-        expect(result.deferred).toStrictEqual(['b']);
-        expect(result.decided).toMatchObject([{ id: 'a', late: true, outcome: 'enqueued' }]);
+        expect(result.deferred).toStrictEqual(['report:b']);
+        expect(result.decided).toMatchObject([{ id: 'report:a', late: true, outcome: 'add' }]);
+        expect(calls.updateRows).toMatchObject([[{ id: 'report:a', job: { late: true } }]]);
     });
 
     test('the missing rows of a recheck are inserted first; no row back: busy, no clock', async () => {
         const { statements, calls } = stubStatements([]);
-        const result = await fire(statements, [candidate({ id: 'a', insertMissing: true }), candidate({ id: 'b' })]);
+        const result = await fire(statements, [candidate({ key: 'a', insertMissing: true }), candidate({ key: 'b' })]);
 
-        expect(calls.insertMissing).toStrictEqual([['a']]);
+        expect(calls.insertMissing).toStrictEqual([['report:a']]);
         expect(calls.insertJobs).toStrictEqual([]);
-        expect(result).toStrictEqual({ clock: null, decided: [], busy: ['a', 'b'], deferred: [] });
+        expect(result).toStrictEqual({ clock: null, decided: [], busy: ['report:a', 'report:b'], deferred: [] });
     });
 });

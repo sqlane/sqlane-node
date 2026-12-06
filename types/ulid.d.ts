@@ -7,3 +7,8 @@ export declare function createMonotonicUlid({ now, random }?: {
     now?: () => number;
     random?: () => Uint8Array;
 }): () => string;
+/**
+ * @param {string} ulid A 26-character ULID, uppercase.
+ * @returns {number | null} The milliseconds of its time part. Null: not a ULID.
+ */
+export declare function ulidTimeOf(ulid: string): number | null;

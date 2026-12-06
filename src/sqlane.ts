@@ -32,9 +32,11 @@ import type {
     PauseGloballyOptions,
     RetryParams,
     RollbackOptions,
-    RunSlotOptions,
+    ListSchedulesOptions,
     ScheduleDefinition,
-    ScheduleInfo,
+    SchedulePage,
+    ScheduleRecord,
+    ScheduleRef,
     ScheduleRunStatus,
     SchemaProblems,
 } from './types.js';
@@ -175,7 +177,7 @@ export interface SqlaneJobs<C = any> {
      * page has at most `limit` jobs; pass its `nextCursor` to read the next one, with the same filter.
      * @param filter `lane`, a lane definition or the name of a lane; `replyLane`, a reply lane or its name, with or
      *     without `lane`; and `status`, one status or a list. Without `status`: every status. Without `lane`: payloads
-     *     typed `any`.
+     *     typed `any`. `scheduleKey`, with `lane`: the jobs of that schedule of the lane.
      * @param options `limit` (1 to 1000, default 100), `cursor` (the `nextCursor` of the previous page),
      *     `includePayload` (default `false`).
      * @returns A page: its jobs, and the cursor of the next page, null on the last page.
@@ -251,62 +253,60 @@ export interface SqlaneJobs<C = any> {
 
 /**
  * The schedules in the database: `sqlane.schedules`. No runner needed, before `start()` and after `close()` too.
- * @template C The connections that `runSlot` accepts as `connection`: those of the adapter.
- * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanescheduleslist | schedules}
+ * @template C The connections that the pauses accept as `connection`: those of the adapter.
+ * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulesget | schedules}
  */
 export interface SqlaneSchedules<C = any> {
     /**
-     * Lists the schedules of the table, sorted by id: their next slot by their stored spec. No runner needed. A
-     * schedule is listed once a started runner has mounted it, or a pause has created its row.
-     * @returns The schedules: their spec, their next slot (none while paused), their last slot, their last job, and
-     *     whether they are paused.
+     * Reads one schedule. No runner needed. A code-defined schedule has a row once a started runner has mounted it,
+     * or a pause has created it.
+     * @param params `schedule`: its lane and key, or its definition.
+     * @returns The schedule, or null when the lane has none with the key.
+     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulesget | schedules.get}
+     */
+    get<L extends LaneDefinition | string>(params: {
+        readonly schedule: ScheduleRef<L> | ScheduleDefinition<any>;
+    }): Promise<ScheduleRecord<HandlerPayload<L>> | null>;
+
+    /**
+     * Lists the schedules, by lane then key: each exactly once while you page. A page has at most `limit` schedules;
+     * pass its `nextCursor` to read the next one, with the same filter.
+     * @param params `filter` (`lane`: one or several; `definedIn`), `limit` (1 to 1000, default 100), `cursor`,
+     *     `orderBy` (`'laneAndKey'`), `includePayload` (default `false`).
+     * @returns A page: its schedules, and the cursor of the next page, null on the last page.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanescheduleslist | schedules.list}
      */
-    list(): Promise<ScheduleInfo[]>;
+    list(params?: ListSchedulesOptions): Promise<SchedulePage>;
 
     /**
-     * Enqueues a slot of a schedule by hand, as a runner would: the payload of the schedule, the dedupe key of the
-     * slot, the options of its lane. A second run of the slot, or its fire, gives `created: false`. Due now: it ignores
-     * the jitter and `overlap`. For tests (then `runner.drain()`) and for admin tasks; no runner needed. The default
-     * slot comes from the clock of this process; the runners use the clock of the database.
-     * @param schedule A schedule definition, from `defineSchedule()`: it holds the payload.
-     * @param options `at`: a slot of the schedule, not in the future (default: the latest slot at or before now);
-     *     `connection`: your transaction, or a pool (default: the queue's pool). An `at` off the spec or in the
-     *     future: an `InvalidOptionsError`.
-     * @returns The id of the job of the slot, and `created: false` when it exists already.
-     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulesrunslot | schedules.runSlot}
-     */
-    runSlot(schedule: ScheduleDefinition<any>, options?: RunSlotOptions<C>): Promise<EnqueueResult>;
-
-    /**
-     * Pauses a schedule in every process: no runner fires it; its slots during the pause are skipped, with no event.
-     * Stored in its row: it holds across restarts and deploys. No row yet: creates it, paused, with its cursor at now
-     * (pause before the first deploy; the row of a typo shows in `list()`, and `remove()` deletes it). Idempotent.
-     * @param schedule A schedule definition, or its id `<lane>:<key>`.
+     * Pauses a schedule in every process: no runner fires it; its scheduled times during the pause are skipped, with
+     * no event. Stored in its row: it holds across restarts and deploys. No row yet: creates it, paused (pause before
+     * the first deploy; `remove()` deletes the row of a typo). Idempotent.
+     * @param schedule A schedule definition, or its lane and key.
      * @param options `connection`: your transaction, or a pool (default: the queue's pool).
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulespauseglobally-and-resumeglobally | schedules.pauseGlobally}
      */
-    pauseGlobally(schedule: ScheduleDefinition<any> | string, options?: PauseGloballyOptions<C>): Promise<void>;
+    pauseGlobally(schedule: ScheduleDefinition<any> | ScheduleRef, options?: PauseGloballyOptions<C>): Promise<void>;
 
     /**
-     * Resumes a schedule that `pauseGlobally()` paused: its cursor moves to now, so the slots of the pause are not
-     * caught up. A schedule that is not paused, or with no row: nothing changes. Idempotent.
-     * @param schedule A schedule definition, or its id `<lane>:<key>`.
+     * Resumes a schedule that `pauseGlobally()` paused: the times of the pause are not caught up. A schedule that is
+     * not paused, or with no row: nothing changes. Idempotent.
+     * @param schedule A schedule definition, or its lane and key.
      * @param options `connection`: your transaction, or a pool (default: the queue's pool).
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulespauseglobally-and-resumeglobally | schedules.resumeGlobally}
      */
-    resumeGlobally(schedule: ScheduleDefinition<any> | string, options?: PauseGloballyOptions<C>): Promise<void>;
+    resumeGlobally(schedule: ScheduleDefinition<any> | ScheduleRef, options?: PauseGloballyOptions<C>): Promise<void>;
 
     /**
-     * Deletes the row of a schedule: its cursor and its pause. For a schedule deleted from the code, a typo, or a
-     * keyless schedule of 9.x. A schedule still mounted in a started runner gets its row back at its next fire, fresh.
-     * @param schedule A schedule definition, or its id: `<lane>:<key>`, or `<lane>` for a keyless schedule of 9.x.
+     * Deletes the row of a schedule: its pause and its history. For a schedule deleted from the code, or a typo. A
+     * schedule still mounted in a started runner gets its row back at its next fire, fresh.
+     * @param schedule A schedule definition, or its lane and key.
      * @param options `connection`: your transaction, or a pool (default: the queue's pool).
      * @returns `removed`: a row was deleted.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschedulesremove | schedules.remove}
      */
     remove(
-        schedule: ScheduleDefinition<any> | string,
+        schedule: ScheduleDefinition<any> | ScheduleRef,
         options?: PauseGloballyOptions<C>,
     ): Promise<{ removed: boolean }>;
 }
@@ -436,12 +436,12 @@ export interface Runner {
     resumeLocally(lane: LaneDefinition | string): void;
 
     /**
-     * A schedule in this process. An unknown id: `mounted: false`.
-     * @param schedule A schedule definition, or a schedule id: `<lane>:<key>`.
-     * @returns Whether it is mounted here.
+     * A schedule in this process: by its lane and key.
+     * @param schedule A schedule definition.
+     * @returns Whether a schedule of its lane and key is mounted here.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#runnergetstatus | runner.getStatus}
      */
-    getStatus(schedule: ScheduleDefinition<any> | `${string}:${string}`): ScheduleRunStatus;
+    getStatus(schedule: ScheduleDefinition<any>): ScheduleRunStatus;
 
     /**
      * A lane in this process. An unknown name: `mounted: false`.
@@ -464,7 +464,7 @@ export interface Runner {
 
     /**
      * For tests: runs the due jobs of the mounted lanes that no pause holds, until none is left, without `start()`. It
-     * fires no schedule: run a slot with `sqlane.schedules.runSlot()`. After `start()`: a `ConfigError`.
+     * fires no schedule. After `start()`: a `ConfigError`.
      * @param options `timeout` (default `'10s'`), and `includeDelayed` to run delayed jobs and retries at once.
      * @returns The jobs that completed, the attempts that will be retried, and the jobs that failed for good.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#runnerdrain | runner.drain}

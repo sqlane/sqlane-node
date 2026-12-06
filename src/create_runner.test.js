@@ -14,7 +14,7 @@ import { ClosedError, ConfigError, InvalidOptionsError } from './errors.js';
  *     ones that the runner needs.
  * @returns {import('./types.js').Adapter<any>}
  */
-function fakeAdapter({ migrations = ['0010_pause', '0012_replies', '0013_progress'] } = {}) {
+function fakeAdapter({ migrations = ['0010_pause', '0012_replies', '0013_progress', '0014_schedules_as_data'] } = {}) {
     /** @type {import('./types.js').Executor} */
     const executor = {
         query: async (sql) => {
@@ -58,7 +58,7 @@ function insertGives(adapter, id) {
 }
 
 const report = defineLane({ name: 'report' });
-const daily = defineSchedule(report, { key: 'daily', cron: '0 6 * * *' });
+const daily = defineSchedule(report, { key: 'daily', timing: { cron: '0 6 * * *' } });
 
 describe('createRunner', () => {
     test('one runner per sqlane: a second one is a ConfigError', () => {
@@ -205,7 +205,7 @@ describe('the rules of a runner', () => {
     });
 });
 
-describe('the migrations: 0010_pause, 0012_replies and 0013_progress are required', () => {
+describe('the migrations: 0010_pause, 0012_replies, 0013_progress and 0014_schedules_as_data are required', () => {
     test('applied: start() and drain() read the records once per runner', async () => {
         const adapter = fakeAdapter();
         const sent = recordSql(adapter);
@@ -224,6 +224,8 @@ describe('the migrations: 0010_pause, 0012_replies and 0013_progress are require
             'start(): the migration 0012_replies is not applied: run schema.migrate()'],
         ['0013_progress not recorded', ['0010_pause', '0011_fair_groups', '0012_replies'],
             'start(): the migration 0013_progress is not applied: run schema.migrate()'],
+        ['0014_schedules_as_data not recorded', ['0010_pause', '0011_fair_groups', '0012_replies', '0013_progress'],
+            'start(): the migration 0014_schedules_as_data is not applied: run schema.migrate()'],
         ['no table of the migrations', null, 'start(): the table sqlane_migrations is missing: run schema.migrate()'],
     ])('%s: start() rejects with a ConfigError, and claims nothing; again at the next call', async (
         _,
@@ -245,6 +247,7 @@ describe('the migrations: 0010_pause, 0012_replies and 0013_progress are require
         [['0009_lanes'], '0010_pause'],
         [['0010_pause', '0011_fair_groups'], '0012_replies'],
         [['0010_pause', '0011_fair_groups', '0012_replies'], '0013_progress'],
+        [['0010_pause', '0011_fair_groups', '0012_replies', '0013_progress'], '0014_schedules_as_data'],
     ])('drain() on %j rejects with a ConfigError that names %s, before any claim', async (migrations, missing) => {
         const adapter = fakeAdapter({ migrations });
         const sent = recordSql(adapter);
@@ -410,13 +413,14 @@ describe('getStatus', () => {
         expect(runner.getStatus(report)).toStrictEqual(IDLE_STATUS);
     });
 
-    test('a schedule: by definition or id; a typo: not mounted', () => {
+    test('a schedule: by its definition; a string names a lane', () => {
         const runner = createRunner(createSqlane({ adapter: fakeAdapter() }));
         const mount = runner.mount([daily]);
 
         expect(runner.getStatus(daily)).toStrictEqual({ mounted: true });
-        expect(runner.getStatus('report:daily')).toStrictEqual({ mounted: true });
-        expect(runner.getStatus('report:nightly')).toStrictEqual({ mounted: false });
+        expect(runner.getStatus(defineSchedule(report, { key: 'nightly', timing: { cron: '0 6 * * *' } })))
+            .toStrictEqual({ mounted: false });
+        expect(runner.getStatus('report:daily')).toStrictEqual(IDLE_STATUS);
         // A schedule mounts without the handler of its lane
         expect(runner.getStatus(report).mounted).toBe(false);
         mount.unmount();

@@ -15,6 +15,7 @@ import {
     InvalidResultError,
     JobCancelledError,
     JobRemovedError,
+    nextScheduledTimes,
     RateLimitedError,
     RetryJobError,
 } from '@sqlane/core';
@@ -413,60 +414,97 @@ export async function publicApiTypes() {
     // @ts-expect-error wake() is gone: the enqueues and the hints wake the runner
     void sqlane.wake;
 
-    // defineSchedule: a key, a cron in a zone or an interval; jitter on both
+    // defineSchedule: a key and a timing (a cron in a zone, or an interval); labels, catchUp, overlap, jitter
     defineSchedule(job, {
-        key: 'nightly', cron: '0 3 * * *', timezone: 'Europe/Berlin', missed: 'skip', overlap: 'skip', jitter: '5m',
+        key: 'nightly',
+        timing: { cron: '0 3 * * *', timeZone: 'Europe/Berlin' },
+        labels: { team: 'billing' },
+        catchUp: 'none',
+        overlap: 'prevent',
+        jitter: '5m',
     });
-    defineSchedule(job, { key: 'tenant-42', every: '15m', payload: { tenantId: 42 }, jitter: '1m' });
+    defineSchedule(job, { key: 'tenant-42', timing: { every: '15m' }, payload: { tenantId: 42 }, jitter: '1m' });
     // @ts-expect-error cron or every, not both
-    defineSchedule(job, { key: 'a', cron: '* * * * *', every: '1m' });
-    // @ts-expect-error a timezone is only for cron
-    defineSchedule(job, { key: 'a', every: '1m', timezone: 'UTC' });
-    // @ts-expect-error cron or every is required
+    defineSchedule(job, { key: 'a', timing: { cron: '* * * * *', every: '1m' } });
+    // @ts-expect-error a time zone is only for cron
+    defineSchedule(job, { key: 'a', timing: { every: '1m', timeZone: 'UTC' } });
+    // @ts-expect-error a timing is required
     defineSchedule(job, { key: 'a' });
-    // @ts-expect-error an unknown missed value
-    defineSchedule(job, { key: 'a', every: '1m', missed: 'all' });
+    // @ts-expect-error the options of 10.x are gone: timing
+    defineSchedule(job, { key: 'a', every: '1m' });
+    // @ts-expect-error an unknown catchUp value
+    defineSchedule(job, { key: 'a', timing: { every: '1m' }, catchUp: 'all' });
+    // @ts-expect-error overlap: 'skip' of 10.x is now 'prevent'
+    defineSchedule(job, { key: 'a', timing: { every: '1m' }, overlap: 'skip' });
     // @ts-expect-error a payload is JSON
-    defineSchedule(job, { key: 'a', every: '1m', payload: { at: new Date() } });
-    defineSchedule(syncOrder, { key: 'a', every: '1h', payload: { orderId: 1 } });
+    defineSchedule(job, { key: 'a', timing: { every: '1m' }, payload: { at: new Date() } });
+    defineSchedule(syncOrder, { key: 'a', timing: { every: '1h' }, payload: { orderId: 1 } });
     // @ts-expect-error a declared payload is required
-    defineSchedule(syncOrder, { key: 'a', every: '1m' });
+    defineSchedule(syncOrder, { key: 'a', timing: { every: '1m' } });
     // @ts-expect-error a declared payload is checked
-    defineSchedule(syncOrder, { key: 'a', every: '1m', payload: { orderId: '1' } });
+    defineSchedule(syncOrder, { key: 'a', timing: { every: '1m' }, payload: { orderId: '1' } });
+    // The scheduled times of a timing, without a database
+    expectTypeOf(nextScheduledTimes({ timing: { cron: '0 3 * * *' }, count: 3 })).toEqualTypeOf([new Date()]);
     // @ts-expect-error schedule() is now runner.mount([defineSchedule(…)])
     void sqlane.schedule;
 
     // Options built apart, in a variable of the exported type
-    /** @type {import('@sqlane/core').ScheduleOptions<{ orderId: number, note?: string }>} */
-    const perOrder = { every: '1h', key: 'order-1', payload: { orderId: 1 } };
+    /** @type {import('@sqlane/core').ScheduleOptions<typeof syncOrder, { orderId: number, note?: string }>} */
+    const perOrder = { timing: { every: '1h' }, key: 'order-1', payload: { orderId: 1 } };
 
     defineSchedule(syncOrder, perOrder);
-    /** @type {import('@sqlane/core').ScheduleOptions} */
-    const untyped = { key: 'nightly', cron: '0 3 * * *', payload: { any: 'json' } };
+    /** @type {import('@sqlane/core').ScheduleOptions<import('@sqlane/core').LaneDefinition, any>} */
+    const untyped = { key: 'nightly', timing: { cron: '0 3 * * *' }, payload: { any: 'json' } };
 
     defineSchedule(defineLane({ name: 'untyped' }), untyped);
-    /** @type {import('@sqlane/core').ScheduleOptions<{ orderId: number }>} */
+    /** @type {import('@sqlane/core').ScheduleOptions<typeof syncOrder, { orderId: number }>} */
     // @ts-expect-error with a payload type, the payload is required
-    const withoutPayload = { key: 'a', every: '1h' };
+    const withoutPayload = { key: 'a', timing: { every: '1h' } };
 
     void withoutPayload;
-    /** @type {import('@sqlane/core').ScheduleOptions<{ orderId: string }>} */
-    const otherPayload = { key: 'other', every: '1h', payload: { orderId: '1' } };
+    /** @type {import('@sqlane/core').ScheduleOptions<import('@sqlane/core').LaneDefinition<{ orderId: string }>,
+     *     { orderId: string }>} */
+    const otherPayload = { key: 'other', timing: { every: '1h' }, payload: { orderId: '1' } };
 
     // @ts-expect-error the payload type of the options is not the one of the definition
     defineSchedule(syncOrder, otherPayload);
 
     /** @type {import('@sqlane/core').SqlaneSchedules} */
     const schedules = sqlane.schedules;
-    const [schedule] = await schedules.list();
+    const { schedules: [schedule], nextCursor } = await schedules.list({
+        filter: { lane: [job, 'other'], definedIn: 'code' },
+        limit: 10,
+        includePayload: true,
+    });
 
+    /** @type {import('@sqlane/core').ListSchedulesOptions} */
+    const laterFilters = {
+        // The final types: these filters and the order are refused at run time until they ship
+        filter: { labels: { team: 'billing' }, paused: true, minFailedJobsInARow: 1, minOverdue: '5m', firingProblem: 'no_runner' },
+        orderBy: 'nextScheduledAt',
+    };
+
+    void laterFilters;
+    // @ts-expect-error not an order of the schedules
+    await schedules.list({ orderBy: 'createdAt' });
     // @ts-expect-error getSchedules() is now schedules.list()
     void sqlane.getSchedules;
 
-    expectTypeOf(schedule.nextAt).toEqualTypeOf(/** @type {Date | null} */ (null));
-    expectTypeOf(schedule.nextRunAt).toEqualTypeOf(/** @type {Date | null} */ (null));
-    expectTypeOf(schedule.lastJobId).toEqualTypeOf(/** @type {string | null} */ (null));
-    expectTypeOf(schedule.pausedGlobally).toBeBoolean();
+    expectTypeOf(nextCursor).toEqualTypeOf(/** @type {string | null} */ (null));
+    expectTypeOf(schedule.nextScheduledAt).toEqualTypeOf(/** @type {Date | null} */ (null));
+    expectTypeOf(schedule.lastScheduledAt).toEqualTypeOf(/** @type {Date | null} */ (null));
+    expectTypeOf(schedule.definedIn).toEqualTypeOf(/** @type {'code' | 'database'} */ ('code'));
+    expectTypeOf(schedule.timing.everyFrom).toEqualTypeOf(/** @type {Date | null} */ (null));
+    expectTypeOf(schedule.paused).toBeBoolean();
+    // @ts-expect-error the fields of 10.x are gone
+    void schedule.lastJobId;
+
+    // get: by lane and key, or by definition; the payload type of a lane definition
+    const one = await schedules.get({ schedule: { lane: syncOrder, key: 'a' } });
+
+    expectTypeOf(one?.payload).toEqualTypeOf(/** @type {{ orderId: number, note?: string } | undefined} */ (undefined));
+    expectTypeOf(await schedules.get({ schedule: { lane: 'build_report', key: 'daily' } }))
+        .toEqualTypeOf(/** @type {import('@sqlane/core').ScheduleRecord<any> | null} */ (null));
 
     // sqlane.jobs: without a declared type the payload is any; the types are exported
     const read = await sqlane.jobs.get('build_report:r1');
@@ -584,10 +622,11 @@ export async function publicApiTypes() {
 
     expectTypeOf(await sqlane.lanes.pauseGlobally(pauseParams)).toBeVoid();
     expectTypeOf(await sqlane.lanes.resumeGlobally({ connection, lane: 'build_report' })).toBeVoid();
-    expectTypeOf(await sqlane.schedules.pauseGlobally('build_report:daily', pauseOptions)).toBeVoid();
-    expectTypeOf(await sqlane.schedules.pauseGlobally('build_report:daily')).toBeVoid();
-    expectTypeOf(await sqlane.schedules.resumeGlobally('build_report:daily', {})).toBeVoid();
-    expectTypeOf(await sqlane.schedules.remove('build_report')).toEqualTypeOf(/** @type {{ removed: boolean }} */ ({
+    expectTypeOf(await sqlane.schedules.pauseGlobally({ lane: 'build_report', key: 'daily' }, pauseOptions)).toBeVoid();
+    expectTypeOf(await sqlane.schedules.resumeGlobally({ lane: job, key: 'daily' }, {})).toBeVoid();
+    // @ts-expect-error a schedule is its lane and key, or its definition: the id of 10.x is gone
+    await sqlane.schedules.pauseGlobally('build_report:daily');
+    expectTypeOf(await sqlane.schedules.remove({ lane: 'build_report', key: 'daily' })).toEqualTypeOf(/** @type {{ removed: boolean }} */ ({
         removed: true,
     }));
     // @ts-expect-error a lane is a definition or a name
@@ -696,12 +735,14 @@ export async function publicApiTypes() {
         /** @type {readonly import('@sqlane/core').BulkResult['ignoredJobs'][number][]} */ ([]),
     );
 
-    // The slot of a job of a schedule
+    // The schedule of a job
     defineHandler(job, ({ job: info }) => {
-        expectTypeOf(info.scheduledAt).toEqualTypeOf(/** @type {Date | null} */ (null));
+        expectTypeOf(info.schedule).toEqualTypeOf(/** @type {import('@sqlane/core').JobSchedule | null} */ (null));
+        expectTypeOf(info.schedule?.addedBy)
+            .toEqualTypeOf(/** @type {'scheduled_time' | 'run_now' | undefined} */ (undefined));
     });
     /** @type {import('@sqlane/core').JobInfo} */
-    // @ts-expect-error scheduledAt is required in a context built by hand
+    // @ts-expect-error schedule is required in a context built by hand
     const builtByHand = {
         id: 'a', lane: 'a', attempt: 1, maxAttempts: 1, enqueuedAt: new Date(), globalConcurrencyLimits: [],
         runAt: new Date(), startedAt: new Date(),
@@ -710,15 +751,17 @@ export async function publicApiTypes() {
     // @ts-expect-error runAt is required in a context built by hand
     const withoutRunAt = {
         id: 'a', lane: 'a', attempt: 1, maxAttempts: 1, enqueuedAt: new Date(), globalConcurrencyLimits: [],
-        scheduledAt: null, startedAt: new Date(),
+        schedule: null, startedAt: new Date(),
     };
     /** @type {import('@sqlane/core').JobInfo} */
     // @ts-expect-error startedAt is required in a context built by hand
     const withoutStartedAt = {
         id: 'a', lane: 'a', attempt: 1, maxAttempts: 1, enqueuedAt: new Date(), globalConcurrencyLimits: [],
-        scheduledAt: null, runAt: new Date(),
+        schedule: null, runAt: new Date(),
     };
-    const claimedBase = { type: /** @type {const} */ ('claimed'), jobId: 'a', lane: 'a', attempt: 1, fairGroup: null };
+    const claimedBase = {
+        type: /** @type {const} */ ('claimed'), jobId: 'a', lane: 'a', attempt: 1, fairGroup: null, schedule: null,
+    };
     /** @type {import('@sqlane/core').SqlaneEvent} */
     // @ts-expect-error a claimed event built by hand needs runAt
     const claimedWithoutRunAt = { ...claimedBase, enqueuedAt: new Date(), startedAt: new Date() };
@@ -733,7 +776,7 @@ export async function publicApiTypes() {
     /** @type {import('@sqlane/core').JobInfo} */
     const complete = {
         id: 'a', lane: 'a', attempt: 1, maxAttempts: 1, enqueuedAt: new Date(), globalConcurrencyLimits: [],
-        scheduledAt: null, runAt: new Date(), startedAt: new Date(), fairGroup: null,
+        schedule: null, runAt: new Date(), startedAt: new Date(), fairGroup: null,
     };
 
     void builtByHand;
@@ -749,10 +792,19 @@ export async function publicApiTypes() {
         expectTypeOf(info.startedAt).toEqualTypeOf(new Date());
     });
 
-    // A slot run by hand: schedules.runSlot(), not an enqueue option
     // @ts-expect-error the slot option of 9.x is gone
     await sqlane.enqueue(connection, job, {}, { slot: { at: new Date(), key: 'tenant-42' } });
-    await sqlane.schedules.runSlot(defineSchedule(job, { key: 'tenant-42', every: '1h' }), { at: new Date(), connection });
+    // @ts-expect-error runSlot() of 10.x is gone
+    void sqlane.schedules.runSlot;
+    // jobs.list: the jobs of one schedule, by its key, with the lane
+    expectTypeOf((await sqlane.jobs.list({ lane: job, scheduleKey: 'daily' })).jobs[0].schedule)
+        .toEqualTypeOf(/** @type {import('@sqlane/core').JobSchedule | null} */ (null));
+    /** @type {import('@sqlane/core').JobFilter} */
+    const bySchedule = { lane: 'build_report', scheduleKey: 'daily' };
+
+    void bySchedule;
+    // @ts-expect-error scheduleKey needs the lane
+    await sqlane.jobs.list({ replyLane: 'done', scheduleKey: 'daily' });
 
     // The event of a slot
     createSqlane({
@@ -771,7 +823,14 @@ export async function publicApiTypes() {
                 expectTypeOf(event.attempt).toBeNumber();
             }
 
+            if (event.type === 'completed') {
+                expectTypeOf(event.schedule)
+                    .toEqualTypeOf(/** @type {import('@sqlane/core').JobSchedule | null} */ (null));
+            }
+
             if (event.type === 'schedule_fired') {
+                expectTypeOf(event.lane).toBeString();
+                expectTypeOf(event.scheduleKey).toBeString();
                 expectTypeOf(event.scheduledAt).toEqualTypeOf(new Date());
                 expectTypeOf(event.jobId).toEqualTypeOf(/** @type {string | null} */ (null));
                 expectTypeOf(event.late).toBeBoolean();

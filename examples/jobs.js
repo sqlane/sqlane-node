@@ -36,15 +36,20 @@ export const sendEmail = defineLane({
 export const nightlyReport = defineLane({ name: 'nightly_report', timeout: '10m' });
 export const syncTenant = defineLane({ name: 'sync_tenant', timeout: '1m' });
 
-// At 03:00 in Berlin, every day. A run missed during a short downtime runs once (missed: 'once').
-export const nightly = defineSchedule(nightlyReport, { key: 'nightly', cron: '0 3 * * *', timezone: 'Europe/Berlin' });
+// At 03:00 in Berlin, every day. A time missed while no runner ran is added once, late, within a day
+// (catchUp: 'latest', the default).
+export const nightly = defineSchedule(nightlyReport, {
+    key: 'nightly',
+    timing: { cron: '0 3 * * *', timeZone: 'Europe/Berlin' },
+});
 
-// Every 15 minutes, per tenant: a key per schedule. A slot is skipped while the previous run is not done, and the
-// runs of the tenants spread over 5 minutes.
+// Every 15 minutes, per tenant: a key per schedule. A time is dropped while the previous job is not done, and the
+// jobs of the tenants spread over 5 minutes.
 export const tenantSyncs = [41, 42].map(tenantId => defineSchedule(syncTenant, {
     key: `tenant-${tenantId}`,
-    every: '15m',
+    timing: { every: '15m' },
     payload: { tenantId },
-    overlap: 'skip',
+    labels: { tenant: String(tenantId) },
+    overlap: 'prevent',
     jitter: '5m',
 }));

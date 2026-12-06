@@ -18,12 +18,18 @@ export async function checkSchemaChanges(sqlane, p) {
 
 /** What `checkSchemaChanges` gives on a migrated prefix */
 export const SCHEMA_CHANGES = {
-    reverted: ['0013_progress', '0012_replies', '0011_fair_groups', '0010_pause', '0009_lanes', '0008_job_list'],
-    applied: ['0008_job_list', '0009_lanes', '0010_pause', '0011_fair_groups', '0012_replies', '0013_progress'],
+    reverted: [
+        '0014_schedules_as_data', '0013_progress', '0012_replies', '0011_fair_groups', '0010_pause', '0009_lanes',
+        '0008_job_list',
+    ],
+    applied: [
+        '0008_job_list', '0009_lanes', '0010_pause', '0011_fair_groups', '0012_replies', '0013_progress',
+        '0014_schedules_as_data',
+    ],
     status: { ok: true, missingRequired: [], missingOptional: [], unknownApplied: [] },
     problems: { ok: true, problems: [] },
     dropped: [
-        'jobs', 'payloads', 'schedules', 'concurrency_slots', 'rate_limits', 'paused_lanes', 'replies', 'progress',
-        'migrations',
+        'jobs', 'payloads', 'schedules', 'schedule_unfinished_jobs', 'schedule_coverage', 'concurrency_slots',
+        'rate_limits', 'paused_lanes', 'replies', 'progress', 'migrations',
     ],
 };

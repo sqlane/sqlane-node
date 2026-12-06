@@ -5,7 +5,7 @@ import { MAX_LIMIT_KEY_LENGTH, normalizeGlobalLimits } from './concurrency_keys.
 import { normalizeGlobalRateLimits } from './rate_keys.js';
 import { serializePayload } from './payload.js';
 import { checkReplyTo } from './reply_to.js';
-import { SLOT_PREFIX, slotDedupeKeyOf } from './schedule.js';
+import { SCHEDULE_DEDUPE_PREFIX, scheduledDedupeKeyOf } from './schedule_ids.js';
 import {
     checkOptionFields,
     checkObject,
@@ -73,8 +73,8 @@ const ulid = createMonotonicUlid();
  * @property {unknown} payload
  * @property {import('./types.js').EnqueueOptions | undefined} options
  * @property {number} maxPayloadBytes
- * @property {{ at: number, key: string }} [slot] The slot of a schedule: the job gets its dedupe key, which an
- *     enqueue cannot give (its prefix is reserved). For the scheduler and `schedules.runSlot()`.
+ * @property {{ at: number, key: string }} [slot] The scheduled time of a schedule: the job gets its dedupe key,
+ *     which an enqueue cannot give (its prefix is reserved). For the scheduler.
  */
 
 /**
@@ -90,9 +90,9 @@ function checkDedupeKey(dedupeKey, where) {
         );
     }
 
-    if (dedupeKey.startsWith(SLOT_PREFIX)) {
-        throw new InvalidOptionsError(`${where}: the "dedupeKey" prefix "${SLOT_PREFIX}" is reserved for the slots `
-            + 'of schedules: run a slot by hand with schedules.runSlot()');
+    if (dedupeKey.startsWith(SCHEDULE_DEDUPE_PREFIX)) {
+        throw new InvalidOptionsError(`${where}: the "dedupeKey" prefix "${SCHEDULE_DEDUPE_PREFIX}" is reserved for `
+            + 'the jobs of schedules');
     }
 }
 
@@ -202,7 +202,7 @@ export function buildNewJob({ lane, definition, defaults, payload, options = {},
     }
 
     if (slot) {
-        dedupeKey = slotDedupeKeyOf(slot.key, slot.at);
+        dedupeKey = scheduledDedupeKeyOf(slot.key, slot.at);
     }
 
     const replyTo = checkReplyTo(options.replyTo, lane, where);

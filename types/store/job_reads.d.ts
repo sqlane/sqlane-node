@@ -39,6 +39,10 @@ export type ListParams = {
      */
     replyLane: string | null;
     /**
+     * With `lane`: the jobs of this schedule of the lane. Null or absent: any job.
+     */
+    scheduleKey?: string | null;
+    /**
      * Null: every status.
      */
     statuses: readonly import('../types.js').JobStatus[] | null;
@@ -56,6 +60,7 @@ export type ListParams = {
  * @typedef {object} ListParams
  * @property {string | null} lane Null: every lane; then `replyLane` is set.
  * @property {string | null} replyLane The jobs whose reply address has this lane. Null: with an address or without.
+ * @property {string | null} [scheduleKey] With `lane`: the jobs of this schedule of the lane. Null or absent: any job.
  * @property {readonly import('../types.js').JobStatus[] | null} statuses Null: every status.
  * @property {number} limit
  * @property {{ enqueuedAtMs: number, id: string } | null} after The last job of the previous page.
@@ -80,7 +85,7 @@ export type ListParams = {
  * @returns {Promise<{ jobs: JobRecord[], last: { enqueuedAtMs: number, id: string } | null }>} `last`: the last job of
  *     the page, when a next page may exist.
  */
-export declare function listJobs(executor: Executor, family: Family, p: string, { lane, replyLane, statuses, limit, after, includePayload }: ListParams): Promise<{
+export declare function listJobs(executor: Executor, family: Family, p: string, { lane, replyLane, scheduleKey, statuses, limit, after, includePayload, }: ListParams): Promise<{
     jobs: JobRecord[];
     last: {
         enqueuedAtMs: number;

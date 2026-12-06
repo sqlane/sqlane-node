@@ -1,35 +1,42 @@
 export declare const MAX_KEY_LENGTH = 64;
-/** The prefix of the dedupe key of a slot: reserved */
-export declare const SLOT_PREFIX = "schedule:";
-export type Timing = {
-    kind: 'cron';
-    cron: import('./cron.js').CronSpec;
-    timeZone: string;
-} | {
-    kind: 'every';
-    ms: number;
+export type FieldProblem = import('./schedule_timing.js').TimingProblem;
+export type ScheduleCopy = {
+    cron: string | null;
+    timeZone: string | null;
+    everyMs: number | null;
+    everyFromMs: number | null;
+    payloadJson: string;
+    catchUp: 'latest' | 'none';
+    overlap: 'allow' | 'prevent';
+    jitterMs: number | null;
+    offsetMs: number;
+    /**
+     * Of the definition: a runner writes the copy only when the row has another one.
+     */
+    hash: string;
 };
 export type ScheduleEntry = {
     /**
-     * `<lane>:<key>`.
+     * `<lane>:<key>`: the primary key of its row.
      */
     id: string;
     lane: string;
     key: string;
-    timing: Timing;
-    /**
-     * Normalized: stored in its row.
-     */
-    spec: string;
+    timing: import('./schedule_timing.js').Timing;
     payload: unknown;
-    missed: 'once' | 'skip';
-    overlap: 'allow' | 'skip';
+    catchUp: 'latest' | 'none';
+    overlap: 'allow' | 'prevent';
+    /**
+     * The fixed jitter offset of its key; 0: no jitter.
+     */
+    offsetMs: number;
+    copy: ScheduleCopy;
     /**
      * The definition of the lane: its jobs get its options.
      */
     definition: import('./types.js').LaneDefinition;
     /**
-     * In memory. Null: no slot within the runtime horizon.
+     * In memory: the next scheduled time to try. Null: none within the runtime horizon.
      */
     nextAt: number | null;
     /**
@@ -37,118 +44,117 @@ export type ScheduleEntry = {
      */
     retryDelayMs: number;
     /**
-     * 0: no jitter.
+     * Its lane and key belong to a database-defined schedule: reported once.
      */
-    jitterMs: number;
-    /**
-     * The due time of the last slot asked for.
-     */
-    dueCache: {
-        slot: number;
-        due: number;
-    } | null;
+    definedInDatabase: boolean;
 };
 /**
- * @typedef {{ kind: 'cron', cron: import('./cron.js').CronSpec, timeZone: string } | { kind: 'every', ms: number }}
- *     Timing
+ * A field of a schedule that is not valid.
+ * @typedef {import('./schedule_timing.js').TimingProblem} FieldProblem
  */
 /**
- * A schedule of this process.
+ * The definition copy that a runner stores in the row of a code-defined schedule: what `get` and `list` show of it.
+ * @typedef {object} ScheduleCopy
+ * @property {string | null} cron
+ * @property {string | null} timeZone
+ * @property {number | null} everyMs
+ * @property {number | null} everyFromMs
+ * @property {string} payloadJson
+ * @property {'latest' | 'none'} catchUp
+ * @property {'allow' | 'prevent'} overlap
+ * @property {number | null} jitterMs
+ * @property {number} offsetMs
+ * @property {string} hash Of the definition: a runner writes the copy only when the row has another one.
+ */
+/**
+ * A code-defined schedule of this process: each mount gets its own entry.
  * @typedef {object} ScheduleEntry
- * @property {string} id `<lane>:<key>`.
+ * @property {string} id `<lane>:<key>`: the primary key of its row.
  * @property {string} lane
  * @property {string} key
- * @property {Timing} timing
- * @property {string} spec Normalized: stored in its row.
+ * @property {import('./schedule_timing.js').Timing} timing
  * @property {unknown} payload
- * @property {'once' | 'skip'} missed
- * @property {'allow' | 'skip'} overlap
+ * @property {'latest' | 'none'} catchUp
+ * @property {'allow' | 'prevent'} overlap
+ * @property {number} offsetMs The fixed jitter offset of its key; 0: no jitter.
+ * @property {ScheduleCopy} copy
  * @property {import('./types.js').LaneDefinition} definition The definition of the lane: its jobs get its options.
- * @property {number | null} nextAt In memory. Null: no slot within the runtime horizon.
+ * @property {number | null} nextAt In memory: the next scheduled time to try. Null: none within the runtime horizon.
  * @property {number} retryDelayMs 0, or the backoff after a failed fire.
- * @property {number} jitterMs 0: no jitter.
- * @property {{ slot: number, due: number } | null} dueCache The due time of the last slot asked for.
+ * @property {boolean} definedInDatabase Its lane and key belong to a database-defined schedule: reported once.
  */
 /**
  * @param {unknown} key
- * @returns {boolean}
+ * @returns {key is string} 1–64 printable ASCII characters, no space at either end.
  */
-export declare function isSlotKey(key: unknown): boolean;
+export declare function isScheduleKey(key: unknown): key is string;
 /**
- * @param {number} ms
- * @returns {boolean} A job id can carry the slot.
+ * @param {unknown} labels
+ * @returns {FieldProblem | null}
  */
-export declare function isSlotTime(ms: number): boolean;
+export declare function labelsProblem(labels: unknown): FieldProblem | null;
 /**
- * The dedupe key of a slot (the job id without its name): the scheduler and `schedules.runSlot()` build the same one.
- * @param {string} key
- * @param {number} slotMs
+ * @param {unknown} jitter
+ * @param {import('./schedule_timing.js').Timing} timing
+ * @returns {{ jitterMs: number | null, problem?: undefined } | { problem: FieldProblem, jitterMs?: undefined }}
+ */
+export declare function parseJitter(jitter: unknown, timing: import('./schedule_timing.js').Timing): {
+    jitterMs: number | null;
+    problem?: undefined;
+} | {
+    problem: FieldProblem;
+    jitterMs?: undefined;
+};
+/**
+ * JSON with the keys of each object sorted: equal values give equal text.
+ * @param {unknown} value A JSON value.
  * @returns {string}
  */
-export declare function slotDedupeKeyOf(key: string, slotMs: number): string;
+export declare function canonicalJson(value: unknown): string;
+/**
+ * The hash of a definition, for its stored copy: SHA-256 of its normalized timing, payload and settings.
+ * @param {Omit<ScheduleCopy, 'hash' | 'offsetMs' | 'everyFromMs'>} copy
+ * @returns {string} 64 hex characters.
+ */
+export declare function definitionHashOf({ cron, timeZone, everyMs, payloadJson, catchUp, overlap, jitterMs }: Omit<ScheduleCopy, 'hash' | 'offsetMs' | 'everyFromMs'>): string;
+export type CheckedSchedule = {
+    lane: string;
+    key: string;
+    timing: import('./schedule_timing.js').Timing;
+    /**
+     * As JSON gives it back.
+     */
+    payload: unknown;
+    payloadJson: string;
+    labels: Record<string, string>;
+    catchUp: 'latest' | 'none';
+    overlap: 'allow' | 'prevent';
+    jitterMs: number | null;
+};
+/**
+ * The checked fields of `defineSchedule()`.
+ * @typedef {object} CheckedSchedule
+ * @property {string} lane
+ * @property {string} key
+ * @property {import('./schedule_timing.js').Timing} timing
+ * @property {unknown} payload As JSON gives it back.
+ * @property {string} payloadJson
+ * @property {Record<string, string>} labels
+ * @property {'latest' | 'none'} catchUp
+ * @property {'allow' | 'prevent'} overlap
+ * @property {number | null} jitterMs
+ */
 /**
  * Checks the options of `defineSchedule()`.
- * @param {import('./types.js').LaneDefinition} lane
+ * @param {unknown} lane
  * @param {unknown} options
- * @returns {ScheduleEntry} Without its next slot.
+ * @returns {CheckedSchedule}
  */
-export declare function checkSchedule(lane: import('./types.js').LaneDefinition, options: unknown): ScheduleEntry;
+export declare function checkSchedule(lane: unknown, options: unknown): CheckedSchedule;
 /**
- * @param {ScheduleEntry} entry
- * @param {number} afterMs
- * @returns {number | null} The first slot after the instant. Null: none within the runtime horizon.
+ * A new entry of the scheduler for a checked schedule: each mount gets its own.
+ * @param {CheckedSchedule} checked
+ * @param {import('./types.js').LaneDefinition} definition
+ * @returns {ScheduleEntry}
  */
-export declare function nextSlot(entry: ScheduleEntry, afterMs: number): number | null;
-/**
- * @param {ScheduleEntry} entry
- * @param {number} atMs
- * @returns {number | null} The last slot at or before the instant.
- */
-export declare function latestSlot(entry: ScheduleEntry, atMs: number): number | null;
-/**
- * @param {ScheduleEntry} entry
- * @param {number} slotMs
- * @returns {number | null} The slot before a slot: the catch-up reach counts from it.
- */
-export declare function previousSlot(entry: ScheduleEntry, slotMs: number): number | null;
-/**
- * The slot of a job, from its id. Only the scheduler and `schedules.runSlot()` make such ids; the jobs of the keyless
- * schedules of 9.x have them without a key.
- * @param {string} jobId The id of a job: `<lane>:<dedupeKey>`, or a ULID.
- * @returns {Date | null} Null: not the job of a slot.
- */
-export declare function scheduledAtOf(jobId: string): Date | null;
-/**
- * cyrb53: a public-domain 53-bit string hash, stable across Node.js versions (`Math.imul`).
- * @param {string} text
- * @returns {number} An integer in [0, 2^53).
- */
-export declare function cyrb53(text: string): number;
-/**
- * The jitter of a slot: below the jitter and below the gap to the next slot, so the due times keep the order of the
- * slots. Whole seconds when that limit is at least 1 s: the slots of one second share a fire. Every process computes
- * the same offset: the hash of `<schedule id>|<slot ms>` (an integer string). A change of this input changes every
- * offset.
- * @param {ScheduleEntry} entry
- * @param {number} slotMs
- * @param {number | null} nextSlotMs Null: no next slot within the horizon.
- * @returns {number}
- */
-export declare function jitterOffset(entry: ScheduleEntry, slotMs: number, nextSlotMs: number | null): number;
-/**
- * @param {ScheduleEntry} entry
- * @param {number} slotMs
- * @returns {number} When the job of the slot is due: the slot plus its jitter. The slot itself without jitter.
- */
-export declare function dueOf(entry: ScheduleEntry, slotMs: number): number;
-/**
- * With jitter, at start(): the latest slot whose due time has come, and the next slot to track: the first one whose
- * due time is ahead. It may be a slot before `atMs`.
- * @param {ScheduleEntry} entry
- * @param {number} atMs
- * @returns {{ latest: number | null, nextAt: number | null }}
- */
-export declare function pendingSlots(entry: ScheduleEntry, atMs: number): {
-    latest: number | null;
-    nextAt: number | null;
-};
+export declare function scheduleEntryOf(checked: CheckedSchedule, definition: import('./types.js').LaneDefinition): ScheduleEntry;

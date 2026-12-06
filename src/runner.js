@@ -2,6 +2,7 @@
 // connects the parts: the dispatcher loop (dispatcher.js), the runs of the jobs and their results (job_runs.js), the
 // leases (leases.js), the unblocks of keys (key_unblocks.js), the local limits (local_limits.js), the re-probes after
 // an enqueue (reprobes.js), the writes of the progress (progress.js) and the periodic work (maintenance.js).
+import { withJobSchedule } from './schedule_ids.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createDispatcher } from './dispatcher.js';
 import { parseDuration } from './duration.js';
@@ -84,7 +85,7 @@ const RELEASE_EXTRA_DELAY_MS = 2000;
  * @property {() => boolean} isIdle Neither started, draining nor closed.
  * @property {() => boolean} isDraining
  * @property {() => boolean} isBusy Started, draining or closing: its queries run.
- * @property {(event: import('./types.js').SqlaneEvent) => void} emit Calls `onEvent`; logs what it throws.
+ * @property {(event: import('./types.js').EmittedEvent) => void} emit Calls `onEvent`; logs what it throws.
  * @property {(keys: string[]) => Promise<void>} unblockKeys Makes due the jobs blocked on keys with room, wakes and
  *     hints them. Never rejects: a failure is an `error` event (operation `unblock`).
  * @property {(key: string, delayMs: number) => void} armRateWake The timer of a rate key: an unblock of its jobs in
@@ -138,10 +139,10 @@ export function createRunner({
 
     // ---- events, logs, timers ----
 
-    /** @param {import('./types.js').SqlaneEvent} event */
+    /** @param {import('./types.js').EmittedEvent} event */
     function emit(event) {
         try {
-            onEvent?.(event);
+            onEvent?.(withJobSchedule(event));
         } catch (error) {
             logger?.error({ error }, 'sqlane: onEvent threw');
         }

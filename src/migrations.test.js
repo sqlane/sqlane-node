@@ -8,7 +8,7 @@ import { compareVersions, parseVersion } from './version.js';
  */
 const SIX = [
     '0005_concurrency_limits', '0006_concurrency_slots', '0007_rate_limits', '0008_job_list', '0009_lanes', '0010_pause',
-    '0011_fair_groups', '0012_replies', '0013_progress',
+    '0011_fair_groups', '0012_replies', '0013_progress', '0014_schedules_as_data',
 ];
 
 /**
@@ -547,14 +547,23 @@ test.each([
     expect(progress.down).toStrictEqual(['DROP TABLE IF EXISTS q_progress']);
 });
 
+/**
+ * @param {string} sql
+ * @returns {boolean} An ALTER or CREATE of a table other than those of the schedules (0014 has its own tests).
+ */
+function isDdlNotOfSchedules(sql) {
+    return /^(?:ALTER|CREATE) /u.test(sql) && !/schedule/u.test(sql);
+}
+
 test('mysql: a cut 0012_replies (the table there, no column, no record) runs again: CREATE TABLE IF NOT EXISTS, then '
     + 'the column', async () => {
     const known = migrationsOf('mysql', 'q_').map(({ id }) => id).filter(id => id < '0012');
     const { adapter, sent } = mysqlRecorder('mysql', known, []);
 
     await expect(runMigrations(adapter, 'q_', {}, LANES_CONTEXT))
-        .resolves.toStrictEqual(['0012_replies', '0013_progress']);
-    expect(sent.filter(sql => /^(?:ALTER|CREATE) /u.test(sql)).map(sql => sql.replaceAll(/\s+/gu, ' '))).toStrictEqual([
+        .resolves.toStrictEqual(['0012_replies', '0013_progress', '0014_schedules_as_data']);
+    // 0014_schedules_as_data: its own steps
+    expect(sent.filter(isDdlNotOfSchedules).map(sql => sql.replaceAll(/\s+/gu, ' '))).toStrictEqual([
         expect.stringMatching(/^CREATE TABLE IF NOT EXISTS q_migrations /u),
         expect.stringMatching(/^CREATE TABLE IF NOT EXISTS q_replies /u),
         'ALTER TABLE q_jobs ADD COLUMN reply_lane VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL',
@@ -567,8 +576,8 @@ test('mysql: a cut 0012_replies (the table and the column there, no record) runs
     const { adapter, sent } = mysqlRecorder('mysql', known, ['q_jobs.reply_lane']);
 
     await expect(runMigrations(adapter, 'q_', { targetVersion: '11.0.0' }, LANES_CONTEXT))
-        .resolves.toStrictEqual(['0012_replies', '0013_progress']);
-    expect(sent.filter(sql => sql.startsWith('ALTER TABLE'))).toStrictEqual([]);
+        .resolves.toStrictEqual(['0012_replies', '0013_progress', '0014_schedules_as_data']);
+    expect(sent.filter(isDdlNotOfSchedules).filter(sql => sql.startsWith('ALTER TABLE'))).toStrictEqual([]);
 });
 
 test('mysql: a cut rollback of 0012_replies (the table dropped, the column there, the record kept) runs again',

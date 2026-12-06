@@ -5,17 +5,33 @@ export type ClockSample = import('./store/fire_slots.js').ClockSample;
 export type ScheduleRead = import('./store/store.js').ScheduleRead;
 export type SchedulerTimings = {
     /**
-     * A slot is on time while the database time minus the slot is at most this.
+     * A job added more than this after its due time is late.
      */
-    graceMs: number;
+    lateMs: number;
     /**
-     * A slot more than this ahead of the database time is deferred.
+     * A due time more than this ahead of the database time is deferred.
      */
     futureMs: number;
     /**
-     * A late slot runs if the cursor is at most one period plus this older.
+     * Coverage: stamps further apart than this start a new continuous coverage; a time due more
+     * than this before it passed with no runner.
      */
-    catchUpReachMs: number;
+    gapMs: number;
+    /**
+     * `catchUp: 'latest'` adds the job of a time that passed with no runner while it is at
+     * most this old.
+     */
+    catchUpMs: number;
+    /**
+     * The longest time between two coverage stamps of a process: its timer sleeps at most
+     * this while it has a schedule.
+     */
+    stampEveryMs: number;
+    /**
+     * A process stamps at most this often, and skips a scope that any process stamped
+     * this recently.
+     */
+    stampMinAgeMs: number;
     /**
      * When a busy row is read again; doubles while it stays busy.
      */
@@ -66,9 +82,16 @@ export type SchedulerTimings = {
 /** @typedef {import('./store/store.js').ScheduleRead} ScheduleRead */
 /**
  * @typedef {object} SchedulerTimings
- * @property {number} graceMs A slot is on time while the database time minus the slot is at most this.
- * @property {number} futureMs A slot more than this ahead of the database time is deferred.
- * @property {number} catchUpReachMs A late slot runs if the cursor is at most one period plus this older.
+ * @property {number} lateMs A job added more than this after its due time is late.
+ * @property {number} futureMs A due time more than this ahead of the database time is deferred.
+ * @property {number} gapMs Coverage: stamps further apart than this start a new continuous coverage; a time due more
+ *     than this before it passed with no runner.
+ * @property {number} catchUpMs `catchUp: 'latest'` adds the job of a time that passed with no runner while it is at
+ *     most this old.
+ * @property {number} stampEveryMs The longest time between two coverage stamps of a process: its timer sleeps at most
+ *     this while it has a schedule.
+ * @property {number} stampMinAgeMs A process stamps at most this often, and skips a scope that any process stamped
+ *     this recently.
  * @property {number} recheckMs When a busy row is read again; doubles while it stays busy.
  * @property {number} maxRecheckMs
  * @property {number} maxSleepMs The longest sleep of the timer: wall-clock jumps, the limit of setTimeout.
@@ -84,6 +107,12 @@ export type SchedulerTimings = {
  */
 /** @type {SchedulerTimings} */
 export declare const DEFAULT_SCHEDULER_TIMINGS: SchedulerTimings;
+/**
+ * @param {ScheduleEntry} entry
+ * @param {number} slot
+ * @returns {SlotCandidate}
+ */
+export declare function candidateOf(entry: ScheduleEntry, slot: number): SlotCandidate;
 export type SchedulerParams = {
     store: import('./store/store.js').Store;
     defaults: import('./defaults.js').ResolvedDefaults;
@@ -93,7 +122,7 @@ export type SchedulerParams = {
      * After the commit of a fire: once per lane that got a job.
      */
     onCreated: (lane: string) => void;
-    emit: (event: import('./types.js').SqlaneEvent) => void;
+    emit: (event: import('./types.js').EmittedEvent) => void;
     logger: import('./types.js').Logger | undefined;
     /**
      * For tests.
@@ -184,7 +213,7 @@ export type FireOutcome = {
  * @property {number} maxPayloadBytes
  * @property {string | null} notifyChannel
  * @property {(lane: string) => void} onCreated After the commit of a fire: once per lane that got a job.
- * @property {(event: import('./types.js').SqlaneEvent) => void} emit
+ * @property {(event: import('./types.js').EmittedEvent) => void} emit
  * @property {import('./types.js').Logger | undefined} logger
  * @property {Partial<SchedulerTimings>} [timings] For tests.
  */

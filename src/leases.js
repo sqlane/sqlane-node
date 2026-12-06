@@ -19,7 +19,7 @@ import { LeaseLostError } from './errors.js';
  * @param {{ leaseMs: number, renewIntervalMs: number }} params.timings
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {(func: () => void, delayMs: number) => NodeJS.Timeout} params.setTimer An unref'd timer.
- * @param {(event: import('./types.js').SqlaneEvent) => void} params.emit
+ * @param {(event: import('./types.js').EmittedEvent) => void} params.emit
  * @param {(operation: string, error: unknown) => void} params.reportError
  * @returns {Leases}
  */

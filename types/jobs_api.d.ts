@@ -9,6 +9,10 @@ export type ListCursor = {
      */
     replyLane: string | null;
     /**
+     * Null: no filter by schedule.
+     */
+    scheduleKey: string | null;
+    /**
      * Sorted; null: every status.
      */
     statuses: readonly JobStatus[] | null;
@@ -19,6 +23,7 @@ export type ListCursor = {
  * @typedef {object} ListCursor The filter of a list and the last job of its page: the next page starts after it.
  * @property {string | null} lane Null: every lane, with a `replyLane`.
  * @property {string | null} replyLane Null: no filter by reply lane.
+ * @property {string | null} scheduleKey Null: no filter by schedule.
  * @property {readonly JobStatus[] | null} statuses Sorted; null: every status.
  * @property {number} enqueuedAtMs
  * @property {string} id
@@ -34,7 +39,7 @@ export declare function isPossibleJobId(id: unknown): boolean;
  * @returns {string} Opaque: base64url of a JSON array. A later field of the filter goes at its end, only when it is
  *     not its default, so that older versions of the major read the cursors of the default filters.
  */
-export declare function encodeCursor({ lane, replyLane, statuses, enqueuedAtMs, id }: ListCursor): string;
+export declare function encodeCursor({ lane, replyLane, scheduleKey, statuses, enqueuedAtMs, id }: ListCursor): string;
 /**
  * @param {unknown} value
  * @returns {ListCursor}

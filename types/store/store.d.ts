@@ -434,18 +434,35 @@ export type StoreMethods = {
      */
     groupStats: (params: import('./group_stats.js').GroupStatsParams) => Promise<import('../types.js').GroupStatsPage>;
     /**
-     * Inserts the missing rows (2 statements per 500), then reads them.
+     * Reads the rows, inserts the missing ones, writes the definition
+     * copies that differ, inserts the missing coverage rows: 3 or 4 statements per 500.
      */
-    registerSchedules: (schedules: {
-        id: string;
-        lane: string;
-        spec: string;
-    }[], now: () => number) => Promise<ScheduleRead>;
+    registerSchedules: (entries: import('../schedule.js').ScheduleEntry[], now: () => number) => Promise<ScheduleRead>;
     /**
-     * A plain read, no
-     * lock; null: every row.
+     * A plain read, no lock.
      */
-    readSchedules: (ids: string[] | null, now: () => number) => Promise<ScheduleRead>;
+    readSchedules: (ids: string[], now: () => number) => Promise<ScheduleRead>;
+    /**
+     * A plain read, no lock.
+     */
+    getSchedule: (schedule: {
+        lane: string;
+        key: string;
+    }) => Promise<import('../types.js').ScheduleRecord | null>;
+    /**
+     * A plain read, no lock.
+     */
+    listSchedules: (params: import('./schedule_reads.js').ListSchedulesParams) => Promise<import('./schedule_reads.js').SchedulesPage>;
+    /**
+     * In a queue transaction of its own: SKIP LOCKED.
+     */
+    stampCoverage: (scopes: {
+        lane: string;
+        scope: string;
+    }[], limits: {
+        gapMs: number;
+        minAgeMs: number;
+    }) => Promise<void>;
     /**
      * In a queue transaction of its own.
      */
@@ -769,10 +786,16 @@ export type SweepResult = {
  * @property {(params: import('./group_stats.js').GroupStatsParams)
  *     => Promise<import('../types.js').GroupStatsPage>} groupStats One statement on the queue's pool, no lock. Needs
  *     `0011_fair_groups`.
- * @property {(schedules: { id: string, lane: string, spec: string }[], now: () => number)
- *     => Promise<ScheduleRead>} registerSchedules Inserts the missing rows (2 statements per 500), then reads them.
- * @property {(ids: string[] | null, now: () => number) => Promise<ScheduleRead>} readSchedules A plain read, no
- *     lock; null: every row.
+ * @property {(entries: import('../schedule.js').ScheduleEntry[], now: () => number)
+ *     => Promise<ScheduleRead>} registerSchedules Reads the rows, inserts the missing ones, writes the definition
+ *     copies that differ, inserts the missing coverage rows: 3 or 4 statements per 500.
+ * @property {(ids: string[], now: () => number) => Promise<ScheduleRead>} readSchedules A plain read, no lock.
+ * @property {(schedule: { lane: string, key: string })
+ *     => Promise<import('../types.js').ScheduleRecord | null>} getSchedule A plain read, no lock.
+ * @property {(params: import('./schedule_reads.js').ListSchedulesParams)
+ *     => Promise<import('./schedule_reads.js').SchedulesPage>} listSchedules A plain read, no lock.
+ * @property {(scopes: { lane: string, scope: string }[], limits: { gapMs: number, minAgeMs: number })
+ *     => Promise<void>} stampCoverage In a queue transaction of its own: SKIP LOCKED.
  * @property {(params: import('./fire_slots.js').FireParams) => Promise<import('./fire_slots.js').FireResult>}
  *     fireSlots In a queue transaction of its own.
  */
