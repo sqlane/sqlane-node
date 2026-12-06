@@ -462,6 +462,68 @@ export const SCENARIOS = [
         },
     },
     {
+        name: 'schedule_end',
+        unit: 'job of a scheduled time claimed, run and completed: 200 database-defined schedules of one lane, paused '
+            + 'after their first time',
+        timing: ROUNDS,
+        async run({ lib, create, createRunner, pool, measure }) {
+            const lane = lib.defineLane({ name: 'digest' });
+            let fired = 0;
+            const firing = create({
+                timings: QUIET,
+                onEvent: (/** @type {{ type: string }} */ event) => {
+                    if (event.type === 'schedule_fired') {
+                        fired++;
+                    }
+                },
+            });
+
+            await firing.schema.migrate();
+
+            // Before 11.0: no database-defined schedules
+            if (!firing.schedules?.createMany) {
+                await firing.close();
+
+                return { operations: JOBS, stats: await measure(async () => {}) };
+            }
+
+            await firing.schedules.createMany({
+                connection: pool,
+                schedules: Array.from({ length: JOBS }, (_, index) => ({
+                    lane,
+                    key: `user:${String(index).padStart(4, '0')}`,
+                    timing: { every: '10s' },
+                    payload: { user: index },
+                })),
+            });
+            const firingRunner = createRunner(firing);
+
+            firingRunner.mount([lib.defineScheduleFiring(lane)]);
+            await firingRunner.start();
+            await waitUntil(() => fired >= JOBS, 20_000, () => `schedule_end: ${fired} of ${JOBS} times fired`);
+            // Their next times add no job: the window holds the jobs of the first one only
+            await firing.schedules.pause({ mode: 'batches', matching: { lane: 'digest' }, reason: 'bench' });
+            await firing.close();
+
+            const sqlane = create({ timings: QUIET });
+            const runner = createRunner(sqlane, { localMaxConcurrency: 1 });
+
+            runner.mount([lib.defineHandler(lane, async () => {})]);
+
+            const stats = await measure(async () => {
+                const { completed } = await runner.drain({ timeout: '60s' });
+
+                if (completed !== JOBS) {
+                    throw new Error(`schedule_end: ${completed} of ${JOBS} jobs completed`);
+                }
+            });
+
+            await sqlane.close();
+
+            return { operations: JOBS, stats };
+        },
+    },
+    {
         name: 'idle_poll',
         unit: 'read of a started runner with handlers of 1000 lanes and no database-defined schedule: one per poll',
         // The polls for due jobs: their count depends on timing

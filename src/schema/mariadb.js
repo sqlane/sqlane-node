@@ -372,8 +372,49 @@ export function mariadbMigrations(p) {
                             'pausedAt', TIMESTAMPDIFF(MICROSECOND, '1970-01-01', paused_at) DIV 1000)),
                         next_scheduled_at = NULL, fire_at = NULL
                   WHERE paused_at IS NOT NULL AND pauses IS NULL`,
+                // Health: the end of the last job (its status and error after its row is deleted), the failures in
+                // a row since the last completion, in the order of their ends, and why runners do not add the jobs
+                `ALTER TABLE ${p}schedules
+                    ADD COLUMN IF NOT EXISTS last_job_status VARCHAR(16) ${ASCII} NULL,
+                    ADD COLUMN IF NOT EXISTS last_job_finished_at DATETIME(3) NULL,
+                    ADD COLUMN IF NOT EXISTS last_job_error JSON NULL,
+                    ADD COLUMN IF NOT EXISTS failed_jobs_in_a_row INT NOT NULL DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS last_end_at DATETIME(3) NULL,
+                    ADD COLUMN IF NOT EXISTS firing_problem_reason VARCHAR(16) ${ASCII} NULL,
+                    ADD COLUMN IF NOT EXISTS firing_problem_since DATETIME(3) NULL,
+                    ADD COLUMN IF NOT EXISTS firing_problem_scheduled_at DATETIME(3) NULL,
+                    ADD COLUMN IF NOT EXISTS firing_problem_tries INT NULL,
+                    ADD COLUMN IF NOT EXISTS firing_problem_error JSON NULL`,
+                // The ends of jobs whose schedule row was locked at their end: a sweep folds them into the row
+                `CREATE TABLE IF NOT EXISTS ${p}schedule_job_ends (
+                    id BIGINT NOT NULL AUTO_INCREMENT,
+                    lane VARCHAR(128) ${ASCII} NOT NULL,
+                    schedule_key VARCHAR(64) ${ASCII} NOT NULL,
+                    job_id VARCHAR(255) ${ASCII} NOT NULL,
+                    scheduled_at DATETIME(3) NOT NULL,
+                    outcome VARCHAR(16) ${ASCII} NOT NULL,
+                    ended_at DATETIME(3) NOT NULL,
+                    error JSON NULL,
+                    PRIMARY KEY (id),
+                    KEY ${p}schedule_job_ends_schedule (lane, schedule_key, ended_at)
+                ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin`,
+                // The list's filters and orders: failing, with a firing problem, by the next time (overdue too: a
+                // fire_at is never before its next_scheduled_at)
+                `ALTER TABLE ${p}schedules ADD KEY IF NOT EXISTS ${p}schedules_failed (failed_jobs_in_a_row),
+                    ADD KEY IF NOT EXISTS ${p}schedules_problem (firing_problem_reason),
+                    ADD KEY IF NOT EXISTS ${p}schedules_next (next_scheduled_at, lane, \`key\`),
+                    ADD KEY IF NOT EXISTS ${p}schedules_lane_next (lane, next_scheduled_at, \`key\`)`,
             ],
             down: [
+                `ALTER TABLE ${p}schedules DROP KEY IF EXISTS ${p}schedules_failed, DROP KEY IF EXISTS ${p}schedules_problem,
+                    DROP KEY IF EXISTS ${p}schedules_next, DROP KEY IF EXISTS ${p}schedules_lane_next`,
+                `DROP TABLE IF EXISTS ${p}schedule_job_ends`,
+                `ALTER TABLE ${p}schedules DROP COLUMN IF EXISTS last_job_status,
+                    DROP COLUMN IF EXISTS last_job_finished_at, DROP COLUMN IF EXISTS last_job_error,
+                    DROP COLUMN IF EXISTS failed_jobs_in_a_row, DROP COLUMN IF EXISTS last_end_at,
+                    DROP COLUMN IF EXISTS firing_problem_reason, DROP COLUMN IF EXISTS firing_problem_since,
+                    DROP COLUMN IF EXISTS firing_problem_scheduled_at, DROP COLUMN IF EXISTS firing_problem_tries,
+                    DROP COLUMN IF EXISTS firing_problem_error`,
                 `DROP TABLE IF EXISTS ${p}schedule_labels`,
                 `ALTER TABLE ${p}schedules DROP COLUMN IF EXISTS labels, DROP COLUMN IF EXISTS pauses,
                     DROP COLUMN IF EXISTS resumed_at`,

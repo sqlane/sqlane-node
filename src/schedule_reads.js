@@ -5,30 +5,38 @@ import { scheduleOf, withSchemaError } from './global_pauses.js';
 import { shown } from './jobs_api.js';
 import { checkedLaneName } from './lane_names.js';
 import { isScheduleKey, labelsProblem } from './schedule.js';
-import { checkObject, isPlainObject, NAME_REGEXP } from './validate.js';
+import { parseDuration } from './duration.js';
+import { checkObject, NAME_REGEXP } from './validate.js';
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
+/** The cursor of the order `'laneAndKey'`: `[1, lane, key]` */
 const CURSOR_VERSION = 1;
-/** A valid cursor has at most 420 characters: a name of 128 and a key of 64 that JSON escapes */
-const MAX_CURSOR_LENGTH = 600;
+/** The cursor of the order `'nextScheduledAt'`: `[2, phase, next time (ms) or null, lane, key]` */
+const NEXT_CURSOR_VERSION = 2;
+/** A valid cursor has at most 460 characters: a name of 128 and a key of 64 that JSON escapes, and a time */
+const MAX_CURSOR_LENGTH = 700;
 const CURSOR_REGEXP = /^[A-Za-z0-9_-]+$/;
-/** The filters of later slices of 11.0: refused until they ship */
-const LATER_FILTERS = new Set(['minFailedJobsInARow', 'minOverdue', 'firingProblem']);
+const FIRING_PROBLEMS = new Set(['no_runner', 'job_not_added']);
 
 /**
- * @param {{ lane: string, key: string }} last
+ * @param {import('./store/schedule_reads.js').ListPosition} last
  * @returns {string} Opaque: base64url of a JSON array.
  */
-function encodeCursor({ lane, key }) {
-    return Buffer.from(JSON.stringify([CURSOR_VERSION, lane, key])).toString('base64url');
+function encodeCursor(last) {
+    const parts = 'phase' in last
+        ? [NEXT_CURSOR_VERSION, last.phase, last.nextMs, last.lane, last.key]
+        : [CURSOR_VERSION, last.lane, last.key];
+
+    return Buffer.from(JSON.stringify(parts)).toString('base64url');
 }
 
 /**
  * @param {unknown} value
- * @returns {{ lane: string, key: string }}
+ * @param {'laneAndKey' | 'nextScheduledAt'} orderBy
+ * @returns {import('./store/schedule_reads.js').ListPosition}
  */
-function decodeCursor(value) {
+function decodeCursor(value, orderBy) {
     /** @type {unknown} */
     let parts = null;
 
@@ -44,33 +52,72 @@ function decodeCursor(value) {
         }
     }
 
-    if (!Array.isArray(parts) || parts.length !== 3 || parts[0] !== CURSOR_VERSION
-        || typeof parts[1] !== 'string' || !NAME_REGEXP.test(parts[1]) || !isScheduleKey(parts[2])) {
-        throw new InvalidOptionsError('schedules.list: "cursor" must be the nextCursor of a list');
+    const error = new InvalidOptionsError(`schedules.list: "cursor" must be the nextCursor of a list with orderBy '${
+        orderBy}'`);
+
+    if (!Array.isArray(parts)) {
+        throw error;
     }
 
-    return { lane: parts[1], key: parts[2] };
+    if (orderBy === 'laneAndKey') {
+        if (parts.length !== 3 || parts[0] !== CURSOR_VERSION || !isPosition(parts[1], parts[2])) {
+            throw error;
+        }
+
+        return { lane: parts[1], key: parts[2] };
+    }
+
+    const [version, phase, nextMs, lane, key] = parts;
+
+    if (parts.length !== 5 || version !== NEXT_CURSOR_VERSION || !isPosition(lane, key)
+        || !((phase === 1 && Number.isSafeInteger(nextMs)) || (phase === 2 && nextMs === null))) {
+        throw error;
+    }
+
+    return { phase, nextMs, lane, key };
 }
 
 /**
+ * @param {unknown} lane
+ * @param {unknown} key
+ * @returns {boolean}
+ */
+function isPosition(lane, key) {
+    return typeof lane === 'string' && NAME_REGEXP.test(lane) && isScheduleKey(key);
+}
+
+/**
+ * @typedef {Omit<import('./store/schedule_reads.js').ListSchedulesParams, 'limit' | 'after' | 'includePayload'
+ *     | 'orderBy'>} ListFilter
+ */
+
+/**
  * @param {unknown} filter
- * @returns {{ lanes: string[] | null, definedIn: 'code' | 'database' | null,
- *     labels: Record<string, string> | null, paused: boolean | null }}
+ * @returns {ListFilter}
  */
 function filterOf(filter) {
     const where = 'schedules.list';
     const scope = { where, ErrorClass: InvalidOptionsError };
+    const { lane, definedIn, labels, paused, minFailedJobsInARow, minOverdue, firingProblem } = checkObject(filter,
+        ['lane', 'definedIn', 'labels', 'paused', 'minFailedJobsInARow', 'minOverdue', 'firingProblem'], 'filter',
+        scope);
+    const minOverdueMs = minOverdue === undefined ? null : parseDuration(minOverdue);
 
-    if (isPlainObject(filter)) {
-        const later = Object.keys(filter).find(name => LATER_FILTERS.has(name));
-
-        if (later) {
-            throw new InvalidOptionsError(`${where}: the filter "${later}" is not supported yet`);
-        }
+    if (minFailedJobsInARow !== undefined && (!Number.isSafeInteger(minFailedJobsInARow)
+        || /** @type {number} */ (minFailedJobsInARow) < 1)) {
+        throw new InvalidOptionsError(`${where}: "filter.minFailedJobsInARow" must be an integer from 1, got ${
+            shown(minFailedJobsInARow)}`);
     }
 
-    const { lane, definedIn, labels, paused } = checkObject(filter, ['lane', 'definedIn', 'labels', 'paused'], 'filter',
-        scope);
+    if (minOverdue !== undefined && minOverdueMs === null) {
+        throw new InvalidOptionsError(`${where}: "filter.minOverdue" must be a duration, such as '1h' or 60000, got ${
+            shown(minOverdue)}`);
+    }
+
+    if (firingProblem !== undefined && !FIRING_PROBLEMS.has(/** @type {string} */ (firingProblem))) {
+        throw new InvalidOptionsError(`${where}: "filter.firingProblem" must be 'no_runner' or 'job_not_added', got ${
+            shown(firingProblem)}`);
+    }
 
     if (labels !== undefined) {
         const problem = labelsProblem(labels);
@@ -108,6 +155,9 @@ function filterOf(filter) {
             ? /** @type {Record<string, string>} */ (labels)
             : null,
         paused: /** @type {boolean | undefined} */ (paused) ?? null,
+        minFailedJobsInARow: /** @type {number | undefined} */ (minFailedJobsInARow) ?? null,
+        minOverdueMs,
+        firingProblem: /** @type {'no_runner' | 'job_not_added' | undefined} */ (firingProblem) ?? null,
     };
 }
 
@@ -136,7 +186,7 @@ export function createScheduleReads({ store }) {
                     where,
                     ErrorClass: InvalidOptionsError,
                 });
-            const { lanes, definedIn, labels, paused } = filterOf(filter);
+            const listFilter = filterOf(filter);
 
             if (!Number.isSafeInteger(limit) || /** @type {number} */ (limit) < 1
                 || /** @type {number} */ (limit) > MAX_LIMIT) {
@@ -144,20 +194,19 @@ export function createScheduleReads({ store }) {
                     shown(limit)}`);
             }
 
-            if (orderBy !== 'laneAndKey') {
-                throw new InvalidOptionsError(`${where}: "orderBy" must be 'laneAndKey', got ${shown(orderBy)}`);
+            if (orderBy !== 'laneAndKey' && orderBy !== 'nextScheduledAt') {
+                throw new InvalidOptionsError(`${where}: "orderBy" must be 'laneAndKey' or 'nextScheduledAt', got ${
+                    shown(orderBy)}`);
             }
 
             if (typeof includePayload !== 'boolean') {
                 throw new InvalidOptionsError(`${where}: "includePayload" must be a boolean`);
             }
 
-            const after = cursor === undefined || cursor === null ? null : decodeCursor(cursor);
+            const after = cursor === undefined || cursor === null ? null : decodeCursor(cursor, orderBy);
             const { schedules, last } = await withSchemaError(where, () => store.listSchedules({
-                lanes,
-                definedIn,
-                labels,
-                paused,
+                ...listFilter,
+                orderBy,
                 limit: /** @type {number} */ (limit),
                 after,
                 includePayload,

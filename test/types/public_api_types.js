@@ -928,6 +928,19 @@ export async function publicApiTypes() {
                 expectTypeOf(event.jobId).toEqualTypeOf(/** @type {string | null} */ (null));
                 expectTypeOf(event.late).toBeBoolean();
             }
+
+            if (event.type === 'schedule_job_not_added') {
+                expectTypeOf(event.lane).toBeString();
+                expectTypeOf(event.scheduleKey).toBeString();
+                expectTypeOf(event.scheduledAt).toEqualTypeOf(new Date());
+                expectTypeOf(event.failedTriesInARow).toBeNumber();
+                expectTypeOf(event.error).toEqualTypeOf(/** @type {import('@sqlane/core').JobError} */ (
+                    /** @type {any} */ (null)));
+            }
+
+            if (event.type === 'failed') {
+                expectTypeOf(event.failedJobsInARow).toEqualTypeOf(/** @type {number | null} */ (null));
+            }
         },
     });
 

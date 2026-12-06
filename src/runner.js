@@ -33,6 +33,8 @@ import { isTransientDbError } from './transient_error.js';
  * @property {number} pollIntervalMs
  * @property {number} maxFinalizingMs How long a failed write of a result is retried.
  * @property {number} progressIntervalMs How often the progress of the runs is written.
+ * @property {number} foldEndsMs After ends of jobs of scheduled times were stored for the sweep: the sweep runs this
+ *     long after (store/schedule_ends.js), and again while it finds rows held.
  */
 
 /** @type {Timings} */
@@ -44,6 +46,7 @@ export const DEFAULT_TIMINGS = {
     pollIntervalMs: 5000,
     maxFinalizingMs: 600_000,
     progressIntervalMs: 5000,
+    foldEndsMs: 5000,
 };
 
 const RELEASE_EXTRA_DELAY_MS = 2000;
@@ -260,6 +263,7 @@ export function createRunner({
         armRateWake,
         wakeAfterRates,
         hintChannel,
+        onEndsDeferred: () => maintenance.foldEndsSoon(),
     });
     const reprobes = createReprobes({
         pollIntervalMs: t.pollIntervalMs,

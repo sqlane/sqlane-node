@@ -1094,6 +1094,30 @@ describe('a coverage row of a past firing: the time passed with no runner, befor
     });
 });
 
+/**
+ * The decision of a fire of one time; a fire that found the row held (the sweep of the job ends locks it a moment)
+ * is tried again.
+ * @param {Sqlane} sqlane
+ * @param {any} definition The schedule.
+ * @param {number} slot
+ * @returns {Promise<any>}
+ */
+async function decisionOf(sqlane, definition, slot) {
+    for (let attempt = 0; attempt < 50; attempt++) {
+        // oxlint-disable-next-line no-await-in-loop -- one try after the other
+        const [{ decided }] = await fireTimes(sqlane, definition, [slot]);
+
+        if (decided.length) {
+            return decided[0];
+        }
+
+        // oxlint-disable-next-line no-await-in-loop -- one try after the other
+        await sleep(50);
+    }
+
+    return undefined;
+}
+
 describe('overlap: prevent', () => {
     test('the row of an unfinished job: a rerun of the completed job puts it back; a stall past maxStalls fails the '
         + 'job and deletes it', async () => {
@@ -1172,8 +1196,7 @@ describe('overlap: prevent', () => {
         const unfinished = async () => (await query(`SELECT job_id FROM ${p}schedule_unfinished_jobs`))
             .map(row => row.job_id);
         const statusAt = async (/** @type {number} */ index) => (await readJobs(p, jobIdAt(index)))[0].status;
-        const fireAt = async (/** @type {number} */ index) => (
-            await fireTimes(sqlane, report, [at(index)]))[0].decided[0];
+        const fireAt = (/** @type {number} */ index) => decisionOf(sqlane, report, at(index));
 
         await registerSchedules(sqlane, [report]);
         await coveredSince(p, 'report', now - HOUR_MS);
@@ -1249,6 +1272,14 @@ describe('overlap: prevent', () => {
         await expect(readJobs(p)).resolves.toHaveLength(1);
     });
 });
+
+/**
+ * @param {string} sql
+ * @returns {boolean} The read of the stall recovery: it asks whether ends of jobs of scheduled times wait for a fold.
+ */
+function isRecoveryRead(sql) {
+    return sql.includes('AS job_ends');
+}
 
 /**
  * @param {string} sql
@@ -1573,9 +1604,10 @@ describe('schedules end to end', () => {
         const onSchedules = statements.filter(sql => sql.includes(`${p}schedule`));
 
         // A runner reads its lanes' database-defined schedules at each poll: one SELECT, nothing else (no coverage,
-        // no unfinished rows: the job of the enqueue is no scheduled job)
+        // no unfinished rows, no job end: the job of the enqueue is no scheduled job). The stall recovery, every 30 s,
+        // asks whether job ends wait for a fold
         expect(onSchedules.length).toBeGreaterThan(0);
-        expect(onSchedules.filter(sql => !isLaneRead(sql, p))).toStrictEqual([]);
+        expect(onSchedules.filter(sql => !isLaneRead(sql, p)).filter(sql => !isRecoveryRead(sql))).toStrictEqual([]);
     });
 });
 

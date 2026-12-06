@@ -200,6 +200,11 @@ export type CompleteResult = {
      * and were completed by this call. Empty without replies.
      */
     replies: Map<string, ReplyWriteResult>;
+    /**
+     * The ends of jobs of scheduled times stored for the sweep: their schedule's row
+     * was held (store/schedule_ends.js).
+     */
+    deferredEnds?: number;
 };
 /**
  * The reply of a job that completes, from the run that holds an address and did not forward it.
@@ -213,6 +218,8 @@ export type CompleteResult = {
  *     committed.
  * @property {Map<string, ReplyWriteResult>} replies By job id: the jobs with a `reply` that still held an address
  *     and were completed by this call. Empty without replies.
+ * @property {number} [deferredEnds] The ends of jobs of scheduled times stored for the sweep: their schedule's row
+ *     was held (store/schedule_ends.js).
  */
 /**
  * The completion of jobs, some with a reply: the reply sequence around the dialect's completion, in one transaction.

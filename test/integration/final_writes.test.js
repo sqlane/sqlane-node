@@ -83,7 +83,9 @@ const FIRST_PARAM = { mysql: '?', postgres: '$1' };
 /** The second parameter of a statement */
 const SECOND_PARAM = { mysql: '?', postgres: '$2' };
 /** A stall recovery that finds no work */
-const NO_RECOVERY_WORK = { stale: [], lingers: false, orphans: false, blocked: false, idleRateKeys: false };
+const NO_RECOVERY_WORK = {
+    stale: [], lingers: false, orphans: false, blocked: false, idleRateKeys: false, jobEnds: false,
+};
 const LEASE_MS = 240_000;
 const defaults = resolveDefaults();
 const order = defineConcurrencyLimit({ name: 'order', max: 1 });

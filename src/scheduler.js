@@ -1,6 +1,7 @@
 // The scheduler of an instance: one timer for the earliest due time of its code-defined schedules, the fire of the
 // due times, and the coverage stamps of its schedules. No leader: every started process with a schedule tries its
 // times, and the row of the schedule lets one of them decide each. See docs/design.md › Schedules.
+import { toErrorJson } from './error_json.js';
 import { ConfigError, InvalidConcurrencyLimitError, InvalidOptionsError, PayloadTooLargeError } from './errors.js';
 import { buildNewJob } from './new_job.js';
 import { dueOf, latestDueTime, nextAndDue } from './schedule_decision.js';
@@ -172,6 +173,8 @@ export function candidateOf(entry, slot) {
  * @property {string[]} busy
  * @property {string[]} deferred
  * @property {SlotCandidate[]} failed
+ * @property {import('./store/fire_slots.js').NotAdded[]} notAdded Times whose job sqlane refused: the row records the
+ *     firing problem; the entry backs off as after a failure.
  * @property {number | null} dbNowMs Of the last fire that read it.
  */
 
@@ -497,6 +500,7 @@ export function createScheduler({
         outcome.decided.push(...result.decided);
         outcome.busy.push(...result.busy);
         outcome.deferred.push(...result.deferred);
+        outcome.notAdded.push(...result.failed ?? []);
 
         return true;
     }
@@ -554,7 +558,7 @@ export function createScheduler({
 
         const sorted = candidates.toSorted((a, b) => (a.id < b.id ? -1 : 1));
         /** @type {FireOutcome} */
-        const outcome = { decided: [], busy: [], deferred: [], failed: [], dbNowMs: null };
+        const outcome = { decided: [], busy: [], deferred: [], failed: [], notAdded: [], dbNowMs: null };
 
         const chunks = [];
 
@@ -691,7 +695,26 @@ export function createScheduler({
             }
         }
 
-        for (const candidate of outcome.failed) {
+        for (const notAdded of outcome.notAdded) {
+            const known = failingIds.has(notAdded.id);
+
+            failingIds.add(notAdded.id);
+            // One warning per schedule and process, until a time of it is decided: the event comes at each try
+            (known ? logger?.debug : logger?.warn)?.call(logger, { error: notAdded.error, lane: notAdded.lane,
+                scheduleKey: notAdded.key, failedTriesInARow: notAdded.failedTriesInARow },
+            'sqlane: sqlane refused the job of a schedule');
+            emit({
+                type: 'schedule_job_not_added',
+                lane: notAdded.lane,
+                scheduleKey: notAdded.key,
+                scheduledAt: new Date(notAdded.slot),
+                failedTriesInARow: notAdded.failedTriesInARow,
+                error: /** @type {import('./types.js').JobError} */ (toErrorJson(notAdded.error)),
+            });
+        }
+
+        for (const candidate of [...outcome.failed, ...outcome.notAdded.map(({ id }) => /** @type {SlotCandidate} */ (
+            byId.get(id)))]) {
             const entry = entryOf(candidate.id);
 
             if (!entry) {

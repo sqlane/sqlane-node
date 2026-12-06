@@ -245,28 +245,36 @@ row per job whose run wrote progress. A read shows it only while the job is `run
 
 ### `sqlane_schedules`
 
-| Column                                                  | Type               | Notes                                                                                  |
-| ------------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------- |
-| `id`                                                    | varchar(255), PK   | `<lane>:<key>`. ASCII and case-sensitive.                                              |
-| `lane`, `key`                                           | varchar(128), (64) | Unique together (`schedules_lane_key`).                                                |
-| `defined_in`                                            | varchar(8)         | `'code'` or `'database'`: a code-defined mount never fires a `'database'` row.         |
-| `timing_cron`, `timing_time_zone`                       | varchar null       | A cron timing, normalized.                                                             |
-| `timing_every_ms`, `every_from`                         | bigint, ts(3) null | An interval: times `every_from + n × every`. Code-defined: `every_from` is 1970.       |
-| `payload`                                               | json null          | The definition copy; null until a runner writes it.                                    |
-| `catch_up`, `overlap`, `jitter_ms`                      |                    | The settings of the copy. `jitter_offset_ms`: the fixed offset of the key.             |
-| `definition_hash`                                       | varchar(64) null   | SHA-256 of the copy: a runner writes the copy only when its hash differs.              |
-| `last_slot_at`                                          | ts(3) null         | The latest handled time. It only moves forward; times at or before it never get a job. |
-| `next_scheduled_at`, `fire_at`                          | ts(3) null         | The next time and its due time (plus the offset). Null while paused.                   |
-| `last_job_id`, `last_job_scheduled_at`, `last_job_late` | null               | The job of the latest handled time that added one.                                     |
-| `created_at`, `updated_at`                              | ts(3)              | Times at or before `created_at` never get a job.                                       |
-| `paused_at`                                             | ts(3) null         | The time of the oldest pause reason; null: not paused. No process fires a paused row.  |
-| `pauses`                                                | json null          | The reasons, `[{ reason, pausedAt }]`, oldest first. Null: none.                       |
-| `resumed_at`                                            | ts(3) null         | The last resume: a floor, as `last_slot_at`; the times of the pause never fire.        |
-| `labels`                                                | json null          | The labels; the source of `schedule_labels`.                                           |
-| `write_token`                                           | varchar(26) null   | MySQL and MariaDB: marks the rows that a `sqlane.schedules` write inserted.            |
+| Column                                                      | Type               | Notes                                                                                  |
+| ----------------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------- |
+| `id`                                                        | varchar(255), PK   | `<lane>:<key>`. ASCII and case-sensitive.                                              |
+| `lane`, `key`                                               | varchar(128), (64) | Unique together (`schedules_lane_key`).                                                |
+| `defined_in`                                                | varchar(8)         | `'code'` or `'database'`: a code-defined mount never fires a `'database'` row.         |
+| `timing_cron`, `timing_time_zone`                           | varchar null       | A cron timing, normalized.                                                             |
+| `timing_every_ms`, `every_from`                             | bigint, ts(3) null | An interval: times `every_from + n × every`. Code-defined: `every_from` is 1970.       |
+| `payload`                                                   | json null          | The definition copy; null until a runner writes it.                                    |
+| `catch_up`, `overlap`, `jitter_ms`                          |                    | The settings of the copy. `jitter_offset_ms`: the fixed offset of the key.             |
+| `definition_hash`                                           | varchar(64) null   | SHA-256 of the copy: a runner writes the copy only when its hash differs.              |
+| `last_slot_at`                                              | ts(3) null         | The latest handled time. It only moves forward; times at or before it never get a job. |
+| `next_scheduled_at`, `fire_at`                              | ts(3) null         | The next time and its due time (plus the offset). Null while paused.                   |
+| `last_job_id`, `last_job_scheduled_at`, `last_job_late`     | null               | The job of the latest handled time that added one.                                     |
+| `created_at`, `updated_at`                                  | ts(3)              | Times at or before `created_at` never get a job.                                       |
+| `paused_at`                                                 | ts(3) null         | The time of the oldest pause reason; null: not paused. No process fires a paused row.  |
+| `pauses`                                                    | json null          | The reasons, `[{ reason, pausedAt }]`, oldest first. Null: none.                       |
+| `resumed_at`                                                | ts(3) null         | The last resume: a floor, as `last_slot_at`; the times of the pause never fire.        |
+| `labels`                                                    | json null          | The labels; the source of `schedule_labels`.                                           |
+| `last_job_status`, `last_job_finished_at`, `last_job_error` | null               | The end of the last job, kept after its cleanup; null until it ends.                   |
+| `failed_jobs_in_a_row`, `last_end_at`                       | int, ts(3) null    | The streak of failures, and the latest end that counted for it.                        |
+| `firing_problem_*`                                          | null               | `reason` (`'job_not_added'`), `since`, `scheduled_at`, `tries`, `error`.               |
+| `write_token`                                               | varchar(26) null   | MySQL and MariaDB: marks the rows that a `sqlane.schedules` write inserted.            |
 
 Each fire of a code-defined schedule reads and writes by primary key; the reads (`schedules.get`, `list`) seek
-`(lane, key)`. The database-defined ones are found by `(defined_in, lane, fire_at)` (`schedules_firing`): a runner
+`(lane, key)`, or the index of a filter or an order: `(failed_jobs_in_a_row)` and `(firing_problem_reason)` (partial
+on PostgreSQL: their columns rarely change), `(next_scheduled_at, lane, key)` (also `minOverdue`) and `(lane,
+next_scheduled_at, key)` (the order of one lane) ([Schedule health](#schedule-health)). A fire moves
+`next_scheduled_at` and `fire_at`: on MySQL and MariaDB it writes the entries of `schedules_firing` and of the two
+orders; on PostgreSQL (not a HOT update) of every index.
+The database-defined ones are found by `(defined_in, lane, fire_at)` (`schedules_firing`): a runner
 reads the soonest `fire_at` of its lanes once per poll, one index descent per lane, also when they have none. sqlane
 deletes a row only at `schedules.remove()`: services that share the table each know only their own schedules.
 
@@ -283,6 +291,13 @@ row in the same transaction (a write whose labels change, a runner whose copy's 
 `(lane, schedule_key, job_id)`, PK. One row per pending, blocked or running job of a schedule: inserted with the job
 (the fire, `jobs.retry`, `jobs.rerun`), deleted in the transaction of its final write (complete, fail for good, cancel,
 remove). `overlap: 'prevent'` reads it, joined to the jobs. A job whose id has not the schedule form pays no statement.
+
+### `sqlane_schedule_job_ends`
+
+`id` (PK, identity), `lane`, `schedule_key`, `job_id`, `scheduled_at`, `outcome` (`completed`, `failed`,
+`cancelled`, `removed`), `ended_at`, `error`; index `(lane, schedule_key, ended_at)`. The ends of jobs of scheduled
+times whose schedule's row another transaction held, and of jobs that `jobs.cancel` and `jobs.remove` ended: folded
+into the row by a sweep ([Schedule health](#schedule-health)). Usually empty.
 
 ### `sqlane_schedule_coverage`
 
@@ -457,8 +472,11 @@ them: a job then never replies, and its progress is gone.
 
 `0014_schedules_as_data` adds the definition columns of `<prefix>schedules` and `(lane, key)` unique, makes
 `last_slot_at` nullable, drops `spec`, adds the index `schedules_firing` `(defined_in, lane, fire_at)` and, on MySQL
-and MariaDB, the column `write_token`, the columns `labels`, `pauses` and `resumed_at`, and creates
-`<prefix>schedule_unfinished_jobs`, `<prefix>schedule_coverage` and `<prefix>schedule_labels`. A row paused in 10.x
+and MariaDB, the column `write_token`, the columns `labels`, `pauses` and `resumed_at`, the columns of health
+(`last_job_status`, `last_job_finished_at`, `last_job_error`, `failed_jobs_in_a_row`, `last_end_at`,
+`firing_problem_*`) and their four indexes (`schedules_failed`, `schedules_problem`, `schedules_next`,
+`schedules_lane_next`), and creates `<prefix>schedule_unfinished_jobs`, `<prefix>schedule_coverage`,
+`<prefix>schedule_labels` and `<prefix>schedule_job_ends`. A row paused in 10.x
 gets one reason, `'paused_globally'` at its `paused_at`, and no next time.
 It converts the rows of 10.x in place: `key` from the id (a row without `:`, of 9.x, is deleted), the timing from
 `spec` (`unknown` gives a null timing), and a row of each unfinished job whose id has the schedule form. Each step runs
@@ -1230,8 +1248,12 @@ with rows get the coverage of the scope `''` (inserted once per process, stamped
 transactions of up to 100 rows: `… WHERE defined_in = 'database' AND lane = ? AND fire_at <= now ORDER BY fire_at
 FOR UPDATE SKIP LOCKED` (PostgreSQL: `now` is `(SELECT clock_timestamp())`, an index bound, not a filter), then the decision and the writes of the code-defined fire, with the payload and settings of
 the locked row. Every decided row moves `next_scheduled_at` and `fire_at`, so a lost or skipped time never stays due. A
-job that the runner's lane definition cannot build backs its row off (`fire_at` = now + 5 s, doubling to 60 s), with
-an `error` event `schedule_fire`. `drain()` fires nothing. A write and a fire of one row wait for each other on its
+job that sqlane refuses (the runner's lane definition cannot build it: a payload over `maxPayloadBytes`, a
+`fairGroup` that throws) leaves the row's times as they are and records `firing_problem_*` (`tries` counts across the
+runners), with a `schedule_job_not_added` event. Only this process backs off: it leaves the row out of its locks
+(`id <> ALL(…)`, `NOT IN (…)`) for 5 s, doubling to 60 s; a runner that can build the job (another release) adds it on
+time. A lane whose due rows are all left out waits for the first of their tries, or the next poll. A code-defined
+schedule backs off as after a failed fire. `drain()` fires nothing. A write and a fire of one row wait for each other on its
 lock: the job has the old payload or the new one.
 
 **Why at most one job per time.** A time is decided only while the transaction holds the row lock. The row and the
@@ -1242,6 +1264,11 @@ read the key from it.
 **The clock.** The decisions use the database time of the fire transaction. The process estimates its skew from the
 statements that it runs anyway (the sample with the smallest round trip of the last 10 minutes, up to 50 ms), only to
 time its timer. It logs a warning above 5 s.
+
+**The coverage of a lane's first schedule.** A runner keeps, per lane, the local time since which it read the lane
+at every poll (reset after a gap of reads over 60 s). The coverage row it inserts, or starts again, starts there, in
+database time: a lane's first schedule, committed long after its first time (`catchUp: 'none'`), is not taken for one
+that passed with no runner.
 
 **Late times.** Each tick adds at most one job per schedule: the latest due time. A stall never makes a burst. A time
 missed while runners fired (the coverage holds) is added, late; one that passed with no runner follows `catchUp`.
@@ -1262,6 +1289,65 @@ so one bad schedule does not block the others. Failed times back off from 5 s to
 **Why no leader, and no chained pending job.** A leader adds a moving part, and the row lock already picks one
 process per time. A future pending job per schedule would make every probe read one index entry per scheduled lane,
 and it breaks when that job is deleted or a deploy changes the timing.
+
+### Schedule health
+
+**Job ends** ([`store/schedule_ends.js`](../src/store/schedule_ends.js)). The end of a job of a scheduled time (its id
+`<lane>:schedule:<key>:<ISO>`; a run-now job has none) updates its schedule's row: `last_job_*` when it is the last
+job, and the streak. The completion batch never waits on a schedule's row: in the transaction of the completion, the
+rows of its scheduled jobs are locked `FOR UPDATE SKIP LOCKED` and written; the ends of the rows that another
+transaction holds (an application's transaction that writes the schedule) go to `schedule_job_ends`. PostgreSQL does
+it in the completion's statement (CTEs: no statement more); MySQL and MariaDB add a locking read and an `UPDATE` per
+batch with scheduled jobs. A job without the schedule form pays nothing: the ids are parsed in JS. A failure for good
+does the same, and also folds the stored ends of a locked row; for a held row, the `failed` event's
+`failedJobsInARow` is its stored count with its stored ends replayed. `jobs.cancel` and `jobs.remove` only insert
+ends (the caller's transaction may be REPEATABLE READ: a locking read of a missing row would take a gap lock).
+
+**The fold.** A process that stored ends folds them 5 s later; a stall recovery (every 30 s) that finds any folds
+them too. A fold reads the schedules with ends in batches of 100, each after the last by `(lane, key)` (a held row is
+not read again in the same sweep, so held rows never make it loop), locks their rows `SKIP LOCKED` (a held row waits
+for the next fold, `foldEndsMs` later), applies the ends in `ended_at` order, and deletes exactly the ends it read.
+Then, in a transaction of its own, it deletes the ends without a row (a removed or moved schedule) a day after their
+end: their ids come from a plain read, then a delete by primary key (a locking delete by a scan would wait on an end
+that another transaction inserted and has not committed, while holding the folded rows). `schedules.remove` deletes
+no end (that delete would take gap locks under the caller's REPEATABLE READ): an end of a job scheduled before the
+row was created, except its last job, belongs to an earlier schedule of that lane and key and is skipped.
+
+**The streak.** A completion resets it, a failure adds one, in `ended_at` order (a stored end: the job's
+`finished_at`; an end written at the completion or the failure: the time of its locking read, a few milliseconds
+later); an end older than `last_end_at` does not reset a newer streak, and adds to it only while it runs. A cancel or
+a remove only ends the last job (`'failed'` with `JobCancelledError`, `'removed'`). A fire that adds a job clears
+`last_job_status`, `last_job_finished_at` and `last_job_error`: `lastJob` reads the job's row while it exists, else
+them; `last_job_finished_at` is the job's `finished_at`. The ends of a schedule's jobs before a `moveToLane` stay with
+the old lane (orphans): the moved row's `lastJob` shows `'removed'` once that job is deleted.
+
+**Firing problems.** `job_not_added` is stored by the fire ([Schedules](#schedules)) and cleared by the fire that
+handles a time or adds a job. It shows while its time is at or after the row's next time: a resume or a write that
+moves the next time past it ends it (the stored columns stay until a fire clears them; a new refusal starts its own
+count). `no_runner` is computed at the read: not paused, and the coverage of the schedule's scope (`''` of its lane
+for a database-defined one, its key for a code-defined one) was stamped more than 2 minutes ago, or never, and the
+row was created and last resumed more than 2 minutes ago. A runner reads its database-defined lanes at least every
+minute (`min(pollInterval, 60 s)`), so a live runner's stamp is never that old. `lastRunnerSeenAt` is the last stamp
+when it is after the creation. It comes before a stored `job_not_added`. `overdueMs` is the database time minus
+`fire_at`.
+
+**The list** ([`store/schedule_reads.js`](../src/store/schedule_reads.js)). A page is one statement per phase: a
+subquery picks the page's rows on an index, then the coverage and the last job are joined by primary key (a join
+around the keyset can make a plan that reads every row after the cursor). The order is `(lane, key)`, or
+`next_scheduled_at` in two phases, as MySQL and MariaDB sort NULL first: phase 1, `next_scheduled_at IS NOT NULL` by
+`(next_scheduled_at, lane, key)` (`(lane, next_scheduled_at, key)` for one lane); phase 2, the rows without a next
+time, by `(lane, key)`; a page that phase 1 does not fill goes on with phase 2 (a second statement), and the cursor
+carries the phase. A filter with an index of its own drives the read and sorts its rows: labels, `job_not_added`
+(`(firing_problem_reason)`), `minFailedJobsInARow` (`(failed_jobs_in_a_row)`), `minOverdue` (`(next_scheduled_at,
+lane, key)`: a `fire_at` is never before its `next_scheduled_at`; `(defined_in, lane, fire_at)` with lanes).
+`no_runner` alone is driven by the coverage: one statement reads the stale or missing scopes (the coverage rows of
+database-defined lanes older than 2 minutes; the database-defined lanes without one, by a loose index scan of
+`(defined_in, lane, fire_at)` on MySQL and MariaDB and a recursive descent on PostgreSQL, one descent per lane; the
+code-defined rows, one per definition in the code, whose coverage is stale or missing); then the page is a `UNION
+ALL` of a page per stale lane on `(lane, key)` (or `(lane, next_scheduled_at, key)`) and the code-defined ones by
+primary key. In a healthy table it reads no schedule. With another filter of an index, `no_runner` filters its rows.
+MySQL and MariaDB name the index (`FORCE INDEX`); the keysets are row comparisons on PostgreSQL, ORs on MySQL and
+MariaDB.
 
 ### Selecting schedules
 

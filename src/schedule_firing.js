@@ -5,17 +5,20 @@
 // (fire_slots.js). Its timer wakes at each poll, at the soonest `fire_at` it read, and on a write of a lane (a hint
 // `s:<lane>`, or this process). Only after start(): drain() fires nothing. See docs/design.md › Schedules.
 import { DEFAULT_DECISION_LIMITS } from './schedule_decision.js';
+import { toErrorJson } from './error_json.js';
 import { buildNewJob } from './new_job.js';
 
 /**
  * @typedef {object} FiringTimings
  * @property {number} batch The most rows of a lane per transaction.
- * @property {number} retryMs The first wait of a row whose job cannot be built, and of a failed pass; doubles.
+ * @property {number} retryMs The first wait of a row whose job cannot be built here, and of a failed pass; doubles.
  * @property {number} maxRetryMs
  * @property {number} recheckMs The wait after a pass that locked nothing: another runner holds the due rows.
  * @property {number[]} wakeAgainMs After a wake whose write may not have committed yet (a hint sent before the
  *     commit): the reads again, this long after it. A commit within the last one is seen.
  * @property {number} stampEveryMs The coverage of the lanes with rows: stamped at least this often.
+ * @property {number} readEveryMs The lanes are read at least this often, whatever the poll interval: their coverage
+ *     stays younger than the 2 minutes after which a schedule shows `no_runner`.
  * @property {number} stampMinAgeMs Not more often than this; and before a fire, when older.
  * @property {number} gapMs
  * @property {number} lateMs
@@ -35,6 +38,7 @@ export const DEFAULT_FIRING_TIMINGS = {
     wakeAgainMs: [250, 1000, 3000],
     stampEveryMs: 15_000,
     stampMinAgeMs: 5000,
+    readEveryMs: 60_000,
     ...DEFAULT_DECISION_LIMITS,
     now: () => Date.now(),
     hooks: undefined,
@@ -82,14 +86,28 @@ export function createScheduleFiring({
 }) {
     const t = { ...DEFAULT_FIRING_TIMINGS, ...timings };
     const { now } = t;
+    // The wait between two reads with nothing to fire
+    const readIntervalMs = Math.min(pollIntervalMs, t.readEveryMs);
     /** @type {Map<string, { definition: import('./types.js').LaneDefinition, count: number }>} By lane */
     const lanes = new Map();
     /** @type {Set<string>} The lanes whose coverage row this process inserted */
     const covered = new Set();
-    /** @type {Map<string, number>} The wait of a row whose job could not be built, by id */
-    const rowDelays = new Map();
+    /**
+     * The rows whose job this process could not build, by id: it does not lock them before `at` (local time). Their
+     * `fire_at` stays: the runners that can build the job (another release) add it on time.
+     * @type {Map<string, { lane: string, at: number, delayMs: number }>}
+     */
+    const notAdded = new Map();
     /** @type {Map<string, { at: number, delayMs: number }>} The local time before which a lane is not fired */
     const laneRetries = new Map();
+    /**
+     * The local time from which this process read each lane at every poll, with no gap over `gapMs`: a firing pass
+     * of its schedules, also while it had none. A coverage row that it inserts or starts again starts there.
+     * @type {Map<string, number>}
+     */
+    const pollingSince = new Map();
+    /** The local time of the last read that succeeded */
+    let lastReadAt = -Infinity;
     let started = false;
     let stopped = false;
     /** @type {NodeJS.Timeout | null} */
@@ -129,22 +147,30 @@ export function createScheduleFiring({
      */
     function backOffLane(lane) {
         const known = laneRetries.get(lane);
-        const delayMs = known ? Math.min(known.delayMs * 2, t.maxRetryMs) : t.retryMs;
+        const delayMs = known?.delayMs ? Math.min(known.delayMs * 2, t.maxRetryMs) : t.retryMs;
 
         laneRetries.set(lane, { at: now() + delayMs, delayMs });
     }
 
     /**
-     * @param {string} id
-     * @returns {number} The wait of the row's next try; doubles at each failure.
+     * The rows of a lane that this process does not try now. Forgets the waits that ended long ago.
+     * @param {string} lane
+     * @param {number} localNow
+     * @returns {string[]}
      */
-    function rowDelayOf(id) {
-        const known = rowDelays.get(id);
-        const delayMs = known === undefined ? t.retryMs : Math.min(known * 2, t.maxRetryMs);
+    function excludedOf(lane, localNow) {
+        /** @type {string[]} */
+        const ids = [];
 
-        rowDelays.set(id, delayMs);
+        for (const [id, wait] of notAdded) {
+            if (wait.at + (2 * t.maxRetryMs) < localNow) {
+                notAdded.delete(id);
+            } else if (wait.lane === lane && wait.at > localNow) {
+                ids.push(id);
+            }
+        }
 
-        return delayMs;
+        return ids.toSorted();
     }
 
     /**
@@ -188,13 +214,14 @@ export function createScheduleFiring({
 
         /** @type {import('./store/fire_slots.js').FireResult} */
         let result;
+        const exclude = excludedOf(lane, now());
 
         try {
             result = await store.fireDatabaseSlots({
                 lane,
                 limit: t.batch,
                 buildJob: (candidate, late) => buildJob(definition, candidate, late),
-                retryDelayMs: rowDelayOf,
+                exclude,
                 notifyChannel,
                 now,
                 limits: t,
@@ -217,7 +244,7 @@ export function createScheduleFiring({
         let created = false;
 
         for (const decided of result.decided) {
-            rowDelays.delete(decided.id);
+            notAdded.delete(decided.id);
             created ||= decided.created;
 
             if (decided.outcome === 'add' || decided.outcome === 'overlap_dropped') {
@@ -237,12 +264,31 @@ export function createScheduleFiring({
         }
 
         for (const failed of result.failed ?? []) {
-            logger?.error({ error: failed.error, lane, scheduleKey: failed.key },
-                'sqlane: the job of a database-defined schedule could not be built');
-            emit({ type: 'error', operation: 'schedule_fire', error: failed.error });
+            const known = notAdded.get(failed.id);
+            const delayMs = known ? Math.min(known.delayMs * 2, t.maxRetryMs) : t.retryMs;
+
+            notAdded.set(failed.id, { lane, at: now() + delayMs, delayMs });
+            // One warning per row and process, until a time of it is handled: the event comes at each try
+            (known ? logger?.debug : logger?.warn)?.call(logger, { error: failed.error, lane, scheduleKey: failed.key,
+                failedTriesInARow: failed.failedTriesInARow }, 'sqlane: sqlane refused the job of a schedule');
+            emit({
+                type: 'schedule_job_not_added',
+                lane,
+                scheduleKey: failed.key,
+                scheduledAt: new Date(failed.slot),
+                failedTriesInARow: failed.failedTriesInARow,
+                error: /** @type {import('./types.js').JobError} */ (toErrorJson(failed.error)),
+            });
         }
 
         const { unreadable = [], locked = 0 } = result;
+
+        if (!locked && exclude.length) {
+            // Its due rows are those that this process waits for: the next try of one, or the next poll for the others
+            const at = Math.min(...exclude.map(id => notAdded.get(id)?.at ?? Infinity), now() + readIntervalMs);
+
+            laneRetries.set(lane, { at, delayMs: 0 });
+        }
 
         if (unreadable.length) {
             // A row of a later version: this one leaves it to the runners that read it
@@ -284,26 +330,45 @@ export function createScheduleFiring({
             read = await store.readDatabaseLanes(names);
         } catch (error) {
             logFailure(error, names);
-            nextReadAt = now() + Math.min(pollIntervalMs, t.retryMs);
+            nextReadAt = now() + Math.min(readIntervalMs, t.retryMs);
 
             return;
         }
 
         const localNow = now();
         const dbNowMs = read.dbNowMs ?? localNow;
+
+        // A read after a gap over gapMs (the database could not be reached): the coverage of every lane starts again
+        if (localNow - lastReadAt > t.gapMs) {
+            pollingSince.clear();
+        }
+
+        lastReadAt = localNow;
+
+        for (const lane of names) {
+            if (!pollingSince.has(lane)) {
+                pollingSince.set(lane, localNow);
+            }
+        }
         const withRows = read.lanes.filter(({ lane }) => lanes.has(lane));
         const due = withRows.filter(({ lane, fireAtMs }) => fireAtMs <= dbNowMs
             && (laneRetries.get(lane)?.at ?? 0) <= localNow);
         const insert = withRows.map(({ lane }) => lane).filter(lane => !covered.has(lane));
         const stampAgeMs = localNow - lastStampAt;
+        // A lane inserted here is stamped too: its row may be there already, from a runner gone
         const stamp = stampAgeMs >= (due.length ? t.stampMinAgeMs : t.stampEveryMs)
-            ? withRows.map(({ lane }) => lane).filter(lane => !insert.includes(lane))
-            : [];
+            ? withRows.map(({ lane }) => lane)
+            : insert;
 
         // Before the fires: a fire reads the coverage that this stamp may start
         if (insert.length || stamp.length) {
             try {
-                await store.coverLanes({ insert, stamp }, { gapMs: t.gapMs, minAgeMs: t.stampMinAgeMs });
+                // The coverage of a lane starts when this process began to read it at every poll (database time): a
+                // lane's first schedule, committed long after its first time, is not taken for one with no runner
+                const since = new Map([...insert, ...stamp].map(lane => [lane,
+                    /** @type {number} */ (pollingSince.get(lane)) + (dbNowMs - localNow)]));
+
+                await store.coverLanes({ insert, stamp, since }, { gapMs: t.gapMs, minAgeMs: t.stampMinAgeMs });
 
                 for (const lane of insert) {
                     covered.add(lane);
@@ -316,7 +381,7 @@ export function createScheduleFiring({
             }
         }
 
-        let readAgainMs = pollIntervalMs;
+        let readAgainMs = readIntervalMs;
 
         for (const { lane } of due) {
             if (stopped) {
@@ -349,7 +414,7 @@ export function createScheduleFiring({
         clearTimer();
 
         if (nextReadAt === Infinity) {
-            nextReadAt = now() + pollIntervalMs;
+            nextReadAt = now() + readIntervalMs;
         }
 
         timer = setTimeout(() => {
@@ -416,6 +481,7 @@ export function createScheduleFiring({
             if (held.count <= 0) {
                 lanes.delete(definition.name);
                 laneRetries.delete(definition.name);
+                pollingSince.delete(definition.name);
             }
         },
         firesLane: lane => lanes.has(lane),

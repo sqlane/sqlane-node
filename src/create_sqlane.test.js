@@ -104,7 +104,8 @@ function fakeAdapter({
                 throw Object.assign(new Error('relation "sqlane_schedules" does not exist'), { code: '42P01' });
             }
 
-            return sql.includes('db_now_ms') ? [{ id: null, db_now_ms: Date.now() }] : [];
+            // The reads of the fire; the list reads none
+            return sql.includes('db_now_ms') && !sql.includes('AS no_runner') ? [{ id: null, db_now_ms: Date.now() }] : [];
         },
         run: async () => 0,
     };

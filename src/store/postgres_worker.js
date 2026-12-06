@@ -38,7 +38,7 @@ const debtUs = tat => `GREATEST((EXTRACT(EPOCH FROM ${tat} - clock_timestamp()) 
  * which counts them, costs less with fewer, so each execution was planned again (planning took several times the
  * execution). With the count hidden from both, the generic plan wins, and is planned once per connection.
  * @param {number} position The parameter's position, from 1.
- * @param {'text' | 'integer' | 'bigint'} type The type of its elements.
+ * @param {'text' | 'integer' | 'bigint' | 'timestamptz'} type The type of its elements.
  * @returns {string}
  */
 export const arrayParam = (position, type) => `(SELECT $${position}::${type}[])::${type}[]`;

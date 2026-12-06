@@ -164,9 +164,11 @@ export declare function contextOf(job: RunningJob, progress: ProgressSink, forwa
  * @param {(entry: HandlerEntry) => void} params.wakeAfterRates Its local rate limits that admit no start now: a wake of
  *     their lanes when one may start.
  * @param {import('./hint_channel.js').HintChannel} params.hintChannel
+ * @param {() => void} [params.onEndsDeferred] Ends of jobs of scheduled times were stored for the sweep: their
+ *     schedule's row was held (store/schedule_ends.js).
  * @returns {JobRuns}
  */
-export declare function createJobRuns({ store, defaults, logger, emit, reportError, onReplyAdded, onForwarded, maxPayloadBytes, maxProgressBytes, progressWriter, counts, timings: t, state, failureLanes, armRateWake, wakeAfterRates, hintChannel, }: {
+export declare function createJobRuns({ store, defaults, logger, emit, reportError, onReplyAdded, onForwarded, maxPayloadBytes, maxProgressBytes, progressWriter, counts, timings: t, state, failureLanes, armRateWake, wakeAfterRates, hintChannel, onEndsDeferred, }: {
     store: import('./store/store.js').Store;
     defaults: import('./defaults.js').ResolvedDefaults;
     logger: import('./types.js').Logger | undefined;
@@ -191,4 +193,5 @@ export declare function createJobRuns({ store, defaults, logger, emit, reportErr
     armRateWake: (key: string, delayMs: number) => void;
     wakeAfterRates: (entry: HandlerEntry) => void;
     hintChannel: import('./hint_channel.js').HintChannel;
+    onEndsDeferred?: () => void;
 }): JobRuns;

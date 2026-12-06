@@ -225,7 +225,7 @@ test('applies the migrations once', async () => {
     await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: ALL_MIGRATIONS });
     await expect(listTables(tablePrefix)).resolves.toStrictEqual(
         ['concurrency_slots', 'jobs', 'migrations', 'paused_lanes', 'payloads', 'progress', 'rate_limits', 'replies',
-            'schedule_coverage', 'schedule_labels', 'schedule_unfinished_jobs', 'schedules']
+            'schedule_coverage', 'schedule_job_ends', 'schedule_labels', 'schedule_unfinished_jobs', 'schedules']
             .map(table => `${tablePrefix}${table}`).toSorted(),
     );
     await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: [] });
@@ -364,7 +364,7 @@ async function laneNames(tablePrefix) {
 
     // paused_lanes (0010) and the tables of 0014 have a lane of their own: not a column of 0009
     return rows.map(row => `${String(row.t)}.${String(row.c)}`.replaceAll(tablePrefix, ''))
-        .filter(name => !/^(paused_lanes|schedule_unfinished_jobs|schedule_coverage|schedule_labels)\./.test(name))
+        .filter(name => !/^(paused_lanes|schedule_(unfinished_jobs|coverage|labels|job_ends))\./.test(name))
         .toSorted();
 }
 
@@ -401,6 +401,12 @@ const SCHEDULE_COLUMNS_OF_14 = [
 ];
 /** The columns of the schedules that 0014 adds after `write_token` (MySQL, MariaDB) */
 const SCHEDULE_COLUMNS_OF_14_S4 = ['labels', 'pauses', 'resumed_at'];
+/** The columns of the health of the schedules that 0014 adds */
+const SCHEDULE_COLUMNS_OF_14_S5 = [
+    'last_job_status', 'last_job_finished_at', 'last_job_error', 'failed_jobs_in_a_row', 'last_end_at',
+    'firing_problem_reason', 'firing_problem_since', 'firing_problem_scheduled_at', 'firing_problem_tries',
+    'firing_problem_error',
+];
 
 /**
  * @param {string} p
@@ -419,13 +425,17 @@ function schedulesProblems(p, required) {
             required,
         },
         // MySQL and MariaDB: the token of the writes of sqlane.schedules (store/mysql_schedule_writes.js)
-        ...[...SCHEDULE_COLUMNS_OF_14, ...isMysqlFamily ? ['write_token'] : [], ...SCHEDULE_COLUMNS_OF_14_S4]
+        ...[...SCHEDULE_COLUMNS_OF_14, ...isMysqlFamily ? ['write_token'] : [], ...SCHEDULE_COLUMNS_OF_14_S4,
+            ...SCHEDULE_COLUMNS_OF_14_S5]
             .map(column => ({ table: `${p}schedules`, column, issue: /** @type {const} */ ('missing_column'), required })),
-        { table: `${p}schedules`, index: `${p}schedules_lane_key`, issue: 'missing_index', required },
-        { table: `${p}schedules`, index: `${p}schedules_firing`, issue: 'missing_index', required },
+        ...['lane_key', 'firing', 'failed', 'problem', 'next', 'lane_next'].map(index => ({
+            table: `${p}schedules`, index: `${p}schedules_${index}`, issue: /** @type {const} */ ('missing_index'),
+            required,
+        })),
         { table: `${p}schedule_unfinished_jobs`, issue: 'missing_table', required },
         { table: `${p}schedule_coverage`, issue: 'missing_table', required },
         { table: `${p}schedule_labels`, issue: 'missing_table', required },
+        { table: `${p}schedule_job_ends`, issue: 'missing_table', required },
     ];
 }
 
@@ -1176,7 +1186,7 @@ const TABLES_OF_6 = ['jobs', 'payloads', 'schedules', 'concurrency_slots', 'rate
 /** The tables of a full migrate, in the order that drop() names them: migrations last */
 const ALL_TABLES = [
     'jobs', 'payloads', 'schedules', 'schedule_unfinished_jobs', 'schedule_coverage', 'schedule_labels',
-    'concurrency_slots', 'rate_limits', 'paused_lanes', 'replies', 'progress', 'migrations',
+    'schedule_job_ends', 'concurrency_slots', 'rate_limits', 'paused_lanes', 'replies', 'progress', 'migrations',
 ];
 
 test('drop: every table of the prefix, migrations last; migrate() works again', async () => {
@@ -1430,7 +1440,8 @@ test('an empty prefix: every table missing, every migration missing; no throw', 
         ok: false,
         problems: [
             ['jobs', true], ['payloads', true], ['schedules', true], ['schedule_unfinished_jobs', false],
-            ['schedule_coverage', false], ['schedule_labels', false], ['concurrency_slots', true], ['rate_limits', true],
+            ['schedule_coverage', false], ['schedule_labels', false], ['schedule_job_ends', false],
+            ['concurrency_slots', true], ['rate_limits', true],
             ['paused_lanes', false], ['replies', false], ['progress', false],
         ].map(([table, required]) => ({ table: `${tablePrefix}${table}`, issue: 'missing_table', required })),
     });

@@ -4,18 +4,35 @@ export type Maintenance = {
      * again after it settles, while the runner is started, at a random time of its first interval.
      */
     start: () => void;
+    /**
+     * This process stored ends of jobs of scheduled times: their fold runs after
+     * `foldEndsMs`, once for all that come meanwhile.
+     */
+    foldEndsSoon: () => void;
+};
+export type MaintenanceTimings = {
+    leaseMs: number;
+    recoveryIntervalMs: number;
+    cleanupIntervalMs: number;
+    foldEndsMs: number;
 };
 /**
  * @typedef {object} Maintenance
  * @property {() => void} start Arms the timers of the stall recovery and of the cleanup (with `cleanup`). Each runs
  *     again after it settles, while the runner is started, at a random time of its first interval.
+ * @property {() => void} foldEndsSoon This process stored ends of jobs of scheduled times: their fold runs after
+ *     `foldEndsMs`, once for all that come meanwhile.
+ */
+/**
+ * @typedef {{ leaseMs: number, recoveryIntervalMs: number, cleanupIntervalMs: number, foldEndsMs: number }}
+ *     MaintenanceTimings
  */
 /**
  * @param {object} params
  * @param {import('./store/store.js').Store} params.store
  * @param {ReadonlyMap<string, import('./job_runs.js').RunningJob>} params.running The jobs that run in this process:
  *     never recovered here.
- * @param {{ leaseMs: number, recoveryIntervalMs: number, cleanupIntervalMs: number }} params.timings
+ * @param {MaintenanceTimings} params.timings
  * @param {boolean} params.cleanup
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {(func: () => void, delayMs: number) => NodeJS.Timeout} params.setTimer An unref'd timer.
@@ -29,11 +46,7 @@ export type Maintenance = {
 export declare function createMaintenance({ store, running, timings: t, cleanup, state, setTimer, emit, reportError, armRateWake, wake, hintChannel, }: {
     store: import('./store/store.js').Store;
     running: ReadonlyMap<string, import('./job_runs.js').RunningJob>;
-    timings: {
-        leaseMs: number;
-        recoveryIntervalMs: number;
-        cleanupIntervalMs: number;
-    };
+    timings: MaintenanceTimings;
     cleanup: boolean;
     state: () => import('./runner.js').RunnerState;
     setTimer: (func: () => void, delayMs: number) => NodeJS.Timeout;

@@ -179,6 +179,21 @@
                 "min": 20000,
                 "max": 20000
             }
+        },
+        "schedule_end": {
+            "operations": 200,
+            "statements": {
+                "min": 401,
+                "max": 401
+            },
+            "rows": {
+                "min": 414,
+                "max": 414
+            },
+            "blocks": {
+                "min": 11887,
+                "max": 12117
+            }
         }
     },
     "mysql-8.4": {
@@ -356,6 +371,21 @@
             "rows": {
                 "min": 0,
                 "max": 0
+            },
+            "blocks": {
+                "min": 0,
+                "max": 0
+            }
+        },
+        "schedule_end": {
+            "operations": 200,
+            "statements": {
+                "min": 2401,
+                "max": 2401
+            },
+            "rows": {
+                "min": 1813,
+                "max": 1813
             },
             "blocks": {
                 "min": 0,
@@ -543,6 +573,21 @@
                 "min": 0,
                 "max": 0
             }
+        },
+        "schedule_end": {
+            "operations": 200,
+            "statements": {
+                "min": 2401,
+                "max": 2401
+            },
+            "rows": {
+                "min": 1813,
+                "max": 1813
+            },
+            "blocks": {
+                "min": 0,
+                "max": 0
+            }
         }
     },
     "mariadb-11.8": {
@@ -720,6 +765,21 @@
             "rows": {
                 "min": 0,
                 "max": 0
+            },
+            "blocks": {
+                "min": 0,
+                "max": 0
+            }
+        },
+        "schedule_end": {
+            "operations": 200,
+            "statements": {
+                "min": 2401,
+                "max": 2401
+            },
+            "rows": {
+                "min": 1813,
+                "max": 1813
             },
             "blocks": {
                 "min": 0,
@@ -906,6 +966,21 @@
             "blocks": {
                 "min": 20000,
                 "max": 20000
+            }
+        },
+        "schedule_end": {
+            "operations": 200,
+            "statements": {
+                "min": 401,
+                "max": 401
+            },
+            "rows": {
+                "min": 414,
+                "max": 414
+            },
+            "blocks": {
+                "min": 11887,
+                "max": 12120
             }
         }
     }

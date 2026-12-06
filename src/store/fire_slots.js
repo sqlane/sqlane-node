@@ -2,6 +2,7 @@
 // is in <dialect>_schedules.js; the decision is schedule_decision.js. See docs/design.md › Schedules.
 import { coverageStartOf, decideScheduledTime, dueOf, latestDueTime, nextAndDue } from '../schedule_decision.js';
 import { timingOfStored } from '../schedule_timing.js';
+import { toErrorJson } from '../error_json.js';
 import { hasLabels } from './schedule_labels.js';
 import { createMonotonicUlid } from '../ulid.js';
 
@@ -42,6 +43,8 @@ const enqueueToken = createMonotonicUlid();
  * @property {number | null} nextMs
  * @property {{ coveredSinceMs: number, lastFiredMs: number | null } | null} [coverage] Under the lock of a fire:
  *     the coverage row of its scope, as stored; null: none.
+ * @property {{ reason: string, sinceMs: number | null, tries: number } | null} [problem] Its firing problem, as
+ *     stored; null: none.
  */
 
 /**
@@ -88,8 +91,8 @@ const enqueueToken = createMonotonicUlid();
  * @property {DecidedSlot[]} decided
  * @property {string[]} busy The ids that another transaction holds, or whose row is missing.
  * @property {string[]} deferred The ids whose due time is ahead of the database clock.
- * @property {{ id: string, lane: string, key: string, slot: number, error: unknown }[]} [failed] A
- *     database-defined schedule whose job could not be built: its row waits for `retryDelayMs`, its time not handled.
+ * @property {NotAdded[]} [failed] A schedule whose job sqlane refused (buildJob threw): its time not handled, its row
+ *     keeps its next and due times and records the firing problem `job_not_added`.
  * @property {string[]} [unreadable] A database-defined schedule whose timing this version cannot read: not written.
  * @property {number} [locked] The rows that the lock pass got.
  */
@@ -108,8 +111,9 @@ const enqueueToken = createMonotonicUlid();
  * @typedef {object} DatabaseFireParams
  * @property {string} lane
  * @property {number} limit The most rows of the pass.
- * @property {(candidate: SlotCandidate, late: boolean) => NewJob} buildJob Throws: the row waits, see `retryDelayMs`.
- * @property {(id: string) => number} retryDelayMs The wait of a row whose job could not be built.
+ * @property {(candidate: SlotCandidate, late: boolean) => NewJob} buildJob Throws: the time is not handled (`failed`).
+ * @property {readonly string[]} [exclude] Ids of rows not to lock: their job could not be built here, and this
+ *     process waits before it tries again. The other runners still fire them.
  * @property {string | null} notifyChannel
  * @property {() => number} now
  * @property {import('../schedule_decision.js').DecisionLimits} limits
@@ -123,7 +127,10 @@ const enqueueToken = createMonotonicUlid();
  * @property {number | null} slot The new latest handled time; null: keep it.
  * @property {number | null} nextMs
  * @property {number | null} fireAtMs
- * @property {{ id: string, late: boolean } | null} job The new last job; null: keep it.
+ * @property {{ id: string, late: boolean } | null} job The new last job (its end not known yet); null: keep it.
+ * @property {boolean} [keepTimes] Keep `next_scheduled_at` and `fire_at` (`nextMs` and `fireAtMs` are ignored).
+ * @property {ProblemWrite | null} [problem] The firing problem `job_not_added` to record.
+ * @property {boolean} [clearProblem] Clear the row's firing problem: the write handles the time.
  * @property {import('../schedule.js').ScheduleCopy | null} copy Null: keep the row's copy.
  * @property {boolean} [labeled] With a copy: the row had labels or gets some, its label rows are rebuilt.
  */
@@ -141,9 +148,30 @@ const enqueueToken = createMonotonicUlid();
  * @property {(executor: Executor, p: string, jobs: NewJob[], options: InsertOptions) => Promise<Set<string>>}
  *     insertJobs All lanes in one call, with the rows of their unfinished jobs. The ids that it created.
  * @property {(executor: Executor, p: string, writes: RowWrite[]) => Promise<void>} updateRows Sorted by id.
- * @property {(executor: Executor, p: string, lane: string, limit: number) => Promise<{ dbNowMs: number | null,
- *     rows: DueRow[] }>} [lockDue] The due database-defined rows of a lane, the soonest first, `FOR UPDATE SKIP
- *     LOCKED`, with the coverage of the lane's scope `''` (not locked).
+ * @property {(executor: Executor, p: string, lane: string, options: { limit: number, exclude: readonly string[] })
+ *     => Promise<{ dbNowMs: number | null, rows: DueRow[] }>} [lockDue] The due database-defined rows of a lane, the
+ *     soonest first, `FOR UPDATE SKIP LOCKED`, but those of `exclude`, with the coverage of the lane's scope `''` (not
+ *     locked).
+ */
+
+/**
+ * A scheduled time whose job sqlane refused.
+ * @typedef {object} NotAdded
+ * @property {string} id
+ * @property {string} lane
+ * @property {string} key
+ * @property {number} slot
+ * @property {unknown} error
+ * @property {number} failedTriesInARow Across the runners, as the row counts them.
+ */
+
+/**
+ * The firing problem `job_not_added`, as a fire writes it.
+ * @typedef {object} ProblemWrite
+ * @property {number} sinceMs
+ * @property {number} scheduledAtMs
+ * @property {number} tries
+ * @property {string} errorJson
  */
 
 /** @typedef {import('../types.js').Executor} Executor */
@@ -205,7 +233,6 @@ export async function runFire(executor, p, statements, params) {
         candidates,
         rowsById: new Map(rows.map(row => [row.id, row])),
         kind: 'code',
-        retryDelayMs: null,
     });
 }
 
@@ -223,7 +250,7 @@ export async function runDatabaseFire(executor, p, statements, params) {
     const { lane, limit, now, hooks } = params;
     const sentAt = now();
     const { dbNowMs, rows } = await /** @type {NonNullable<FireStatements['lockDue']>} */ (statements.lockDue)(
-        executor, p, lane, limit,
+        executor, p, lane, { limit, exclude: params.exclude ?? [] },
     );
 
     if (dbNowMs === null || !rows.length) {
@@ -292,7 +319,6 @@ export async function runDatabaseFire(executor, p, statements, params) {
         candidates,
         rowsById: new Map(rows.map(row => [row.id, row])),
         kind: 'database',
-        retryDelayMs: params.retryDelayMs,
     });
 
     return { ...result, unreadable, locked: rows.length };
@@ -305,8 +331,7 @@ export async function runDatabaseFire(executor, p, statements, params) {
  * @property {SlotCandidate[]} candidates
  * @property {Map<string, ScheduleRow>} rowsById
  * @property {'code' | 'database'} kind Database: every decided time moves the row's next time (its `fire_at` would
- *     stay due), and a job that cannot be built waits.
- * @property {((id: string) => number) | null} retryDelayMs
+ *     stay due).
  */
 
 /**
@@ -319,7 +344,7 @@ export async function runDatabaseFire(executor, p, statements, params) {
  */
 async function fireLocked(executor, p, params, state) {
     const { buildJob, notifyChannel, hooks, limits } = params;
-    const { statements, clock, candidates, rowsById, kind, retryDelayMs } = state;
+    const { statements, clock, candidates, rowsById, kind } = state;
     const dbNowMs = clock?.dbNowMs ?? null;
     /** @type {Required<FireResult>} */
     const result = { clock, decided: [], busy: [], deferred: [], failed: [], unreadable: [], locked: rowsById.size };
@@ -345,6 +370,7 @@ async function fireLocked(executor, p, params, state) {
             job,
             copy,
             ...copy && { labeled: hasLabels(row.labelsJson) || hasLabels(copy.labelsJson) },
+            ...(handled || job) && row.problem && { clearProblem: true },
         });
     };
 
@@ -401,26 +427,31 @@ async function fireLocked(executor, p, params, state) {
             continue;
         }
 
-        if (!retryDelayMs) {
-            added.push({ ...item, job: buildJob(item.candidate, item.late) });
-            continue;
-        }
-
         try {
             added.push({ ...item, job: buildJob(item.candidate, item.late) });
         } catch (error) {
-            // Not handled: the row keeps its next time, and its fire waits
+            // Not handled: the row keeps its next and due times, for the runners that can build it; it records the
+            // problem, counted across the runners. This process waits before it tries again (its caller)
             const { id, lane, key, slot } = item.candidate;
+            const known = item.row.problem?.reason === 'job_not_added' ? item.row.problem : null;
+            const tries = (known?.tries ?? 0) + 1;
 
             writes.push({
                 id,
                 slot: null,
-                nextMs: item.row.nextMs,
-                fireAtMs: /** @type {number} */ (dbNowMs) + retryDelayMs(id),
+                nextMs: null,
+                fireAtMs: null,
                 job: null,
                 copy: null,
+                keepTimes: true,
+                problem: {
+                    sinceMs: known?.sinceMs ?? /** @type {number} */ (dbNowMs),
+                    scheduledAtMs: slot,
+                    tries,
+                    errorJson: JSON.stringify(toErrorJson(error)),
+                },
             });
-            result.failed.push({ id, lane, key, slot, error });
+            result.failed.push({ id, lane, key, slot, error, failedTriesInARow: tries });
         }
     }
 

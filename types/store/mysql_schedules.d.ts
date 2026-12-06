@@ -1,8 +1,10 @@
 import { insertJobsMysql } from './mysql_enqueue.js';
 export type Executor = import('../types.js').Executor;
 export type ScheduleRow = import('./fire_slots.js').ScheduleRow;
+export type ProblemWrite = import('./fire_slots.js').ProblemWrite;
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('./fire_slots.js').ScheduleRow} ScheduleRow */
+/** @typedef {import('./fire_slots.js').ProblemWrite} ProblemWrite */
 /**
  * @param {number | null} ms
  * @returns {string | null} The UTC time, as DATETIME(3) reads it.
@@ -40,13 +42,15 @@ export declare function registerSchedules({ executor, p, inTransaction }: {
  * stamped in the last `minAgeMs`. A row last stamped more than `gapMs` ago starts a new continuous coverage.
  * @param {Executor} executor In a queue transaction.
  * @param {string} p
- * @param {{ lane: string, scope: string }[]} scopes
+ * @param {{ lane: string, scope: string, sinceMs?: number }[]} scopes `sinceMs`: a coverage that starts (again)
+ *     starts there.
  * @param {{ gapMs: number, minAgeMs: number }} limits
  * @returns {Promise<void>}
  */
 export declare function stampCoverage(executor: Executor, p: string, scopes: {
     lane: string;
     scope: string;
+    sinceMs?: number;
 }[], { gapMs, minAgeMs }: {
     gapMs: number;
     minAgeMs: number;
@@ -102,10 +106,12 @@ export declare const readDatabaseLanes: ReadDatabaseLanes;
  * Inserts the missing coverage rows of scopes, covered from the database time.
  * @param {Executor} executor
  * @param {string} p
- * @param {{ lane: string, scope: string }[]} scopes
+ * @param {{ lane: string, scope: string, sinceMs?: number }[]} scopes `sinceMs`: a coverage that starts (again)
+ *     starts there.
  * @returns {Promise<void>}
  */
 export declare function insertCoverage(executor: Executor, p: string, scopes: {
     lane: string;
     scope: string;
+    sinceMs?: number;
 }[]): Promise<void>;

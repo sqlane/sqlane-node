@@ -32,6 +32,7 @@ import { baseVersion, compareVersions, installedVersion, parseVersion } from './
 /** Every table that sqlane created in any version: `drop()` drops those that exist, in this order */
 const ALL_TABLES = [
     'jobs', 'payloads', 'schedules', 'schedule_unfinished_jobs', 'schedule_coverage', 'schedule_labels',
+    'schedule_job_ends',
     'concurrency_slots', 'rate_limits', 'paused_lanes', 'replies', 'progress', 'mutexes', 'job_keys', 'migrations',
 ];
 

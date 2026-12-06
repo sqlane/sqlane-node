@@ -276,10 +276,11 @@ export interface SqlaneSchedules<C = any> {
     }): Promise<ScheduleRecord<HandlerPayload<L>> | null>;
 
     /**
-     * Lists the schedules, by lane then key: each exactly once while you page. A page has at most `limit` schedules;
-     * pass its `nextCursor` to read the next one, with the same filter.
-     * @param params `filter` (`lane`: one or several; `labels`; `definedIn`; `paused`), `limit` (1 to 1000, default
-     *     100), `cursor`, `orderBy` (`'laneAndKey'`), `includePayload` (default `false`).
+     * Lists the schedules, by lane then key (each exactly once while you page), or by next scheduled time. A page has
+     * at most `limit` schedules; pass its `nextCursor` to read the next one, with the same filter and order.
+     * @param params `filter` (`lane`: one or several; `labels`; `definedIn`; `paused`; `minFailedJobsInARow`;
+     *     `minOverdue`; `firingProblem`), `limit` (1 to 1000, default 100), `cursor`, `orderBy` (`'laneAndKey'`,
+     *     default, or `'nextScheduledAt'`), `includePayload` (default `false`).
      * @returns A page: its schedules, and the cursor of the next page, null on the last page.
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanescheduleslist | schedules.list}
      */

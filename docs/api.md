@@ -817,19 +817,19 @@ Creates the sqlane instance over your database. It connects, migrates and starts
 createSqlane<C>(options: SqlaneOptions<C>): Sqlane<C>
 ```
 
-| Option             | Type                            | Default                      | Description                                                                                    |
-| ------------------ | ------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------- |
-| `adapter`          | `Adapter<C>`                    | required                     | Your driver's or ORM's [adapter](#adapters), over a small pool of sqlane's own.                |
-| `tablePrefix`      | `string`                        | `'sqlane_'`                  | Prefix of sqlane's tables; matches `^[a-z][a-z0-9_]{0,31}$`.                                   |
-| `defaults`         | `JobDefaults`                   | see below                    | Job options of every lane that does not set its own.                                           |
-| `hint`             | [`Hint`](#hint) \| `null`       | `null`                       | Wakes the other processes when a lane has work.                                                |
-| `logger`           | `Logger`                        | none (no logs)               | Receives sqlane's logs; also the runner's default logger.                                      |
-| `onEvent`          | `(event: SqlaneEvent) => void`  | none                         | Receives every [event](#events) of the runners and of this instance.                           |
-| `pollInterval`     | [`Duration`](#durations) > 0    | `'5s'`                       | How often a started runner looks for jobs when nothing wakes it.                               |
-| `maxPayloadBytes`  | integer ≥ 1                     | `262144`                     | Largest payload, in UTF-8 bytes of its JSON text (256 KiB).                                    |
-| `cleanup`          | `boolean`                       | `true`                       | Lets started runners delete jobs whose [retention](#retention) has ended, with their payloads. |
-| `progressInterval` | [`Duration`](#durations) > 0    | `'5s'`                       | How often a runner writes the [progress](#setprogress) of its jobs.                            |
-| `maxProgressBytes` | integer, 1 to `maxPayloadBytes` | `min(4096, maxPayloadBytes)` | Largest progress value, in UTF-8 bytes of its JSON text.                                       |
+| Option             | Type                            | Default                      | Description                                                                                                             |
+| ------------------ | ------------------------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `adapter`          | `Adapter<C>`                    | required                     | Your driver's or ORM's [adapter](#adapters), over a small pool of sqlane's own.                                         |
+| `tablePrefix`      | `string`                        | `'sqlane_'`                  | Prefix of sqlane's tables; matches `^[a-z][a-z0-9_]{0,31}$`.                                                            |
+| `defaults`         | `JobDefaults`                   | see below                    | Job options of every lane that does not set its own.                                                                    |
+| `hint`             | [`Hint`](#hint) \| `null`       | `null`                       | Wakes the other processes when a lane has work.                                                                         |
+| `logger`           | `Logger`                        | none (no logs)               | Receives sqlane's logs; also the runner's default logger.                                                               |
+| `onEvent`          | `(event: SqlaneEvent) => void`  | none                         | Receives every [event](#events) of the runners and of this instance.                                                    |
+| `pollInterval`     | [`Duration`](#durations) > 0    | `'5s'`                       | How often a started runner looks for jobs when nothing wakes it; for database-defined schedules, at least every minute. |
+| `maxPayloadBytes`  | integer ≥ 1                     | `262144`                     | Largest payload, in UTF-8 bytes of its JSON text (256 KiB).                                                             |
+| `cleanup`          | `boolean`                       | `true`                       | Lets started runners delete jobs whose [retention](#retention) has ended, with their payloads.                          |
+| `progressInterval` | [`Duration`](#durations) > 0    | `'5s'`                       | How often a runner writes the [progress](#setprogress) of its jobs.                                                     |
+| `maxProgressBytes` | integer, 1 to `maxPayloadBytes` | `min(4096, maxPayloadBytes)` | Largest progress value, in UTF-8 bytes of its JSON text.                                                                |
 
 **`adapter`** fixes `C`: the connections and transactions that `enqueue` accepts. sqlane claims jobs (a runner claims
 a job when it takes a due one to run it) and writes results through its pool.
@@ -1768,66 +1768,98 @@ from the database or the driver pass through unchanged.
 
 ### `sqlane.schedules.list`
 
-Lists the schedules stored in the database, from all processes, one page at a time, by lane then key.
+Lists the schedules stored in the database, from all processes, one page at a time: by lane then key, or by next
+scheduled time.
 
 ```ts
 sqlane.schedules.list(params?: ListSchedulesOptions): Promise<SchedulePage>
 ```
 
-| Option             | Type                                         | Default        | Description                                |
-| ------------------ | -------------------------------------------- | -------------- | ------------------------------------------ |
-| `filter.lane`      | a lane definition or name, or a list of them | every lane     | The schedules of these lanes.              |
-| `filter.definedIn` | `'code'` \| `'database'`                     | both           | One kind.                                  |
-| `filter.labels`    | `Record<string, string>`                     | none           | All of these labels.                       |
-| `filter.paused`    | `boolean`                                    | both           | Paused or not.                             |
-| `limit`            | integer, 1–1000                              | `100`          | The most schedules on one page.            |
-| `cursor`           | `string \| null`                             | `null`         | The previous page's `nextCursor`.          |
-| `orderBy`          | `'laneAndKey'`                               | `'laneAndKey'` | Each schedule exactly once while you page. |
-| `includePayload`   | `boolean`                                    | `false`        | Adds each schedule's `payload`.            |
+| Option                       | Type                                         | Default        | Description                                                                                |
+| ---------------------------- | -------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------ |
+| `filter.lane`                | a lane definition or name, or a list of them | every lane     | The schedules of these lanes.                                                              |
+| `filter.definedIn`           | `'code'` \| `'database'`                     | both           | One kind.                                                                                  |
+| `filter.labels`              | `Record<string, string>`                     | none           | All of these labels.                                                                       |
+| `filter.paused`              | `boolean`                                    | both           | Paused or not.                                                                             |
+| `filter.minFailedJobsInARow` | integer, from 1                              | none           | `failedJobsInARow` at least this. `1`: the latest ended scheduled job failed.              |
+| `filter.minOverdue`          | `Duration`                                   | none           | `overdueMs` at least this.                                                                 |
+| `filter.firingProblem`       | `'no_runner'` \| `'job_not_added'`           | none           | `firingProblem.reason` is this.                                                            |
+| `limit`                      | integer, 1–1000                              | `100`          | The most schedules on one page.                                                            |
+| `cursor`                     | `string \| null`                             | `null`         | The previous page's `nextCursor`.                                                          |
+| `orderBy`                    | `'laneAndKey'` \| `'nextScheduledAt'`        | `'laneAndKey'` | `'laneAndKey'`: each schedule exactly once while you page. `'nextScheduledAt'`: see below. |
+| `includePayload`             | `boolean`                                    | `false`        | Adds each schedule's `payload`.                                                            |
 
 **Returns** `{ schedules, nextCursor }`: up to `limit` records, and the next page's cursor, `null` on the last page.
-Pass it back with the same filter.
+Pass it back with the same filter and order.
 
-The filters `minFailedJobsInARow`, `minOverdue` and `firingProblem`, and
-`orderBy: 'nextScheduledAt'`, are typed but not supported yet: `InvalidOptionsError`.
+**`orderBy: 'nextScheduledAt'`.** The soonest next time first (ties by lane, then key), then the schedules without
+one (paused) by lane and key. A schedule whose next time moves while you page (it fired, or it was changed) can show
+twice or not at all; `'laneAndKey'` shows each exactly once.
 
-**Errors.** `InvalidOptionsError` for an invalid option or a cursor of another filter; `ConfigError` when the schema
-is not migrated. Errors from the database or the driver pass through unchanged.
+**Cost.** A filter on one field, or on `lane` plus one field, reads about `limit` rows over millions of schedules
+(the matching ones, sorted, when few match: `labels`, `minFailedJobsInARow`, `minOverdue`, `firingProblem`). A page of
+`'nextScheduledAt'` with `labels` reads all the schedules of the label. How each read uses the indexes:
+[design.md › Schedule health](design.md#schedule-health).
+
+**Errors.** `InvalidOptionsError` for an invalid option, or a cursor of another filter or order; `ConfigError` when
+the schema is not migrated. Errors from the database or the driver pass through unchanged.
 
 #### `ScheduleRecord`
 
-| Field              | Type                      | Description                                                                                                                                            |
-| ------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `lane`, `key`      | `string`                  | The schedule's name.                                                                                                                                   |
-| `definedIn`        | `'code'` \| `'database'`  | Where it is defined.                                                                                                                                   |
-| `timing`           | `StoredScheduleTiming`    | `{ cron, timeZone, every, everyFrom }`; code-defined: as the runner that fired it last has it.                                                         |
-| `payload`          | the lane's type           | Absent from `list` without `includePayload`, and before a runner stored it.                                                                            |
-| `labels`           | `Record<string, string>`  | Its labels.                                                                                                                                            |
-| `catchUp`          | `'latest'` \| `'none'`    |                                                                                                                                                        |
-| `overlap`          | `'allow'` \| `'prevent'`  |                                                                                                                                                        |
-| `jitter`           | `number \| null`          | Milliseconds.                                                                                                                                          |
-| `paused`           | `boolean`                 | `pauses` is not empty.                                                                                                                                 |
-| `pauses`           | `{ reason, pausedAt }[]`  | Its reasons, oldest first; `'paused_globally'` for a pause of 10.x.                                                                                    |
-| `nextScheduledAt`  | `Date \| null`            | The next scheduled time, without the jitter offset; `null` while paused.                                                                               |
-| `overdueMs`        | `number \| null`          | Not computed yet: `null`.                                                                                                                              |
-| `lastScheduledAt`  | `Date \| null`            | The latest scheduled time runners handled: they never add a job for it or an earlier one again.                                                        |
-| `lastJob`          | `ScheduleLastJob \| null` | The job of the latest handled time that added one: `id`, `scheduledAt`, `late`, `status`, `finishedAt`, `error`. `status: 'removed'`: the job is gone. |
-| `failedJobsInARow` | `number`                  | Not computed yet: `0`.                                                                                                                                 |
-| `firingProblem`    | `FiringProblem \| null`   | Not computed yet: `null`.                                                                                                                              |
-| `createdAt`        | `Date`                    | When its row was created.                                                                                                                              |
+| Field              | Type                      | Description                                                                                                                                   |
+| ------------------ | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lane`, `key`      | `string`                  | The schedule's name.                                                                                                                          |
+| `definedIn`        | `'code'` \| `'database'`  | Where it is defined.                                                                                                                          |
+| `timing`           | `StoredScheduleTiming`    | `{ cron, timeZone, every, everyFrom }`; code-defined: as the runner that fired it last has it.                                                |
+| `payload`          | the lane's type           | Absent from `list` without `includePayload`, and before a runner stored it.                                                                   |
+| `labels`           | `Record<string, string>`  | Its labels.                                                                                                                                   |
+| `catchUp`          | `'latest'` \| `'none'`    |                                                                                                                                               |
+| `overlap`          | `'allow'` \| `'prevent'`  |                                                                                                                                               |
+| `jitter`           | `number \| null`          | Milliseconds.                                                                                                                                 |
+| `paused`           | `boolean`                 | `pauses` is not empty.                                                                                                                        |
+| `pauses`           | `{ reason, pausedAt }[]`  | Its reasons, oldest first; `'paused_globally'` for a pause of 10.x.                                                                           |
+| `nextScheduledAt`  | `Date \| null`            | The next scheduled time, without the jitter offset; `null` while paused.                                                                      |
+| `overdueMs`        | `number \| null`          | Database time minus the next due time (scheduled time + jitter offset), once positive; else and while paused `null`. A few seconds is normal. |
+| `lastScheduledAt`  | `Date \| null`            | The latest scheduled time runners handled: they never add a job for it or an earlier one again.                                               |
+| `lastJob`          | `ScheduleLastJob \| null` | The job of the latest handled time that added one: `id`, `scheduledAt`, `late`, `status`, `finishedAt`, `error`. See below.                   |
+| `failedJobsInARow` | `number`                  | Jobs of scheduled times (not run-now jobs) that failed for good since the last one that completed, in the order they ended. See below.        |
+| `firingProblem`    | `FiringProblem \| null`   | Why runners do not add its jobs now; `null` while they can, and while paused. See below.                                                      |
+| `createdAt`        | `Date`                    | When its row was created.                                                                                                                     |
 
 `timing` with `cron` and `every` both `null`: a timing this version cannot read, or a code-defined row of 10.x that
 no runner of 11 stored yet.
 
-**Example.** Every schedule whose last job failed:
+**`lastJob`.** `status` is live while the job exists; after its cleanup, the status it ended with, with its
+`finishedAt` and `error`; `'removed'`: deleted unfinished (`jobs.remove`, `schedules.remove` with
+`cancelWaitingJobs` cancels instead). A cancelled job is `'failed'` with `error.name` `'JobCancelledError'`. `error`:
+the job's last error, also while it waits for a retry. A run-now job never shows here. A cancelled job deleted within
+about 30 s of its cancel may show `'removed'` until then; after `moveToLane`, the job of the old lane shows
+`'removed'` once it is deleted.
+
+**`failedJobsInARow`.** Counted in the order the jobs ended (database time): a completion resets it, a failure for
+good adds one; a cancelled or removed job, and a run-now job, never count. It settles within about 5 s of a job's end
+(at once, unless your transaction holds the schedule's row then).
+
+**`firingProblem`.**
+
+- `{ reason: 'no_runner', lastRunnerSeenAt }`: no runner that fires the schedule (a handler of its lane, or a
+  `defineScheduleFiring`, for a database-defined one; a runner that mounts it, for a code-defined one) read it for
+  2 minutes, after the first 2 minutes of the schedule and of each resume. `lastRunnerSeenAt`: when one last did,
+  `null` if never since the schedule was created.
+- `{ reason: 'job_not_added', since, scheduledAt, failedTriesInARow, error }`: runners try to add the job of
+  `scheduledAt`, and sqlane refuses it (a payload over `maxPayloadBytes`, a lane's `fairGroup` or limit function that
+  throws). `failedTriesInARow` counts the tries of all runners. Each runner tries again 5 s later, backing off to
+  60 s, and emits [`schedule_job_not_added`](#events) at each try; the schedule's due time stays, so a runner that
+  can add the job (another release) adds it on time. Clears when a job is added, or when a resume or a change moves
+  the next time past `scheduledAt`.
+
+**Example.** Every schedule whose latest ended job failed:
 
 ```ts
 let cursor = null;
 do {
-    const page = await sqlane.schedules.list({ cursor });
-    for (const schedule of page.schedules) {
-        if (schedule.lastJob?.status === 'failed') console.log(schedule.lane, schedule.key);
-    }
+    const page = await sqlane.schedules.list({ filter: { minFailedJobsInARow: 1 }, cursor });
+    for (const schedule of page.schedules) console.log(schedule.lane, schedule.key, schedule.failedJobsInARow);
     cursor = page.nextCursor;
 } while (cursor);
 ```
@@ -3485,7 +3517,8 @@ onEvent?: (event: SqlaneEvent) => void
 `onEvent` gets the events of the instance (`cancelled`, `error`, also without a runner) and of its runners. Switch on
 `type`. `SqlaneEvent` is exported from `@sqlane/core`.
 
-**Common fields.** Every event but `error` and `schedule_fired` has these fields; those two have only their own.
+**Common fields.** Every event but `error`, `schedule_fired` and `schedule_job_not_added` has these fields; those
+have only their own.
 
 | Field       | Type                  | Description                                                    |
 | ----------- | --------------------- | -------------------------------------------------------------- |
@@ -3497,22 +3530,23 @@ onEvent?: (event: SqlaneEvent) => void
 
 **Event types**
 
-| `type`                  | Other fields                                              | When                                                                  |
-| ----------------------- | --------------------------------------------------------- | --------------------------------------------------------------------- |
-| `claimed`               | `runAt`, `enqueuedAt`, `startedAt` (`Date`)               | The handler starts.                                                   |
-| `completed`             | `durationMs`                                              | The handler returned.                                                 |
-| `retried`               | `durationMs`, `delayMs`, `error`                          | The attempt failed; the job runs again after `delayMs`.               |
-| `failed`                | `durationMs`, `error`                                     | The job failed for good.                                              |
-| `rate_limited`          | `durationMs`, `limit`, `key`, `scope`, `retryAt`, `error` | The handler threw a `RateLimitedError`; the job waits.                |
-| `timed_out`             | `durationMs`                                              | The attempt passed `timeout`; `signal` aborted.                       |
-| `stalled`               | none                                                      | The lease ran out; the job is pending again.                          |
-| `released`              | none                                                      | [`runner.close`](#runnerclose) in `'release'` mode gave the job back. |
-| `lease_lost`            | none                                                      | The lease was not renewed; `signal` aborted.                          |
-| `failure_job_not_added` | `failureLane`, `error`                                    | The database refused the job's failure job.                           |
-| `reply_not_added`       | `replyLane`, `error`                                      | The database refused the job's [reply job](#replies-and-progress).    |
-| `cancelled`             | none                                                      | [`jobs.cancel`](#sqlanejobscancel) committed its own transaction.     |
-| `schedule_fired`        | `lane`, `scheduleKey`, `scheduledAt`, `late`, `jobId`     | This process handled a due scheduled time.                            |
-| `error`                 | `operation`, `error`                                      | An internal operation failed.                                         |
+| `type`                   | Other fields                                                       | When                                                                  |
+| ------------------------ | ------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| `claimed`                | `runAt`, `enqueuedAt`, `startedAt` (`Date`)                        | The handler starts.                                                   |
+| `completed`              | `durationMs`                                                       | The handler returned.                                                 |
+| `retried`                | `durationMs`, `delayMs`, `error`                                   | The attempt failed; the job runs again after `delayMs`.               |
+| `failed`                 | `durationMs`, `error`, `failedJobsInARow`                          | The job failed for good.                                              |
+| `rate_limited`           | `durationMs`, `limit`, `key`, `scope`, `retryAt`, `error`          | The handler threw a `RateLimitedError`; the job waits.                |
+| `timed_out`              | `durationMs`                                                       | The attempt passed `timeout`; `signal` aborted.                       |
+| `stalled`                | none                                                               | The lease ran out; the job is pending again.                          |
+| `released`               | none                                                               | [`runner.close`](#runnerclose) in `'release'` mode gave the job back. |
+| `lease_lost`             | none                                                               | The lease was not renewed; `signal` aborted.                          |
+| `failure_job_not_added`  | `failureLane`, `error`                                             | The database refused the job's failure job.                           |
+| `reply_not_added`        | `replyLane`, `error`                                               | The database refused the job's [reply job](#replies-and-progress).    |
+| `cancelled`              | none                                                               | [`jobs.cancel`](#sqlanejobscancel) committed its own transaction.     |
+| `schedule_fired`         | `lane`, `scheduleKey`, `scheduledAt`, `late`, `jobId`              | This process handled a due scheduled time.                            |
+| `schedule_job_not_added` | `lane`, `scheduleKey`, `scheduledAt`, `failedTriesInARow`, `error` | sqlane refused the job of a scheduled time; this process tries again. |
+| `error`                  | `operation`, `error`                                               | An internal operation failed.                                         |
 
 **Fields**
 
@@ -3523,17 +3557,22 @@ onEvent?: (event: SqlaneEvent) => void
 - `failureLane` and `replyLane` (`string`), `scheduleKey` (`string`), `scheduledAt` (`Date`, the scheduled time).
 - `late` (`boolean`): the job was added more than 1 minute after its due time. `jobId` of `schedule_fired`
   (`string | null`): `null` when `overlap: 'prevent'` dropped the time.
+- `failedJobsInARow` of `failed` (`number | null`): the job of a scheduled time: its schedule's
+  [`failedJobsInARow`](#schedulerecord) with this failure; `null` for other jobs (a run-now job included).
+- `schedule_job_not_added`: `failedTriesInARow` (`number`), the refused tries of all runners in a row, this one
+  included; `error` (`JobError`), why sqlane refused the job. 5 s, then backing off to 60 s, between the tries of a
+  runner; the schedule shows [`firingProblem`](#schedulerecord) `job_not_added`.
 - `operation` (`string`): what failed, such as `hint_publish` (see [`Hint`](#hint)), or one of these:
 
-| `operation`                    | When                                                                                                                                                                         |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reply_job`                    | The database refused a reply job; a `reply_not_added` event comes too.                                                                                                       |
-| `error_details`                | A `FatalJobError`'s `details` is not JSON or larger than 16 KiB; dropped.                                                                                                    |
-| `progress_value`               | `setProgress()` got a value that is not JSON or too large; dropped.                                                                                                          |
-| `progress_write`               | A runner failed to write progress; it tries again at the next interval.                                                                                                      |
-| `write_result`                 | A runner failed to write a run's end (it retries for 10 minutes), or a `forwardReply` did not settle in time.                                                                |
-| `schedule_fire`                | A runner failed to register or fire its schedules, or to build the job of a database-defined one (such as a payload its lane definition refuses); it retries with a backoff. |
-| `schedule_defined_in_database` | A mounted schedule's lane and key belong to a database-defined schedule: the runner does not fire it.                                                                        |
+| `operation`                    | When                                                                                                                                                                    |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reply_job`                    | The database refused a reply job; a `reply_not_added` event comes too.                                                                                                  |
+| `error_details`                | A `FatalJobError`'s `details` is not JSON or larger than 16 KiB; dropped.                                                                                               |
+| `progress_value`               | `setProgress()` got a value that is not JSON or too large; dropped.                                                                                                     |
+| `progress_write`               | A runner failed to write progress; it tries again at the next interval.                                                                                                 |
+| `write_result`                 | A runner failed to write a run's end (it retries for 10 minutes), or a `forwardReply` did not settle in time.                                                           |
+| `schedule_fire`                | A runner failed to register or fire its schedules (a database error); it retries with a backoff. A job that sqlane refuses is a `schedule_job_not_added` event instead. |
+| `schedule_defined_in_database` | A mounted schedule's lane and key belong to a database-defined schedule: the runner does not fire it.                                                                   |
 
 **Notes**
 

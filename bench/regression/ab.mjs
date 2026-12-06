@@ -1,7 +1,7 @@
 // The A/B performance regression check: `pnpm bench:regression [--ref main] [--db postgres|mysql|mariadb]… [--scenario
 // <name>]… [--window 15] [--warmup 5] [--out <dir>] [--save <file>]`. Compares the working tree with a git ref on
 // PostgreSQL, MySQL and MariaDB of this host (started from their binaries: --pg-bin, --mysql-bin, --mariadb-bin,
-// defaults: the PG_BIN, MYSQL_BIN and MARIADB_BIN variables, else Homebrew's), in eight scenarios under steady load.
+// defaults: the PG_BIN, MYSQL_BIN and MARIADB_BIN variables, else Homebrew's), in nine scenarios under steady load.
 // Each scenario runs its sqlane processes (app.mjs) on a fresh database, and measures a window: the CPU instructions
 // per operation of these processes and of the database server (with its descendants), and the statements per operation
 // (the server's statistics, db_stats.mjs). A scenario of a feature that the baseline lacks (`global_rate_limits`
@@ -177,6 +177,18 @@ const SCENARIOS = [
         op: 'slot',
         processes: [{ role: 'scheduler', args: ['--every', '10s'] }],
         per: 'fired',
+        align: 'slot',
+    },
+    {
+        name: 'schedule_end',
+        unit: 'job of a scheduled time run and completed: 1000 `every: \'10s\'` schedules and a worker of their names',
+        op: 'job',
+        // Two hint ports (MySQL and MariaDB): the worker's, and the scheduler's
+        processes: [
+            { role: 'worker', args: ['--workers', '2', '--worker-index', '0'] },
+            { role: 'scheduler', args: ['--every', '10s', '--workers', '2', '--worker-index', '1'] },
+        ],
+        per: 'completed',
         align: 'slot',
     },
     {

@@ -159,6 +159,8 @@ export function contextOf(job, progress, forwardReply) {
  * @param {(entry: HandlerEntry) => void} params.wakeAfterRates Its local rate limits that admit no start now: a wake of
  *     their lanes when one may start.
  * @param {import('./hint_channel.js').HintChannel} params.hintChannel
+ * @param {() => void} [params.onEndsDeferred] Ends of jobs of scheduled times were stored for the sweep: their
+ *     schedule's row was held (store/schedule_ends.js).
  * @returns {JobRuns}
  */
 export function createJobRuns({
@@ -179,6 +181,7 @@ export function createJobRuns({
     armRateWake,
     wakeAfterRates,
     hintChannel,
+    onEndsDeferred = () => {},
 }) {
     /** @type {{ job: import('./store/store.js').FinishedJob, written: PromiseWithResolvers<Completion> }[]} */
     let toComplete = [];
@@ -234,9 +237,13 @@ export function createJobRuns({
             try {
                 // In the order of the ids: the row locks of two writes come in one order
                 // oxlint-disable-next-line no-await-in-loop -- one write at a time
-                const { changed, replies } = await store.completeJobs(
+                const { changed, replies, deferredEnds } = await store.completeJobs(
                     batch.map(entry => entry.job).toSorted((a, b) => (a.id < b.id ? -1 : 1)),
                 );
+
+                if (deferredEnds) {
+                    onEndsDeferred();
+                }
 
                 for (const { job, written } of batch) {
                     // The count cannot identify stale entries in a partial batch: keep all their wakes.
@@ -477,13 +484,23 @@ export function createJobRuns({
         };
 
         logger?.error({ error, jobId: claimed.id, lane: claimed.lane }, 'sqlane: job failed');
+
+        /** @type {number | null} The streak of its schedule, from the write that committed */
+        let failedJobsInARow = null;
+
         await writeResult(job, async () => {
-            const { failureResult, replyResult } = await store.failJob(claimed, {
+            const { failureResult, replyResult, failedJobsInARow: streak, endDeferred } = await store.failJob(claimed, {
                 error: errorJson,
                 failureJob: failureLanes.builderOf(job.entry.definition),
                 attemptUsed,
                 reply: job.replyLane === null ? null : { error: errorJson },
             });
+
+            failedJobsInARow = streak ?? null;
+
+            if (endDeferred) {
+                onEndsDeferred();
+            }
 
             failureLanes.report({
                 id: claimed.id, lane: claimed.lane, attempt: base.attempt, fairGroup: claimed.fairGroup,
@@ -491,7 +508,7 @@ export function createJobRuns({
             reportReply(base, replyResult);
         }, since);
         counts.failed++;
-        emit({ type: 'failed', ...base, durationMs, error });
+        emit({ type: 'failed', ...base, durationMs, error, failedJobsInARow });
     }
 
     /**

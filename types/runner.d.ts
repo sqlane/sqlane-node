@@ -15,6 +15,11 @@ export type Timings = {
      * How often the progress of the runs is written.
      */
     progressIntervalMs: number;
+    /**
+     * After ends of jobs of scheduled times were stored for the sweep: the sweep runs this
+     * long after (store/schedule_ends.js), and again while it finds rows held.
+     */
+    foldEndsMs: number;
 };
 /** @typedef {import('./store/store.js').ClaimedJob} ClaimedJob */
 /** @typedef {import('./registry.js').HandlerEntry} HandlerEntry */
@@ -28,6 +33,8 @@ export type Timings = {
  * @property {number} pollIntervalMs
  * @property {number} maxFinalizingMs How long a failed write of a result is retried.
  * @property {number} progressIntervalMs How often the progress of the runs is written.
+ * @property {number} foldEndsMs After ends of jobs of scheduled times were stored for the sweep: the sweep runs this
+ *     long after (store/schedule_ends.js), and again while it finds rows held.
  */
 /** @type {Timings} */
 export declare const DEFAULT_TIMINGS: Timings;

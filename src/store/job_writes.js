@@ -14,6 +14,7 @@ import * as mariadbReplies from './mariadb_replies.js';
 import * as mysqlReplies from './mysql_replies.js';
 import * as postgresReplies from './postgres_replies.js';
 import { arrayParam } from './postgres_worker.js';
+import { storeEnds } from './schedule_ends.js';
 import { deleteEndedUnfinished, insertUnfinished } from './schedule_unfinished.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
@@ -455,7 +456,20 @@ export function cancelJobs(db, { jobs, statuses, error }) {
         statuses,
         errorJson,
         unfinished,
+        ending: endingIdsOf(jobs, statuses),
     }));
+}
+
+/**
+ * The jobs that the write ends while unfinished: locked in one of its statuses, pending, blocked or running. Their ends
+ * are stored for their schedules (store/schedule_ends.js).
+ * @param {readonly LockedJob[]} jobs
+ * @param {readonly JobStatus[]} statuses
+ * @returns {Set<string>}
+ */
+function endingIdsOf(jobs, statuses) {
+    return new Set(jobs.filter(job => UNFINISHED_STATUSES.has(job.status) && statuses.includes(job.status))
+        .map(job => job.id));
 }
 
 /**
@@ -471,11 +485,12 @@ function unfinishedIdsOf(jobs) {
 
 /**
  * @param {Db} db
- * @param {{ ids: readonly string[], statuses: readonly JobStatus[], errorJson: string, unfinished: Set<string> }}
- *     target `unfinished`: the ids locked while unfinished.
+ * @param {{ ids: readonly string[], statuses: readonly JobStatus[], errorJson: string, unfinished: Set<string>,
+ *     ending: Set<string> }} target `unfinished`: the ids locked while unfinished. `ending`: those of them that the
+ *     write ends.
  * @returns {Promise<Written>}
  */
-async function cancelLocked({ executor, family, p }, { ids, statuses, errorJson, unfinished }) {
+async function cancelLocked({ executor, family, p }, { ids, statuses, errorJson, unfinished, ending }) {
     if (family === 'postgres') {
         const rows = await executor.query(`
             UPDATE ${p}jobs
@@ -488,6 +503,7 @@ async function cancelLocked({ executor, family, p }, { ids, statuses, errorJson,
         const changed = rows.map(row => String(row.id));
 
         await deleteEndedUnfinished(executor, family, p, changed.filter(id => unfinished.has(id)));
+        await storeEnds({ executor, family, p }, changed.filter(id => ending.has(id)), { outcome: 'cancelled', errorJson });
 
         return { count: changed.length, ids: changed };
     }
@@ -504,6 +520,8 @@ async function cancelLocked({ executor, family, p }, { ids, statuses, errorJson,
     }));
 
     await deleteEndedUnfinished(executor, family, p, [...unfinished]);
+    // Locked in a status of the write: each changed
+    await storeEnds({ executor, family, p }, [...ending], { outcome: 'cancelled', errorJson });
 
     return { count: changed, ids: null };
 }
@@ -526,16 +544,17 @@ export function removeJobs(db, { jobs, statuses, error }) {
         ids,
         statuses,
         unfinished,
+        ending: endingIdsOf(jobs, statuses),
     }));
 }
 
 /**
  * @param {Db} db
- * @param {{ ids: readonly string[], statuses: readonly JobStatus[], unfinished: Set<string> }} target `unfinished`:
- *     the ids locked while unfinished.
+ * @param {{ ids: readonly string[], statuses: readonly JobStatus[], unfinished: Set<string>, ending: Set<string> }}
+ *     target `unfinished`: the ids locked while unfinished. `ending`: those of them that the write ends.
  * @returns {Promise<Written>}
  */
-async function removeLocked({ executor, family, p }, { ids, statuses, unfinished }) {
+async function removeLocked({ executor, family, p }, { ids, statuses, unfinished, ending }) {
     if (family === 'postgres') {
         // The job ids, not the payloads: a job may have no payload row (a payload that went missing)
         const rows = await executor.query(`
@@ -551,6 +570,10 @@ async function removeLocked({ executor, family, p }, { ids, statuses, unfinished
         const changed = rows.map(row => String(row.id));
 
         await deleteEndedUnfinished(executor, family, p, changed.filter(id => unfinished.has(id)));
+        await storeEnds({ executor, family, p }, changed.filter(id => ending.has(id)), {
+            outcome: 'removed',
+            errorJson: null,
+        });
 
         return { count: changed.length, ids: changed };
     }
@@ -573,6 +596,7 @@ async function removeLocked({ executor, family, p }, { ids, statuses, unfinished
     }
 
     await deleteEndedUnfinished(executor, family, p, [...unfinished]);
+    await storeEnds({ executor, family, p }, [...ending], { outcome: 'removed', errorJson: null });
 
     return { count: changed, ids: null };
 }
