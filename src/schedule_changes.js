@@ -1,7 +1,7 @@
 // What a write of `sqlane.schedules` does to each row: the values of a new row, and the change of a stored one with
 // its changed fields, its next scheduled time and its due time. Pure: the database time of the write comes in. See
 // docs/design.md › Schedules.
-import { canonicalJson } from './schedule.js';
+import { canonicalJson, labelsJsonOf } from './schedule.js';
 import { dueOf, jitterOffsetOf, nextAndDue } from './schedule_decision.js';
 import { nextTime, storedTimingOf, timingOfStored } from './schedule_timing.js';
 
@@ -21,6 +21,7 @@ import { nextTime, storedTimingOf, timingOfStored } from './schedule_timing.js';
  * @property {number | null} everyMs
  * @property {number | null} everyFromMs
  * @property {string | null} payloadJson As the database gives it back.
+ * @property {Record<string, string>} labels
  * @property {'latest' | 'none'} catchUp
  * @property {'allow' | 'prevent'} overlap
  * @property {number | null} jitterMs
@@ -28,6 +29,7 @@ import { nextTime, storedTimingOf, timingOfStored } from './schedule_timing.js';
  * @property {number | null} nextMs
  * @property {number | null} fireAtMs
  * @property {boolean} paused
+ * @property {import('./store/schedule_labels.js').StoredPause[]} pauses Oldest first.
  */
 
 /**
@@ -38,6 +40,8 @@ import { nextTime, storedTimingOf, timingOfStored } from './schedule_timing.js';
  * @property {number | null} everyMs
  * @property {number | null} everyFromMs
  * @property {string} payloadJson
+ * @property {Record<string, string>} labels
+ * @property {string} labelsJson Canonical: `labelsJsonOf()`.
  * @property {'latest' | 'none'} catchUp
  * @property {'allow' | 'prevent'} overlap
  * @property {number | null} jitterMs
@@ -90,9 +94,13 @@ export function newRowValues(item, dbNowMs) {
     const offsetMs = jitterOffsetOf(item.key, jitterMs);
     const { nextMs, nextDueMs } = nextAndDue(timing, offsetMs, dbNowMs);
 
+    const labels = item.labels ?? {};
+
     return {
         ...timingColumns(timing),
         payloadJson: /** @type {string} */ (item.payloadJson),
+        labels,
+        labelsJson: labelsJsonOf(labels),
         catchUp: item.catchUp ?? 'latest',
         overlap: item.overlap ?? 'allow',
         jitterMs,
@@ -157,6 +165,13 @@ export function rowChange(item, stored, dbNowMs) {
         changedFields.push('payload');
     }
 
+    const labels = item.labels ?? stored.labels;
+    const labelsJson = labelsJsonOf(labels);
+
+    if (labelsJson !== labelsJsonOf(stored.labels)) {
+        changedFields.push('labels');
+    }
+
     const catchUp = item.catchUp ?? stored.catchUp;
     const overlap = item.overlap ?? stored.overlap;
 
@@ -204,6 +219,6 @@ export function rowChange(item, stored, dbNowMs) {
 
     return {
         changedFields,
-        values: { ...columns, payloadJson, catchUp, overlap, jitterMs, offsetMs, nextMs, fireAtMs },
+        values: { ...columns, payloadJson, labels, labelsJson, catchUp, overlap, jitterMs, offsetMs, nextMs, fireAtMs },
     };
 }

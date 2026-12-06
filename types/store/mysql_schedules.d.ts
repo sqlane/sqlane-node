@@ -21,13 +21,17 @@ export declare function readSchedules(executor: Executor, p: string, ids: string
     rows: ScheduleRow[];
 }>;
 /**
- * @param {Executor} executor
- * @param {string} p
+ * @param {{ executor: Executor, p: string, inTransaction: <T>(func: (executor: Executor) => Promise<T>)
+ *     => Promise<T> }} db `executor`: the queue's pool; `inTransaction`: a queue transaction.
  * @param {import('../schedule.js').ScheduleEntry[]} entries
  * @param {() => number} now
  * @returns {Promise<{ clock: import('./fire_slots.js').ClockSample, rows: ScheduleRow[] }>}
  */
-export declare function registerSchedules(executor: Executor, p: string, entries: import('../schedule.js').ScheduleEntry[], now: () => number): Promise<{
+export declare function registerSchedules({ executor, p, inTransaction }: {
+    executor: Executor;
+    p: string;
+    inTransaction: <T>(func: (executor: Executor) => Promise<T>) => Promise<T>;
+}, entries: import('../schedule.js').ScheduleEntry[], now: () => number): Promise<{
     clock: import('./fire_slots.js').ClockSample;
     rows: ScheduleRow[];
 }>;

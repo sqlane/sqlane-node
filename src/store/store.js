@@ -648,7 +648,11 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
         getJob: id => getJob(adapter.queue, family, p, id),
         listJobs: params => listJobs(adapter.queue, family, p, params),
         keyStats: params => keyStats(adapter.queue, family, p, params),
-        registerSchedules: (entries, now) => schedules.registerSchedules(adapter.queue, p, entries, now),
+        registerSchedules: (entries, now) => schedules.registerSchedules(
+            { executor: adapter.queue, p, inTransaction: inQueue },
+            entries,
+            now,
+        ),
         readSchedules: (ids, now) => schedules.readSchedules(adapter.queue, p, ids, now),
         getSchedule: schedule => getSchedule(adapter.queue, family, p, schedule),
         listSchedules: params => listSchedules(adapter.queue, family, p, params),

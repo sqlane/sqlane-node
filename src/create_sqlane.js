@@ -8,7 +8,8 @@ import { dropTables, rollbackMigrations, runMigrations } from './migrations.js';
 import { findSchemaProblems, getMigrationStatus } from './schema_status.js';
 import { DEFAULT_MAX_PAYLOAD_BYTES, DEFAULT_MAX_PROGRESS_BYTES } from './payload.js';
 import { createScheduleReads } from './schedule_reads.js';
-import { createScheduleWrites } from './schedules_api.js';
+import { createScheduleWake, createScheduleWrites } from './schedules_api.js';
+import { createScheduleBulk } from './schedules_bulk.js';
 import { checkServer } from './server_check.js';
 import { createJobsApi } from './jobs_api.js';
 import { createBulk } from './jobs_bulk.js';
@@ -196,6 +197,17 @@ export function createSqlane(options) {
         }
     }
 
+    const bulk = createBulk({
+        store,
+        adapter,
+        tablePrefix,
+        wakeFor,
+        unblockKeys,
+        emit,
+        reportError,
+        logger,
+        notifyChannel,
+    });
     const pauses = createGlobalPauses({
         store,
         adapter,
@@ -338,17 +350,7 @@ export function createSqlane(options) {
             getMigrationStatus: () => getMigrationStatus(adapter, tablePrefix, { installedVersion }),
             findSchemaProblems: () => findSchemaProblems(adapter, tablePrefix, { installedVersion }),
         },
-        jobs: createJobsApi(store, createBulk({
-            store,
-            adapter,
-            tablePrefix,
-            wakeFor,
-            unblockKeys,
-            emit,
-            reportError,
-            logger,
-            notifyChannel,
-        })),
+        jobs: createJobsApi(store, bulk),
         schedules: Object.freeze({
             ...createScheduleReads({ store }),
             ...createScheduleWrites({
@@ -361,7 +363,23 @@ export function createSqlane(options) {
                 attached: () => attached,
                 reportError,
             }),
-            ...pauses.schedules,
+            ...createScheduleBulk({
+                adapter,
+                tablePrefix,
+                defaults,
+                maxPayloadBytes,
+                notifyChannel,
+                wake: createScheduleWake({
+                    adapter,
+                    notifyChannel,
+                    hintChannel,
+                    attached: () => attached,
+                    reportError,
+                }),
+                onCreated,
+                wakeFor,
+                cancels: bulk,
+            }),
         }),
     };
 

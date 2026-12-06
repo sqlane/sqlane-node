@@ -24,6 +24,14 @@ export type ScheduleWritesParams = {
     reportError: (operation: string, error: unknown) => void;
 };
 /**
+ * After a write that changed a lane's rows: the runners of the lane read it again. PostgreSQL NOTIFY came in the
+ * transaction; else a hint, after the commit when the adapter knows it.
+ * @param {Pick<ScheduleWritesParams, 'adapter' | 'notifyChannel' | 'hintChannel' | 'attached' | 'reportError'>} params
+ * @returns {(connection: unknown, lane: string, owned: boolean) => void} `owned`: the write ran in a transaction of
+ *     sqlane's own: committed.
+ */
+export declare function createScheduleWake({ adapter, notifyChannel, hintChannel, attached, reportError }: Pick<ScheduleWritesParams, 'adapter' | 'notifyChannel' | 'hintChannel' | 'attached' | 'reportError'>): (connection: unknown, lane: string, owned: boolean) => void;
+/**
  * @param {ScheduleWritesParams} params
  * @returns {Pick<import('./sqlane.js').SqlaneSchedules, 'create' | 'createMany' | 'upsert' | 'upsertMany' | 'update'
  *     | 'updateMany'>}

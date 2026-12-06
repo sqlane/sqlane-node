@@ -305,55 +305,6 @@ async function pausedAtOf(p) {
 }
 
 /**
- * @param {string} p
- * @returns {Promise<number>} The updated_at of the one schedule, as epoch ms.
- */
-async function updatedAtOf(p) {
-    const ms = database.family === 'postgres'
-        ? 'floor(EXTRACT(EPOCH FROM updated_at) * 1000)::bigint'
-        : 'TIMESTAMPDIFF(MICROSECOND, \'1970-01-01\', updated_at) DIV 1000';
-    const [row] = await database.query(`SELECT ${ms} AS ms FROM ${p}schedules`);
-
-    return Number(row.ms);
-}
-
-/**
- * @param {unknown} value
- * @returns {number | null}
- */
-function msOf(value) {
-    return value === null ? null : Number(value);
-}
-
-/**
- * @param {string} p
- * @returns {Promise<{ id: unknown, lane: unknown, key: unknown, lastSlotMs: number | null, createdMs: number,
- *     pausedMs: number | null }[]>} The rows of the schedules: their times as epoch ms.
- */
-async function scheduleRows(p) {
-    const ms = (/** @type {string} */ column) => (database.family === 'postgres'
-        ? `floor(EXTRACT(EPOCH FROM ${column}) * 1000)::bigint`
-        : `TIMESTAMPDIFF(MICROSECOND, '1970-01-01', ${column}) DIV 1000`);
-    const key = database.family === 'postgres' ? 'key' : '`key`';
-    const rows = await database.query(`SELECT id, lane, ${key} AS schedule_key, ${ms('last_slot_at')} AS last_slot_ms,
-        ${ms('created_at')} AS created_ms, ${ms('paused_at')} AS paused_ms FROM ${p}schedules ORDER BY id`);
-    return rows.map(row => ({
-        id: row.id,
-        lane: row.lane,
-        key: row.schedule_key,
-        lastSlotMs: msOf(row.last_slot_ms),
-        createdMs: Number(row.created_ms),
-        pausedMs: msOf(row.paused_ms),
-    }));
-}
-
-/** @type {Record<'mysql' | 'postgres', (p: string) => string>} The cursor of every schedule in 2100 */
-const FAR_CURSOR_SQL = {
-    mysql: p => `UPDATE ${p}schedules SET last_slot_at = '2100-01-01 00:00:00'`,
-    postgres: p => `UPDATE ${p}schedules SET last_slot_at = '2100-01-01T00:00:00Z'`,
-};
-
-/**
  * Waits for the condition, up to a timeout.
  * @param {() => boolean} condition
  * @param {number} [timeoutMs]
@@ -368,104 +319,6 @@ async function waitUntil(condition, timeoutMs = 5000) {
         await sleep(10);
     }
 }
-
-describe('the pauses of the schedules in the store', () => {
-    const daily = { id: 'a:k', lane: 'a', key: 'k' };
-
-    test('pauseSchedule: no row, a paused row created at the pause, with no timing; a row, paused once', async () => {
-        const { p, store } = await freshTables();
-
-        await store.pauseSchedule(daily);
-
-        const [created] = await scheduleRows(p);
-
-        expect(created).toStrictEqual({
-            id: 'a:k',
-            lane: 'a',
-            key: 'k',
-            lastSlotMs: null,
-            createdMs: expect.any(Number),
-            pausedMs: created.createdMs,
-        });
-        expect(Math.abs(created.createdMs - Date.now())).toBeLessThan(5000);
-
-        await sleep(5);
-        await store.pauseSchedule(daily);
-        await expect(scheduleRows(p)).resolves.toStrictEqual([created]);
-    });
-
-    test('resumeSchedule: the latest handled time moves to now, the pause goes; an unpaused row or no row: false',
-        async () => {
-            const { p, store } = await freshTables();
-
-            await store.pauseSchedule(daily);
-
-            const [paused] = await scheduleRows(p);
-
-            await sleep(20);
-            await expect(store.resumeSchedule('a:k')).resolves.toBe(true);
-
-            const [resumed] = await scheduleRows(p);
-
-            expect(resumed.pausedMs).toBeNull();
-            expect(resumed.lastSlotMs).toBeGreaterThan(paused.createdMs);
-            await expect(store.resumeSchedule('a:k')).resolves.toBe(false);
-            await expect(scheduleRows(p)).resolves.toStrictEqual([resumed]);
-            await expect(store.resumeSchedule('b:k')).resolves.toBe(false);
-        });
-
-    test('pauseSchedule: updated_at moves when it pauses, not when the row was paused already', async () => {
-        const { p, store } = await freshTables();
-
-        await store.pauseSchedule(daily);
-        await store.resumeSchedule('a:k');
-
-        const resumed = await updatedAtOf(p);
-
-        await sleep(20);
-        await store.pauseSchedule(daily);
-
-        const paused = await updatedAtOf(p);
-
-        expect(paused).toBeGreaterThan(resumed);
-        await sleep(20);
-        await store.pauseSchedule(daily);
-        await expect(updatedAtOf(p)).resolves.toBe(paused);
-    });
-
-    test('resumeSchedule: a latest handled time ahead of now stays', async () => {
-        const { p, store } = await freshTables();
-
-        await store.pauseSchedule(daily);
-        await database.query(FAR_CURSOR_SQL[database.family](p));
-        await store.resumeSchedule('a:k');
-        await expect(scheduleRows(p)).resolves.toMatchObject([{ lastSlotMs: Date.UTC(2100, 0, 1), pausedMs: null }]);
-    });
-
-    test('removeSchedule: the row goes, paused or not; no row: false', async () => {
-        const { p, store } = await freshTables();
-
-        await store.pauseSchedule(daily);
-        await expect(store.removeSchedule('a:k')).resolves.toBe(true);
-        await expect(store.removeSchedule('a:k')).resolves.toBe(false);
-        await expect(scheduleRows(p)).resolves.toStrictEqual([]);
-    });
-
-    test('with a connection: in its transaction, rolled back with it', async () => {
-        const { p, store } = await freshTables();
-        const connection = await testAdapter.connect();
-
-        try {
-            await connection.begin();
-            await store.pauseSchedule(daily, connection.raw);
-            await connection.rollback();
-        } finally {
-            connection.release();
-        }
-
-        await expect(scheduleRows(p)).resolves.toStrictEqual([]);
-    });
-});
 
 /** A read of the blocked jobs before any probe (the pauses checked in SQL), and after one (the lanes that it saw) */
 const PROBED = ['no probe yet', 'after a probe'];
@@ -1006,50 +859,57 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
             lane: 'a',
         })).rejects.toThrow(ConfigError);
         await expect(sqlane.lanes.stats()).rejects.toThrow(`lanes.stats(): ${message}`);
-        await expect(sqlane.schedules.pauseGlobally({ lane: 'a', key: 'k' }))
-            .rejects.toThrow(`schedules.pauseGlobally(): ${message}`);
         await expect(sqlane.schedules.list()).rejects.toThrow(`schedules.list: ${message}`);
-        await expect(sqlane.schedules.remove({ lane: 'a', key: 'k' })).resolves.toStrictEqual({ removed: false });
     });
 });
 
 // The schedules fire each second: their tests wait for a few times
-describe('sqlane.schedules.pauseGlobally(), resumeGlobally() and remove()', { timeout: 15_000 }, () => {
-    test('a paused schedule: no process fires it, no event; get() tells it; resume: it fires from now, no catch-up',
+describe('sqlane.schedules.pause(), resume() and remove() of code-defined schedules', { timeout: 15_000 }, () => {
+    test('a paused schedule: no process fires it; get() tells it; resume: it fires from then on, no catch-up',
         async () => {
             const tick = schedule('ticked', { every: '1s' });
             const first = await freshSqlane();
             const second = await freshSqlane({}, first.p);
+            const target = { connection: testAdapter.pool, schedule: tick, reason: 'ops' };
 
             runnerOf(first.sqlane).mount([tick]);
             runnerOf(second.sqlane).mount([tick]);
-            await first.sqlane.schedules.pauseGlobally(tick);
             await Promise.all([runnerOf(first.sqlane).start(), runnerOf(second.sqlane).start()]);
+            await expect(first.sqlane.schedules.pause(target))
+                .resolves.toStrictEqual({ matchedCount: 1, affectedCount: 1, notFound: [] });
+            // A fire in flight at the pause ends first
+            await sleep(300);
+
+            const before = (await jobIds(first.p)).length;
+            const firedBefore = firesOf(first.events) + firesOf(second.events);
+
             await sleep(2500);
-            expect(firesOf(first.events) + firesOf(second.events)).toBe(0);
-            await expect(jobIds(first.p)).resolves.toStrictEqual([]);
+            await expect(jobIds(first.p)).resolves.toHaveLength(before);
+            expect(firesOf(first.events) + firesOf(second.events)).toBe(firedBefore);
             await expect(first.sqlane.schedules.get({ schedule: tick })).resolves.toMatchObject({
                 lane: 'ticked',
                 key: 'k',
                 timing: { cron: null, timeZone: null, every: 1000, everyFrom: new Date(0) },
                 nextScheduledAt: null,
                 paused: true,
-                pauses: [{ reason: 'paused_globally', pausedAt: expect.any(Date) }],
+                pauses: [{ reason: 'ops', pausedAt: expect.any(Date) }],
             });
 
             const resumedAt = Date.now();
 
-            await second.sqlane.schedules.resumeGlobally({ lane: 'ticked', key: 'k' });
-            await waitUntil(() => firesOf(first.events) + firesOf(second.events) > 0);
+            await expect(second.sqlane.schedules.resume({ ...target, schedule: { lane: 'ticked', key: 'k' } }))
+                .resolves.toStrictEqual({ matchedCount: 1, affectedCount: 1, notFound: [] });
+            await waitUntil(() => firesOf(first.events) + firesOf(second.events) > firedBefore);
             await expect(first.sqlane.schedules.get({ schedule: tick })).resolves.toMatchObject({
                 paused: false, pauses: [], nextScheduledAt: expect.any(Date),
             });
 
-            // The times of the pause are not caught up: each job is of a time after the resume, but the one in progress
-            const slots = (await jobIds(first.p)).map(id => Date.parse(id.slice(id.lastIndexOf(':schedule:k:') + 12)));
+            // The times of the pause are not caught up: each new job is of a time after the resume
+            const slots = (await jobIds(first.p)).slice(before)
+                .map(id => Date.parse(id.slice(id.lastIndexOf(':schedule:k:') + 12)));
 
             expect(slots.length).toBeGreaterThan(0);
-            expect(Math.min(...slots)).toBeGreaterThanOrEqual(resumedAt - 1000);
+            expect(Math.min(...slots)).toBeGreaterThan(resumedAt - 1000);
         });
 
     test('the schedules of a paused lane go on: their jobs wait pending', async () => {
@@ -1066,58 +926,42 @@ describe('sqlane.schedules.pauseGlobally(), resumeGlobally() and remove()', { ti
         await expect(statuses(p)).resolves.toMatchObject({ [job]: 'pending' });
     });
 
-    test('paused by its lane and key before the first deploy: a row with no timing; mounted, it does not fire, and '
-        + 'its definition is stored; resumed, it fires', async () => {
-        const { p, sqlane, events } = await freshSqlane();
-
-        await sqlane.schedules.pauseGlobally({ lane: 'early', key: 'k' });
-        await expect(sqlane.schedules.get({ schedule: { lane: 'early', key: 'k' } })).resolves.toMatchObject({
-            timing: { cron: null, timeZone: null, every: null, everyFrom: null },
-            nextScheduledAt: null,
-            paused: true,
-        });
-
-        runnerOf(sqlane).mount([schedule('early', { every: '1s' })]);
-        await runnerOf(sqlane).start();
-        await sleep(2200);
-        expect(firesOf(events)).toBe(0);
-        await expect(sqlane.schedules.get({ schedule: { lane: 'early', key: 'k' } })).resolves.toMatchObject({
-            timing: { every: 1000 }, nextScheduledAt: null, paused: true,
-        });
-
-        await sqlane.schedules.resumeGlobally({ lane: 'early', key: 'k' });
-        await waitUntil(() => firesOf(events) > 0);
-        await expect(sqlane.schedules.get({ schedule: { lane: 'early', key: 'k' } })).resolves.toMatchObject({
-            paused: false, nextScheduledAt: expect.any(Date),
-        });
-        await expect(jobIds(p)).resolves.toHaveLength(1);
-    });
-
-    test('resume of a schedule that is not paused, or with no row: nothing changes', async () => {
+    test('a schedule with no row yet: a pause creates none, and throws or reports it', async () => {
         const { sqlane } = await freshSqlane();
-        const daily = schedule('daily', { cron: '0 6 * * *' });
+        const target = { connection: testAdapter.pool, schedule: { lane: 'early', key: 'k' }, reason: 'ops' };
 
-        await sqlane.schedules.resumeGlobally(daily);
+        await expect(sqlane.schedules.pause(target)).rejects.toMatchObject({
+            name: 'ScheduleNotFoundError', schedules: [{ lane: 'early', key: 'k' }],
+        });
+        await expect(sqlane.schedules.pause({ ...target, ifNotFound: 'report' })).resolves.toStrictEqual({
+            matchedCount: 0, affectedCount: 0, notFound: [{ lane: 'early', key: 'k' }],
+        });
+        await expect(sqlane.schedules.resume({ ...target, ifNotFound: 'report' })).resolves.toStrictEqual({
+            matchedCount: 0, affectedCount: 0, notFound: [{ lane: 'early', key: 'k' }],
+        });
         await expect(sqlane.schedules.list()).resolves.toStrictEqual({ schedules: [], nextCursor: null });
-        await sqlane.schedules.pauseGlobally(daily);
-        await sqlane.schedules.resumeGlobally(daily);
-
-        const before = await sqlane.schedules.list();
-
-        await sqlane.schedules.resumeGlobally(daily);
-        await expect(sqlane.schedules.list()).resolves.toStrictEqual(before);
     });
 
-    test('remove: the row goes; a schedule still mounted gets it back at its next fire, not paused', async () => {
+    test('remove: a code-defined one only with allowCodeDefined; mounted, it gets its row back at its next fire, '
+        + 'not paused', async () => {
         const { sqlane, events } = await freshSqlane();
         const tick = schedule('removed', { every: '1s' });
+        const target = { connection: testAdapter.pool, schedule: tick };
 
-        await sqlane.schedules.pauseGlobally(tick);
         runnerOf(sqlane).mount([tick]);
         await runnerOf(sqlane).start();
-        await expect(sqlane.schedules.remove(tick)).resolves.toStrictEqual({ removed: true });
-        await expect(sqlane.schedules.remove({ lane: 'removed', key: 'k' })).resolves.toStrictEqual({ removed: false });
-        await waitUntil(() => firesOf(events) > 0);
-        await expect(sqlane.schedules.get({ schedule: tick })).resolves.toMatchObject({ paused: false });
+        await sqlane.schedules.pause({ ...target, reason: 'ops' });
+        await expect(sqlane.schedules.remove(target)).rejects.toMatchObject({
+            name: 'ScheduleDefinedInCodeError', schedules: [{ lane: 'removed', key: 'k' }],
+        });
+        await expect(sqlane.schedules.remove({ ...target, allowCodeDefined: true })).resolves.toStrictEqual({
+            matchedCount: 1, affectedCount: 1, notFound: [], cancelledJobCount: 0,
+        });
+        await expect(sqlane.schedules.get({ schedule: tick })).resolves.toBeNull();
+
+        const before = firesOf(events);
+
+        await waitUntil(() => firesOf(events) > before);
+        await expect(sqlane.schedules.get({ schedule: tick })).resolves.toMatchObject({ paused: false, pauses: [] });
     });
 });

@@ -30,6 +30,16 @@ export function scheduledDedupeKeyOf(key, scheduledMs) {
 }
 
 /**
+ * The dedupe key of a run-now job (its id without the lane).
+ * @param {string} key
+ * @param {string} ulid Its time: the database time of the call.
+ * @returns {string}
+ */
+export function runNowDedupeKeyOf(key, ulid) {
+    return `${SCHEDULE_DEDUPE_PREFIX}${key}:run_now:${ulid}`;
+}
+
+/**
  * @param {string} jobId Any job id.
  * @returns {ScheduleJobRef | null} Null: not the job of a schedule, or a keyless one of 9.x.
  */

@@ -27,8 +27,8 @@ export async function checkScheduleWrites(sqlane, pool, inTransaction) {
     const get = (/** @type {string} */ key) => sqlane.schedules.get({ schedule: { lane: 'schedule_check', key } });
     const keys = async () => (await sqlane.schedules.list({ filter: { lane } })).schedules.map(({ key }) => key);
 
-    await expect(sqlane.schedules.create({ connection: pool, schedule: item('a') })).resolves
-        .toMatchObject({ outcome: 'created' });
+    await expect(sqlane.schedules.create({ connection: pool, schedule: item('a', { labels: { team: 'x' } }) }))
+        .resolves.toMatchObject({ outcome: 'created' });
     await inTransaction(async (transaction) => {
         await expect(sqlane.schedules.create({ connection: transaction, schedule: item('b') })).resolves
             .toMatchObject({ outcome: 'created' });
@@ -41,7 +41,40 @@ export async function checkScheduleWrites(sqlane, pool, inTransaction) {
             .resolves.toMatchObject({ outcome: 'updated', changedFields: ['payload'] });
     });
     await expect(keys()).resolves.toStrictEqual(['a', 'b']);
-    await expect(get('a')).resolves.toMatchObject({ payload: 'y' });
+    await expect(get('a')).resolves.toMatchObject({ payload: 'y', labels: { team: 'x' } });
+
+    // pause, resume, remove, runNow, moveToLane: a refusal leaves the transaction usable, the rest commits with it
+    const runNowJobs = async () => (await sqlane.jobs.list({ lane, scheduleKey: 'a' })).jobs.length;
+    const moved = testLane('schedule_moved');
+
+    await inTransaction(async (transaction) => {
+        await expect(sqlane.schedules.pause({ connection: transaction, reason: 'ops',
+            schedules: [{ lane, key: 'a' }, { lane, key: 'z' }] })).rejects.toThrow(ScheduleNotFoundError);
+        await expect(sqlane.schedules.runNow({ connection: transaction, schedule: { lane, key: 'z' } }))
+            .rejects.toThrow(ScheduleNotFoundError);
+        await expect(sqlane.schedules.pause({ connection: transaction, reason: 'ops',
+            matching: { lane, labels: { team: 'x' } } })).resolves.toStrictEqual({ matchedCount: 1, affectedCount: 1,
+            notFound: [] });
+        await expect(sqlane.schedules.runNow({ connection: transaction, schedule: { lane, key: 'a' } })).resolves
+            .toMatchObject({ jobId: expect.stringMatching(/^schedule_check:schedule:a:run_now:[0-9A-Z]{26}$/) });
+        await expect(sqlane.schedules.remove({ connection: transaction, schedule: { lane, key: 'b' } })).resolves
+            .toMatchObject({ matchedCount: 1, affectedCount: 1 });
+    });
+    await expect(get('a')).resolves.toMatchObject({ paused: true, pauses: [{ reason: 'ops' }] });
+    await expect(get('b')).resolves.toBeNull();
+    await expect(runNowJobs()).resolves.toBe(1);
+
+    // Rolled back: nothing
+    await expect(inTransaction(async (transaction) => {
+        await sqlane.schedules.resume({ connection: transaction, schedule: { lane, key: 'a' }, reason: 'ops' });
+        await sqlane.schedules.runNow({ connection: transaction, schedule: { lane, key: 'a' } });
+        await expect(sqlane.schedules.moveToLane({ connection: transaction, from: lane, to: moved })).resolves
+            .toMatchObject({ movedCount: 1 });
+        throw new Error('rollback');
+    })).rejects.toThrow('rollback');
+    await expect(get('a')).resolves.toMatchObject({ paused: true });
+    await expect(runNowJobs()).resolves.toBe(1);
+    await expect(sqlane.schedules.list({ filter: { lane: moved } })).resolves.toMatchObject({ schedules: [] });
 
     // Fired once committed; a rolled-back write fires nothing
     const runner = runnerOf(sqlane);

@@ -6,6 +6,10 @@ export type ScheduleCopy = {
     everyMs: number | null;
     everyFromMs: number | null;
     payloadJson: string;
+    /**
+     * Canonical: `labelsJsonOf()`.
+     */
+    labelsJson: string;
     catchUp: 'latest' | 'none';
     overlap: 'allow' | 'prevent';
     jitterMs: number | null;
@@ -60,6 +64,7 @@ export type ScheduleEntry = {
  * @property {number | null} everyMs
  * @property {number | null} everyFromMs
  * @property {string} payloadJson
+ * @property {string} labelsJson Canonical: `labelsJsonOf()`.
  * @property {'latest' | 'none'} catchUp
  * @property {'allow' | 'prevent'} overlap
  * @property {number | null} jitterMs
@@ -112,11 +117,17 @@ export declare function parseJitter(jitter: unknown, timing: import('./schedule_
  */
 export declare function canonicalJson(value: unknown): string;
 /**
- * The hash of a definition, for its stored copy: SHA-256 of its normalized timing, payload and settings.
+ * The labels of a schedule as stored: JSON with the names sorted, so equal labels give equal text.
+ * @param {Readonly<Record<string, string>> | null | undefined} labels
+ * @returns {string} `{}` for none.
+ */
+export declare function labelsJsonOf(labels: Readonly<Record<string, string>> | null | undefined): string;
+/**
+ * The hash of a definition, for its stored copy: SHA-256 of its normalized timing, payload, labels and settings.
  * @param {Omit<ScheduleCopy, 'hash' | 'offsetMs' | 'everyFromMs'>} copy
  * @returns {string} 64 hex characters.
  */
-export declare function definitionHashOf({ cron, timeZone, everyMs, payloadJson, catchUp, overlap, jitterMs }: Omit<ScheduleCopy, 'hash' | 'offsetMs' | 'everyFromMs'>): string;
+export declare function definitionHashOf({ cron, timeZone, everyMs, payloadJson, labelsJson, catchUp, overlap, jitterMs }: Omit<ScheduleCopy, 'hash' | 'offsetMs' | 'everyFromMs'>): string;
 export type CheckedSchedule = {
     lane: string;
     key: string;

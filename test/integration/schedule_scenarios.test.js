@@ -135,6 +135,9 @@ describe('Q15: a daily 02:30 Europe/Berlin on the night of the fall back (25 Oct
 const digest = testLane('digest');
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
+const SECOND_LATER_SQL = isPostgres
+    ? 'clock_timestamp() + interval \'1 second\''
+    : 'UTC_TIMESTAMP(3) + INTERVAL 1 SECOND';
 
 /**
  * @param {string} column
@@ -165,6 +168,8 @@ async function waitFor(condition, timeoutMs = 8000) {
 
 /** The key column, quoted */
 const KEY = isPostgres ? 'key' : '`key`';
+/** MariaDB 11.8 (innodb_snapshot_isolation): a locking read of a row changed since the snapshot fails */
+const SNAPSHOT_ISOLATION = inject('databaseName') === 'mariadb-11.8';
 /** Sets the isolation of the next transaction of a connection: the default of MySQL and MariaDB, explicit */
 const REPEATABLE_READ = isPostgres
     ? 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED'
@@ -898,4 +903,532 @@ test('the lane of a write is a lane definition: a name is for update only', asyn
         schedule: /** @type {any} */ ({ ...item('a'), lane: 'digest' }) })).rejects.toMatchObject({
         invalidFields: [{ field: 'lane' }] });
     expect(defineLane).toBeTypeOf('function');
+});
+
+describe('S2: tenant-configured reports with a typed payload', () => {
+    test('two configs of tenant 812 with the same timing are two schedules; found by label, no other tenant read; the '
+        + 'handler gets the payload, its time and its schedule', async () => {
+        const { sqlane } = await freshSqlane();
+        const buildReport = defineLane({ name: 'build_report' });
+        const monday = { cron: '0 7 * * 1', timeZone: 'America/Chicago' };
+        const config = (/** @type {number} */ id, /** @type {number} */ tenantId) => ({
+            lane: buildReport,
+            key: `config:${id}`,
+            timing: monday,
+            payload: { reportConfigId: id, format: 'pdf', recipients: [`r${id}@x.test`] },
+            labels: { tenant: String(tenantId) },
+        });
+
+        await sqlane.schedules.createMany({ connection: testAdapter.pool,
+            schedules: [config(1, 812), config(2, 812), config(3, 9)] });
+
+        const page = await sqlane.schedules.list({ filter: { labels: { tenant: '812' } } });
+
+        expect(page.schedules.map(({ key }) => key)).toStrictEqual(['config:1', 'config:2']);
+        expect(page.schedules[0].nextScheduledAt).toStrictEqual(page.schedules[1].nextScheduledAt);
+        await expect(sqlane.schedules.get({ schedule: { lane: buildReport, key: 'config:2' } })).resolves
+            .toMatchObject({ payload: { reportConfigId: 2, format: 'pdf', recipients: ['r2@x.test'] } });
+
+        /** @type {any[]} */
+        const ran = [];
+        const runner = runnerOf(sqlane);
+
+        runner.mount([handle(buildReport, async (/** @type {any} */ { payload, job }) => {
+            ran.push({ payload, schedule: job.schedule });
+        })]);
+        await runner.start();
+        await sqlane.schedules.runNow({ connection: testAdapter.pool, schedule: { lane: buildReport, key: 'config:2' } });
+        await waitFor(() => ran.length === 1);
+        expect(ran[0]).toMatchObject({ payload: { reportConfigId: 2 },
+            schedule: { key: 'config:2', addedBy: 'run_now', scheduledAt: expect.any(Date) } });
+    });
+});
+
+describe('S5: deleting together with the owning row', () => {
+    test('a tenant closes: its schedules removed by label in the app\'s transaction; a rollback restores them with '
+        + 'their pauses and next times; waiting jobs cancelled', async () => {
+        const { sqlane, p } = await freshSqlane();
+
+        await query(`CREATE TABLE ${p}app_rows (id bigint PRIMARY KEY)`);
+        await sqlane.schedules.createMany({ connection: testAdapter.pool, schedules: [
+            item('user:1', { labels: { tenant: '812' } }),
+            item('user:2', { labels: { tenant: '812' } }),
+            item('user:3', { labels: { tenant: '9' } }),
+        ] });
+        await sqlane.schedules.pause({ connection: testAdapter.pool, schedule: { lane: digest, key: 'user:2' },
+            reason: 'holiday' });
+
+        const { jobId } = await sqlane.schedules.runNow({ connection: testAdapter.pool,
+            schedule: { lane: digest, key: 'user:1' } });
+        const before = await query(`SELECT id, paused_at, next_scheduled_at, fire_at, pauses FROM ${p}schedules
+            ORDER BY id`);
+        const remove = (/** @type {unknown} */ connection) => sqlane.schedules.remove({ connection,
+            matching: { labels: { tenant: '812' } }, cancelWaitingJobs: true });
+
+        await expect(inAppTransaction(p, remove, { commit: false })).resolves.toMatchObject({ thrown: null,
+            value: { matchedCount: 2, affectedCount: 2, cancelledJobCount: 1 } });
+        await expect(query(`SELECT id, paused_at, next_scheduled_at, fire_at, pauses FROM ${p}schedules ORDER BY id`))
+            .resolves.toStrictEqual(before);
+        await expect(sqlane.jobs.get(jobId)).resolves.toMatchObject({ status: 'pending' });
+
+        await expect(inAppTransaction(p, remove)).resolves.toMatchObject({ value: { affectedCount: 2 } });
+        await expect(sqlane.schedules.list()).resolves.toMatchObject({ schedules: [{ key: 'user:3' }] });
+        await expect(sqlane.jobs.get(jobId)).resolves.toMatchObject({ status: 'failed',
+            lastError: { message: 'Cancelled by schedules.remove()' } });
+        // One config deleted that does not exist: an error, or a result that says so
+        await expect(sqlane.schedules.remove({ connection: testAdapter.pool, schedule: { lane: digest, key: 'user:1' } }))
+            .rejects.toMatchObject({ name: 'ScheduleNotFoundError' });
+        await expect(sqlane.schedules.remove({ connection: testAdapter.pool, schedule: { lane: digest, key: 'user:1' },
+            ifNotFound: 'report' })).resolves.toMatchObject({ notFound: [{ lane: 'digest', key: 'user:1' }] });
+    });
+
+    test('a fire holding the row at the remove: the remove waits for it; after the commit no job is added', async () => {
+        const { hooks, lockedOnce, letGo } = holdFirstLock();
+        const { sqlane, p } = await freshSqlane({ timings: { scheduleFiring: { hooks } } });
+
+        await sqlane.schedules.create({ connection: testAdapter.pool,
+            schedule: item('user:5', { timing: { every: '1s' } }) });
+
+        const runner = runnerOf(sqlane);
+
+        runner.mount([defineScheduleFiring(digest)]);
+        await runner.start();
+        await lockedOnce;
+
+        const remove = sqlane.schedules.remove({ connection: testAdapter.pool,
+            schedule: { lane: digest, key: 'user:5' } });
+
+        // Waits for the fire
+        await expect(Promise.race([remove, sleep(300, 'waiting')])).resolves.toBe('waiting');
+        letGo();
+        await remove;
+
+        const count = (await jobsOf(p)).length;
+
+        expect(count).toBeLessThanOrEqual(1);
+        await sleep(2500);
+        await expect(jobsOf(p)).resolves.toHaveLength(count);
+    });
+
+    test.runIf(!SNAPSHOT_ISOLATION)('in the app\'s transaction (REPEATABLE READ on MySQL and MariaDB) with '
+        + 'cancelWaitingJobs: the job of the fire that the remove waited for is cancelled too', async () => {
+        const { removed, p } = await removeDuringFire();
+
+        expect(removed).toMatchObject({ affectedCount: 1, cancelledJobCount: 1 });
+        await sleep(1500);
+        await expect(jobsOf(p)).resolves.toMatchObject([{ status: 'failed' }]);
+        await expect(jobsOf(p)).resolves.toHaveLength(1);
+    });
+
+    test.runIf(SNAPSHOT_ISOLATION)('MariaDB 11.8, REPEATABLE READ: the row changed since the snapshot of the app\'s '
+        + 'transaction: ER_CHECKREAD, to restart it', async () => {
+        const { thrown } = await removeDuringFire();
+
+        expect(thrown).toMatchObject({ code: 'ER_CHECKREAD' });
+    });
+});
+
+/**
+ * A remove with cancelWaitingJobs in the app's REPEATABLE READ transaction (READ COMMITTED on PostgreSQL), after a read
+ * of its own, while a fire of the row holds it: the fire commits a job, then the remove runs; committed.
+ * @returns {Promise<{ removed: unknown, thrown: unknown, p: string }>}
+ */
+async function removeDuringFire() {
+    const { hooks, lockedOnce, letGo } = holdFirstLock();
+    const { sqlane, p } = await freshSqlane({ timings: { scheduleFiring: { hooks } } });
+
+    await sqlane.schedules.create({ connection: testAdapter.pool,
+        schedule: item('user:5', { timing: { every: '1s' } }) });
+
+    const runner = runnerOf(sqlane);
+    const connection = await testAdapter.connect();
+    let removed = null;
+    let thrown = null;
+
+    runner.mount([defineScheduleFiring(digest)]);
+    await runner.start();
+    await lockedOnce;
+
+    try {
+        await connection.execute(REPEATABLE_READ);
+        await connection.begin();
+        // The app read first: its snapshot is from before the fire's commit
+        await connection.execute(`SELECT count(*) FROM ${p}schedules`);
+
+        const remove = sqlane.schedules.remove({ connection: connection.raw,
+            schedule: { lane: digest, key: 'user:5' }, cancelWaitingJobs: true });
+
+        await sleep(300);
+        letGo();
+
+        try {
+            removed = await remove;
+        } catch (error) {
+            thrown = error;
+        }
+
+        await connection.commit();
+    } finally {
+        connection.release();
+    }
+
+    return { removed, thrown, p };
+}
+
+describe('S9: pausing and resuming one and many', () => {
+    test('(a) a user pauses over a holiday; (b) a tenant in the app\'s transaction, by label; (c) ops, a whole lane '
+        + 'in batches; a resume of one reason leaves the others', async () => {
+        const { sqlane, p } = await freshSqlane();
+        const reports = defineLane({ name: 'build_report' });
+
+        await query(`CREATE TABLE ${p}app_rows (id bigint PRIMARY KEY)`);
+        await sqlane.schedules.createMany({ connection: testAdapter.pool, schedules: [
+            item('user:48213', { labels: { tenant: '812' } }),
+            item('user:7', { labels: { tenant: '812' } }),
+        ] });
+        await sqlane.schedules.createMany({ connection: testAdapter.pool, schedules: [
+            { ...item('config:1', { labels: { tenant: '812' } }), lane: reports },
+            { ...item('config:2', { labels: { tenant: '9' } }), lane: reports },
+        ] });
+
+        // (a)
+        await sqlane.schedules.pause({ connection: testAdapter.pool, schedule: { lane: digest, key: 'user:48213' },
+            reason: 'holiday' });
+        // (b): with the app's write, rolled back first
+        const billing = (/** @type {unknown} */ connection) => sqlane.schedules.pause({ connection,
+            matching: { labels: { tenant: '812' } }, reason: 'billing' });
+
+        await inAppTransaction(p, billing, { commit: false });
+        await expect(sqlane.schedules.list({ filter: { paused: true } })).resolves.toMatchObject({
+            schedules: [{ key: 'user:48213' }] });
+        await expect(inAppTransaction(p, billing)).resolves.toMatchObject({ value: { matchedCount: 3,
+            affectedCount: 3 } });
+        // (c)
+        await expect(sqlane.schedules.pause({ mode: 'batches', matching: { lane: reports }, reason: 'incident' }))
+            .resolves.toMatchObject({ matchedCount: 2, affectedCount: 2 });
+
+        const pausesOf = async () => Object.fromEntries((await sqlane.schedules.list()).schedules.map(row => [
+            row.key, row.pauses.map(pause => pause.reason)]));
+
+        await expect(pausesOf()).resolves.toStrictEqual({ 'config:1': ['billing', 'incident'],
+            'config:2': ['incident'], 'user:48213': ['holiday', 'billing'], 'user:7': ['billing'] });
+
+        await sqlane.schedules.resume({ mode: 'batches', matching: { lane: reports }, reason: 'incident' });
+        await sqlane.schedules.resume({ connection: testAdapter.pool, matching: { labels: { tenant: '812' } },
+            reason: 'billing' });
+        await expect(pausesOf()).resolves.toStrictEqual({ 'config:1': [], 'config:2': [], 'user:48213': ['holiday'],
+            'user:7': [] });
+
+        const listed = (await sqlane.schedules.list()).schedules;
+
+        expect(listed.map(row => [row.key, row.paused, row.nextScheduledAt === null])).toStrictEqual([
+            ['config:1', false, false], ['config:2', false, false], ['user:48213', true, true], ['user:7', false, false],
+        ]);
+    });
+
+    test('(a) the resume on 10 January, from a job delayed until then: the schedule fires again from then on',
+        async () => {
+            const { sqlane } = await freshSqlane();
+            const resumeDigest = defineLane({ name: 'resume_digest' });
+            const runner = runnerOf(sqlane);
+            const target = { schedule: { lane: digest, key: 'user:48213' }, reason: 'holiday' };
+
+            await sqlane.schedules.create({ connection: testAdapter.pool, schedule: item('user:48213') });
+            await sqlane.schedules.pause({ ...target, connection: testAdapter.pool });
+            runner.mount([handle(resumeDigest, async () => {
+                await sqlane.schedules.resume({ ...target, connection: testAdapter.pool });
+            })]);
+            await runner.start();
+
+            const before = await dbNow();
+
+            await sqlane.enqueue(testAdapter.pool, resumeDigest, {}, { runAt: new Date(before + 1000) });
+            await expect(getDigest(sqlane, 'user:48213')).resolves.toMatchObject({ paused: true });
+            await waitFor(async () => !(await getDigest(sqlane, 'user:48213'))?.paused);
+
+            const { nextScheduledAt } = /** @type {any} */ (await getDigest(sqlane, 'user:48213'));
+
+            // The first 08:00 Kolkata after the resume, a second or more after the enqueue
+            expect(nextScheduledAt).toStrictEqual(nextScheduledTimes({
+                timing: { cron: '0 8 * * *', timeZone: 'Asia/Kolkata' }, after: new Date(before + 1000) })[0]);
+        });
+
+    test('a paused schedule is not a paused lane: the jobs it added still run, none is added', async () => {
+        const { sqlane, p } = await freshSqlane();
+        const runner = runnerOf(sqlane);
+        /** @type {string[]} */
+        const ran = [];
+
+        await sqlane.schedules.create({ connection: testAdapter.pool,
+            schedule: item('user:5', { timing: { every: '1s' } }) });
+
+        const { jobId } = await sqlane.schedules.runNow({ connection: testAdapter.pool,
+            schedule: { lane: digest, key: 'user:5' } });
+
+        await sqlane.schedules.pause({ connection: testAdapter.pool, schedule: { lane: digest, key: 'user:5' },
+            reason: 'ops' });
+        runner.mount([handle(digest, async (/** @type {any} */ { job }) => {
+            ran.push(job.id);
+        })]);
+        await runner.start();
+        await waitFor(() => ran.length === 1);
+        await sleep(1500);
+        expect(ran).toStrictEqual([jobId]);
+        await expect(jobsOf(p)).resolves.toHaveLength(1);
+    });
+});
+
+describe('S10: a code-defined schedule moves to data', () => {
+    test('releases N-1 and N side by side: listed with its kind; refused to data writes; the cutover in one '
+        + 'transaction; then removed', async () => {
+        const { sqlane, p } = await freshSqlane();
+        const syncBilling = testLane('sync_billing');
+        const syncTenant = defineLane({ name: 'sync_tenant_billing' });
+        const hourly = schedule(syncBilling, { key: 'hourly', cron: '0 * * * *' });
+        // Release N-1: the code-defined schedule only; release N: it, and the handler of the new lane
+        const older = createSqlane(/** @type {any} */ ({ adapter: testAdapter.adapter, tablePrefix: p,
+            pollInterval: '100ms' }));
+
+        instances.push(older);
+        runnerOf(older).mount([hourly]);
+        runnerOf(sqlane).mount([hourly, handle(syncTenant, () => {})]);
+        await Promise.all([runnerOf(older).start(), runnerOf(sqlane).start()]);
+        await waitFor(async () => (await sqlane.schedules.get({ schedule: hourly })) !== null);
+
+        // 1. Created paused
+        await sqlane.schedules.createMany({ connection: testAdapter.pool, schedules: [1, 2].map(id => ({
+            lane: syncTenant, key: `tenant-${id}`, timing: { cron: `${id * 7} * * * *` }, payload: { tenantId: id },
+            labels: { tenant: String(id) } })) });
+        await sqlane.schedules.pause({ connection: testAdapter.pool, reason: 'cutover',
+            schedules: [1, 2].map(id => ({ lane: syncTenant, key: `tenant-${id}` })) });
+
+        const kinds = await sqlane.schedules.list({ filter: { lane: [syncBilling, syncTenant] } });
+
+        expect(kinds.schedules.map(row => [row.lane, row.definedIn, row.paused])).toStrictEqual([
+            ['sync_billing', 'code', false], ['sync_tenant_billing', 'database', true],
+            ['sync_tenant_billing', 'database', true]]);
+        await expect(sqlane.schedules.update({ connection: testAdapter.pool,
+            schedule: { lane: syncBilling, key: 'hourly', payload: {} } })).rejects.toMatchObject({
+            name: 'ScheduleDefinedInCodeError' });
+        await expect(sqlane.schedules.remove({ connection: testAdapter.pool, schedule: hourly })).rejects
+            .toMatchObject({ name: 'ScheduleDefinedInCodeError' });
+        // The same identity in data: refused, and the error tells its kind
+        await expect(sqlane.schedules.create({ connection: testAdapter.pool, schedule: { lane: syncBilling,
+            key: 'hourly', timing: { cron: '30 * * * *' }, payload: {} } })).rejects.toMatchObject({
+            name: 'ScheduleAlreadyExistsError', schedules: [{ lane: 'sync_billing', key: 'hourly', definedIn: 'code' }] });
+
+        // 2. The switch: one transaction
+        const connection = await testAdapter.connect();
+        let resumedAt = 0;
+
+        try {
+            await connection.begin();
+            await sqlane.schedules.pause({ connection: connection.raw, schedule: hourly, reason: 'replaced' });
+            resumedAt = await dbNow();
+            await sqlane.schedules.resume({ connection: connection.raw, matching: { lane: syncTenant },
+                reason: 'cutover' });
+            await connection.commit();
+        } finally {
+            connection.release();
+        }
+
+        await expect(sqlane.schedules.get({ schedule: hourly })).resolves.toMatchObject({ paused: true,
+            nextScheduledAt: null });
+
+        // The code-defined one adds nothing from now on; each tenant's next time is its first minute after the switch
+        const nextHour = Math.ceil((resumedAt + 1) / HOUR_MS) * HOUR_MS;
+        const [fired] = await fireTimes(sqlane, hourly, [nextHour]);
+
+        expect(fired.decided.filter(decided => decided.outcome === 'add')).toStrictEqual([]);
+
+        for (const id of [1, 2]) {
+            const [next] = nextScheduledTimes({ timing: { cron: `${id * 7} * * * *` }, after: new Date(resumedAt) });
+
+            // oxlint-disable-next-line no-await-in-loop -- each
+            await expect(sqlane.schedules.get({ schedule: { lane: syncTenant, key: `tenant-${id}` } })).resolves
+                .toMatchObject({ paused: false, nextScheduledAt: next });
+        }
+
+        // 3. Dropped from the code: removed with allowCodeDefined
+        await expect(sqlane.schedules.remove({ connection: testAdapter.pool, schedule: hourly,
+            allowCodeDefined: true })).resolves.toMatchObject({ affectedCount: 1 });
+        await expect(sqlane.schedules.get({ schedule: hourly })).resolves.toBeNull();
+    });
+});
+
+describe('Q4: paused on Monday, resumed on Friday', () => {
+    test('no job at the resume; the next time is the first after it', async () => {
+        const { sqlane, p, events } = await freshSqlane();
+        const hourly = { cron: '0 * * * *', timeZone: 'UTC' };
+
+        await sqlane.schedules.create({ connection: testAdapter.pool, schedule: item('user:5', { timing: hourly }) });
+        await sqlane.schedules.pause({ connection: testAdapter.pool, schedule: { lane: digest, key: 'user:5' },
+            reason: 'holiday' });
+
+        // Paused four days ago, last fired before it; runners all along
+        const nowMs = await dbNow();
+        const monday = nowMs - 4 * DAY_MS;
+
+        await query(`UPDATE ${p}schedules SET created_at = ?, last_slot_at = ?, paused_at = ?`, [
+            sqlTime(monday - DAY_MS), sqlTime(Math.floor(monday / HOUR_MS) * HOUR_MS), sqlTime(monday)]);
+        await query(`INSERT INTO ${p}schedule_coverage (lane, scope, covered_since, last_fired_at)
+            VALUES ('digest', '', ?, ${NOW_SQL})`, [sqlTime(monday - DAY_MS)]);
+
+        const runner = runnerOf(sqlane);
+
+        runner.mount([defineScheduleFiring(digest)]);
+        await runner.start();
+
+        const before = await dbNow();
+
+        await sqlane.schedules.resume({ connection: testAdapter.pool, schedule: { lane: digest, key: 'user:5' },
+            reason: 'holiday' });
+        await sleep(1500);
+        expect(firedOf(events)).toStrictEqual([]);
+        await expect(jobsOf(p)).resolves.toStrictEqual([]);
+
+        const { nextScheduledAt } = /** @type {any} */ (await getDigest(sqlane, 'user:5'));
+
+        expect(nextScheduledAt).toStrictEqual(nextScheduledTimes({ timing: hourly, after: new Date(before) })[0]);
+    });
+});
+
+describe('Q5: a re-sync of identical values to a paused schedule', () => {
+    test('still paused; unchanged, nothing written; no next time', async () => {
+        const { sqlane, p } = await freshSqlane();
+        const row = () => query(`SELECT ${epochMs('updated_at')} AS updated_ms, next_scheduled_at, fire_at, paused_at
+            FROM ${p}schedules`);
+
+        await sqlane.schedules.create({ connection: testAdapter.pool, schedule: item('user:5') });
+        await sqlane.schedules.pause({ connection: testAdapter.pool, schedule: { lane: digest, key: 'user:5' },
+            reason: 'support' });
+
+        const before = await row();
+
+        await sleep(5);
+        await expect(sqlane.schedules.upsertMany({ connection: testAdapter.pool, schedules: [item('user:5')] }))
+            .resolves.toStrictEqual([expect.objectContaining({ outcome: 'unchanged', nextScheduledAt: null })]);
+        await expect(row()).resolves.toStrictEqual(before);
+        expect(before).toMatchObject([{ next_scheduled_at: null, fire_at: null }]);
+        await expect(getDigest(sqlane, 'user:5')).resolves.toMatchObject({ paused: true,
+            pauses: [{ reason: 'support' }], nextScheduledAt: null });
+    });
+});
+
+describe('Q6: a schedule removed while its job waits for a retry', () => {
+    test('the retry runs; with cancelWaitingJobs it is cancelled in the transaction', async () => {
+        const { sqlane, p } = await freshSqlane();
+
+        await sqlane.schedules.createMany({ connection: testAdapter.pool, schedules: [item('kept'), item('cancelled')] });
+
+        /** @type {Record<string, string>} */
+        const ids = {};
+
+        for (const key of ['kept', 'cancelled']) {
+            // oxlint-disable-next-line no-await-in-loop -- each
+            const { jobId } = await sqlane.schedules.runNow({ connection: testAdapter.pool,
+                schedule: { lane: digest, key } });
+
+            ids[key] = jobId;
+        }
+
+        // Each failed once; its retry due in a second
+        await query(`UPDATE ${p}jobs SET attempts = 1, run_at = ${SECOND_LATER_SQL}`);
+        await sqlane.schedules.remove({ connection: testAdapter.pool, schedule: { lane: digest, key: 'kept' } });
+        await expect(sqlane.schedules.remove({ connection: testAdapter.pool, schedule: { lane: digest, key: 'cancelled' },
+            cancelWaitingJobs: true })).resolves.toMatchObject({ cancelledJobCount: 1 });
+
+        /** @type {string[]} */
+        const ran = [];
+        const runner = runnerOf(sqlane);
+
+        runner.mount([handle(digest, async (/** @type {any} */ { job }) => {
+            ran.push(job.id);
+        })]);
+        await runner.start();
+        await waitFor(() => ran.length === 1);
+        await sleep(300);
+        expect(ran).toStrictEqual([ids.kept]);
+        await expect(sqlane.jobs.get(ids.cancelled)).resolves.toMatchObject({ status: 'failed',
+            lastError: { name: 'JobCancelledError' } });
+    });
+});
+
+describe('Q7: removed and created again with the same key in one transaction', () => {
+    test('a new schedule: fresh history, no pauses or labels; the time already handled does not come again',
+        async () => {
+            const { sqlane, p } = await freshSqlane();
+            const hourly = { cron: '0 * * * *', timeZone: 'UTC' };
+
+            await sqlane.schedules.create({ connection: testAdapter.pool,
+                schedule: item('user:5', { timing: hourly, labels: { x: '1' } }) });
+            await sqlane.schedules.pause({ connection: testAdapter.pool, schedule: { lane: digest, key: 'user:5' },
+                reason: 'ops' });
+
+            // Its latest time was handled
+            const nowMs = await dbNow();
+            const handled = Math.floor(nowMs / HOUR_MS) * HOUR_MS;
+
+            await query(`UPDATE ${p}schedules SET last_job_id = 'digest:schedule:user:5:x', last_slot_at = ?,
+                created_at = ?`, [sqlTime(handled), sqlTime(nowMs - DAY_MS)]);
+            await query(`CREATE TABLE ${p}app_rows (id bigint PRIMARY KEY)`);
+
+            const { value, thrown } = await inAppTransaction(p, async (connection) => {
+                await sqlane.schedules.remove({ connection, schedule: { lane: digest, key: 'user:5' } });
+
+                return sqlane.schedules.create({ connection, schedule: item('user:5', { timing: hourly }) });
+            });
+
+            expect(thrown).toBeNull();
+            expect(value).toMatchObject({ outcome: 'created', nextScheduledAt: new Date(handled + HOUR_MS) });
+
+            const renewed = /** @type {any} */ (await getDigest(sqlane, 'user:5'));
+
+            expect(renewed).toMatchObject({ paused: false, pauses: [], lastJob: null, lastScheduledAt: null,
+                failedJobsInARow: 0, labels: {} });
+            expect(renewed.createdAt.getTime()).toBeGreaterThanOrEqual(nowMs);
+        });
+});
+
+describe('Q8: run now at 07:59 on a daily 08:00', () => {
+    test('the scheduled times still come: two jobs, the next time unchanged, run now not the last job', async () => {
+        const { sqlane, p } = await freshSqlane();
+
+        await sqlane.schedules.create({ connection: testAdapter.pool,
+            schedule: item('user:5', { timing: { every: '1s' } }) });
+
+        const before = /** @type {any} */ (await getDigest(sqlane, 'user:5'));
+        const { jobId } = await sqlane.schedules.runNow({ connection: testAdapter.pool,
+            schedule: { lane: digest, key: 'user:5' } });
+
+        await expect(getDigest(sqlane, 'user:5')).resolves.toMatchObject({ nextScheduledAt: before.nextScheduledAt,
+            lastJob: null });
+
+        const runner = runnerOf(sqlane);
+
+        runner.mount([defineScheduleFiring(digest)]);
+        await runner.start();
+        await waitFor(async () => (await jobsOf(p)).length >= 2);
+        await expect(getDigest(sqlane, 'user:5')).resolves.toMatchObject({
+            lastJob: { id: expect.not.stringContaining(':run_now:') } });
+        expect((await jobsOf(p)).map(job => job.id)).toContain(jobId);
+    });
+
+    test('with overlap prevent: a scheduled time drops while the run-now job is unfinished', async () => {
+        const { sqlane, p, events } = await freshSqlane();
+
+        await sqlane.schedules.create({ connection: testAdapter.pool,
+            schedule: item('user:5', { timing: { every: '1s' }, overlap: 'prevent' }) });
+        await sqlane.schedules.runNow({ connection: testAdapter.pool, schedule: { lane: digest, key: 'user:5' } });
+
+        const runner = runnerOf(sqlane);
+
+        runner.mount([defineScheduleFiring(digest)]);
+        await runner.start();
+        await sleep(2500);
+        // Each time decided, none added
+        expect(firedOf(events).length).toBeGreaterThan(0);
+        expect(firedOf(events).every(event => event.jobId === null)).toBe(true);
+        await expect(jobsOf(p)).resolves.toHaveLength(1);
+    });
 });

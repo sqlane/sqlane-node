@@ -2,6 +2,7 @@
 // is in <dialect>_schedules.js; the decision is schedule_decision.js. See docs/design.md › Schedules.
 import { coverageStartOf, decideScheduledTime, dueOf, latestDueTime, nextAndDue } from '../schedule_decision.js';
 import { timingOfStored } from '../schedule_timing.js';
+import { hasLabels } from './schedule_labels.js';
 import { createMonotonicUlid } from '../ulid.js';
 
 const enqueueToken = createMonotonicUlid();
@@ -35,6 +36,8 @@ const enqueueToken = createMonotonicUlid();
  * @property {number} createdAtMs
  * @property {string | null} lastJobId
  * @property {number | null} pausedAtMs Null: not paused.
+ * @property {number | null} resumedAtMs The last resume: no scheduled time at or before it fires.
+ * @property {string | null} labelsJson Its labels, as stored; null: none.
  * @property {string | null} definitionHash
  * @property {number | null} nextMs
  * @property {{ coveredSinceMs: number, lastFiredMs: number | null } | null} [coverage] Under the lock of a fire:
@@ -122,6 +125,7 @@ const enqueueToken = createMonotonicUlid();
  * @property {number | null} fireAtMs
  * @property {{ id: string, late: boolean } | null} job The new last job; null: keep it.
  * @property {import('../schedule.js').ScheduleCopy | null} copy Null: keep the row's copy.
+ * @property {boolean} [labeled] With a copy: the row had labels or gets some, its label rows are rebuilt.
  */
 
 /**
@@ -146,6 +150,19 @@ const enqueueToken = createMonotonicUlid();
 /** @typedef {import('../new_job.js').NewJob} NewJob */
 /** @typedef {{ enqueueToken: string, notifyChannel: string | null }} InsertOptions */
 /** @typedef {{ dbNowMs: number | null, rows: ScheduleRow[] }} LockedRows */
+
+/**
+ * The floor of a row: its scheduled times at or before it never fire. The latest handled time, else the creation; a
+ * later resume (no backlog).
+ * @param {Pick<ScheduleRow, 'lastSlotMs' | 'createdAtMs' | 'resumedAtMs'>} row
+ * @returns {number}
+ */
+export function floorOf(row) {
+    const handled = row.lastSlotMs ?? row.createdAtMs;
+    const resumed = row.resumedAtMs ?? null;
+
+    return resumed === null || resumed < handled ? handled : resumed;
+}
 
 /**
  * @param {SlotCandidate} candidate
@@ -256,6 +273,7 @@ export async function runDatabaseFire(executor, p, statements, params) {
                 everyMs: row.everyMs,
                 everyFromMs: row.everyFromMs,
                 payloadJson: row.payloadJson,
+                labelsJson: row.labelsJson ?? '{}',
                 catchUp: row.catchUp,
                 overlap: row.overlap,
                 jitterMs: row.jitterMs,
@@ -316,14 +334,19 @@ async function fireLocked(executor, p, params, state) {
      * @param {{ id: string, late: boolean } | null} job
      * @returns {number}
      */
-    const write = (candidate, row, handled, job) => writes.push({
-        id: candidate.id,
-        slot: handled ? candidate.slot : null,
-        nextMs: candidate.nextMs,
-        fireAtMs: candidate.nextDueMs,
-        job,
-        copy: row.definitionHash === candidate.copy.hash ? null : candidate.copy,
-    });
+    const write = (candidate, row, handled, job) => {
+        const copy = row.definitionHash === candidate.copy.hash ? null : candidate.copy;
+
+        return writes.push({
+            id: candidate.id,
+            slot: handled ? candidate.slot : null,
+            nextMs: candidate.nextMs,
+            fireAtMs: candidate.nextDueMs,
+            job,
+            copy,
+            ...copy && { labeled: hasLabels(row.labelsJson) || hasLabels(copy.labelsJson) },
+        });
+    };
 
     for (const candidate of candidates) {
         const row = rowsById.get(candidate.id);
@@ -337,7 +360,7 @@ async function fireLocked(executor, p, params, state) {
             definedIn: row.definedIn,
             firedAs: kind,
             paused: row.pausedAtMs !== null,
-            floorMs: row.lastSlotMs ?? row.createdAtMs,
+            floorMs: floorOf(row),
             coveredSinceMs: coverageStartOf(row.coverage ?? null, dbNowMs, limits.gapMs),
             // The probe of the unfinished jobs runs once, for the times to add
             hasUnfinishedJob: false,

@@ -37,6 +37,7 @@ const OLD_OPTION_NAMES = new Map([
  * @property {number | null} everyMs
  * @property {number | null} everyFromMs
  * @property {string} payloadJson
+ * @property {string} labelsJson Canonical: `labelsJsonOf()`.
  * @property {'latest' | 'none'} catchUp
  * @property {'allow' | 'prevent'} overlap
  * @property {number | null} jitterMs
@@ -150,14 +151,24 @@ export function canonicalJson(value) {
 }
 
 /**
- * The hash of a definition, for its stored copy: SHA-256 of its normalized timing, payload and settings.
+ * The labels of a schedule as stored: JSON with the names sorted, so equal labels give equal text.
+ * @param {Readonly<Record<string, string>> | null | undefined} labels
+ * @returns {string} `{}` for none.
+ */
+export function labelsJsonOf(labels) {
+    return canonicalJson(labels ?? {});
+}
+
+/**
+ * The hash of a definition, for its stored copy: SHA-256 of its normalized timing, payload, labels and settings.
  * @param {Omit<ScheduleCopy, 'hash' | 'offsetMs' | 'everyFromMs'>} copy
  * @returns {string} 64 hex characters.
  */
-export function definitionHashOf({ cron, timeZone, everyMs, payloadJson, catchUp, overlap, jitterMs }) {
+export function definitionHashOf({ cron, timeZone, everyMs, payloadJson, labelsJson, catchUp, overlap, jitterMs }) {
     const text = canonicalJson({
         timing: { cron, timeZone, every: everyMs },
         payload: JSON.parse(payloadJson),
+        labels: JSON.parse(labelsJson),
         catchUp,
         overlap,
         jitter: jitterMs,
@@ -283,7 +294,7 @@ export function checkSchedule(lane, options) {
  * @returns {ScheduleEntry}
  */
 export function scheduleEntryOf(checked, definition) {
-    const { lane, key, timing, payloadJson, catchUp, overlap, jitterMs } = checked;
+    const { lane, key, timing, payloadJson, labels, catchUp, overlap, jitterMs } = checked;
     const stored = storedTimingOf(timing);
     const base = {
         cron: stored.cron,
@@ -291,6 +302,7 @@ export function scheduleEntryOf(checked, definition) {
         everyMs: stored.every,
         everyFromMs: stored.everyFrom === null ? null : stored.everyFrom.getTime(),
         payloadJson,
+        labelsJson: labelsJsonOf(labels),
         catchUp,
         overlap,
         jitterMs,

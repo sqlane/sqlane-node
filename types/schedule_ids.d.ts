@@ -22,6 +22,13 @@ export type ScheduleJobRef = {
  */
 export declare function scheduledDedupeKeyOf(key: string, scheduledMs: number): string;
 /**
+ * The dedupe key of a run-now job (its id without the lane).
+ * @param {string} key
+ * @param {string} ulid Its time: the database time of the call.
+ * @returns {string}
+ */
+export declare function runNowDedupeKeyOf(key: string, ulid: string): string;
+/**
  * @param {string} jobId Any job id.
  * @returns {ScheduleJobRef | null} Null: not the job of a schedule, or a keyless one of 9.x.
  */

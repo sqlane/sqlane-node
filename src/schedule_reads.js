@@ -4,7 +4,7 @@ import { InvalidOptionsError } from './errors.js';
 import { scheduleOf, withSchemaError } from './global_pauses.js';
 import { shown } from './jobs_api.js';
 import { checkedLaneName } from './lane_names.js';
-import { isScheduleKey } from './schedule.js';
+import { isScheduleKey, labelsProblem } from './schedule.js';
 import { checkObject, isPlainObject, NAME_REGEXP } from './validate.js';
 
 const DEFAULT_LIMIT = 100;
@@ -14,7 +14,7 @@ const CURSOR_VERSION = 1;
 const MAX_CURSOR_LENGTH = 600;
 const CURSOR_REGEXP = /^[A-Za-z0-9_-]+$/;
 /** The filters of later slices of 11.0: refused until they ship */
-const LATER_FILTERS = new Set(['labels', 'paused', 'minFailedJobsInARow', 'minOverdue', 'firingProblem']);
+const LATER_FILTERS = new Set(['minFailedJobsInARow', 'minOverdue', 'firingProblem']);
 
 /**
  * @param {{ lane: string, key: string }} last
@@ -54,7 +54,8 @@ function decodeCursor(value) {
 
 /**
  * @param {unknown} filter
- * @returns {{ lanes: string[] | null, definedIn: 'code' | 'database' | null }}
+ * @returns {{ lanes: string[] | null, definedIn: 'code' | 'database' | null,
+ *     labels: Record<string, string> | null, paused: boolean | null }}
  */
 function filterOf(filter) {
     const where = 'schedules.list';
@@ -68,7 +69,20 @@ function filterOf(filter) {
         }
     }
 
-    const { lane, definedIn } = checkObject(filter, ['lane', 'definedIn'], 'filter', scope);
+    const { lane, definedIn, labels, paused } = checkObject(filter, ['lane', 'definedIn', 'labels', 'paused'], 'filter',
+        scope);
+
+    if (labels !== undefined) {
+        const problem = labelsProblem(labels);
+
+        if (problem) {
+            throw new InvalidOptionsError(`${where}: "filter.${problem.field}" ${problem.message}`);
+        }
+    }
+
+    if (paused !== undefined && typeof paused !== 'boolean') {
+        throw new InvalidOptionsError(`${where}: "paused" must be a boolean, got ${shown(paused)}`);
+    }
 
     if (definedIn !== undefined && definedIn !== 'code' && definedIn !== 'database') {
         throw new InvalidOptionsError(`${where}: "definedIn" must be 'code' or 'database', got ${shown(definedIn)}`);
@@ -87,7 +101,14 @@ function filterOf(filter) {
         lanes = [checkedLaneName(lane, where, '"lane"')];
     }
 
-    return { lanes, definedIn: /** @type {'code' | 'database' | undefined} */ (definedIn) ?? null };
+    return {
+        lanes,
+        definedIn: /** @type {'code' | 'database' | undefined} */ (definedIn) ?? null,
+        labels: labels !== undefined && Object.keys(/** @type {object} */ (labels)).length
+            ? /** @type {Record<string, string>} */ (labels)
+            : null,
+        paused: /** @type {boolean | undefined} */ (paused) ?? null,
+    };
 }
 
 /**
@@ -115,7 +136,7 @@ export function createScheduleReads({ store }) {
                     where,
                     ErrorClass: InvalidOptionsError,
                 });
-            const { lanes, definedIn } = filterOf(filter);
+            const { lanes, definedIn, labels, paused } = filterOf(filter);
 
             if (!Number.isSafeInteger(limit) || /** @type {number} */ (limit) < 1
                 || /** @type {number} */ (limit) > MAX_LIMIT) {
@@ -135,6 +156,8 @@ export function createScheduleReads({ store }) {
             const { schedules, last } = await withSchemaError(where, () => store.listSchedules({
                 lanes,
                 definedIn,
+                labels,
+                paused,
                 limit: /** @type {number} */ (limit),
                 after,
                 includePayload,

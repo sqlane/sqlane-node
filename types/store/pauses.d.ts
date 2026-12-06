@@ -32,17 +32,6 @@ export type PauseSql = {
     resumeLane: (p: string) => string;
     readPausedLanes: (p: string) => string;
     blockedKeysOfLane: (p: string) => string;
-    /**
-     * No row: a paused one, created at the pause, with no timing. A row:
-     * paused, once; no next time while paused.
-     */
-    pauseSchedule: (p: string) => string;
-    /**
-     * A paused row only: its latest handled time moves to now (no
-     * catch-up), unless it is ahead. The next fire writes its next time.
-     */
-    resumeSchedule: (p: string) => string;
-    removeSchedule: (p: string) => string;
 };
 export type PauseStore = {
     pauseLane: (lane: string, connection?: unknown) => Promise<void>;
@@ -59,19 +48,6 @@ export type PauseStore = {
      * scan the blocked jobs.
      */
     blockedKeysOfLane: (lane: string) => Promise<string[]>;
-    pauseSchedule: (schedule: {
-        id: string;
-        lane: string;
-        key: string;
-    }, connection?: unknown) => Promise<void>;
-    /**
-     * True: the row was paused.
-     */
-    resumeSchedule: (id: string, connection?: unknown) => Promise<boolean>;
-    /**
-     * True: the row was there.
-     */
-    removeSchedule: (id: string, connection?: unknown) => Promise<boolean>;
 };
 /**
  * @typedef {object} PauseStore
@@ -80,10 +56,6 @@ export type PauseStore = {
  * @property {() => Promise<string[]>} readPausedLanes The paused lanes, in no order.
  * @property {(lane: string) => Promise<string[]>} blockedKeysOfLane The keys of its blocked jobs, once each: they
  *     scan the blocked jobs.
- * @property {(schedule: { id: string, lane: string, key: string }, connection?: unknown) => Promise<void>}
- *     pauseSchedule
- * @property {(id: string, connection?: unknown) => Promise<boolean>} resumeSchedule True: the row was paused.
- * @property {(id: string, connection?: unknown) => Promise<boolean>} removeSchedule True: the row was there.
  */
 /**
  * @param {import('../types.js').Adapter<any>} adapter

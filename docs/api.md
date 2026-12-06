@@ -72,8 +72,10 @@ await runner.start();
         - [`ScheduleWriteResult`](#schedulewriteresult)
     - [`sqlane.schedules.get`](#sqlaneschedulesget)
     - [`sqlane.schedules.list`](#sqlanescheduleslist)
-    - [`sqlane.schedules.pauseGlobally` and `resumeGlobally`](#sqlaneschedulespauseglobally-and-resumeglobally)
+    - [`sqlane.schedules.pause` and `resume`](#sqlaneschedulespause-and-resume)
     - [`sqlane.schedules.remove`](#sqlaneschedulesremove)
+    - [`sqlane.schedules.runNow`](#sqlaneschedulesrunnow)
+    - [`sqlane.schedules.moveToLane`](#sqlaneschedulesmovetolane)
     - [`sqlane.schema.migrate`](#sqlaneschemamigrate)
     - [`sqlane.schema.rollback`](#sqlaneschemarollback)
     - [`sqlane.schema.drop`](#sqlaneschemadrop)
@@ -1616,7 +1618,7 @@ Errors from the database or the driver pass through unchanged.
 | `key`     | `string`                               | required   | 1–64 printable ASCII characters, no space at either end; case-sensitive.                                                                                                    |
 | `timing`  | `{ cron, timeZone? }` \| `{ every }`   | required   | As in [`defineSchedule`](#defineschedule), but `every` counts from the write that set it.                                                                                   |
 | `payload` | the lane's payload type                | required   | Must survive `JSON.stringify`, within `maxPayloadBytes`. With a lane definition, the write also runs the lane's `fairGroup` and limit functions on it, as an enqueue would. |
-| `labels`  | `Record<string, string>`               | `{}`       | Checked, but not stored yet: never compared, never in `changedFields`.                                                                                                      |
+| `labels`  | `Record<string, string>`               | `{}`       | Up to 16; select by them in `list`, `pause`, `resume` and `remove`. Replaced whole when given, kept when omitted; compared regardless of order.                             |
 | `catchUp` | `'latest'` \| `'none'`                 | `'latest'` | Times that passed while no runner fired it: one job for the latest, if at most 1 day old, or none.                                                                          |
 | `overlap` | `'allow'` \| `'prevent'`               | `'allow'`  | `'prevent'`: a time adds no job while a job of the schedule is unfinished.                                                                                                  |
 | `jitter`  | [`Duration`](#durations) \| `null`     | none       | A fixed delay per key after each scheduled time, at most `every` and at most `'1d'`.                                                                                        |
@@ -1628,7 +1630,7 @@ Errors from the database or the driver pass through unchanged.
 - **A time before the commit.** A schedule whose time passes while its transaction is open gets one job for the
   latest such time right after the commit, not late; a commit over 1 minute after it, late.
 - **One identity space.** A lane has at most one schedule per key, of either kind: a key of a code-defined schedule
-  (one a runner mounted, or a pause created) exists.
+  (one a runner mounted) exists.
 - **Concurrent creates** of one key: the second waits for the first transaction, then throws (or keeps), or creates
   it if the first rolled back.
 - **Imports**: write chunks of 1000, each in a transaction of its own or all in yours.
@@ -1730,7 +1732,7 @@ await sqlane.schedules.update({
 | ----------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `lane`, `key`     | `string`                 | The schedule.                                                                                                                             |
 | `outcome`         | below                    | What the write did.                                                                                                                       |
-| `changedFields`   | `ScheduleField[]`        | For `'updated'`: which of `'timing'`, `'payload'`, `'catchUp'`, `'overlap'`, `'jitter'` changed.                                          |
+| `changedFields`   | `ScheduleField[]`        | For `'updated'`: which of `'timing'`, `'payload'`, `'labels'`, `'catchUp'`, `'overlap'`, `'jitter'` changed.                              |
 | `nextScheduledAt` | `Date \| null`           | The next scheduled time after the write, by the database clock; `null` while paused or when nothing is stored. Valid in your transaction. |
 | `invalidFields`   | `InvalidScheduleField[]` | For `'invalid'`: `{ itemIndex, key, field, message }` per invalid field.                                                                  |
 
@@ -1759,7 +1761,7 @@ sqlane.schedules.get(params: { schedule: ScheduleRef | ScheduleDefinition }): Pr
 `payload`.
 
 **Returns** the [`ScheduleRecord`](#schedulerecord), with its payload, or `null` when the lane has no schedule with
-the key. A code-defined schedule has a row once a started runner has mounted it, or a pause has created it.
+the key. A code-defined schedule has a row once a started runner has mounted it.
 
 **Errors.** `InvalidOptionsError` for an invalid `schedule`; `ConfigError` when the schema is not migrated. Errors
 from the database or the driver pass through unchanged.
@@ -1776,6 +1778,8 @@ sqlane.schedules.list(params?: ListSchedulesOptions): Promise<SchedulePage>
 | ------------------ | -------------------------------------------- | -------------- | ------------------------------------------ |
 | `filter.lane`      | a lane definition or name, or a list of them | every lane     | The schedules of these lanes.              |
 | `filter.definedIn` | `'code'` \| `'database'`                     | both           | One kind.                                  |
+| `filter.labels`    | `Record<string, string>`                     | none           | All of these labels.                       |
+| `filter.paused`    | `boolean`                                    | both           | Paused or not.                             |
 | `limit`            | integer, 1–1000                              | `100`          | The most schedules on one page.            |
 | `cursor`           | `string \| null`                             | `null`         | The previous page's `nextCursor`.          |
 | `orderBy`          | `'laneAndKey'`                               | `'laneAndKey'` | Each schedule exactly once while you page. |
@@ -1784,7 +1788,7 @@ sqlane.schedules.list(params?: ListSchedulesOptions): Promise<SchedulePage>
 **Returns** `{ schedules, nextCursor }`: up to `limit` records, and the next page's cursor, `null` on the last page.
 Pass it back with the same filter.
 
-The filters `labels`, `paused`, `minFailedJobsInARow`, `minOverdue` and `firingProblem`, and
+The filters `minFailedJobsInARow`, `minOverdue` and `firingProblem`, and
 `orderBy: 'nextScheduledAt'`, are typed but not supported yet: `InvalidOptionsError`.
 
 **Errors.** `InvalidOptionsError` for an invalid option or a cursor of another filter; `ConfigError` when the schema
@@ -1803,7 +1807,7 @@ is not migrated. Errors from the database or the driver pass through unchanged.
 | `overlap`          | `'allow'` \| `'prevent'`  |                                                                                                                                                        |
 | `jitter`           | `number \| null`          | Milliseconds.                                                                                                                                          |
 | `paused`           | `boolean`                 | `pauses` is not empty.                                                                                                                                 |
-| `pauses`           | `{ reason, pausedAt }[]`  | `reason: 'paused_globally'`.                                                                                                                           |
+| `pauses`           | `{ reason, pausedAt }[]`  | Its reasons, oldest first; `'paused_globally'` for a pause of 10.x.                                                                                    |
 | `nextScheduledAt`  | `Date \| null`            | The next scheduled time, without the jitter offset; `null` while paused.                                                                               |
 | `overdueMs`        | `number \| null`          | Not computed yet: `null`.                                                                                                                              |
 | `lastScheduledAt`  | `Date \| null`            | The latest scheduled time runners handled: they never add a job for it or an earlier one again.                                                        |
@@ -1812,8 +1816,8 @@ is not migrated. Errors from the database or the driver pass through unchanged.
 | `firingProblem`    | `FiringProblem \| null`   | Not computed yet: `null`.                                                                                                                              |
 | `createdAt`        | `Date`                    | When its row was created.                                                                                                                              |
 
-`timing` with `cron` and `every` both `null`: a timing this version cannot read, or a schedule that a pause created
-before a runner stored it.
+`timing` with `cron` and `every` both `null`: a timing this version cannot read, or a code-defined row of 10.x that
+no runner of 11 stored yet.
 
 **Example.** Every schedule whose last job failed:
 
@@ -1828,79 +1832,151 @@ do {
 } while (cursor);
 ```
 
-### `sqlane.schedules.pauseGlobally` and `resumeGlobally`
+### `sqlane.schedules.pause` and `resume`
 
-Stops a schedule from firing in every process, and lets it fire again.
+Adds a reason to the pauses of schedules, and removes one. A schedule is paused while it has a reason: no process
+fires it.
 
 ```ts
-sqlane.schedules.pauseGlobally(schedule: ScheduleDefinition | ScheduleRef, options?: PauseGloballyOptions): Promise<void>
-sqlane.schedules.resumeGlobally(schedule: ScheduleDefinition | ScheduleRef, options?: PauseGloballyOptions): Promise<void>
+sqlane.schedules.pause(params: SchedulePauseParams): Promise<ScheduleBulkResult>
+sqlane.schedules.resume(params: SchedulePauseParams): Promise<ScheduleBulkResult>
 ```
 
-| Parameter  | Type                                      | Description                                          |
-| ---------- | ----------------------------------------- | ---------------------------------------------------- |
-| `schedule` | a schedule definition, or `{ lane, key }` | The schedule; `lane` is a lane definition or a name. |
+| Parameter    | Type                                                  | Default    | Description                                                                                                                                                                             |
+| ------------ | ----------------------------------------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connection` | a pool, an ORM instance, or a client in a transaction | required   | As in [`create`](#sqlaneschedulescreate-and-createmany). Absent with `mode: 'batches'`.                                                                                                 |
+| `schedule`   | a schedule definition, or `{ lane, key }`             |            | One schedule. Exactly one of `schedule`, `schedules` and `matching`.                                                                                                                    |
+| `schedules`  | the same, 1 to 1000                                   |            | Several, of any lanes.                                                                                                                                                                  |
+| `matching`   | `{ lane?, labels?, definedIn? }`                      |            | Every schedule of `lane` and with all of `labels` (at least one of the two), of both kinds unless `definedIn` says one. A lane alone is `matching: { lane }`, not `schedule: { lane }`. |
+| `mode`       | `'atomic'` \| `'batches'`                             | `'atomic'` | `'batches'`: `matching` only, without `connection`, in transactions of 1000 on sqlane's own pool. Run again after a failure: the done ones change nothing.                              |
+| `ifNotFound` | `'throw'` \| `'report'`                               | `'throw'`  | `schedule`, `schedules`: a missing one throws `ScheduleNotFoundError` (every missing one, nothing written), or is listed in `notFound`.                                                 |
+| `reason`     | `string`                                              | required   | 1 to 64 printable ASCII characters, no space at either end. Your name for the pause: `'billing'`, `'holiday'`, `'incident'`.                                                            |
 
-| Option       | Type                                                  | Default          | Description                                         |
-| ------------ | ----------------------------------------------------- | ---------------- | --------------------------------------------------- |
-| `connection` | a pool, an ORM instance, or a client in a transaction | the queue's pool | The connection that sqlane uses to write the pause. |
+**Returns** a `ScheduleBulkResult`: `matchedCount` (found), `affectedCount` (changed: a reason already there, or not
+there, changes nothing) and `notFound` (`{ lane, key }[]`, with `ifNotFound: 'report'`).
 
-**Returns** a promise that resolves once sqlane has written the change.
-
-**Errors.**
-
-| Error                 | When                                                                                                           |
-| --------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `InvalidOptionsError` | `schedule` is neither a schedule definition nor a valid `{ lane, key }`, or `options` holds an unknown option. |
-| `ConfigError`         | The schema is not migrated.                                                                                    |
-
-Errors from the database or the driver pass through unchanged.
+**Errors.** `ScheduleNotFoundError`, `InvalidOptionsError` (two selectors, a lane with no key, `connection` with
+`'batches'`, `ifNotFound` with `matching`, an invalid `reason`), `ConfigError`. A refused call writes nothing, and your
+transaction stays usable. Errors from the database or the driver pass through unchanged.
 
 **Notes**
 
-- **While paused,** no process fires the schedule: its slots add no job and emit no event. The pause is in the
-  database, so it holds across restarts and deploys. A slot being fired at the moment of the pause may still add its
-  job.
-- **Existing jobs** stay. To hold them, use [`lanes.pauseGlobally`](#sqlanelanespauseglobally-and-resumeglobally).
-- **Resume skips the pause.** Runners do not catch up its times, whatever `catchUp` says.
-- **No row yet.** `pauseGlobally` creates the row, paused, with an unknown timing until a runner mounts it. Delete a
-  row from a mistyped key with [`schedules.remove`](#sqlaneschedulesremove).
-- **Idempotent.** Resuming a schedule that is not paused, or has no row, changes nothing.
-- **Seeing the state.** [`schedules.get`](#sqlaneschedulesget) shows `paused: true` and `nextScheduledAt: null`.
-- No runner is needed. How slots fire and catch up: see [Schedules](#schedules).
+- **Reasons are a set.** Billing pauses tenant 812's schedules, the user paused one for a holiday: the billing resume
+  leaves that one paused. `pauses` lists them, oldest first.
+- **A resume adds no backlog.** The next time is the first after the resume, whatever `catchUp` says: paused Monday,
+  resumed Friday, no job at the resume.
+- **Writes keep pauses.** `upsert`, `update` and a runner's sync never pause or resume; a paused schedule stays paused
+  and its `nextScheduledAt` stays `null`.
+- **No row, no pause.** A code-defined schedule has a row once a started runner mounted it; before, a pause finds
+  nothing. A remove of a paused schedule removes its pauses: a new schedule with the key starts unpaused.
+- **Jobs already added** run. To hold them, use [`lanes.pauseGlobally`](#sqlanelanespauseglobally-and-resumeglobally).
+- **Locks.** In your transaction, the matched rows stay locked until your commit: a fire of them waits; other
+  schedules are not locked, on MySQL and MariaDB under REPEATABLE READ too.
 
-**Example**
+**Example.** A tenant's payment fails:
 
 ```ts
-await sqlane.schedules.pauseGlobally(nightlyReport); // or { lane: 'build_report', key: 'nightly' }
-await migrateReportData();
-await sqlane.schedules.resumeGlobally(nightlyReport);
+await db.transaction(async (tx) => {
+    await tx.update(subscriptions).set({ status: 'past_due' }).where(eq(subscriptions.tenantId, 812));
+    await sqlane.schedules.pause({ connection: tx, matching: { labels: { tenant: '812' } }, reason: 'billing' });
+});
+// Ops, during an incident
+await sqlane.schedules.pause({ mode: 'batches', matching: { lane: buildReport }, reason: 'incident' });
 ```
 
 ### `sqlane.schedules.remove`
 
-Deletes a schedule's row from the database: its progress, its last job id and its pause.
+Deletes schedules: their rows, pauses and labels.
 
 ```ts
-sqlane.schedules.remove(schedule: ScheduleDefinition | ScheduleRef, options?: PauseGloballyOptions): Promise<{ removed: boolean }>
+sqlane.schedules.remove(params: ScheduleRemoveParams): Promise<ScheduleBulkResult & { cancelledJobCount: number }>
 ```
 
-It takes the parameters of [`schedules.pauseGlobally`](#sqlaneschedulespauseglobally-and-resumeglobally).
+The parameters of [`pause`](#sqlaneschedulespause-and-resume), without `reason`, and:
 
-**Returns** a promise of `{ removed }`: `false` when no row existed.
+| Parameter           | Type      | Default | Description                                                                                                                                                                             |
+| ------------------- | --------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `allowCodeDefined`  | `boolean` | `false` | Lets it remove code-defined schedules. Without it, naming or matching one throws `ScheduleDefinedInCodeError`, nothing removed; with `mode: 'batches'`, checked before the first batch. |
+| `cancelWaitingJobs` | `boolean` | `false` | Also cancels their pending and blocked jobs, waiting for a retry included, in the same transaction, as [`jobs.cancel`](#sqlanejobscancel) does. Running jobs finish.                    |
 
-**Errors.** As for [`schedules.pauseGlobally`](#sqlaneschedulespauseglobally-and-resumeglobally).
+**Returns** the counts of `pause`, and `cancelledJobCount`.
+
+**Errors.** As for `pause`, and `ScheduleDefinedInCodeError`.
 
 **Notes**
 
-- **Use it** for a schedule deleted from your code, or a row a mistyped key created. Its jobs stay.
-- **A schedule still mounted** by a started runner gets its row back at its next fire, not paused.
+- **In your transaction**, with the rows it belongs to: a rollback restores the schedules with their pauses and next
+  times. After the commit no process adds a job from them; a fire holding a row at the remove ends first, and the
+  remove waits for it.
+- **Jobs already added** stay unless `cancelWaitingJobs`. A cancelled job fails with `JobCancelledError`,
+  `'Cancelled by schedules.remove()'`.
+- **Removed and created again** in one transaction: a new schedule, no history, no pauses; its first time is after
+  the write.
+- **A code-defined schedule still mounted** gets its row back at its next fire, not paused. Remove it once no
+  deployed code mounts it.
 
-**Example**
+**Example.** A tenant closes its account:
 
 ```ts
-const { removed } = await sqlane.schedules.remove({ lane: 'build_report', key: 'nightly' });
+await db.transaction(async (tx) => {
+    await tx.delete(tenants).where(eq(tenants.id, 812));
+    await sqlane.schedules.remove({ connection: tx, matching: { labels: { tenant: '812' } }, cancelWaitingJobs: true });
+});
 ```
+
+### `sqlane.schedules.runNow`
+
+Adds one job of a schedule now, with its stored payload.
+
+```ts
+sqlane.schedules.runNow(params: { connection, schedule: { lane: LaneDefinition, key } | ScheduleDefinition }): Promise<{ jobId: string }>
+```
+
+`schedule.lane` must be a lane definition: the job takes its options. An admin UI that has lane names keeps a map of
+its lane definitions.
+
+**Returns** `{ jobId }`: `<lane>:schedule:<key>:run_now:<ULID>`, the ULID of the database time of the call.
+`job.schedule` is `{ key, scheduledAt, addedBy: 'run_now' }`.
+
+**Errors.** `ScheduleNotFoundError`; `InvalidOptionsError` for a lane name, or a code-defined schedule whose payload no
+runner of 11 stored yet; the errors of [`enqueue`](#sqlaneenqueue) for the stored payload with the lane definition
+(`PayloadTooLargeError`, `InvalidConcurrencyLimitError`, `InvalidRateLimitError`, `InvalidOptionsError`); `ConfigError`.
+Errors from the database, the driver or the lane's functions pass through unchanged.
+
+**Notes**
+
+- **Extra.** It moves nothing: the next scheduled time still comes, and the job is not the schedule's `lastJob`.
+  With `overlap: 'prevent'`, a scheduled time drops while this job is unfinished.
+- **Twice**: two jobs. Paused: it runs all the same. Code-defined: with the payload the runners stored.
+- **In your transaction**: the job exists at your commit; a rollback adds none.
+
+### `sqlane.schedules.moveToLane`
+
+Moves the database-defined schedules of a lane to another, keeping their keys, timings, payloads, labels, pauses,
+next times and history.
+
+```ts
+sqlane.schedules.moveToLane(params: { connection, mode?, from, to }): Promise<MoveToLaneResult>
+```
+
+| Parameter    | Type                      | Default    | Description                                            |
+| ------------ | ------------------------- | ---------- | ------------------------------------------------------ |
+| `connection` | as in `pause`             | required   | Absent with `mode: 'batches'`.                         |
+| `mode`       | `'atomic'` \| `'batches'` | `'atomic'` | As in `pause`.                                         |
+| `from`       | a lane definition or name | required   | Code-defined schedules stay: they move with your code. |
+| `to`         | a lane definition         | required   | Its jobs are checked and run by it. Not `from`.        |
+
+**Returns** `{ movedCount, conflictingKeys, conflictingCount }`: a key that `to` already has stays in `from`;
+`conflictingKeys` lists the first 1000.
+
+**Errors.** `InvalidOptionsError` (`to` not a lane definition, `from` the same lane as `to`, `connection` with
+`mode: 'batches'`, or missing without it), `ConfigError`. A key created in `to` while the move runs: the database's
+duplicate key error. Errors from the database or the driver pass through unchanged.
+
+**Notes**
+
+- Jobs already added stay in `from`.
+- After a duplicate key error, the schedules of that key's batch stay in `from` with their labels; run the move again.
 
 ### `sqlane.schema.migrate`
 
@@ -2928,7 +3004,7 @@ process. `job.schedule.scheduledAt` is still the scheduled time.
 - A new key makes a new schedule. An unmounted schedule stops firing; its row stays until
   [`sqlane.schedules.remove`](#sqlaneschedulesremove).
 - To stop a schedule in every process without a deploy, use
-  [`sqlane.schedules.pauseGlobally`](#sqlaneschedulespauseglobally-and-resumeglobally).
+  [`sqlane.schedules.pause`](#sqlaneschedulespause-and-resume).
 
 **The database clock**
 
@@ -3356,8 +3432,8 @@ Every error sqlane creates is a `SqlaneError` with a stable `code`. All classes 
 | `RetryJobError`                | `RETRY_JOB`                 | Thrown by your handler to retry after its own `delay` instead of the backoff.                                                                                                                                                                                                                    |
 | `InvalidScheduleError`         | `INVALID_SCHEDULE`          | A schedule item of a [`sqlane.schedules` write](#sqlaneschedulescreate-and-createmany) is invalid, or a timing of [`nextScheduledTimes`](#nextscheduledtimes).                                                                                                                                   |
 | `ScheduleAlreadyExistsError`   | `SCHEDULE_ALREADY_EXISTS`   | [`schedules.create`](#sqlaneschedulescreate-and-createmany) with `ifExists: 'throw'` found keys. Nothing written.                                                                                                                                                                                |
-| `ScheduleNotFoundError`        | `SCHEDULE_NOT_FOUND`        | [`schedules.update`](#sqlaneschedulesupdate-and-updatemany) with `ifNotFound: 'throw'` found no schedule with a key. Nothing written.                                                                                                                                                            |
-| `ScheduleDefinedInCodeError`   | `SCHEDULE_DEFINED_IN_CODE`  | `schedules.upsert` or `update` of a key of a code-defined schedule. Nothing written.                                                                                                                                                                                                             |
+| `ScheduleNotFoundError`        | `SCHEDULE_NOT_FOUND`        | [`schedules.update`](#sqlaneschedulesupdate-and-updatemany), `pause`, `resume` or `remove` with `ifNotFound: 'throw'`, or `runNow`, found no schedule with a key. Nothing written.                                                                                                               |
+| `ScheduleDefinedInCodeError`   | `SCHEDULE_DEFINED_IN_CODE`  | `schedules.upsert` or `update` of a key of a code-defined schedule, or `remove` of one without `allowCodeDefined`. Nothing written.                                                                                                                                                              |
 | `RateLimitedError`             | `RATE_LIMITED`              | Thrown by your handler when the other side limits the rate: the job waits for its rate limit, using no attempt.                                                                                                                                                                                  |
 
 Each method lists the errors it throws. Database and driver errors pass through unchanged.

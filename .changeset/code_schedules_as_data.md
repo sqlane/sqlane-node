@@ -21,8 +21,8 @@ What breaks (see `docs/migrations/11.md`):
   `<prefix>schedule_unfinished_jobs` and `<prefix>schedule_coverage`. Keyless 9.x rows are deleted.
 - **`defineSchedule`** options `cron`, `timezone`, `every` and `missed` are replaced by `timing` and `catchUp`;
   `overlap: 'skip'` is `'prevent'`; `ScheduleDefinition.id` is gone. The jitter offset is fixed per key.
-- **Schedule ids.** `schedules.pauseGlobally`, `resumeGlobally` and `remove` take a definition or `{ lane, key }`, not a
-  `'<lane>:<key>'` string. `runner.getStatus` takes a schedule definition; a string is always a lane.
+- **Schedule ids.** The writes of `sqlane.schedules` take a definition or `{ lane, key }`, not a `'<lane>:<key>'`
+  string. `runner.getStatus` takes a schedule definition; a string is always a lane.
 - **`schedules.list()`** returns `{ schedules, nextCursor }` of `ScheduleRecord` instead of `ScheduleInfo[]`, and
   rejects with `ConfigError` on a schema without `0014`.
 - **`schedules.runSlot` is removed.**

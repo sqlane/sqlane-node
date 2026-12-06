@@ -14,6 +14,7 @@ import {
     ScheduleNotFoundError,
 } from '../../src/index.js';
 import { pgAdapter } from '../../src/adapters/pg.js';
+import { recordingAdapter, rowsReadBy } from './helpers/statements.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
 import { handle, runnerOf, testLane } from '../support/runners.js';
@@ -329,8 +330,7 @@ describe('create and createMany', () => {
         const { sqlane, p } = await freshSqlane();
 
         await sqlane.schedules.create({ connection: testAdapter.pool, schedule: item('a') });
-        // A code-defined row: a pause creates it
-        await sqlane.schedules.pauseGlobally({ lane: 'report', key: 'code' });
+        await insertCodeRow(p, 'report', 'code');
 
         const error = await sqlane.schedules.createMany({
             connection: testAdapter.pool,
@@ -414,7 +414,7 @@ describe('upsert and upsertMany', () => {
         }) });
 
         expect(changed).toMatchObject({ outcome: 'updated',
-            changedFields: ['payload', 'catchUp', 'overlap', 'jitter'],
+            changedFields: ['payload', 'labels', 'catchUp', 'overlap', 'jitter'],
             nextScheduledAt: new Date(Number(before.next_ms)) });
 
         const [after] = await rowsOf(p);
@@ -443,7 +443,7 @@ describe('upsert and upsertMany', () => {
     test('a code-defined key: ScheduleDefinedInCodeError in upsert, defined_in_code in upsertMany', async () => {
         const { sqlane, p } = await freshSqlane();
 
-        await sqlane.schedules.pauseGlobally({ lane: 'report', key: 'code' });
+        await insertCodeRow(p, 'report', 'code');
         await expect(sqlane.schedules.upsert({ connection: testAdapter.pool, schedule: item('code') }))
             .rejects.toMatchObject({ name: 'ScheduleDefinedInCodeError', code: 'SCHEDULE_DEFINED_IN_CODE',
                 schedules: [{ lane: 'report', key: 'code' }] });
@@ -460,10 +460,10 @@ describe('upsert and upsertMany', () => {
 
 describe('update and updateMany', () => {
     test('by the lane name; not_found throws or is reported; a code-defined key', async () => {
-        const { sqlane } = await freshSqlane();
+        const { sqlane, p } = await freshSqlane();
 
         await sqlane.schedules.create({ connection: testAdapter.pool, schedule: item('a') });
-        await sqlane.schedules.pauseGlobally({ lane: 'report', key: 'code' });
+        await insertCodeRow(p, 'report', 'code');
         await expect(sqlane.schedules.update({ connection: testAdapter.pool,
             schedule: { lane: 'report', key: 'a', payload: [1] } })).resolves.toMatchObject({ outcome: 'updated',
             changedFields: ['payload'] });
@@ -515,7 +515,7 @@ describe('a refused call writes nothing and leaves the caller\'s transaction usa
 
         await query(`CREATE TABLE ${p}app_rows (id int PRIMARY KEY)`);
         await sqlane.schedules.create({ connection: testAdapter.pool, schedule: item('a', { jitter: '30m' }) });
-        await sqlane.schedules.pauseGlobally({ lane: 'report', key: 'code' });
+        await insertCodeRow(p, 'report', 'code');
 
         const rows = await rowsOf(p);
         const thrown = await inAppTransaction(p, connection => call(sqlane, connection));
@@ -724,33 +724,6 @@ describe('the fire of database-defined schedules', () => {
     });
 });
 
-/**
- * The test adapter, recording the statements of the queue's executors.
- * @param {{ sql: string, params: unknown[] }[]} statements
- * @returns {any}
- */
-function recordingAdapter(statements) {
-    const base = testAdapter.adapter;
-    /**
-     * @param {any} executor
-     * @returns {any}
-     */
-    const recording = executor => Object.assign(Object.create(executor), {
-        query: (/** @type {string} */ sql, /** @type {unknown[]} */ params) => {
-            statements.push({ sql, params });
-
-            return executor.query(sql, params);
-        },
-    });
-
-    return {
-        ...base,
-        queue: recording(base.queue),
-        withConnection: (/** @type {any} */ func) => base.withConnection(executor => func(recording(executor))),
-        queueTransaction: (/** @type {any} */ func) => base.queueTransaction(executor => func(recording(executor))),
-    };
-}
-
 const ANALYZE = isPostgres ? 'ANALYZE' : 'ANALYZE TABLE';
 
 /**
@@ -793,45 +766,16 @@ async function insertDatabaseRows(p, lanes, count, due) {
 }
 
 /**
- * The index entries and rows that a statement reads: PostgreSQL by EXPLAIN ANALYZE (in a transaction rolled back),
- * MySQL and MariaDB by the handler counters of the session.
- * @param {{ sql: string, params: unknown[] }} statement
- * @returns {Promise<number>}
+ * The row of a code-defined schedule, as a runner of 10.x left it: no definition stored.
+ * @param {string} p
+ * @param {string} lane
+ * @param {string} key
  */
-async function rowsReadBy({ sql, params }) {
-    if (isPostgres) {
-        await database.query('BEGIN');
+async function insertCodeRow(p, lane, key) {
+    const now = isPostgres ? 'now()' : 'UTC_TIMESTAMP(3)';
 
-        try {
-            const plan = (await database.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params))[0]['QUERY PLAN'];
-            let read = 0;
-
-            const counts = JSON.stringify(plan).matchAll(/"(?:Actual Rows|Rows Removed by Filter)":\s*(\d+)/g);
-
-            for (const [, rows] of counts) {
-                read += Number(rows);
-            }
-
-            return read;
-        } finally {
-            await database.query('ROLLBACK');
-        }
-    }
-
-    const counters = async () => Object.fromEntries((await database.query('SHOW SESSION STATUS LIKE \'Handler_read%\''))
-        .map(row => [row.Variable_name, Number(row.Value)]));
-    const before = await counters();
-
-    await database.query(sql, params);
-
-    const after = await counters();
-    let read = 0;
-
-    for (const name of Object.keys(after)) {
-        read += after[name] - before[name];
-    }
-
-    return read;
+    await query(`INSERT INTO ${p}schedules (id, lane, ${isPostgres ? 'key' : '`key`'}, defined_in, created_at, updated_at)
+        VALUES (?, ?, ?, 'code', ${now}, ${now})`, [`${lane}:${key}`, lane, key]);
 }
 
 describe('the caller\'s connection', () => {
@@ -910,7 +854,7 @@ describe('the cost of the reads of the firing', () => {
         const p = nextPrefix();
         /** @type {{ sql: string, params: unknown[] }[]} */
         const statements = [];
-        const adapter = recordingAdapter(statements);
+        const adapter = recordingAdapter(testAdapter.adapter, statements);
         const { sqlane } = instanceOn(p, { adapter, pollInterval: '200ms' });
         const lanes = Array.from({ length: 999 }, (_, index) => `l${String(index).padStart(3, '0')}`);
 
@@ -930,7 +874,7 @@ describe('the cost of the reads of the firing', () => {
         const lockDue = statements.find(isLockDue);
 
         // At most a few index entries per lane, never the rows of the big lane
-        await expect(rowsReadBy(/** @type {any} */ (lanesRead))).resolves.toBeLessThan(5000);
-        await expect(rowsReadBy(/** @type {any} */ (lockDue))).resolves.toBeLessThan(200);
+        await expect(rowsReadBy(database, /** @type {any} */ (lanesRead))).resolves.toBeLessThan(5000);
+        await expect(rowsReadBy(database, /** @type {any} */ (lockDue))).resolves.toBeLessThan(200);
     }, 60_000);
 });
