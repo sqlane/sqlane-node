@@ -9,6 +9,7 @@ import {
     RetryJobError,
 } from '@sqlane/core';
 import { buildReport, mailApi, nightly, reportFailed, sendEmail, syncOrder, tenantSyncs } from './jobs.js';
+import { scheduleHandlers } from './schedules.js';
 import { sqlane } from './sqlane.js';
 
 /** At most 2 heavy jobs at once in this process, across the handlers that list it */
@@ -58,7 +59,8 @@ export const runner = createRunner(sqlane, { localMaxConcurrency: 10 });
  */
 export async function runWorker() {
     runner.mount(workerParts);
-    runner.mount([nightly, ...tenantSyncs]);
+    // The handler of send_digest also fires its database-defined schedules
+    runner.mount([...scheduleHandlers, nightly, ...tenantSyncs]);
     await runner.start();
 
     process.once('SIGTERM', async () => {

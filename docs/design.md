@@ -41,26 +41,26 @@ MySQL also stands for MariaDB, except in [MariaDB](#mariadb), which lists the di
 
 ## Terms
 
-| Term                  | Meaning                                                                                                                                                                                                                                           |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Job**               | One row: a payload, a state, attempts, a lease.                                                                                                                                                                                                   |
-| **Lane**              | The jobs that share a name, e.g. `build_report`, with the default options of its definition. It is also the "queue": there is no separate queue. Lanes share the table and the workers, with fair sharing between them; a lane is not a priority. |
-| **Lane definition**   | The name and the options of a lane. Producers and workers import it.                                                                                                                                                                              |
-| **Handler**           | How a process runs the jobs of a lane: its function and its local settings (`defineHandler`). Only runners mount handlers.                                                                                                                        |
-| **Runner**            | The part of a process that runs jobs and fires schedules (`createRunner`). Producers have none.                                                                                                                                                   |
-| **Concurrency limit** | The most jobs that run at once: local (per process, in memory) or global (per key, in the cluster).                                                                                                                                               |
-| **Rate limit**        | The most job starts per period: local (per process, in memory) or global (per key, in the cluster).                                                                                                                                               |
-| **Fair share weight** | A lane's share of the free slots against the other due lanes.                                                                                                                                                                                     |
-| **Fair group**        | A string of a job, from its lane's `fairGroup` at enqueue. A runner whose definition of the lane has `fairGroup` gives the lane's slots to its due groups in turn.                                                                                |
-| **Key**               | A string (`order:42`): a global limit counts the running jobs of each key.                                                                                                                                                                        |
-| **Rate key**          | A key of a global rate limit, `@<name>` or `@<name>:<value>`: it counts the starts of its jobs.                                                                                                                                                   |
-| **Slot of a key**     | One of the `max` places of a key. A running job holds one slot of each of its keys.                                                                                                                                                               |
-| **Blocked job**       | A due job with a full key, or a rate key without quota: out of the due jobs until the key has room or quota.                                                                                                                                      |
-| **Failure job**       | A job that sqlane adds, to the failure lane, when another job fails for good.                                                                                                                                                                     |
-| **Adapter**           | Wraps a driver: the dialect, the queue's pool, and the raw connections given to `enqueue`.                                                                                                                                                        |
-| **Hint**              | A message "jobs of this lane are ready" between processes. Only an optimization.                                                                                                                                                                  |
-| **Schedule**          | A cron in a time zone, or a fixed interval, that adds a job at each of its times (`defineSchedule`, id `<lane>:<key>`).                                                                                                                           |
-| **Slot**              | One time of a schedule. It adds at most one job.                                                                                                                                                                                                  |
+| Term                  | Meaning                                                                                                                                                                                                                                                           |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Job**               | One row: a payload, a state, attempts, a lease.                                                                                                                                                                                                                   |
+| **Lane**              | The jobs that share a name, e.g. `build_report`, with the default options of its definition. It is also the "queue": there is no separate queue. Lanes share the table and the workers, with fair sharing between them; a lane is not a priority.                 |
+| **Lane definition**   | The name and the options of a lane. Producers and workers import it.                                                                                                                                                                                              |
+| **Handler**           | How a process runs the jobs of a lane: its function and its local settings (`defineHandler`). Only runners mount handlers.                                                                                                                                        |
+| **Runner**            | The part of a process that runs jobs and fires schedules (`createRunner`). Producers have none.                                                                                                                                                                   |
+| **Concurrency limit** | The most jobs that run at once: local (per process, in memory) or global (per key, in the cluster).                                                                                                                                                               |
+| **Rate limit**        | The most job starts per period: local (per process, in memory) or global (per key, in the cluster).                                                                                                                                                               |
+| **Fair share weight** | A lane's share of the free slots against the other due lanes.                                                                                                                                                                                                     |
+| **Fair group**        | A string of a job, from its lane's `fairGroup` at enqueue. A runner whose definition of the lane has `fairGroup` gives the lane's slots to its due groups in turn.                                                                                                |
+| **Key**               | A string (`order:42`): a global limit counts the running jobs of each key.                                                                                                                                                                                        |
+| **Rate key**          | A key of a global rate limit, `@<name>` or `@<name>:<value>`: it counts the starts of its jobs.                                                                                                                                                                   |
+| **Slot of a key**     | One of the `max` places of a key. A running job holds one slot of each of its keys.                                                                                                                                                                               |
+| **Blocked job**       | A due job with a full key, or a rate key without quota: out of the due jobs until the key has room or quota.                                                                                                                                                      |
+| **Failure job**       | A job that sqlane adds, to the failure lane, when another job fails for good.                                                                                                                                                                                     |
+| **Adapter**           | Wraps a driver: the dialect, the queue's pool, and the raw connections given to `enqueue`.                                                                                                                                                                        |
+| **Hint**              | A message "jobs of this lane are ready" between processes. Only an optimization.                                                                                                                                                                                  |
+| **Schedule**          | A timing (a cron in a time zone, or an interval) that adds a job to a lane at each scheduled time; `(lane, key)`. Code-defined (`defineSchedule`, fired by the runners that mount it) or database-defined (`sqlane.schedules`, fired by the runners of its lane). |
+| **Scheduled time**    | One time of a schedule's timing. It adds at most one job, at its due time: plus the jitter offset of the key.                                                                                                                                                     |
 
 ## API
 
@@ -125,10 +125,10 @@ reasons behind the shape of the API.
 
 ## Data
 
-Each table prefix (default `sqlane_`) has nine tables: the eight tables below and `sqlane_migrations`. The names of
+Each table prefix (default `sqlane_`) has thirteen tables: the twelve tables below and `sqlane_migrations`. The names of
 the tables and columns use snake_case. All times come from the database clock (`UTC_TIMESTAMP(3)` on MySQL,
-`clock_timestamp()` on PostgreSQL), so clock skew between processes does not matter. Schedules compute their slots in
-the process, but they decide each slot with the database clock ([Schedules](#schedules)).
+`clock_timestamp()` on PostgreSQL), so clock skew between processes does not matter. Schedules compute their times in
+the process, but they decide each time with the database clock ([Schedules](#schedules)).
 
 In the tables below, `ts(3)` means `DATETIME(3)` with UTC values on MySQL, and `timestamptz(3)` on PostgreSQL. The
 MySQL type does not depend on the session time zone, and it has no 2038 limit. sqlane sends a `runAt: Date` as a UTC
@@ -138,28 +138,28 @@ not depend on the `timezone` or `dateStrings` settings of the pool.
 
 ### `sqlane_jobs`
 
-| Column                                                                | Type              | Notes                                                                                                              |
-| --------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `id`                                                                  | varchar(255), PK  | `<lane>:<dedupeKey>`, or a new ULID without `dedupeKey`. `<lane>:schedule:[<key>:]<ISO>` for a slot of a schedule. |
-| `lane`                                                                | varchar(128)      |                                                                                                                    |
-| `status`                                                              | varchar(16)       | `pending`, `blocked`, `running`, `completed`, `failed`.                                                            |
-| `run_at`                                                              | ts(3)             | Due time.                                                                                                          |
-| `attempts`, `max_attempts`                                            | int               |                                                                                                                    |
-| `stalls`, `max_stalls`                                                | int               |                                                                                                                    |
-| `limit_keys`, `limit_maxes`                                           | json / array null | The keys of the global limits and their maxes, frozen at enqueue, sorted by key. Written with the job row.         |
-| `rate_limits`                                                         | json null         | The rate keys with their settings, `[{ key, max, per_us, burst, cost }]`, frozen at enqueue, sorted by key.        |
-| `blocked_on`                                                          | varchar(255) null | The full key, or the rate key, of a `blocked` job.                                                                 |
-| `fair_group`                                                          | varchar(255) null | The fair group, from the lane's `fairGroup` at enqueue. Since `0011_fair_groups`; written only when a job has one. |
-| `reply_lane`                                                          | varchar(128) null | The lane of the reply address that the job holds now. Since `0012_replies`; see [Replies](#replies).               |
-| `enqueue_token`                                                       | varchar(26)       | Per enqueue call: tells created rows from duplicates.                                                              |
-| `lock_token`                                                          | varchar(26) null  | Set by the claim. Every final write checks it.                                                                     |
-| `locked_by`                                                           | varchar(255) null | `<host>:<pid>:<ULID>`.                                                                                             |
-| `locked_until`                                                        | ts(3) null        | The lease.                                                                                                         |
-| `timed_out_at`                                                        | ts(3) null        | Set on a timeout, cleared by the claim and by every transition out of `running`. For `stuck`.                      |
-| `last_error`                                                          | json null         |                                                                                                                    |
-| `completed_retention_ms`, `failed_retention_ms`                       | bigint            | Frozen at enqueue.                                                                                                 |
-| `failure_lane`                                                        | varchar(128) null | Not written since 10.0: the definition of the process that fails the job decides its failure lane.                 |
-| `created_at`, `started_at`, `finished_at`, `expires_at`, `updated_at` | ts(3)             |                                                                                                                    |
+| Column                                                                | Type              | Notes                                                                                                                                                                          |
+| --------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`                                                                  | varchar(255), PK  | `<lane>:<dedupeKey>`, or a new ULID without `dedupeKey`. `<lane>:schedule:<key>:<ISO>` for the job of a scheduled time; `<lane>:schedule:<key>:run_now:<ULID>` for a `runNow`. |
+| `lane`                                                                | varchar(128)      |                                                                                                                                                                                |
+| `status`                                                              | varchar(16)       | `pending`, `blocked`, `running`, `completed`, `failed`.                                                                                                                        |
+| `run_at`                                                              | ts(3)             | Due time.                                                                                                                                                                      |
+| `attempts`, `max_attempts`                                            | int               |                                                                                                                                                                                |
+| `stalls`, `max_stalls`                                                | int               |                                                                                                                                                                                |
+| `limit_keys`, `limit_maxes`                                           | json / array null | The keys of the global limits and their maxes, frozen at enqueue, sorted by key. Written with the job row.                                                                     |
+| `rate_limits`                                                         | json null         | The rate keys with their settings, `[{ key, max, per_us, burst, cost }]`, frozen at enqueue, sorted by key.                                                                    |
+| `blocked_on`                                                          | varchar(255) null | The full key, or the rate key, of a `blocked` job.                                                                                                                             |
+| `fair_group`                                                          | varchar(255) null | The fair group, from the lane's `fairGroup` at enqueue. Since `0011_fair_groups`; written only when a job has one.                                                             |
+| `reply_lane`                                                          | varchar(128) null | The lane of the reply address that the job holds now. Since `0012_replies`; see [Replies](#replies).                                                                           |
+| `enqueue_token`                                                       | varchar(26)       | Per enqueue call: tells created rows from duplicates.                                                                                                                          |
+| `lock_token`                                                          | varchar(26) null  | Set by the claim. Every final write checks it.                                                                                                                                 |
+| `locked_by`                                                           | varchar(255) null | `<host>:<pid>:<ULID>`.                                                                                                                                                         |
+| `locked_until`                                                        | ts(3) null        | The lease.                                                                                                                                                                     |
+| `timed_out_at`                                                        | ts(3) null        | Set on a timeout, cleared by the claim and by every transition out of `running`. For `stuck`.                                                                                  |
+| `last_error`                                                          | json null         |                                                                                                                                                                                |
+| `completed_retention_ms`, `failed_retention_ms`                       | bigint            | Frozen at enqueue.                                                                                                                                                             |
+| `failure_lane`                                                        | varchar(128) null | Not written since 10.0: the definition of the process that fails the job decides its failure lane.                                                                             |
+| `created_at`, `started_at`, `finished_at`, `expires_at`, `updated_at` | ts(3)             |                                                                                                                                                                                |
 
 `attempts` counts the finished attempts: a completion, a retry and a failure each add one. A stall, a release, a
 wait on a rate limit and the fail of a job past its `maxStalls` at its claim add none; the stalls have their own
@@ -457,7 +457,7 @@ catalog lacks its part (a new kind of step, `unlessIndexExists`): the column fir
 INSTANT), then the index (in place: the table stays writable); one `ALTER` with both would rebuild the table. MariaDB
 has `IF NOT EXISTS`. The down drops the index, then the column, and the groups with it. It is optional in 10.x. From
 11.0 it is required: the status reads (`getMigrationStatus`, `findSchemaProblems`) require it, and the runner does
-too, through `0012_replies`, which comes after it: its claims, failure jobs and slots of schedules always read and
+too, through `0012_replies`, which comes after it: its claims, failure jobs and jobs of schedules always read and
 write the groups. An enqueue with a group on a schema without it, and `lanes.groupStats()`, are a `ConfigError` (a
 missing column: `42703`, `1054`); an enqueue without a group writes no `fair_group` column, with the statement of 10.0.
 
@@ -481,7 +481,8 @@ gets one reason, `'paused_globally'` at its `paused_at`, and no next time.
 It converts the rows of 10.x in place: `key` from the id (a row without `:`, of 9.x, is deleted), the timing from
 `spec` (`unknown` gives a null timing), and a row of each unfinished job whose id has the schedule form. Each step runs
 again without change (`WHERE key IS NULL`, `ON CONFLICT DO NOTHING` / `INSERT IGNORE`, guards on the catalog on MySQL).
-Required in 11.0. The down drops the tables and the columns, and writes `spec` back from the timing.
+Required in 11.0. The down first deletes the database-defined rows (10.x has none, and a migration back would read
+them as code-defined), then drops the tables and the columns, and writes `spec` back from the timing.
 
 ### Versions
 
@@ -641,7 +642,10 @@ free for one turn, which comes at once.
 
 The process ignores the lanes that it does not handle. An idle lane has no pending row, so it costs nothing. With 1000
 lanes and pending jobs in 10 of them, the probe reads 10 index entries. A probe with one query per handled lane (a
-`UNION`) would grow with the number of all lanes.
+`UNION`) would grow with the number of all lanes. A runner also reads, at each poll and at least every minute, the soonest
+`fire_at` of the database-defined schedules of the lanes it handles or fires: one statement, one index descent per
+lane (MariaDB: one statement per 500 lanes), whether they have such schedules or not
+([Schedules](#schedules)).
 
 These events wake the dispatcher:
 
@@ -1238,7 +1242,7 @@ which all exist now, reads them as they are and tells the inserted ones by the t
 plain read found. An unchanged row is not written (no row version, no binlog event). The SQL is the same on both: no
 `VALUES()` or row alias. No column records what changed: the comparison is in JS.
 
-**Their fire** (R3). A runner fires the database-defined schedules of the lanes it mounts a handler or a
+**Their fire.** A runner fires the database-defined schedules of the lanes it mounts a handler or a
 `defineScheduleFiring` of ([`schedule_firing.js`](../src/schedule_firing.js)). At each poll, on a wake, and at the
 soonest known `fire_at`, one read gives the soonest `fire_at` per lane (PostgreSQL: one index descent per lane;
 MySQL and MariaDB: `GROUP BY defined_in, lane`, a loose index scan; MariaDB 500 lanes per statement, below its
@@ -1252,7 +1256,9 @@ job that sqlane refuses (the runner's lane definition cannot build it: a payload
 `fairGroup` that throws) leaves the row's times as they are and records `firing_problem_*` (`tries` counts across the
 runners), with a `schedule_job_not_added` event. Only this process backs off: it leaves the row out of its locks
 (`id <> ALL(…)`, `NOT IN (…)`) for 5 s, doubling to 60 s; a runner that can build the job (another release) adds it on
-time. A lane whose due rows are all left out waits for the first of their tries, or the next poll. A code-defined
+time. A row whose timing this version cannot read (a form that a later version wrote) is left out the same way, with
+one warning per process: it neither delays nor starves the rows after it, and the runners of that version fire it. A
+lane whose due rows are all left out waits for the first of their tries, or the next poll. A code-defined
 schedule backs off as after a failed fire. `drain()` fires nothing. A write and a fire of one row wait for each other on its
 lock: the job has the old payload or the new one.
 
@@ -1301,25 +1307,29 @@ it in the completion's statement (CTEs: no statement more); MySQL and MariaDB ad
 batch with scheduled jobs. A job without the schedule form pays nothing: the ids are parsed in JS. A failure for good
 does the same, and also folds the stored ends of a locked row; for a held row, the `failed` event's
 `failedJobsInARow` is its stored count with its stored ends replayed. `jobs.cancel` and `jobs.remove` only insert
-ends (the caller's transaction may be REPEATABLE READ: a locking read of a missing row would take a gap lock).
+ends (the caller's transaction may be REPEATABLE READ: a locking read of a missing row would take a gap lock). An end
+goes to `schedule_job_ends` only for a schedule that has a row, by a plain read (no lock; it sees the transaction's
+own deletes): the jobs of a removed or moved schedule end with no stored end. `schedules.remove` with
+`cancelWaitingJobs` deletes the rows before it cancels their jobs, so it stores none either.
 
-**The fold.** A process that stored ends folds them 5 s later; a stall recovery (every 30 s) that finds any folds
-them too. A fold reads the schedules with ends in batches of 100, each after the last by `(lane, key)` (a held row is
-not read again in the same sweep, so held rows never make it loop), locks their rows `SKIP LOCKED` (a held row waits
-for the next fold, `foldEndsMs` later), applies the ends in `ended_at` order, and deletes exactly the ends it read.
-Then, in a transaction of its own, it deletes the ends without a row (a removed or moved schedule) a day after their
-end: their ids come from a plain read, then a delete by primary key (a locking delete by a scan would wait on an end
-that another transaction inserted and has not committed, while holding the folded rows). `schedules.remove` deletes
-no end (that delete would take gap locks under the caller's REPEATABLE READ): an end of a job scheduled before the
-row was created, except its last job, belongs to an earlier schedule of that lane and key and is skipped.
+**The fold.** A process that stored ends folds them 5 s later; a stall recovery (every 30 s) that finds an end of a
+schedule with a row, or one without a row a day old, folds them too: young orphans make no sweep. A fold reads the
+schedules with ends in batches of 100, each after the last by `(lane, key)` (a held row is not read again in the same
+sweep, so held rows never make it loop), locks their rows `SKIP LOCKED` (a held row waits for the next fold,
+`foldEndsMs` later), applies the ends in `ended_at` order, and deletes exactly the ends it read. Then, in a transaction
+of its own, it deletes the ends without a row (a schedule removed or moved while its job ended) a day after their end:
+their ids come from a plain read, then a delete by primary key (a locking delete by a scan would wait on an end that
+another transaction inserted and has not committed, while holding the folded rows). `schedules.remove` deletes no end
+(that delete would take gap locks under the caller's REPEATABLE READ): an end of a job scheduled before the row was
+created, except its last job, belongs to an earlier schedule of that lane and key and is skipped.
 
 **The streak.** A completion resets it, a failure adds one, in `ended_at` order (a stored end: the job's
 `finished_at`; an end written at the completion or the failure: the time of its locking read, a few milliseconds
 later); an end older than `last_end_at` does not reset a newer streak, and adds to it only while it runs. A cancel or
 a remove only ends the last job (`'failed'` with `JobCancelledError`, `'removed'`). A fire that adds a job clears
 `last_job_status`, `last_job_finished_at` and `last_job_error`: `lastJob` reads the job's row while it exists, else
-them; `last_job_finished_at` is the job's `finished_at`. The ends of a schedule's jobs before a `moveToLane` stay with
-the old lane (orphans): the moved row's `lastJob` shows `'removed'` once that job is deleted.
+them; `last_job_finished_at` is the job's `finished_at`. The ends of a schedule's jobs after a `moveToLane` are not
+stored (the old lane's row is gone): the moved row's `lastJob` shows `'removed'` once that job is deleted.
 
 **Firing problems.** `job_not_added` is stored by the fire ([Schedules](#schedules)) and cleared by the fire that
 handles a time or adds a job. It shows while its time is at or after the row's next time: a resume or a write that
@@ -1339,7 +1349,10 @@ around the keyset can make a plan that reads every row after the cursor). The or
 time, by `(lane, key)`; a page that phase 1 does not fill goes on with phase 2 (a second statement), and the cursor
 carries the phase. A filter with an index of its own drives the read and sorts its rows: labels, `job_not_added`
 (`(firing_problem_reason)`), `minFailedJobsInARow` (`(failed_jobs_in_a_row)`), `minOverdue` (`(next_scheduled_at,
-lane, key)`: a `fire_at` is never before its `next_scheduled_at`; `(defined_in, lane, fire_at)` with lanes).
+lane, key)`: a `fire_at` is never before its `next_scheduled_at`; `(defined_in, lane, fire_at)` with lanes), and
+`paused: true` (the null entries of `(next_scheduled_at, lane, key)`, or `(lane, next_scheduled_at, key)` for one lane:
+a paused row has no next time), and `definedIn: 'code'` (`(defined_in, lane, fire_at)`: the few code-defined rows,
+sorted).
 `no_runner` alone is driven by the coverage: one statement reads the stale or missing scopes (the coverage rows of
 database-defined lanes older than 2 minutes; the database-defined lanes without one, by a loose index scan of
 `(defined_in, lane, fire_at)` on MySQL and MariaDB and a recursive descent on PostgreSQL, one descent per lane; the
@@ -1347,7 +1360,9 @@ code-defined rows, one per definition in the code, whose coverage is stale or mi
 ALL` of a page per stale lane on `(lane, key)` (or `(lane, next_scheduled_at, key)`) and the code-defined ones by
 primary key. In a healthy table it reads no schedule. With another filter of an index, `no_runner` filters its rows.
 MySQL and MariaDB name the index (`FORCE INDEX`); the keysets are row comparisons on PostgreSQL, ORs on MySQL and
-MariaDB.
+MariaDB. A page of `no_runner` of a lane that no runner fires, and whose rows are all in their first 2 minutes, reads
+every row of the lane: none qualifies. The scale test measures each filter at a million rows
+([Benchmarks › Scale](contributing/benchmarks.md#scale)).
 
 ### Selecting schedules
 
@@ -1548,7 +1563,7 @@ The table lists each guarantee and the mechanism that keeps it.
 | A forward moves the reply address atomically with the next job.                                                                                                                                                                    | The next job's insert and the move commit in one transaction, after a lock of the job row by its lock token.                                                                                                             |
 | In one runner with one slot and no other process on the lane's rows, between two starts of a fair group of a lane, every other group of the lane that was due gets one turn (a start, or a claim that fails or puts back its job). | The claim locks the oldest due jobs of the groups that `fair_groups.js` ranks (fewest running here, then the rotation from the last tie winner), and ranks them as `fill()` over the groups; a property test replays it. |
 | A lost hint does not lose a job.                                                                                                                                                                                                   | Hints only wake processes, and the database keeps the jobs.                                                                                                                                                              |
-| Each slot of a schedule adds at most one job, ever.                                                                                                                                                                                | The cursor in `sqlane_schedules`, locked and moved in the transaction of the enqueue.                                                                                                                                    |
+| Each scheduled time adds at most one job, ever.                                                                                                                                                                                    | `last_slot_at` in `sqlane_schedules`, locked and moved in the transaction of the enqueue; the job id `<lane>:schedule:<key>:<time>`.                                                                                     |
 | A scheduled time adds a job if a started process with the schedule is up within 1 minute after it, or, with `catchUp: 'latest'`, at a later fire within 1 day (the latest due time only).                                          | The timer of each process, the lock pass, `last_slot_at` and the coverage. If a fire rolls back and a later time of the schedule is decided first, the earlier time is lost.                                             |
 
 ## Observability
@@ -1557,13 +1572,14 @@ The table lists each guarantee and the mechanism that keeps it.
   logger. Without a logger, it writes no logs.
 - **Events.** `onEvent(event)` receives the events of the job lifecycle. The event is a typed union, and its `type` is
   one of `claimed`, `completed`, `retried`, `failed`, `rate_limited`, `timed_out`, `stalled`, `released`,
-  `lease_lost`, `failure_job_not_added`, `reply_not_added`, `cancelled`, `schedule_fired` and `error`. The app maps the events to its metrics.
-  `schedule_fired` comes once per decided slot in the cluster, from the process that decided it. `rate_limited` comes
+  `lease_lost`, `failure_job_not_added`, `reply_not_added`, `cancelled`, `schedule_fired`, `schedule_job_not_added`
+  and `error`. The app maps the events to its metrics. `schedule_fired` comes once per handled scheduled time in the
+  cluster, from the process that handled it. `rate_limited` comes
   each time a handler's `RateLimitedError` makes its job wait. New event types may come in minor versions.
 - **Progress.** `JobRecord.progress` shows the latest progress of a running job, and `jobs.list({ replyLane, status:
   'running' })` that of every running step of a client's requests.
-- **Schedules.** `schedules.list()` gives the next slot, the last slot and the last job of each schedule, from the
-  table and from this process.
+- **Schedules.** `schedules.list()` and `get()` give the next and the latest handled time of each schedule, its last
+  job, the streak of failures, and why runners do not fire it (`firingProblem`), from the table, for every process.
 - **Gauges.** For each lane, `lanes.stats()` returns the number of pending, blocked, due, running, stuck, failed
   and completed jobs, and the age of the oldest due job. A stuck job is a `running` job with a `timed_out_at` time: it
   timed out, and its handler has not settled yet. A blocked job, on a full key or on a rate key, counts in `blocked`,
@@ -1648,11 +1664,15 @@ The source files in `src/` have snake_case names. These are the main ones:
   `drain()`.
 - `cron.js` parses cron expressions and finds their times, `time_zone.js` reads wall-clock times from `Intl`,
   `schedule_timing.js` checks timings and computes their times, `schedule.js` checks the fields of a schedule,
-  `schedule_decision.js` decides a time (pure), `schedule_ids.js` reads `job.schedule` from a job id, and
-  `scheduler.js` runs the timer, the coverage stamps and the fires. `schedule_reads.js` implements `schedules.get()`
-  and `list()`.
-- `global_pauses.js` implements the global pauses of `sqlane.lanes` and `sqlane.schedules`, `schedules.remove()` and
-  `lanes.stats()`; `store/pauses.js` holds their SQL, and the filter of the claims.
+  `schedule_decision.js` decides a time (pure), `schedule_ids.js` reads `job.schedule` from a job id,
+  `scheduler.js` runs the timer, the coverage stamps and the fires of the code-defined schedules, and
+  `schedule_firing.js` the fires of the database-defined ones. `schedules_api.js` implements the writes of
+  `sqlane.schedules` (`schedule_fields.js` checks their items, `schedule_changes.js` compares them),
+  `schedules_bulk.js` and `schedule_targets.js` `pause`, `resume`, `remove`, `runNow` and `moveToLane`, and
+  `store/schedule_reads.js` `get()` and `list()`; `store/schedule_*.js` holds their SQL, and `store/schedule_ends.js`
+  the job ends.
+- `global_pauses.js` implements the global pauses of `sqlane.lanes` and `lanes.stats()`; `store/pauses.js` holds their
+  SQL, and the filter of the claims.
 - `errors.js` defines the error classes.
 - `store/` holds the SQL of each dialect behind one store interface.
 - `schema/` holds the schema of each dialect, as tagged migrations, and `expected.js`, what they create.

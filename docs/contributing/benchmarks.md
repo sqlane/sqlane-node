@@ -3,12 +3,13 @@
 The benchmarks have two jobs: to catch a performance regression of sqlane before it ships, on every supported
 database, and to compare sqlane with other job queues for the [performance page](../performance_vs_other_libs.md).
 
-| Command                    | What it does                                                                                    | Time       |
-| -------------------------- | ----------------------------------------------------------------------------------------------- | ---------- |
-| `pnpm bench:statements`    | Statements, rows and blocks of sqlane's hot paths on each supported version, against a snapshot | 2 min (CI) |
-| `pnpm bench:regression`    | CPU instructions and statements per operation: the working tree against `main`                  | 7–8 min    |
-| `pnpm bench:vs-other-libs` | sqlane and seven other queues on PostgreSQL ([bench/compare](../../bench/compare/README.md))    | 19 min     |
-| `pnpm bench:generate-docs` | The charts and the generated blocks of the performance page and the README, from the results    | a second   |
+| Command                    | What it does                                                                                    | Time              |
+| -------------------------- | ----------------------------------------------------------------------------------------------- | ----------------- |
+| `pnpm bench:statements`    | Statements, rows and blocks of sqlane's hot paths on each supported version, against a snapshot | 2 min (CI)        |
+| `pnpm bench:regression`    | CPU instructions and statements per operation: the working tree against `main`                  | 7–8 min           |
+| `pnpm bench:vs-other-libs` | sqlane and seven other queues on PostgreSQL ([bench/compare](../../bench/compare/README.md))    | 19 min            |
+| `pnpm bench:generate-docs` | The charts and the generated blocks of the performance page and the README, from the results    | a second          |
+| `pnpm test:scale`          | A million database-defined schedules on each database ([Scale](#scale))                         | 11 min a database |
 
 ## Regressions
 
@@ -114,8 +115,81 @@ bench/run_linux.sh regression --ref . --save bench/regression/results.json   # s
 pnpm bench:generate-docs                                                      # the charts and the generated blocks
 ```
 
+`bench/regression/results.json` has no Linux numbers yet for `schedule_end` and `schedule_database` (added in 11.0):
+the next `bench/run_linux.sh regression` run adds them.
+
 `kernel.perf_event_paranoid` must be 1 or less on the host, or the counters see user space only: the results say so
 (`kernelCounted`), and the runs warn.
+
+## Scale
+
+**`pnpm test:scale`** (`test/scale/schedules_scale.test.js`) puts a million database-defined schedules in one table and
+checks what a large user meets: the "Re-sync from a settings table" recipe of the [API](../api.md) over a million
+settings rows (one page in memory, a few statements per 1000 rows, untouched rows keep their times and pauses, two syncs
+at once and a user's edit end correct), 52,000 monitors in chunks of `upsertMany`, the rows each filter and order of
+`schedules.list` reads, 200,000 schedules due at one time (every one gets its job, then the jobs run and their ends
+reach the rows), the same 200,000 with `jitter: '10m'` fired over 10 minutes, and `no_runner` over a lane that no
+runner fires. It is not part of `pnpm test`:
+run it by hand before a release.
+
+```sh
+pnpm test:scale                                        # each database of the containers, one after the other
+SQLANE_SCALE_DATABASES=postgres-18 pnpm test:scale     # one of them
+SQLANE_SCALE_SIZE=100000 pnpm test:scale               # fewer rows (default 1,000,000; the cohorts are a fifth)
+SQLANE_SCALE_OUT=scale.jsonl pnpm test:scale           # also append the results as one JSON line per database
+```
+
+A test fails after 30 minutes, so a hung statement fails instead of running for hours; each takes a few minutes at a
+million rows, the jitter cohort about 11.
+
+Results of 11.0 at a million rows, on an Apple M1 Pro with the databases in Docker Desktop:
+
+| At a million rows                                     | PostgreSQL 18          | MySQL 8.4               | MariaDB 11.8            |
+| ----------------------------------------------------- | ---------------------- | ----------------------- | ----------------------- |
+| Sync that creates 998,000                             | 131 s, 8 statements    | 129 s, 7 statements     | 118 s, 7 statements     |
+| Sync that changes nothing                             | 77 s, 3 statements     | 100 s, 3 statements     | 96 s, 3 statements      |
+| Two syncs at once, with users' edits                  | 115 s                  | 142 s                   | 141 s                   |
+| Heap of the syncing process                           | ≤ 254 MB               | ≤ 280 MB                | ≤ 279 MB                |
+| 52,000 monitors: created, then unchanged              | 1.7 s, 0.5 s           | 2.5 s, 1.6 s            | 2.2 s, 1.6 s            |
+| 200,000 due at one time: every job added              | 27 s (7447 jobs/s)     | 44 s (4581 jobs/s)      | 43 s (4624 jobs/s)      |
+| Their jobs run, then the ends of held rows reach them | 895 jobs/s, then 2.2 s | 3279 jobs/s, then 3.4 s | 3233 jobs/s, then 2.9 s |
+| The same 200,000 with `jitter: '10m'`: jobs a minute  | 19,806–20,128          | 19,806–20,128           | 19,806–20,128           |
+| Their jobs after their due time: median, p99, max     | 64, 129, 190 ms        | 125, 282, 375 ms        | 152, 297, 353 ms        |
+
+Statements are those of `upsertMany`, per 1000 rows. Two syncs at once end with the same rows as one; the MariaDB
+syncs run some transactions again, after `ER_CHECKREAD` of its `innodb_snapshot_isolation` (884 of about 2000). No
+job of either cohort was late or missing. The jobs a second of a run count the ends that the worker reports
+(`localMaxConcurrency: 50`, one worker process). The jitter offsets come from a hash of the key, so all three databases
+add the same number of jobs in each minute. The cohort rows come from a run of the cohort tests alone
+(`-t cohort`), after the last change of the ends; the other rows, from a run of the whole file.
+
+Rows that `schedules.list` reads for a page of 100 (the first page, then the next), counted by the database:
+`pg_stat_user_tables` and `pg_stat_user_indexes` on PostgreSQL (the lower of two
+runs), `Handler_read%` on MySQL and MariaDB (about four per row: the index entry, the row, and the steps between
+them; compare a database with itself):
+
+| `list` with                                   | PostgreSQL 18   | MySQL 8.4       | MariaDB 11.8    |
+| --------------------------------------------- | --------------- | --------------- | --------------- |
+| no filter                                     | 109 / 109       | 412 / 411       | 405 / 405       |
+| `lane`                                        | 109 / 309       | 411 / 411       | 405 / 405       |
+| `labels`                                      | 210 / 410       | 512 / 512       | 506 / 506       |
+| `lane` + `labels`                             | 210 / 410       | 512 / 512       | 506 / 506       |
+| `definedIn: 'code'`                           | 8               | 12              | 7               |
+| `lane` + `definedIn: 'database'`              | 110 / 309       | 412 / 411       | 406 / 405       |
+| `paused: true`                                | 126             | 168             | 162             |
+| `lane` + `paused: false`                      | 111 / 310       | 413 / 412       | 407 / 406       |
+| `minFailedJobsInARow: 1`                      | 53,082 / 1,120  | 20,412 / 20,412 | 20,407 / 20,407 |
+| `lane` + `minFailedJobsInARow: 1`             | 20,109 / 20,109 | 20,412 / 20,412 | 20,407 / 20,407 |
+| `minOverdue: '1s'`                            | 104,008 / 109   | 52,311 / 52,211 | 52,406 / 52,306 |
+| `firingProblem: 'no_runner'`                  | 326 / 325       | 957 / 954       | 1,052 / 1,049   |
+| `lane` + `firingProblem: 'no_runner'`         | 119 / 116       | 526 / 523       | 622 / 619       |
+| `firingProblem: 'job_not_added'`              | 10              | 3               | 2               |
+| `orderBy: 'nextScheduledAt'`                  | 109 / 111       | 411 / 411       | 405 / 405       |
+| `lane` + `orderBy: 'nextScheduledAt'`         | 109 / 109       | 411 / 411       | 405 / 405       |
+| `paused: true` + `orderBy: 'nextScheduledAt'` | 126             | 168             | 162             |
+
+`minFailedJobsInARow` (20,000 match) and `minOverdue` (52,000 match) read every matching row of the page's index and
+sort them, as [the API](../api.md) says; a page of the other filters reads about its 100 rows, next to a million.
 
 ## The three numbers
 

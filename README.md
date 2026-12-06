@@ -180,8 +180,12 @@ transaction, so:
 - **[Atomic enqueue](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneenqueue).** Enqueue in your own
   transaction: commit → the job runs, rollback → it's gone.
   [`enqueueMany`](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneenqueuemany) adds a batch at once.
-- **[Cron and interval schedules](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#schedules).** Time zones,
-  one job per slot across the cluster, a missed run caught up once, and jitter to spread the runs of many schedules.
+- **[Schedules in code or in your database](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#schedules).**
+  A cron in a time zone, or an interval. Define them in code, or create, change and pause them at run time in your own
+  transaction, such as a digest per user:
+  `sqlane.schedules.create({ connection: tx, schedule: { lane: sendDigest, key, timing: { cron: '0 8 * * *', timeZone }, payload } })`.
+  One job per scheduled time across the cluster, catch-up after an outage, jitter, labels to pause or remove a
+  tenant's schedules at once, and each schedule's last job, failures in a row and missing runners.
 - **[Rate limits, global or local](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#defineratelimit).** "100
   calls a second to the mail API", per key, across the cluster or per process. A job over the limit waits without
   using an attempt. A handler that gets a 429 throws
