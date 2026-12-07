@@ -41,6 +41,7 @@ await runner.start();
 - [Definitions](#definitions)
     - [`defineLane`](#definelane)
         - [Backoff](#backoff)
+            - [A backoff function](#a-backoff-function)
         - [Typed payloads and results](#typed-payloads-and-results)
     - [`defineHandler`](#definehandler)
         - [The handler context](#the-handler-context)
@@ -52,6 +53,7 @@ await runner.start();
     - [`defineSchedule`](#defineschedule)
     - [`defineScheduleFiring`](#defineschedulefiring)
     - [`nextScheduledTimes`](#nextscheduledtimes)
+    - [`backoffDelay`](#backoffdelay)
 - [sqlane instance](#sqlane-instance)
     - [`createSqlane`](#createsqlane)
     - [`sqlane.enqueue`](#sqlaneenqueue)
@@ -252,31 +254,152 @@ export const sendEmail = defineLane<{ to: string }>({
 
 #### Backoff
 
-The `backoff` option sets the wait after a failed attempt.
+The `backoff` option sets the wait after a failed attempt: a rule, an object with a `type`, or a
+[function](#a-backoff-function).
 
-| Field      | Type                       | Default  | Description                                                    |
-| ---------- | -------------------------- | -------- | -------------------------------------------------------------- |
-| `type`     | `'exponential' \| 'fixed'` | required | Whether the wait doubles after each attempt or stays the same. |
-| `delay`    | [`Duration`](#durations)   | required | The wait after the first failed attempt; `0` is allowed.       |
-| `maxDelay` | [`Duration`](#durations)   | no cap   | The longest wait, at least `delay`; only for `'exponential'`.  |
-| `jitter`   | number, 0–1                | `0.2`    | The largest share of the wait that sqlane removes at random.   |
+| Field      | Type                                 | Default                     | Description                                                                     |
+| ---------- | ------------------------------------ | --------------------------- | ------------------------------------------------------------------------------- |
+| `type`     | `'exponential' \| 'fixed' \| 'list'` | required                    | Whether the wait doubles after each attempt, stays the same, or follows a list. |
+| `delay`    | [`Duration`](#durations)             | required; not for `'list'`  | The wait after the first failed attempt; `0` is allowed.                        |
+| `maxDelay` | [`Duration`](#durations)             | no cap                      | The longest wait, at least `delay`; only for `'exponential'`.                   |
+| `delays`   | array of [`Duration`](#durations)    | required; only for `'list'` | The waits after attempts 1, 2, 3…; at least one entry; `0` is allowed.          |
+| `jitter`   | number, 0–1                          | `0.2`                       | The largest share of the wait that sqlane removes at random.                    |
 
 The default backoff is `{ type: 'exponential', delay: '5s', maxDelay: '1h', jitter: 0.2 }`.
 
 **Notes**
 
-- `'exponential'` waits `delay × 2^(n − 1)` after attempt _n_, capped at `maxDelay`; `'fixed'` always waits `delay`.
-- Jitter only shortens the wait, to `wait × (1 − jitter × random)`.
-- A `backoff` you set replaces the default as a whole: `{ type: 'exponential', delay: '5s' }` has no `maxDelay`.
-- An unknown field throws `ConfigError`.
+- After attempt _n_, `'exponential'` waits `delay × 2^(n − 1)`, capped at `maxDelay`; `'fixed'` always waits
+  `delay`; `'list'` waits `delays[n − 1]`, or its last entry once the list runs out.
+- `maxAttempts` (default `3`, see [`defineLane`](#definelane)) alone sets how many attempts a job gets. A shorter list
+  repeats its last entry; a longer one is not used to its end.
+- **Jitter.** Every rule gets `jitter` `0.2` unless it sets one. Jitter only shortens the wait, to
+  `wait × (1 − jitter × random)`, with `random` from 0 to just under 1: with `jitter: 0.5`, a 10 s entry waits 5 to
+  10 s. `jitter: 0` gives exact waits. A function's result, a `RetryJobError`'s `delay` and a `RateLimitedError`'s
+  `retryAfter` get no jitter.
+- **The default.** A lane without `backoff` uses `defaults.backoff` of [`createSqlane`](#createsqlane), else the
+  built-in default. A `backoff` you set replaces it as a whole: `{ type: 'exponential', delay: '5s' }` has no
+  `maxDelay`. A lane that wants the built-in default while `defaults.backoff` is set writes out the object above.
+  See [Where job options come from](#where-job-options-come-from).
+- `defineLane` (or `createSqlane`, for `defaults.backoff`) throws `ConfigError` for an unknown field, a field of
+  another `type`, an empty `delays`, or an entry that is not a duration.
+- [`backoffDelay`](#backoffdelay) gives the wait of a rule in your code.
 
-| Attempt that failed | Wait with `{ type: 'exponential', delay: '5s', maxDelay: '1m', jitter: 0 }` |
-| ------------------- | --------------------------------------------------------------------------- |
-| 1                   | 5 s                                                                         |
-| 2                   | 10 s                                                                        |
-| 3                   | 20 s                                                                        |
-| 4                   | 40 s                                                                        |
-| 5 and later         | 1 min                                                                       |
+| Attempt that failed | `{ type: 'exponential', delay: '5s', maxDelay: '1m', jitter: 0 }` | `{ type: 'list', delays: ['10s', '1m', '10m'], jitter: 0 }` |
+| ------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------- |
+| 1                   | 5 s                                                               | 10 s                                                        |
+| 2                   | 10 s                                                              | 1 min                                                       |
+| 3                   | 20 s                                                              | 10 min                                                      |
+| 4                   | 40 s                                                              | 10 min                                                      |
+| 5 and later         | 1 min                                                             | 10 min                                                      |
+
+**Example**
+
+```ts
+import { defineLane } from '@sqlane/core';
+
+// 10 s, 1 min, 10 min, then every hour, each up to 20 % shorter
+export const sendEmail = defineLane<{ to: string }>({
+    name: 'send_email',
+    maxAttempts: 10,
+    backoff: { type: 'list', delays: ['10s', '1m', '10m', '1h'] },
+});
+```
+
+##### A backoff function
+
+`backoff` may be a function that returns the wait, from the attempt that failed.
+
+```ts
+type BackoffFunction<P = any> = (context: BackoffContext<P>) => Duration;
+```
+
+| Field     | Type                              | Description                                                                              |
+| --------- | --------------------------------- | ---------------------------------------------------------------------------------------- |
+| `payload` | the lane's `P`                    | The payload, as the handler got it. `any` in `createSqlane({ defaults })`.               |
+| `job`     | [`JobInfo`](#the-handler-context) | The job, as the handler got it. `job.attempt` is the attempt that failed, from 1.        |
+| `error`   | `unknown`                         | What the handler threw, as is, or a `JobTimeoutError`; as the `retried` event's `error`. |
+
+**Returns** the wait before the next attempt, a [`Duration`](#durations), used as is: sqlane adds no jitter. Unlike a
+`Duration` elsewhere, a number may have a fraction: sqlane rounds it to the millisecond before it checks it, so
+`1500.7` waits 1501 ms. `0` makes the job due at once.
+
+**Notes**
+
+- **When sqlane calls it.** When an attempt fails, the job has attempts left, and the handler set no wait of its own.
+  It runs once per retry, synchronously, in the runner that ran the attempt.
+- **When it does not.** When the job fails for good (no attempts left, `FatalJobError`), when a `RateLimitedError`
+  makes the job wait for its rate limit, and when the handler sets the wait: a valid `RetryJobError` `delay`, or the
+  `retryAfter` of a `RateLimitedError` that [acts as a `RetryJobError`](#how-a-handler-ends) (its `limit` is not one
+  of the job's rate limits). After an invalid `RetryJobError` `delay`, sqlane calls it with that error.
+- **Synchronous.** For a wait that needs I/O, such as a server's `Retry-After`, throw a `RetryJobError` from the
+  handler.
+- **A built-in curve.** `backoffDelay({ rule, attempt: job.attempt })` returns what `rule` would wait, with its
+  jitter; see [`backoffDelay`](#backoffdelay).
+- **A throw or an invalid value.** The function throws, or returns a value that is not a duration: a negative
+  number, `NaN`, `Infinity`, a string such as `'soon'` or `'5'`, `undefined`, `null`, a promise. The job then retries
+  after the instance's default backoff: `defaults.backoff` if it is a rule, else the built-in default, with its jitter.
+  The attempt counts as usual. sqlane logs a warning through the runner's `logger`, if any, and emits an `error`
+  event `{ type: 'error', operation: 'backoff', error }`, then the `retried` event. `error` is what the function threw,
+  or a `ConfigError` that names the lane, the job and the value.
+- **To stop retrying,** throw `FatalJobError` from the handler: the function cannot fail a job.
+- **Typed.** `BackoffContext<P>` and `BackoffFunction<P>` are exported. An `async` function is a type error.
+
+**Example.** 2 min after an HTTP 503, 30 s after a timeout, else the built-in exponential waits:
+
+```ts
+import { backoffDelay, defineHandler, defineLane, JobTimeoutError } from '@sqlane/core';
+import type { BackoffRule } from '@sqlane/core';
+
+class HttpStatusError extends Error {
+    status: number;
+
+    constructor(status: number) {
+        super(`HTTP ${status}`);
+        this.status = status;
+    }
+}
+
+const normalWaits: BackoffRule = { type: 'exponential', delay: '5s', maxDelay: '1h' };
+
+export const callWebhook = defineLane<{ url: string }>({
+    name: 'call_webhook',
+    maxAttempts: 8,
+    timeout: '30s',
+    backoff: ({ job, error }) => {
+        if (error instanceof HttpStatusError && error.status === 503) return '2m';
+        if (error instanceof JobTimeoutError) return '30s';
+        return backoffDelay({ rule: normalWaits, attempt: job.attempt });
+    },
+});
+
+export const callWebhookHandler = defineHandler(callWebhook, async ({ payload, signal }) => {
+    const response = await fetch(payload.url, { method: 'POST', signal });
+    if (!response.ok) throw new HttpStatusError(response.status);
+});
+```
+
+**Example.** A server's `Retry-After`, in seconds, on a lane whose backoff is a function. Without the header, or with
+an HTTP date, the handler throws an ordinary error and the lane's backoff applies. (`Number(null)` is `0`: a missing
+header would retry at once.)
+
+```ts
+import { defineHandler, defineLane, RetryJobError } from '@sqlane/core';
+
+export const fetchFeed = defineLane<{ feedUrl: string }>({
+    name: 'fetch_feed',
+    backoff: ({ job }) => (job.attempt < 3 ? '10s' : '5m'),
+});
+
+export const fetchFeedHandler = defineHandler(fetchFeed, async ({ payload, signal }) => {
+    const response = await fetch(payload.feedUrl, { signal });
+    const retryAfter = response.headers.get('retry-after'); // null when absent
+    if (response.status === 503 && retryAfter !== null && /^\d+$/.test(retryAfter)) {
+        throw new RetryJobError('The feed asks to wait', { delay: `${retryAfter}s` });
+    }
+    if (!response.ok) throw new Error(`The feed answered ${response.status}`); // the lane's backoff
+});
+```
 
 #### Typed payloads and results
 
@@ -449,8 +572,8 @@ class FatalJobError extends SqlaneError {
 `details` must be JSON, at most 16 KiB of UTF-8. sqlane drops another value, with a warning and an `error` event
 (operation `error_details`); the error still fails the job.
 
-**`RetryJobError`.** Throw it when you know how long to wait. It uses an attempt; an invalid `delay` falls back to
-the backoff.
+**`RetryJobError`.** Throw it when you know how long to wait. It uses an attempt. sqlane waits the `delay` as is,
+without jitter; an invalid `delay` falls back to the [backoff](#backoff), a backoff function included.
 
 ```ts
 class RetryJobError extends SqlaneError {
@@ -481,7 +604,7 @@ class RateLimitedError extends SqlaneError {
 | `cause`      | `unknown`                             | The original error, as in `ErrorOptions`.           |
 
 A `limit` that is not one of the job's rate limits, or a job with no rate limits at all, makes it act as a
-`RetryJobError` with a `delay` of `retryAfter`: it then uses an attempt.
+`RetryJobError` with a `delay` of `retryAfter`: it then uses an attempt, and the backoff is not used.
 For what the pause does, see [Concurrency and rate limits](#concurrency-and-rate-limits). The constructor throws
 `InvalidRateLimitError` when an option is invalid or unknown.
 
@@ -825,6 +948,34 @@ jitter. An input `{ every }` counts from `after`.
 
 ```ts
 nextScheduledTimes({ timing: { cron: '30 2 * * *', timeZone: 'Europe/Berlin' }, count: 2 });
+```
+
+### `backoffDelay`
+
+The wait that a backoff rule gives after an attempt, with its jitter. For a
+[backoff function](#a-backoff-function) that keeps a built-in curve for some errors. No database.
+
+```ts
+backoffDelay(params: { rule, attempt }): number
+```
+
+| Param     | Type                                                                         | Default  | Description                                                   |
+| --------- | ---------------------------------------------------------------------------- | -------- | ------------------------------------------------------------- |
+| `rule`    | `BackoffRule`: an `'exponential'`, `'fixed'` or `'list'` [backoff](#backoff) | required | Not a function.                                               |
+| `attempt` | integer ≥ 1                                                                  | required | The attempt that failed: `job.attempt` in a backoff function. |
+
+**Returns** an integer of milliseconds: what sqlane would wait after `attempt` if `rule` were the lane's backoff. The
+rule's jitter applies, `0.2` unless it sets one; with `jitter: 0` the result is exact.
+
+**Errors.** `InvalidOptionsError` (message prefix `backoffDelay`) when a param is missing or unknown, `rule` is not a
+valid rule, a function included, or `attempt` is not an integer ≥ 1. In a backoff function, that error is a throw:
+the job retries after the default backoff.
+
+**Example**
+
+```ts
+backoffDelay({ rule: { type: 'list', delays: ['10s', '1m'], jitter: 0 }, attempt: 3 }); // 60000
+backoffDelay({ rule: { type: 'exponential', delay: '5s', maxDelay: '1h' }, attempt: 2 }); // 8000 to 10000
 ```
 
 ## sqlane instance
@@ -2754,18 +2905,18 @@ if (job?.status === 'failed') console.log(job.attempts, job.stalls, job.lastErro
 
 For each option, the leftmost column that sets it wins:
 
-| Option                    | Enqueue option | Lane definition  | `createSqlane({ defaults })` | Built-in default                   | Taken       |
-| ------------------------- | -------------- | ---------------- | ---------------------------- | ---------------------------------- | ----------- |
-| `maxAttempts`             | yes            | yes              | yes                          | `3`                                | at enqueue  |
-| `maxStalls`               | yes            | yes              | yes                          | `2`                                | at enqueue  |
-| `retention`               | yes, per field | yes, per field   | yes, per field               | `completed: '1h'`, `failed: '30d'` | at enqueue  |
-| `delay` / `runAt`         | yes            | —                | —                            | start at once                      | at enqueue  |
-| `globalConcurrencyLimits` | yes            | yes (a function) | —                            | none                               | at enqueue  |
-| `globalRateLimits`        | yes            | yes (a function) | —                            | none                               | at enqueue  |
-| `fairGroup`               | —              | yes (a function) | —                            | none                               | at enqueue  |
-| `backoff`                 | —              | yes              | yes                          | see [Backoff](#backoff)            | at run time |
-| `timeout`                 | —              | yes              | yes                          | none                               | at run time |
-| `failureLane`             | —              | yes              | —                            | none                               | at run time |
+| Option                    | Enqueue option | Lane definition    | `createSqlane({ defaults })` | Built-in default                   | Taken       |
+| ------------------------- | -------------- | ------------------ | ---------------------------- | ---------------------------------- | ----------- |
+| `maxAttempts`             | yes            | yes                | yes                          | `3`                                | at enqueue  |
+| `maxStalls`               | yes            | yes                | yes                          | `2`                                | at enqueue  |
+| `retention`               | yes, per field | yes, per field     | yes, per field               | `completed: '1h'`, `failed: '30d'` | at enqueue  |
+| `delay` / `runAt`         | yes            | —                  | —                            | start at once                      | at enqueue  |
+| `globalConcurrencyLimits` | yes            | yes (a function)   | —                            | none                               | at enqueue  |
+| `globalRateLimits`        | yes            | yes (a function)   | —                            | none                               | at enqueue  |
+| `fairGroup`               | —              | yes (a function)   | —                            | none                               | at enqueue  |
+| `backoff`                 | —              | yes, or a function | yes, or a function           | see [Backoff](#backoff)            | at run time |
+| `timeout`                 | —              | yes                | yes                          | none                               | at run time |
+| `failureLane`             | —              | yes                | —                            | none                               | at run time |
 
 **Rules**
 
@@ -2773,8 +2924,9 @@ For each option, the leftmost column that sets it wins:
   `defaults`; a later change applies only to new jobs.
 - **At run time.** sqlane reads these when the job runs or fails, from the mounted lane definition, then that
   process's `defaults`, so a change reaches existing jobs once the runner runs new code.
-- **`retention` merges field by field. `backoff` does not**: a lane's `backoff` replaces the whole
-  `defaults.backoff`.
+- **`retention` merges field by field. `backoff` does not**: a lane's `backoff`, a rule or a function, replaces the
+  whole `defaults.backoff`. To keep the built-in backoff while `defaults.backoff` is set, a lane writes it out:
+  `{ type: 'exponential', delay: '5s', maxDelay: '1h', jitter: 0.2 }`; see [Backoff](#backoff).
 - **Global limits replace.** An enqueue option replaces what the lane's function returns, and `[]` clears it. On a
   lane with a `fairGroup`, the only enqueue value allowed is `[]`. See
   [Concurrency and rate limits](#concurrency-and-rate-limits).
@@ -4016,31 +4168,31 @@ await Promise.all([publisher.quit(), subscriber.quit()]);
 
 Every error sqlane creates is a `SqlaneError` with a stable `code`. All classes are exported from `@sqlane/core`.
 
-| Class                          | `code`                      | When                                                                                                                                                                                                                                                                                             |
-| ------------------------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ConfigError`                  | `CONFIG`                    | An option of [`createSqlane`](#createsqlane), [`createRunner`](#createrunner), a definition, [`runner.mount`](#runnermount) or an adapter is invalid; the server fails its check; the schema lacks a migration; or a call conflicts with the runner's state, such as `mount()` during `drain()`. |
-| `InvalidOptionsError`          | `INVALID_OPTIONS`           | An argument of `enqueue`, `enqueueMany`, `forwardReply`, `sqlane.jobs`, `.lanes`, `.schedules`, `.schema`, `runner.drain`, `pauseLocally`, `resumeLocally` or `getStatus` is invalid.                                                                                                            |
-| `PayloadTooLargeError`         | `PAYLOAD_TOO_LARGE`         | An enqueued payload's JSON exceeds `maxPayloadBytes`.                                                                                                                                                                                                                                            |
-| `InvalidConcurrencyLimitError` | `INVALID_CONCURRENCY_LIMIT` | A global concurrency limit or limit key is invalid, or a job has more than 10 concurrency limit keys.                                                                                                                                                                                            |
-| `InvalidRateLimitError`        | `INVALID_RATE_LIMIT`        | A global rate limit is invalid, a job has more than 10 limit keys in all, or `new RateLimitedError()` gets invalid options.                                                                                                                                                                      |
-| `ClosedError`                  | `CLOSED`                    | `start`, `drain` or `mount` after [`runner.close`](#runnerclose), or `createRunner` or a schema change after [`sqlane.close`](#sqlaneclose).                                                                                                                                                     |
-| `DrainTimeoutError`            | `DRAIN_TIMEOUT`             | [`runner.drain`](#runnerdrain) passes its `timeout`.                                                                                                                                                                                                                                             |
-| `MigrationLockTimeoutError`    | `MIGRATION_LOCK_TIMEOUT`    | [`schema.migrate`](#sqlaneschemamigrate), [`rollback`](#sqlaneschemarollback) or [`drop`](#sqlaneschemadrop) waits past `lockTimeout` for its lock.                                                                                                                                              |
-| `IgnoredJobsError`             | `IGNORED_JOBS`              | A [bulk `sqlane.jobs` method](#sqlanejobsretry-rerun-cancel-and-remove) with `strict: true` would ignore some ids; nothing changes.                                                                                                                                                              |
-| `JobTimeoutError`              | `JOB_TIMEOUT`               | An attempt passes the lane's `timeout`: aborts the [`signal`](#the-handler-context) and fails the attempt.                                                                                                                                                                                       |
-| `ShutdownError`                | `SHUTDOWN`                  | [`runner.close`](#runnerclose) reaches its deadline with the handler running: aborts its `signal`.                                                                                                                                                                                               |
-| `LeaseLostError`               | `LEASE_LOST`                | The runner cannot renew the lease in time: aborts the handler's `signal`; [`forwardReply()`](#forwardreply) rejects with it when the run no longer owns its job.                                                                                                                                 |
-| `MissingPayloadError`          | `MISSING_PAYLOAD`           | The job's payload is missing: the job fails for good.                                                                                                                                                                                                                                            |
-| `JobCancelledError`            | `JOB_CANCELLED`             | The `lastError` of a job that [`jobs.cancel`](#sqlanejobscancel) cancelled.                                                                                                                                                                                                                      |
-| `JobRemovedError`              | `JOB_REMOVED`               | The reply error of a waiting job that [`jobs.remove`](#sqlanejobsremove) deleted.                                                                                                                                                                                                                |
-| `InvalidResultError`           | `INVALID_RESULT`            | A handler's return value is not JSON, or larger than `maxPayloadBytes`, or a `ForwardedReply` that this run did not make, for a job with a reply address: the job completes, and replies this error.                                                                                             |
-| `FatalJobError`                | `FATAL_JOB`                 | Thrown by your handler to fail the job at once; see [How a handler ends](#how-a-handler-ends).                                                                                                                                                                                                   |
-| `RetryJobError`                | `RETRY_JOB`                 | Thrown by your handler to retry after its own `delay` instead of the backoff.                                                                                                                                                                                                                    |
-| `InvalidScheduleError`         | `INVALID_SCHEDULE`          | A schedule item of a [`sqlane.schedules` write](#sqlaneschedulescreate-and-createmany) is invalid, or a timing of [`nextScheduledTimes`](#nextscheduledtimes).                                                                                                                                   |
-| `ScheduleAlreadyExistsError`   | `SCHEDULE_ALREADY_EXISTS`   | [`schedules.create`](#sqlaneschedulescreate-and-createmany) with `ifExists: 'throw'` found keys. Nothing written.                                                                                                                                                                                |
-| `ScheduleNotFoundError`        | `SCHEDULE_NOT_FOUND`        | [`schedules.update`](#sqlaneschedulesupdate-and-updatemany), `pause`, `resume` or `remove` with `ifNotFound: 'throw'`, or `runNow`, found no schedule with a key. Nothing written.                                                                                                               |
-| `ScheduleDefinedInCodeError`   | `SCHEDULE_DEFINED_IN_CODE`  | `schedules.upsert` or `update` of a key of a code-defined schedule, or `remove` of one without `allowCodeDefined`. Nothing written.                                                                                                                                                              |
-| `RateLimitedError`             | `RATE_LIMITED`              | Thrown by your handler when the other side limits the rate: the job waits for its rate limit, using no attempt.                                                                                                                                                                                  |
+| Class                          | `code`                      | When                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------ | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ConfigError`                  | `CONFIG`                    | An option of [`createSqlane`](#createsqlane), [`createRunner`](#createrunner), a definition, [`runner.mount`](#runnermount) or an adapter is invalid; the server fails its check; the schema lacks a migration; or a call conflicts with the runner's state, such as `mount()` during `drain()`. Also the `error` of an `error` event when a [backoff function](#a-backoff-function) returns an invalid value. |
+| `InvalidOptionsError`          | `INVALID_OPTIONS`           | An argument of `enqueue`, `enqueueMany`, `forwardReply`, `sqlane.jobs`, `.lanes`, `.schedules`, `.schema`, `runner.drain`, `pauseLocally`, `resumeLocally`, `getStatus` or [`backoffDelay`](#backoffdelay) is invalid.                                                                                                                                                                                         |
+| `PayloadTooLargeError`         | `PAYLOAD_TOO_LARGE`         | An enqueued payload's JSON exceeds `maxPayloadBytes`.                                                                                                                                                                                                                                                                                                                                                          |
+| `InvalidConcurrencyLimitError` | `INVALID_CONCURRENCY_LIMIT` | A global concurrency limit or limit key is invalid, or a job has more than 10 concurrency limit keys.                                                                                                                                                                                                                                                                                                          |
+| `InvalidRateLimitError`        | `INVALID_RATE_LIMIT`        | A global rate limit is invalid, a job has more than 10 limit keys in all, or `new RateLimitedError()` gets invalid options.                                                                                                                                                                                                                                                                                    |
+| `ClosedError`                  | `CLOSED`                    | `start`, `drain` or `mount` after [`runner.close`](#runnerclose), or `createRunner` or a schema change after [`sqlane.close`](#sqlaneclose).                                                                                                                                                                                                                                                                   |
+| `DrainTimeoutError`            | `DRAIN_TIMEOUT`             | [`runner.drain`](#runnerdrain) passes its `timeout`.                                                                                                                                                                                                                                                                                                                                                           |
+| `MigrationLockTimeoutError`    | `MIGRATION_LOCK_TIMEOUT`    | [`schema.migrate`](#sqlaneschemamigrate), [`rollback`](#sqlaneschemarollback) or [`drop`](#sqlaneschemadrop) waits past `lockTimeout` for its lock.                                                                                                                                                                                                                                                            |
+| `IgnoredJobsError`             | `IGNORED_JOBS`              | A [bulk `sqlane.jobs` method](#sqlanejobsretry-rerun-cancel-and-remove) with `strict: true` would ignore some ids; nothing changes.                                                                                                                                                                                                                                                                            |
+| `JobTimeoutError`              | `JOB_TIMEOUT`               | An attempt passes the lane's `timeout`: aborts the [`signal`](#the-handler-context) and fails the attempt.                                                                                                                                                                                                                                                                                                     |
+| `ShutdownError`                | `SHUTDOWN`                  | [`runner.close`](#runnerclose) reaches its deadline with the handler running: aborts its `signal`.                                                                                                                                                                                                                                                                                                             |
+| `LeaseLostError`               | `LEASE_LOST`                | The runner cannot renew the lease in time: aborts the handler's `signal`; [`forwardReply()`](#forwardreply) rejects with it when the run no longer owns its job.                                                                                                                                                                                                                                               |
+| `MissingPayloadError`          | `MISSING_PAYLOAD`           | The job's payload is missing: the job fails for good.                                                                                                                                                                                                                                                                                                                                                          |
+| `JobCancelledError`            | `JOB_CANCELLED`             | The `lastError` of a job that [`jobs.cancel`](#sqlanejobscancel) cancelled.                                                                                                                                                                                                                                                                                                                                    |
+| `JobRemovedError`              | `JOB_REMOVED`               | The reply error of a waiting job that [`jobs.remove`](#sqlanejobsremove) deleted.                                                                                                                                                                                                                                                                                                                              |
+| `InvalidResultError`           | `INVALID_RESULT`            | A handler's return value is not JSON, or larger than `maxPayloadBytes`, or a `ForwardedReply` that this run did not make, for a job with a reply address: the job completes, and replies this error.                                                                                                                                                                                                           |
+| `FatalJobError`                | `FATAL_JOB`                 | Thrown by your handler to fail the job at once; see [How a handler ends](#how-a-handler-ends).                                                                                                                                                                                                                                                                                                                 |
+| `RetryJobError`                | `RETRY_JOB`                 | Thrown by your handler to retry after its own `delay` instead of the backoff.                                                                                                                                                                                                                                                                                                                                  |
+| `InvalidScheduleError`         | `INVALID_SCHEDULE`          | A schedule item of a [`sqlane.schedules` write](#sqlaneschedulescreate-and-createmany) is invalid, or a timing of [`nextScheduledTimes`](#nextscheduledtimes).                                                                                                                                                                                                                                                 |
+| `ScheduleAlreadyExistsError`   | `SCHEDULE_ALREADY_EXISTS`   | [`schedules.create`](#sqlaneschedulescreate-and-createmany) with `ifExists: 'throw'` found keys. Nothing written.                                                                                                                                                                                                                                                                                              |
+| `ScheduleNotFoundError`        | `SCHEDULE_NOT_FOUND`        | [`schedules.update`](#sqlaneschedulesupdate-and-updatemany), `pause`, `resume` or `remove` with `ifNotFound: 'throw'`, or `runNow`, found no schedule with a key. Nothing written.                                                                                                                                                                                                                             |
+| `ScheduleDefinedInCodeError`   | `SCHEDULE_DEFINED_IN_CODE`  | `schedules.upsert` or `update` of a key of a code-defined schedule, or `remove` of one without `allowCodeDefined`. Nothing written.                                                                                                                                                                                                                                                                            |
+| `RateLimitedError`             | `RATE_LIMITED`              | Thrown by your handler when the other side limits the rate: the job waits for its rate limit, using no attempt.                                                                                                                                                                                                                                                                                                |
 
 Each method lists the errors it throws. Database and driver errors pass through unchanged.
 
@@ -4125,7 +4277,8 @@ have only their own.
 **Fields**
 
 - `durationMs` and `delayMs` (`number`, ms): the handler's run time; the wait before the next attempt.
-- `error` (`unknown`): the error thrown, as is.
+- `error` (`unknown`): the error thrown, as is. For the `operation` `backoff`: what the function threw, or a
+  `ConfigError` that names the lane, the job and the value.
 - `rate_limited`: `limit` (`string`); `key` (`string | null`), the limit key value, `null` without a key or for a local
   limit; `scope`, `'global'` or `'local'`; `retryAt` (`Date`), the earliest next run.
 - `failureLane` and `replyLane` (`string`), `scheduleKey` (`string`), `scheduledAt` (`Date`, the scheduled time).
@@ -4142,6 +4295,7 @@ have only their own.
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `reply_job`                    | The database refused a reply job; a `reply_not_added` event comes too.                                                                                                  |
 | `error_details`                | A `FatalJobError`'s `details` is not JSON or larger than 16 KiB; dropped.                                                                                               |
+| `backoff`                      | A [backoff function](#a-backoff-function) threw or returned a value that is not a duration; the job retries after the default backoff.                                  |
 | `progress_value`               | `setProgress()` got a value that is not JSON or too large; dropped.                                                                                                     |
 | `progress_write`               | A runner failed to write progress; it tries again at the next interval.                                                                                                 |
 | `write_result`                 | A runner failed to write a run's end (it retries for 10 minutes), or a `forwardReply` did not settle in time.                                                           |

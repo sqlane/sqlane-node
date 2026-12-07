@@ -1,3 +1,4 @@
+import { freezeBackoff } from './backoff.js';
 import { ConfigError } from './errors.js';
 import { isLaneDefinition } from './local_settings.js';
 import { checkOptionFields, checkObject, NAME_REGEXP } from './validate.js';
@@ -72,7 +73,7 @@ export function defineLane(options) {
 
     return Object.freeze({
         ...options,
-        ...(options.backoff && { backoff: Object.freeze({ ...options.backoff }) }),
+        ...(options.backoff && { backoff: freezeBackoff(options.backoff) }),
         ...(options.retention && { retention: Object.freeze({ ...options.retention }) }),
     });
 }

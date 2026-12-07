@@ -69,10 +69,18 @@ export declare function checkInteger(value: unknown, label: string, { where, Err
  */
 export declare function checkDuration(value: unknown, label: string, { where, ErrorClass }: Scope, positive?: boolean): number;
 /**
+ * A backoff of a lane or of the defaults: a rule, or a function (checked when it runs).
  * @param {unknown} value
  * @param {Scope} scope
  */
 export declare function checkBackoff(value: unknown, scope: Scope): void;
+/**
+ * An `'exponential'`, `'fixed'` or `'list'` backoff.
+ * @param {unknown} value
+ * @param {Scope} scope
+ * @param {string} [name] The name of the value in the messages. Default: `backoff`.
+ */
+export declare function checkBackoffRule(value: unknown, scope: Scope, name?: string): void;
 /**
  * @param {unknown} value
  * @param {Scope} scope

@@ -1,5 +1,6 @@
 // The public API of sqlane. See docs/design.md.
 
+export { backoffDelay } from './backoff.js';
 export { createRunner } from './create_runner.js';
 export { createSqlane } from './create_sqlane.js';
 export { defineConcurrencyLimit } from './define_concurrency_limit.js';
@@ -62,7 +63,20 @@ export {
  * @typedef {import('./types.js').Jsonable<T>} Jsonable
  * @template T
  */
-/** @typedef {import('./types.js').Backoff} Backoff */
+/**
+ * @typedef {import('./types.js').Backoff<P>} Backoff
+ * @template [P=any]
+ */
+/**
+ * @typedef {import('./types.js').BackoffContext<P>} BackoffContext
+ * @template [P=any]
+ */
+/** @typedef {import('./types.js').BackoffDelayParams} BackoffDelayParams */
+/**
+ * @typedef {import('./types.js').BackoffFunction<P>} BackoffFunction
+ * @template [P=any]
+ */
+/** @typedef {import('./types.js').BackoffRule} BackoffRule */
 /**
  * @typedef {import('./types.js').BulkParams<C>} BulkParams
  * @template [C=any]

@@ -37,7 +37,49 @@ export type FixedBackoff = {
      */
     jitter?: number;
 };
-export type Backoff = ExponentialBackoff | FixedBackoff;
+export type ListBackoff = {
+    /**
+     * The waits, in order.
+     */
+    type: 'list';
+    /**
+     * The waits after attempts 1, 2, 3…: at least one entry; `0` is allowed.
+     */
+    delays: readonly Duration[];
+    /**
+     * 0–1. Default: 0.2.
+     */
+    jitter?: number;
+};
+export type BackoffRule = ExponentialBackoff | FixedBackoff | ListBackoff;
+export type BackoffContext<P = any> = {
+    /**
+     * The payload, as the handler got it.
+     */
+    payload: P;
+    /**
+     * The job, as the handler got it: `job.attempt` is the attempt that failed, 1 for the first.
+     */
+    job: JobInfo;
+    /**
+     * What the attempt failed with, as the `retried` event's `error`: what the handler threw, or
+     * a `JobTimeoutError`.
+     */
+    error: unknown;
+};
+export type BackoffFunction<P = any> = (context: Readonly<BackoffContext<P>>) => Duration;
+export type Backoff<P = any> = BackoffRule | BackoffFunction<P>;
+export type BackoffDelayParams = {
+    /**
+     * An `'exponential'`, `'fixed'` or `'list'` rule; not a function.
+     */
+    rule: BackoffRule;
+    /**
+     * The attempt that failed: an integer, 1 for the first. In a backoff function:
+     * `job.attempt`.
+     */
+    attempt: number;
+};
 export type Retention = {
     /**
      * Default: `'1h'`.
@@ -64,10 +106,10 @@ export type LaneOptions<P = any> = {
      */
     maxStalls?: number;
     /**
-     * The wait before the next attempt. Default:
+     * The wait before the next attempt: a rule, or a function. Default:
      * `{ type: 'exponential', delay: '5s', maxDelay: '1h', jitter: 0.2 }`.
      */
-    backoff?: Backoff;
+    backoff?: Backoff<P>;
     /**
      * How long a finished job is kept. Default: `{ completed: '1h', failed: '30d' }`.
      */
@@ -139,7 +181,47 @@ export type LaneOptions<P = any> = {
  * @property {Duration} delay The wait.
  * @property {number} [jitter] 0–1. Default: 0.2.
  */
-/** @typedef {ExponentialBackoff | FixedBackoff} Backoff */
+/**
+ * After attempt n: `delays[n − 1]`; once the list runs out, its last entry.
+ * @typedef {object} ListBackoff
+ * @property {'list'} type The waits, in order.
+ * @property {readonly Duration[]} delays The waits after attempts 1, 2, 3…: at least one entry; `0` is allowed.
+ * @property {number} [jitter] 0–1. Default: 0.2.
+ */
+/**
+ * A backoff rule: an object with a `type`. Each gets `jitter` 0.2 unless it sets one.
+ * @typedef {ExponentialBackoff | FixedBackoff | ListBackoff} BackoffRule
+ */
+/**
+ * The argument of a backoff function: the attempt that failed.
+ * @template [P=any]
+ * @typedef {object} BackoffContext
+ * @property {P} payload The payload, as the handler got it.
+ * @property {JobInfo} job The job, as the handler got it: `job.attempt` is the attempt that failed, 1 for the first.
+ * @property {unknown} error What the attempt failed with, as the `retried` event's `error`: what the handler threw, or
+ *     a `JobTimeoutError`.
+ */
+/**
+ * Returns the wait before the next attempt, used as is: no jitter. A number is rounded to the millisecond before it is
+ * checked. Synchronous. Called when an attempt fails, the job has attempts left, and the handler gave no valid wait of
+ * its own. If it throws, or returns a value that is not a Duration (a negative number, `NaN`, `Infinity`, a string such
+ * as `'soon'`, `undefined`, `null`, a promise), the job retries after the instance's default backoff, with a warning
+ * and an `error` event (operation `'backoff'`).
+ * @template [P=any]
+ * @typedef {(context: Readonly<BackoffContext<P>>) => Duration} BackoffFunction
+ */
+/**
+ * The wait after a failed attempt: a rule, or a function.
+ * @template [P=any] The payload a function gets: the lane's in `defineLane`, `any` in `defaults`.
+ * @typedef {BackoffRule | BackoffFunction<P>} Backoff
+ */
+/**
+ * The params of `backoffDelay`.
+ * @typedef {object} BackoffDelayParams
+ * @property {BackoffRule} rule An `'exponential'`, `'fixed'` or `'list'` rule; not a function.
+ * @property {number} attempt The attempt that failed: an integer, 1 for the first. In a backoff function:
+ *     `job.attempt`.
+ */
 /**
  * How long a finished job is kept. It is also the dedupe window of its `dedupeKey`.
  * @typedef {object} Retention
@@ -157,7 +239,7 @@ export type LaneOptions<P = any> = {
  *     `one_more` retry changes it.
  * @property {number} [maxStalls] The stalls (a lost lease, a crashed process) that a job survives. Default: 2. Set at
  *     enqueue; a `one_more` retry changes it.
- * @property {Backoff} [backoff] The wait before the next attempt. Default:
+ * @property {Backoff<P>} [backoff] The wait before the next attempt: a rule, or a function. Default:
  *     `{ type: 'exponential', delay: '5s', maxDelay: '1h', jitter: 0.2 }`.
  * @property {Retention} [retention] How long a finished job is kept. Default: `{ completed: '1h', failed: '30d' }`.
  * @property {Duration} [timeout] Aborts the handler's `signal` after it. No default. A job with global concurrency
@@ -609,7 +691,7 @@ export type JobDefaults = {
      */
     maxStalls?: number;
     /**
-     * The wait before the next attempt. Default:
+     * The wait before the next attempt: a rule, or a function. Default:
      * `{ type: 'exponential', delay: '5s', maxDelay: '1h', jitter: 0.2 }`.
      */
     backoff?: Backoff;
@@ -2034,7 +2116,7 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * @typedef {object} JobDefaults
  * @property {number} [maxAttempts] The runs of a job before it fails for good. Default: 3.
  * @property {number} [maxStalls] The stalls that a job survives. Default: 2.
- * @property {Backoff} [backoff] The wait before the next attempt. Default:
+ * @property {Backoff} [backoff] The wait before the next attempt: a rule, or a function. Default:
  *     `{ type: 'exponential', delay: '5s', maxDelay: '1h', jitter: 0.2 }`.
  * @property {Retention} [retention] How long a finished job is kept. Default: `{ completed: '1h', failed: '30d' }`.
  * @property {Duration} [timeout] Aborts the handler's `signal` after it. No default.
@@ -2092,7 +2174,8 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * An `error` event: an operation failed. Schedules: `schedule_fire` (a database error while firing; retried; a job
  * that sqlane refuses is a `schedule_job_not_added` event),
  * `schedule_defined_in_database` (a mounted code-defined schedule's lane and key belong to a database-defined one: not
- * fired).
+ * fired). Jobs: `backoff` (a backoff function threw or returned no duration: the job retries
+ * after the default backoff).
  * @typedef {object} ErrorEvent
  * @property {'error'} type The event type.
  * @property {string} operation What failed.

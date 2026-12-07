@@ -60,7 +60,7 @@ test('the core, src/create_sqlane.js, reaches only the modules of the allowlist:
 
     expect(reached.filter(file => RUNNER_SIDE.includes(file))).toStrictEqual([]);
     expect(reached).toStrictEqual([
-        'concurrency_keys.js', 'create_sqlane.js', 'cron.js', 'defaults.js', 'define_concurrency_limit.js',
+        'backoff.js', 'concurrency_keys.js', 'create_sqlane.js', 'cron.js', 'defaults.js', 'define_concurrency_limit.js',
         'define_rate_limit.js', 'define_schedule.js', 'duration.js', 'enqueue.js', 'error_json.js', 'errors.js',
         'gcra.js', 'global_pauses.js', 'hint_channel.js', 'jobs_api.js', 'jobs_bulk.js', 'lane_names.js',
         'local_settings.js', 'migrations.js', 'new_job.js', 'payload.js', 'rate_keys.js', 'rate_limit_shape.js', 'reply_payload.js',

@@ -2,7 +2,16 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, test } from 'vitest';
 import { resolveDefaults } from './defaults.js';
 import { defineLane } from './define_lane.js';
-import { InvalidOptionsError, PayloadTooLargeError } from './errors.js';
+import { backoffDelay } from './backoff.js';
+import {
+    ConfigError,
+    FatalJobError,
+    InvalidOptionsError,
+    JobTimeoutError,
+    PayloadTooLargeError,
+    RateLimitedError,
+    RetryJobError,
+} from './errors.js';
 import { contextOf, createJobRuns } from './job_runs.js';
 
 /** @type {import('./types.js').HandlerContext['forwardReply']} */
@@ -46,6 +55,7 @@ function runningJob() {
         progressJson: null,
         replyLane: null,
         forward: null,
+        payload: undefined,
     };
 }
 
@@ -245,4 +255,258 @@ test('the runner closed while the end waited for a forward: no end written', asy
     state = 'closed';
     await done;
     expect(completions).toStrictEqual([]);
+});
+
+/** A logger method that logs nothing */
+const noLog = () => {};
+
+/**
+ * A handler that waits for its signal: for a timeout.
+ * @param {import('./types.js').HandlerContext} context
+ * @returns {Promise<unknown>}
+ */
+const waitsForAbort = ({ signal }) => new Promise((resolve) => {
+    signal.addEventListener('abort', resolve);
+});
+
+/**
+ * Runs one job of the lane `ping` whose handler throws, and records how its end was written.
+ * @param {{
+ *     backoff?: import('./types.js').Backoff, defaults?: import('./types.js').JobDefaults,
+ *     error?: unknown, attempts?: number, timeoutMs?: number,
+ * }} params
+ * @returns {Promise<{
+ *     retries: number[], events: { type: string, operation?: string, error?: unknown, delayMs?: number }[],
+ *     warnings: { fields: Record<string, unknown>, message: string }[], fails: number,
+ * }>} The delay of each retry write, the events, the warnings, the fail writes.
+ */
+async function failOnce({ backoff, defaults, error = new Error('503'), attempts = 0, timeoutMs }) {
+    /** @type {number[]} */
+    const retries = [];
+    /** @type {{ type: string, operation?: string, error?: unknown, delayMs?: number }[]} */
+    const events = [];
+    /** @type {{ fields: Record<string, unknown>, message: string }[]} */
+    const warnings = [];
+    let failed = 0;
+    const store = /** @type {import('./store/store.js').Store} */ (/** @type {unknown} */ ({
+        retryJob: async (/** @type {unknown} */ _, /** @type {{ delayMs: number }} */ { delayMs }) => {
+            retries.push(delayMs);
+        },
+        failJob: async () => {
+            failed++;
+
+            return { failureResult: null, replyResult: null, failedJobsInARow: null, endDeferred: false };
+        },
+        releaseJob: async () => {},
+    }));
+    const runs = createJobRuns({
+        store,
+        defaults: resolveDefaults(defaults),
+        logger: {
+            debug: noLog,
+            info: noLog,
+            error: noLog,
+            warn: (fields, message) => warnings.push({ fields: /** @type {any} */ (fields), message: message ?? '' }),
+        },
+        emit: event => events.push(/** @type {any} */ (event)),
+        reportError: () => {},
+        onReplyAdded: () => {},
+        onForwarded: () => {},
+        maxPayloadBytes: 1000,
+        maxProgressBytes: 100,
+        progressWriter: { set: () => {}, drop: () => {}, stop: () => {} },
+        counts: { completed: 0, retried: 0, failed: 0 },
+        timings: { leaseMs: 60_000, maxFinalizingMs: 1000 },
+        state: () => 'started',
+        failureLanes: /** @type {any} */ ({ builderOf: () => null, report: () => {} }),
+        armRateWake: () => {},
+        wakeAfterRates: () => {},
+        hintChannel: /** @type {any} */ ({ publish: () => {} }),
+    });
+    const job = runningJob();
+    const fails = () => {
+        throw error;
+    };
+
+    job.claimed.attempts = attempts;
+    job.entry = /** @type {any} */ ({
+        definition: defineLane({ name: 'ping', ...(backoff && { backoff }) }),
+        handler: timeoutMs === undefined ? fails : waitsForAbort,
+        rates: [],
+        timeoutMs: timeoutMs ?? null,
+    });
+    await runs.runJob(job, { found: true, payload: { provider: 'stripe' } });
+
+    return { retries, events, warnings, fails: failed };
+}
+
+/**
+ * A backoff function that records its calls.
+ * @param {(context: import('./types.js').BackoffContext) => any} wait
+ * @returns {import('./types.js').BackoffFunction & { calls: import('./types.js').BackoffContext[] }}
+ */
+function recording(wait) {
+    /** @type {import('./types.js').BackoffContext[]} */
+    const calls = [];
+
+    return Object.assign((/** @type {import('./types.js').BackoffContext} */ context) => {
+        calls.push(context);
+
+        return wait(context);
+    }, { calls });
+}
+
+/** @type {Record<string, string>} */
+const waitsByProvider = { stripe: '2m', other: '1m' };
+
+test('a backoff function: called with the payload, the job as the handler saw it, and the error; its wait as is', async () => {
+    const error = new Error('503');
+    const backoff = recording(({ payload }) => waitsByProvider[payload.provider]);
+    const { retries, events } = await failOnce({ backoff, error });
+
+    expect(retries).toStrictEqual([120_000]);
+    expect(backoff.calls).toHaveLength(1);
+    expect(backoff.calls[0]).toStrictEqual({
+        payload: { provider: 'stripe' },
+        job: expect.objectContaining({ id: 'a', lane: 'ping', attempt: 1, maxAttempts: 3 }),
+        error,
+    });
+    expect(Object.isFrozen(backoff.calls[0])).toBe(true);
+    expect(events.map(event => event.type)).toStrictEqual(['retried']);
+    expect(events[0].delayMs).toBe(120_000);
+});
+
+test('a backoff function: job.attempt is the attempt that failed', async () => {
+    const backoff = recording(({ job }) => job.attempt * 1000);
+
+    expect((await failOnce({ backoff, attempts: 1 })).retries).toStrictEqual([2000]);
+});
+
+test.each([
+    ['0: at once', 0, 0],
+    ['a fraction: rounded to the millisecond', 1500.7, 1501],
+    ['1.4: rounded down', 1.4, 1],
+    ['a string', '1m30s', 90_000],
+])('a backoff function that returns %s', async (_, wait, delayMs) => {
+    const { retries, events } = await failOnce({ backoff: () => wait });
+
+    expect(retries).toStrictEqual([delayMs]);
+    expect(events.map(event => event.type)).toStrictEqual(['retried']);
+});
+
+test('a backoff function can keep a built-in curve with backoffDelay', async () => {
+    const normalWaits = /** @type {const} */ ({ type: 'list', delays: ['7s'], jitter: 0 });
+    /** @type {import('./types.js').BackoffFunction} */
+    const backoff = ({ job }) => backoffDelay({ rule: normalWaits, attempt: job.attempt });
+
+    expect((await failOnce({ backoff })).retries).toStrictEqual([7000]);
+});
+
+test.each([
+    ['a valid RetryJobError delay', new RetryJobError('later', { delay: '30s' }), 30_000],
+    ['a RateLimitedError of a job without rate limits', new RateLimitedError({ retryAfter: '45s' }), 45_000],
+])('a backoff function is not called after %s: that wait, as is', async (_, error, delayMs) => {
+    const backoff = recording(() => '2m');
+
+    expect((await failOnce({ backoff, error })).retries).toStrictEqual([delayMs]);
+    expect(backoff.calls).toHaveLength(0);
+});
+
+test('a backoff function is called after a RetryJobError with an invalid delay, with that error', async () => {
+    const error = new RetryJobError('later', { delay: 'soon' });
+    const backoff = recording(() => '2m');
+
+    expect((await failOnce({ backoff, error })).retries).toStrictEqual([120_000]);
+    expect(backoff.calls[0].error).toBe(error);
+});
+
+test.each([
+    ['on the last attempt', { attempts: 2 }],
+    ['after a FatalJobError', { error: new FatalJobError('gone') }],
+])('a backoff function is not called %s: the job fails', async (_, params) => {
+    const backoff = recording(() => '2m');
+    const { retries, fails } = await failOnce({ backoff, ...params });
+
+    expect({ retries, fails, calls: backoff.calls.length }).toStrictEqual({ retries: [], fails: 1, calls: 0 });
+});
+
+test('a backoff function after a timeout: called with the JobTimeoutError', async () => {
+    const backoff = recording(() => '2m');
+
+    expect((await failOnce({ backoff, timeoutMs: 10 })).retries).toStrictEqual([120_000]);
+    expect(backoff.calls[0].error).toBeInstanceOf(JobTimeoutError);
+});
+
+const fallbackDefaults = /** @type {const} */ ({ backoff: { type: 'list', delays: ['7s'], jitter: 0 } });
+const thrown = new Error('bug');
+
+const emptyList = /** @type {any} */ ({ type: 'list', delays: [] });
+
+test.each(/** @type {[string, any, Function][]} */ ([
+    ['a negative number', () => -5, ConfigError],
+    ['NaN', () => Number.NaN, ConfigError],
+    ['Infinity', () => Infinity, ConfigError],
+    ['a string that is no duration', () => 'soon', ConfigError],
+    ['a number as a string', () => '5', ConfigError],
+    ['undefined', () => undefined, ConfigError],
+    ['null', () => null, ConfigError],
+    ['an object', () => ({ type: 'fixed', delay: '1s' }), ConfigError],
+    ['a promise', () => Promise.resolve('1s'), ConfigError],
+    ['a rejected promise', () => Promise.reject(new Error('async')), ConfigError],
+    ['a backoffDelay that throws', (/** @type {any} */ { job }) => backoffDelay({ rule: emptyList, attempt: job.attempt }), InvalidOptionsError],
+]))('a backoff function that returns %s: the default backoff, a warning, an error event', async (_, backoff, ErrorClass) => {
+    const { retries, events, warnings } = await failOnce({ backoff, defaults: fallbackDefaults });
+
+    expect(retries).toStrictEqual([7000]);
+    expect(events.map(event => [event.type, event.operation]))
+        .toStrictEqual([['error', 'backoff'], ['retried', undefined]]);
+    expect(events[0].error).toBeInstanceOf(ErrorClass);
+    expect(warnings).toStrictEqual([{
+        fields: { error: events[0].error, operation: 'backoff', jobId: 'a', lane: 'ping' },
+        message: 'sqlane: the backoff function failed; the job retries after the default backoff',
+    }]);
+});
+
+test('a backoff function that throws: its error in the event', async () => {
+    const { retries, events } = await failOnce({
+        backoff: () => {
+            throw thrown;
+        },
+        defaults: fallbackDefaults,
+    });
+
+    expect(retries).toStrictEqual([7000]);
+    expect(events[0]).toStrictEqual({ type: 'error', operation: 'backoff', error: thrown });
+});
+
+test('the ConfigError of an invalid wait names the lane, the job and the value', async () => {
+    const { events } = await failOnce({ backoff: () => 'soon' });
+
+    expect(/** @type {Error} */ (events[0].error).message).toBe(
+        'defineLane("ping"): the backoff function returned "soon" for job "a", not a duration (\'5s\', \'4m30s\', or '
+        + 'milliseconds)',
+    );
+});
+
+test('a backoff function in the defaults: used by a lane without backoff; its fallback is the built-in default', async () => {
+    const backoff = recording(() => 'soon');
+    const { retries, events } = await failOnce({ defaults: { backoff } });
+
+    expect(backoff.calls).toHaveLength(1);
+    // The built-in default after attempt 1: 5 s, less up to 20 %
+    expect(retries[0]).toBeGreaterThanOrEqual(4000);
+    expect(retries[0]).toBeLessThanOrEqual(5000);
+    expect(/** @type {Error} */ (events[0].error).message)
+        .toMatch(/^createSqlane: "defaults.backoff": the backoff function returned "soon"/);
+});
+
+test('a lane\'s backoff replaces a backoff function of the defaults', async () => {
+    const defaultBackoff = recording(() => '2m');
+    const { retries } = await failOnce({
+        backoff: { type: 'fixed', delay: '1s', jitter: 0 },
+        defaults: { backoff: defaultBackoff },
+    });
+
+    expect(retries).toStrictEqual([1000]);
+    expect(defaultBackoff.calls).toHaveLength(0);
 });

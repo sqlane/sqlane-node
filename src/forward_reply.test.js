@@ -49,6 +49,7 @@ function runningJob(replyLane = 'done') {
         progressJson: null,
         replyLane,
         forward: null,
+        payload: undefined,
     };
 }
 

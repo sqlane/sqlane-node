@@ -1,3 +1,4 @@
+export { backoffDelay } from './backoff.js';
 export { createRunner } from './create_runner.js';
 export { createSqlane } from './create_sqlane.js';
 export { defineConcurrencyLimit } from './define_concurrency_limit.js';
@@ -16,7 +17,11 @@ export type SqlaneSchedules<C = any> = import('./sqlane.js').SqlaneSchedules<C>;
 export type SqlaneSchema = import('./sqlane.js').SqlaneSchema;
 export type SqlaneOptions<C> = import('./types.js').SqlaneOptions<C>;
 export type Jsonable<T> = import('./types.js').Jsonable<T>;
-export type Backoff = import('./types.js').Backoff;
+export type Backoff<P = any> = import('./types.js').Backoff<P>;
+export type BackoffContext<P = any> = import('./types.js').BackoffContext<P>;
+export type BackoffDelayParams = import('./types.js').BackoffDelayParams;
+export type BackoffFunction<P = any> = import('./types.js').BackoffFunction<P>;
+export type BackoffRule = import('./types.js').BackoffRule;
 export type BulkParams<C = any> = import('./types.js').BulkParams<C>;
 export type BulkResult = import('./types.js').BulkResult;
 export type CloseOptions = import('./types.js').CloseOptions;
@@ -151,7 +156,20 @@ export type SqlaneEvent = import('./types.js').SqlaneEvent;
  * @typedef {import('./types.js').Jsonable<T>} Jsonable
  * @template T
  */
-/** @typedef {import('./types.js').Backoff} Backoff */
+/**
+ * @typedef {import('./types.js').Backoff<P>} Backoff
+ * @template [P=any]
+ */
+/**
+ * @typedef {import('./types.js').BackoffContext<P>} BackoffContext
+ * @template [P=any]
+ */
+/** @typedef {import('./types.js').BackoffDelayParams} BackoffDelayParams */
+/**
+ * @typedef {import('./types.js').BackoffFunction<P>} BackoffFunction
+ * @template [P=any]
+ */
+/** @typedef {import('./types.js').BackoffRule} BackoffRule */
 /**
  * @typedef {import('./types.js').BulkParams<C>} BulkParams
  * @template [C=any]
