@@ -29,6 +29,9 @@ export default defineConfig({
                     globalSetup: ['test/support/global_setup.js'],
                     provide: { databaseName: name, databaseDialect: dialect },
                     hookTimeout: 30_000,
+                    // Most tests create and migrate their own tables: 5 s (the default) ran out on a loaded CI runner,
+                    // where a test that takes 0.5 s alone took over 5 s
+                    testTimeout: 15_000,
                 },
             })),
             // The scale tests (test/scale): a million schedules on each database, by hand before a release

@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { createScheduleFiring } from './schedule_firing.js';
 
 /**
@@ -69,20 +69,29 @@ describe('the wakes of the firing', () => {
     });
 
     test('a wake that may come before the commit: reads again after each of wakeAgainMs', async () => {
-        const { firing, state } = fakeFiring();
+        // On a fake clock: on a loaded machine, real sleeps let the reads drift into one another
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 
-        firing.start();
-        await sleep(20);
-        firing.wake('l', false);
-        await sleep(20);
-        // The commit, after the read of the wake
-        state.rows = [{ lane: 'l', fireAtMs: Date.now() }];
-        await sleep(150);
-        expect(state.fires).toBe(1);
-        await sleep(250);
-        await firing.stop();
-        // The start, the wake, its reads again at 100 and 300 ms, and the read after the fire
-        expect(state.reads).toBe(5);
+        try {
+            const { firing, state } = fakeFiring();
+
+            firing.start();
+            await vi.advanceTimersByTimeAsync(20);
+            firing.wake('l', false);
+            await vi.advanceTimersByTimeAsync(20);
+            // The commit, after the read of the wake
+            state.rows = [{ lane: 'l', fireAtMs: Date.now() }];
+            expect(state).toMatchObject({ reads: 2, fires: 0 });
+            await vi.advanceTimersByTimeAsync(150);
+            // The read again at 100 ms saw the row, fired it, and read after the fire
+            expect(state).toMatchObject({ reads: 4, fires: 1 });
+            await vi.advanceTimersByTimeAsync(250);
+            await firing.stop();
+            // And the read again at 300 ms
+            expect(state).toMatchObject({ reads: 5, fires: 1 });
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
 
