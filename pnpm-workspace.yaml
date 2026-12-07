@@ -11,3 +11,9 @@ allowBuilds:
   prisma: false
   protobufjs: false
   ssh2: false
+
+# Security fixes of dependencies of dependencies (Dependabot alerts): cross-spawn of eslint, prisma and glob; uuid of
+# Sequelize 6, which calls only v1() and v4() of it, as uuid 11 still has them (with a CommonJS build)
+overrides:
+  cross-spawn@<7.1.1: 7.1.2
+  uuid@<11.1.1: 11.1.1
