@@ -1786,6 +1786,8 @@ describe('S11: who fires what', () => {
         }
 
         await waitFor(async () => (await query(`SELECT id FROM ${p}jobs`)).length === 3);
+        // A runner emits schedule_fired after its commit: the rows may show before the last event
+        await waitFor(() => new Set([mailer, reports, billing].flatMap(({ events }) => firedLanes(events))).size === 3);
         expect(firedLanes(mailer.events)).toStrictEqual(['send_digest']);
         expect(firedLanes(billing.events).every(lane => ['build_report', 'sync_billing'].includes(lane))).toBe(true);
         expect(firedLanes(billing.events)).toContain('sync_billing');
