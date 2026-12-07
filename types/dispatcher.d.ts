@@ -49,10 +49,10 @@ export type Dispatcher = {
         claimed: number;
     }>;
     /**
-     * The jobs of the lane that can start now: under its local
-     * limits and the runner's cap.
+     * The jobs of the lane that can start now (or at
+     * `now`, in µs, for its local rate limits): under its local limits and the runner's cap.
      */
-    freeSlots: (entry: HandlerEntry) => number;
+    freeSlots: (entry: HandlerEntry, now?: number) => number;
     /**
      * A claim runs: it may have counted the free slots before a job ended.
      */
@@ -79,8 +79,8 @@ export type Dispatcher = {
  * @param {(keys: readonly string[]) => Promise<void>} params.unblockKeys The unblock of the concurrency keys: never
  *     rejects.
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
- * @param {(entry: HandlerEntry) => void} params.wakeAfterRates Its local rate limits that admit no start now: a wake of
- *     their lanes when one may start.
+ * @param {(entry: HandlerEntry, now?: number) => void} params.wakeAfterRates Its local rate limits that admit no start
+ *     at `now` (µs): a wake of their lanes when one may start.
  * @param {(lane: string) => (group: import('./fair_groups.js').FairGroup) => number} params.groupRunningOf The jobs of
  *     each group of the lane that run in this process.
  * @returns {Dispatcher}
@@ -101,6 +101,6 @@ export declare function createDispatcher({ store, registry, localMaxConcurrency,
     startJob: StartJob;
     unblockKeys: (keys: readonly string[]) => Promise<void>;
     armRateWake: (key: string, delayMs: number) => void;
-    wakeAfterRates: (entry: HandlerEntry) => void;
+    wakeAfterRates: (entry: HandlerEntry, now?: number) => void;
     groupRunningOf: (lane: string) => (group: import('./fair_groups.js').FairGroup) => number;
 }): Dispatcher;

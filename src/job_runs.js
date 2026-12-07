@@ -156,8 +156,8 @@ export function contextOf(job, progress, forwardReply) {
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {import('./failure_lanes.js').FailureLanes} params.failureLanes
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with a job blocked on it.
- * @param {(entry: HandlerEntry) => void} params.wakeAfterRates Its local rate limits that admit no start now: a wake of
- *     their lanes when one may start.
+ * @param {(entry: HandlerEntry, now?: number) => void} params.wakeAfterRates Its local rate limits that admit no start
+ *     at `now` (µs; default: now): a wake of their lanes when one may start.
  * @param {import('./hint_channel.js').HintChannel} params.hintChannel
  * @param {() => void} [params.onEndsDeferred] Ends of jobs of scheduled times were stored for the sweep: their
  *     schedule's row was held (store/schedule_ends.js).
