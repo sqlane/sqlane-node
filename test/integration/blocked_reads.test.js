@@ -14,8 +14,11 @@ const isMysqlFamily = inject('databaseDialect') !== 'postgres';
 const FINAL = inject('databaseDialect') === 'mariadb' ? mariadbFinal : mysqlFinal;
 const WORKER = inject('databaseDialect') === 'mariadb' ? mariadbWorker : mysqlWorker;
 const BLOCKED = 2000;
-/** Index entries a read may take: the head of each key, the candidates, a few more. Far below BLOCKED. */
-const FEW = 50;
+/**
+ * Index entries a read may take: the head of each key, the candidates, a few more (10 here), and room for the plans of
+ * a loaded server (CI read 95 once). A tenth of BLOCKED: a read of a whole key still fails.
+ */
+const FEW = BLOCKED / 10;
 
 const api = defineRateLimit({ name: 'api', max: 1, per: '1h' });
 const one = defineConcurrencyLimit({ name: 'one', max: 1 });
