@@ -1,5 +1,180 @@
 # @sqlane/core
 
+## 11.0.0
+
+### Major Changes
+
+- [#170](https://github.com/sqlane/sqlane-node/pull/170) [`f3ff51d`](https://github.com/sqlane/sqlane-node/commit/f3ff51d23a2aa13b2bfa639e3634f1617f8dced6) - Completed jobs keep their payload until cleanup or `jobs.remove`: `jobs.get` and
+  `jobs.list(filter, { includePayload: true })` return it.
+
+    What breaks:
+
+    - An absent `payload` no longer means that the job completed: read `status`.
+    - The payloads of the completed jobs are stored for `retention.completed` (default `'1h'`); lower it if your payloads
+      are large.
+    - With `createSqlane({ cleanup: false })`, or your own SQL that deletes job rows, the payloads stay until you delete
+      them.
+    - `0011_fair_groups` (10.1.0) is now required: on a database that lacks it, run `schema.migrate()` before the
+      deploy. `schema.getMigrationStatus().ok` and `findSchemaProblems().ok` are `false` until it runs.
+
+    New: [`jobs.rerun`](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanejobsrerun) runs completed jobs
+    again: each becomes `pending` in place, with the same id, payload and dedupe key, and attempts back to 0. A job
+    completed before 11.0 has no payload, so `jobs.rerun` ignores it. `jobs.retry` does not change: it retries failed jobs
+    only.
+
+    On MySQL and MariaDB, a completion write (a batch of up to 100 jobs) runs one statement fewer. See the
+    [migration guide](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/11.md).
+
+- [#175](https://github.com/sqlane/sqlane-node/pull/175) [`e10eab7`](https://github.com/sqlane/sqlane-node/commit/e10eab7f5d8b3c9fd21cc85578146838c067baee) - The writes of `sqlane.jobs` and `sqlane.lanes` take one object of named parameters, with a required `connection`:
+  `jobs.retry`, `rerun`, `cancel`, `remove`, and `lanes.pauseGlobally`, `resumeGlobally`.
+
+    ```ts
+    await sqlane.jobs.retry({ connection: pool, jobIds: [id], budget: 'one_more' });
+    await sqlane.jobs.cancel({ connection: tx, matching: { lane: sendEmail, status: 'blocked' } });
+    await sqlane.jobs.remove({ mode: 'batches', matching: { replyLane: invoiceRendered } });
+    await sqlane.lanes.pauseGlobally({ connection: pool, lane: sendEmail });
+    ```
+
+    What breaks:
+
+    - `jobs.<method>(selector, options)` is now `jobs.<method>({ connection, jobIds | matching, ...options })`. A filter
+      (`lane`, `replyLane`, `status`) moves into `matching`.
+    - `lanes.pauseGlobally(lane, options)` and `resumeGlobally` are now `({ connection, lane })`.
+    - `connection` is required: sqlane no longer falls back to its own pool. Pass your pool where you passed none: with
+      the bundled adapters, that runs as the default did. An adapter of your own needs `poolTransaction` and
+      `afterCommit` for that; without them, a pool runs as a caller's connection (no `READ COMMITTED` set, no run again
+      after a deadlock, no `cancelled` events, and re-probes instead of wakes after the commit).
+    - `mode: 'batches'` is the one write without a `connection`: it runs on sqlane's own pool, with `matching`.
+    - A filter at the top level (`jobs.cancel({ lane })`) rejects with a hint to move it into `matching`.
+    - The old forms, a missing `connection`, and an unknown parameter reject with `InvalidOptionsError` before any query.
+    - Types: `JobSelector`, `BulkOptions` and `RetryOptions` are removed; new `JobScope`, `JobTargets`, `BulkParams`,
+      `RetryParams` and `LanePauseParams`.
+
+    `enqueue`, `enqueueMany` and the reads do not change; `sqlane.schedules` has its own changes (schedules stored as
+    data). See the
+    [migration guide](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/11.md#jobs-and-lanes-writes).
+
+- [#173](https://github.com/sqlane/sqlane-node/pull/173) [`f29c154`](https://github.com/sqlane/sqlane-node/commit/f29c1549edb421644c6d5ad04ee25f06cd4ec0be) - Jobs can reply and report progress: a job enqueued with `replyTo` adds a reply job on a lane of your choice when it
+  ends, in the transaction that ends it, and a handler reports its progress with `setProgress`.
+
+    - `sqlane.enqueue` and `enqueueMany` take `replyTo: { lane, correlation }`. When the job completes, fails for good,
+      or is cancelled, or removed while `pending` or `blocked`, a job on the reply lane gets its result or error and the
+      `correlation`.
+    - `defineLane<P, R>` types the result too: the reply handler receives a typed `ReplyPayload`.
+    - `forwardReply` hands the reply on to the next step of a pipeline: it enqueues the next job and moves the address to
+      it in one transaction, so only the last step replies.
+    - `setProgress(value)` stores a JSON value that `jobs.get` and `jobs.list` return as `progress`.
+    - `jobs.list` and the bulk methods filter by `replyLane`. `JobRecord` has `replyTo` and `progress`; `JobError` has
+      `details` (from `FatalJobError.details`).
+    - New errors: `InvalidResultError`, `JobRemovedError`; new event `reply_not_added`.
+
+    What breaks:
+
+    - **No rolling deploy from 10.x.** Stop every 10.x process, run `schema.migrate()`, then deploy 11.0. The migrations
+      `0012_replies`, `0013_progress` and `0014_schedules_as_data` are required, as is `0011_fair_groups` (10.1.0): without
+      them `runner.start()` rejects with `ConfigError`, `schema.getMigrationStatus().ok` and `findSchemaProblems().ok` are
+      `false`; an enqueue with `replyTo` and `sqlane.jobs` fail with a database error.
+    - **Connections.** A `connection` passed to any call (`enqueue`, `enqueueMany`, the writes of `sqlane.jobs`,
+      `sqlane.lanes` and `sqlane.schedules`) must be a pool, an ORM instance, or a client in a transaction. A raw driver
+      client outside a transaction is no longer supported: pass the pool, or begin a transaction first.
+    - **A claimed job without its payload** fails at once with `MissingPayloadError`, without the 60 s wait of 10.x.
+    - **TypeScript.** The handler context has `setProgress` and `forwardReply`, so a context built by hand (as in a test)
+      needs both. A generic wrapper that defines its own handler over a generic lane type no longer compiles: type the
+      wrapped function as `Handler<HandlerPayload<J>>`.
+
+    See [Replies and progress](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#replies-and-progress) and the
+    [migration guide](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/11.md).
+
+- [#175](https://github.com/sqlane/sqlane-node/pull/175) [`908e712`](https://github.com/sqlane/sqlane-node/commit/908e7123efea4f1acf8ee35ee55fdd73786f223d) - Schedules are stored as data: your app creates, changes, pauses and removes schedules at run time, in its own
+  transactions, next to the schedules defined in code, and reads how their jobs went.
+
+    ```ts
+    await sqlane.schedules.create({
+        connection: tx,
+        schedule: {
+            lane: sendDigest,
+            key: `user-${userId}`,
+            timing: { cron: '0 8 * * *', timeZone: 'Asia/Kolkata' },
+            payload: { userId },
+            labels: { tenant: '812' },
+        },
+    });
+    await sqlane.schedules.pause({ connection: tx, matching: { labels: { tenant: '812' } }, reason: 'billing' });
+    ```
+
+    - **Two kinds, one model.** `defineSchedule(lane, { key, timing, payload, labels, catchUp, overlap, jitter })` defines
+      a code-defined schedule, fired by the runners that mount it. `sqlane.schedules.create`, `createMany`, `upsert`,
+      `upsertMany`, `update` and `updateMany` write database-defined ones, fired by the runners that mount a handler of
+      their lane, or `defineScheduleFiring(lane)`, without a restart. A lane has one schedule per key, of either kind.
+    - **Writes** take one object with a required `connection` (your transaction, or a pool), 1 to 1000 items of one lane.
+      The first time is the first after the write, by the database clock; an `every` counts from the write. Upsert and
+      update keep the fields you omit; an identical write changes nothing (`'unchanged'`). Each result has its `outcome`,
+      `changedFields` and `nextScheduledAt`; `ifExists: 'keep'`, `ifNotFound: 'report'`, `ifInvalid: 'report'`. A
+      refused call writes nothing and leaves your transaction usable.
+    - **Selecting schedules.** `pause`, `resume` and `remove` take `schedule`, `schedules` or
+      `matching: { lane, labels, definedIn }`, in your transaction or with `mode: 'batches'`. Pauses are a set of reasons;
+      a resume adds no backlog. `remove` has `allowCodeDefined` and `cancelWaitingJobs`. `runNow` adds an extra job now;
+      `moveToLane` moves the database-defined schedules of a lane with their state.
+    - **Reads.** `schedules.get({ schedule })` and a paged `schedules.list({ filter, orderBy, limit, cursor })` return
+      `ScheduleRecord`s of both kinds: timing, payload, labels, pauses, `nextScheduledAt`, `lastScheduledAt`, `lastJob`
+      (its status, `finishedAt` and `error`, kept after the job's cleanup), `failedJobsInARow`, `firingProblem`
+      (`no_runner` or `job_not_added`) and `overdueMs`. `list` filters by lane, labels, kind, pause, failures, lateness and
+      firing problem, and orders by lane and key or by next time, reading about `limit` rows at a million schedules.
+    - **Jobs.** `job.schedule` (`{ key, scheduledAt, addedBy }`) on the handler's job, `jobs.get`, `jobs.list` and the job
+      events; `jobs.list({ lane, scheduleKey })`. The `failed` event has `failedJobsInARow`.
+    - **Events.** `schedule_fired` has `lane`, `scheduleKey`, `late` and `jobId`; `schedule_job_not_added` comes when
+      sqlane refuses a scheduled job (the schedule's due time stays, so a runner that can add it adds it on time). The
+      `error` event operations are `schedule_fire` and `schedule_defined_in_database`.
+    - **Catch-up.** `catchUp: 'latest' | 'none'` decides the times that passed while no runner fired the schedule: the
+      latest runs, late, while at most 1 day old. A backlog never drops a time: its job is added, `late: true`.
+    - **New exports**: `defineScheduleFiring`, `nextScheduledTimes`, `InvalidScheduleError`, `ScheduleAlreadyExistsError`,
+      `ScheduleNotFoundError`, `ScheduleDefinedInCodeError`, and their types.
+    - The `Hint` message is an opaque string: a schedule write publishes `s:<lane>`. Pass messages on unchanged.
+
+    What breaks (the [migration guide](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/11.md#schedules)
+    has a table and a codemod):
+
+    - **Migration `0014_schedules_as_data`** is required, with no rolling deploy from 10.x: stop every 10.x process, run
+      `schema.migrate()`, then deploy. It converts the 10.x rows in place: their last time and last job stay, and a global
+      pause becomes the reason `'paused_globally'`. Keyless 9.x rows are deleted. A rollback to 10.x deletes the
+      database-defined schedules: 10.x cannot represent them.
+    - **`defineSchedule`**: `cron`, `timezone`, `every` and `missed` are now `timing` and `catchUp`; `overlap: 'skip'` is
+      `'prevent'` and checks every unfinished job of the schedule; `ScheduleDefinition.id` is gone; the jitter offset is
+      fixed per key.
+    - **A schedule is `{ lane, key }`** (or its definition), never a `'<lane>:<key>'` string. `runner.getStatus` takes a
+      schedule definition; a string is a lane.
+    - **`schedules.pauseGlobally` and `resumeGlobally` are gone**: `schedules.pause` and `resume` with a `reason`. A pause
+      finds no code-defined schedule that no runner mounted yet. `schedules.remove` takes one object; a code-defined
+      schedule needs `allowCodeDefined: true`, and a missing one throws `ScheduleNotFoundError` unless
+      `ifNotFound: 'report'`. The `(schedule, options)` forms reject with `InvalidOptionsError`.
+    - **`schedules.runSlot` is removed**; `schedules.list()` returns a page of `ScheduleRecord` instead of
+      `ScheduleInfo[]`, and rejects with `ConfigError` on a schema without `0014`.
+    - **Types.** `PauseGloballyOptions` and `RunSlotOptions` are removed; `ScheduleInfo` is `ScheduleRecord`.
+      `ScheduleOptions<P>` is `ScheduleOptions<J, P>` (an old `ScheduleOptions<MyPayload>` still compiles, with the payload
+      as `J`); `ScheduleTiming` is `{ cron, timeZone? } | { every }`; `ScheduleSettings` has `labels` and `catchUp`, no
+      `key` or `missed`.
+    - **`job.scheduledAt` and `JobRecord.scheduledAt`** are `job.schedule?.scheduledAt`. A `JobInfo` or a job event built
+      by hand needs `schedule`.
+    - **`schedule_fired`** has `lane` and `scheduleKey` instead of `scheduleId`. The `error` operation `schedule` is
+      `schedule_fire`, for database errors only: a refused job is `schedule_job_not_added`.
+    - **The end of a job of a scheduled time** updates its schedule in the completion's transaction, without waiting for
+      the schedule's row: PostgreSQL in the same statement, MySQL and MariaDB with one more locking read and update per
+      batch with such jobs. Other jobs pay nothing. A runner with handlers reads its lanes' database-defined schedules at
+      each poll, and at least every minute: one statement.
+
+### Minor Changes
+
+- [#179](https://github.com/sqlane/sqlane-node/pull/179) [`52e4480`](https://github.com/sqlane/sqlane-node/commit/52e448065cc43fb76ae9c24b058eab1db708897f) - Two new backoffs. A list of waits: `backoff: { type: 'list', delays: ['10s', '1m', '10m', '1h'] }` waits each entry in
+  turn, then repeats the last one. A function: `backoff: ({ payload, job, error }) => '2m'` returns the wait of each
+  retry, used as is, without jitter; if it throws or returns no duration, the job retries after the default backoff, with
+  an `error` event (operation `backoff`). The new `backoffDelay({ rule, attempt })` gives the wait of a rule, for a
+  function that keeps a built-in curve for some errors.
+
+### Patch Changes
+
+- [#178](https://github.com/sqlane/sqlane-node/pull/178) [`0787ef5`](https://github.com/sqlane/sqlane-node/commit/0787ef5042f8ab2077e892c15e04432523009fea) - A lane over a local rate limit no longer waits for the next poll when its quota frees while the runner reads it: the
+  check of the room and the timer of the next start now read the clock once. Before, the job waited up to `pollInterval`.
+
 ## 10.1.2
 
 ### Patch Changes
