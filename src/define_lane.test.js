@@ -26,6 +26,24 @@ test('gives a frozen copy of the options', () => {
     expect(Object.isFrozen(definition.retention)).toBe(true);
 });
 
+test('a list of waits: a frozen copy of the list', () => {
+    const delays = ['10s', '1m'];
+    const definition = defineLane({ name: 'send_email', backoff: { type: 'list', delays, jitter: 0 } });
+
+    delays.push('1h');
+    expect(definition.backoff).toStrictEqual({ type: 'list', delays: ['10s', '1m'], jitter: 0 });
+    expect(Object.isFrozen(definition.backoff)).toBe(true);
+    expect(Object.isFrozen(/** @type {any} */ (definition.backoff).delays)).toBe(true);
+});
+
+/** @returns {string} A wait */
+const oneSecond = () => '1s';
+
+test('a backoff function: kept as is', () => {
+    expect(defineLane({ name: 'sync_crm', backoff: oneSecond }).backoff).toBe(oneSecond);
+    expect(Object.isFrozen(oneSecond)).toBe(false);
+});
+
 test('accepts a definition as the failure job', () => {
     const reportFailed = defineLane({ name: 'report_failed' });
 
@@ -54,6 +72,13 @@ test.each([
     ['a maxDelay of a fixed backoff', { name: 'a', backoff: { type: 'fixed', delay: '1s', maxDelay: '1m' } }],
     ['a jitter above 1', { name: 'a', backoff: { type: 'fixed', delay: '1s', jitter: 1.5 } }],
     ['an unknown backoff option', { name: 'a', backoff: { type: 'fixed', delay: '1s', factor: 3 } }],
+    ['an empty list of waits', { name: 'a', backoff: { type: 'list', delays: [] } }],
+    ['a list of waits that is not an array', { name: 'a', backoff: { type: 'list', delays: '1s' } }],
+    ['a bad wait in a list', { name: 'a', backoff: { type: 'list', delays: ['1s', 'soon'] } }],
+    ['a delay on a list', { name: 'a', backoff: { type: 'list', delays: ['1s'], delay: '1s' } }],
+    ['a maxDelay on a list', { name: 'a', backoff: { type: 'list', delays: ['1s'], maxDelay: '1m' } }],
+    ['delays on a fixed backoff', { name: 'a', backoff: { type: 'fixed', delay: '1s', delays: ['1s'] } }],
+    ['a jitter above 1 on a list', { name: 'a', backoff: { type: 'list', delays: ['1s'], jitter: 2 } }],
     ['a bad retention', { name: 'a', retention: { completed: 'soon' } }],
     ['an unknown retention option', { name: 'a', retention: { pending: '1h' } }],
     ['a zero timeout', { name: 'a', timeout: 0 }],

@@ -3,6 +3,7 @@ import mysql from 'mysql2/promise';
 import { Pool } from 'pg';
 import { expectTypeOf } from 'vitest';
 import {
+    backoffDelay,
     createRunner,
     createSqlane,
     defineConcurrencyLimit,
@@ -339,6 +340,38 @@ export async function publicApiTypes() {
     defineLane({ maxAttempts: 3 });
     // @ts-expect-error an unknown backoff type
     defineLane({ name: 'a', backoff: { type: 'linear', delay: '1s' } });
+    defineLane({ name: 'a', backoff: { type: 'list', delays: ['10s', '1m', 0], jitter: 0.5 } });
+    // @ts-expect-error a list has no delay
+    defineLane({ name: 'a', backoff: { type: 'list', delays: ['1s'], delay: '1s' } });
+
+    // A backoff function: the lane's payload, the job, the error; a Duration
+    /** @type {import('@sqlane/core').BackoffRule} */
+    const normalWaits = { type: 'exponential', delay: '5s', maxDelay: '1h' };
+    const sync = defineLane(/** @type {import('@sqlane/core').LaneOptions<{ provider: string }>} */ ({
+        name: 'sync',
+        backoff: (context) => {
+            expectTypeOf(context.payload).toEqualTypeOf(/** @type {{ provider: string }} */ (anyValue()));
+            expectTypeOf(context.job.attempt).toBeNumber();
+            expectTypeOf(context.error).toBeUnknown();
+
+            return context.payload.provider === 'stripe'
+                ? '5s'
+                : backoffDelay({ rule: normalWaits, attempt: context.job.attempt });
+        },
+    }));
+
+    expectTypeOf(sync).toMatchTypeOf(/** @type {import('@sqlane/core').LaneDefinition} */ (anyValue()));
+    expectTypeOf(backoffDelay({ rule: { type: 'list', delays: ['1m'] }, attempt: 1 })).toBeNumber();
+    // @ts-expect-error a backoff function is synchronous
+    defineLane({ name: 'a', backoff: async () => '1s' });
+    // @ts-expect-error backoffDelay takes a rule, not a function
+    backoffDelay({ rule: () => '1s', attempt: 1 });
+    // @ts-expect-error backoffDelay takes named params
+    backoffDelay(normalWaits, 1);
+    createSqlane({
+        adapter: mysql2Adapter(mysqlPool, { dialect: 'mysql' }),
+        defaults: { backoff: context => context.job.attempt * 1000 },
+    });
     // @ts-expect-error globalConcurrencyLimits returns limits and their keys
     defineLane({ name: 'a', globalConcurrencyLimits: () => ['a'] });
     // @ts-expect-error an unknown option

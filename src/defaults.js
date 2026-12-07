@@ -1,3 +1,4 @@
+import { freezeBackoff } from './backoff.js';
 import { parseDuration } from './duration.js';
 import { ConfigError } from './errors.js';
 import { checkOptionFields, checkObject } from './validate.js';
@@ -8,11 +9,13 @@ import { checkOptionFields, checkObject } from './validate.js';
  * @property {number} maxAttempts
  * @property {number} maxStalls
  * @property {import('./types.js').Backoff} backoff
+ * @property {import('./types.js').BackoffRule} fallbackBackoff The wait when a backoff function fails: `backoff` if a
+ *     rule, else the built-in default.
  * @property {{ completedMs: number, failedMs: number }} retention
  * @property {number | null} timeoutMs Null: no timeout.
  */
 
-/** @type {Required<import('./types.js').JobDefaults>['backoff']} */
+/** @type {import('./types.js').BackoffRule} */
 const DEFAULT_BACKOFF = Object.freeze({ type: 'exponential', delay: '5s', maxDelay: '1h', jitter: 0.2 });
 
 /**
@@ -25,10 +28,13 @@ export function resolveDefaults(defaults = {}) {
     checkObject(defaults, ['maxAttempts', 'maxStalls', 'backoff', 'retention', 'timeout'], 'defaults', scope);
     checkOptionFields(defaults, scope);
 
+    const backoff = defaults.backoff && freezeBackoff(defaults.backoff);
+
     return {
         maxAttempts: defaults.maxAttempts ?? 3,
         maxStalls: defaults.maxStalls ?? 2,
-        backoff: defaults.backoff ?? DEFAULT_BACKOFF,
+        backoff: backoff ?? DEFAULT_BACKOFF,
+        fallbackBackoff: backoff === undefined || typeof backoff === 'function' ? DEFAULT_BACKOFF : backoff,
         retention: {
             completedMs: /** @type {number} */ (parseDuration(defaults.retention?.completed ?? '1h')),
             failedMs: /** @type {number} */ (parseDuration(defaults.retention?.failed ?? '30d')),

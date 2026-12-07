@@ -5,7 +5,13 @@ import { getBackoffMs } from './backoff.js';
 import { parseDuration } from './duration.js';
 import { STALLED_ERROR, toErrorJson } from './error_json.js';
 import {
-    FatalJobError, InvalidResultError, JobTimeoutError, MissingPayloadError, RateLimitedError, RetryJobError,
+    ConfigError,
+    FatalJobError,
+    InvalidResultError,
+    JobTimeoutError,
+    MissingPayloadError,
+    RateLimitedError,
+    RetryJobError,
 } from './errors.js';
 import { isForwardedReply } from './forwarded_reply.js';
 import { createForwardReply } from './forward_reply.js';
@@ -37,6 +43,7 @@ const MAX_COMPLETE_BATCH = 100;
  * @property {string | null} progressJson The latest progress that the handler set, as JSON. Null: none.
  * @property {string | null} replyLane The lane of the address that the run holds; null: none (or it forwarded it).
  * @property {import('./forward_reply.js').ForwardCall | null} forward The latest forwardReply() call; null: none.
+ * @property {unknown} payload The payload of the run, for a backoff function. Undefined: not read yet.
  */
 
 /**
@@ -94,6 +101,26 @@ export async function waitAtMost(promise, ms, { ref = true } = {}) {
  */
 
 /**
+ * The job of a run, as its handler and its backoff function see it.
+ * @param {ClaimedJob} claimed
+ * @returns {import('./types.js').JobInfo}
+ */
+function jobInfoOf(claimed) {
+    return {
+        id: claimed.id,
+        lane: claimed.lane,
+        attempt: claimed.attempts + 1,
+        maxAttempts: claimed.maxAttempts,
+        enqueuedAt: claimed.enqueuedAt,
+        globalConcurrencyLimits: claimed.limits,
+        schedule: jobScheduleOf(claimed.id),
+        runAt: claimed.runAt,
+        startedAt: claimed.startedAt,
+        fairGroup: claimed.fairGroup,
+    };
+}
+
+/**
  * The context of a run, but its payload.
  * @param {RunningJob} job
  * @param {ProgressSink} progress
@@ -101,22 +128,9 @@ export async function waitAtMost(promise, ms, { ref = true } = {}) {
  * @returns {import('./types.js').HandlerContext}
  */
 export function contextOf(job, progress, forwardReply) {
-    const { claimed } = job;
-
     return {
         payload: undefined,
-        job: {
-            id: claimed.id,
-            lane: claimed.lane,
-            attempt: claimed.attempts + 1,
-            maxAttempts: claimed.maxAttempts,
-            enqueuedAt: claimed.enqueuedAt,
-            globalConcurrencyLimits: claimed.limits,
-            schedule: jobScheduleOf(claimed.id),
-            runAt: claimed.runAt,
-            startedAt: claimed.startedAt,
-            fairGroup: claimed.fairGroup,
-        },
+        job: jobInfoOf(job.claimed),
         signal: job.controller.signal,
         setProgress(value) {
             // After the run's end, or once the signal has aborted (timeout, close, lease lost): ignored
@@ -541,17 +555,60 @@ export function createJobRuns({
      *     the job; else the backoff.
      */
     function retryDelayMs(job, error) {
-        const backoffMs = getBackoffMs(job.entry.definition.backoff ?? defaults.backoff, job.claimed.attempts + 1);
+        // A valid wait of the handler: the backoff is not computed (a function is not called)
+        const ownMs = error instanceof RetryJobError ? parseDuration(error.delay) : null;
+        const rateMs = error instanceof RateLimitedError ? parseDuration(error.retryAfter) : null;
 
-        if (error instanceof RetryJobError) {
-            return parseDuration(error.delay) ?? backoffMs;
+        if ((ownMs ?? rateMs) !== null) {
+            return /** @type {number} */ (ownMs ?? rateMs);
         }
 
-        if (error instanceof RateLimitedError) {
-            return parseDuration(error.retryAfter) ?? backoffMs;
+        const backoff = job.entry.definition.backoff ?? defaults.backoff;
+        const attempt = job.claimed.attempts + 1;
+
+        return typeof backoff === 'function' ? backoffFunctionMs(job, backoff, error) : getBackoffMs(backoff, attempt);
+    }
+
+    /**
+     * The wait that a backoff function returns, rounded to the millisecond; when it throws or returns no duration, the
+     * default backoff, with a warning and an `error` event (operation `backoff`).
+     * @param {RunningJob} job
+     * @param {import('./types.js').BackoffFunction} backoff
+     * @param {unknown} error
+     * @returns {number}
+     */
+    function backoffFunctionMs(job, backoff, error) {
+        const { claimed } = job;
+        /** @type {unknown} */
+        let failure;
+
+        try {
+            /** @type {unknown} */
+            const wait = backoff(Object.freeze({ payload: job.payload, job: jobInfoOf(claimed), error }));
+            const ms = parseDuration(typeof wait === 'number' ? Math.round(wait) : wait);
+
+            if (ms !== null) {
+                return ms;
+            }
+
+            // Not awaited: a rejection of it is no unhandled rejection
+            void ignoreRejection(wait);
+
+            const where = job.entry.definition.backoff === undefined
+                ? 'createSqlane: "defaults.backoff"'
+                : `defineLane("${claimed.lane}")`;
+
+            failure = new ConfigError(`${where}: the backoff function returned ${describeReturn(wait)} for job "${claimed.id
+            }", not a duration ('5s', '4m30s', or milliseconds)`);
+        } catch (error_) {
+            failure = error_;
         }
 
-        return backoffMs;
+        warn('backoff', failure, 'the backoff function failed; the job retries after the default backoff', {
+            jobId: claimed.id, lane: claimed.lane,
+        });
+
+        return getBackoffMs(defaults.fallbackBackoff, claimed.attempts + 1);
     }
 
     /**
@@ -654,6 +711,7 @@ export function createJobRuns({
                 'A job with global concurrency limits needs a timeout: set one in the definition or "defaults"',
             );
         } else {
+            job.payload = payload.payload;
             ({ error, value } = await runHandler(job, payload.payload));
         }
 
@@ -730,4 +788,38 @@ export function createJobRuns({
     }
 
     return { runJob };
+}
+
+/**
+ * Settles a value that may be a promise, and ignores its rejection.
+ * @param {unknown} value
+ * @returns {Promise<void>}
+ */
+async function ignoreRejection(value) {
+    try {
+        await value;
+    } catch {
+        // Reported already: the function returned no duration
+    }
+}
+
+/**
+ * A returned value in a message.
+ * @param {unknown} value
+ * @returns {string}
+ */
+function describeReturn(value) {
+    if (typeof value === 'number' || value === undefined || typeof value === 'function') {
+        return String(value);
+    }
+
+    if (typeof (/** @type {any} */ (value)?.then) === 'function') {
+        return 'a promise (a backoff function is synchronous)';
+    }
+
+    try {
+        return JSON.stringify(value) ?? String(value);
+    } catch {
+        return String(value);
+    }
 }

@@ -125,33 +125,68 @@ export function checkDuration(value, label, { where, ErrorClass }, positive = fa
 }
 
 /**
+ * A backoff of a lane or of the defaults: a rule, or a function (checked when it runs).
  * @param {unknown} value
  * @param {Scope} scope
  */
 export function checkBackoff(value, scope) {
-    const { where, ErrorClass } = scope;
-    const backoff = checkObject(value, ['type', 'delay', 'maxDelay', 'jitter'], '"backoff" options', scope);
+    if (typeof value !== 'function') {
+        checkBackoffRule(value, scope);
+    }
+}
 
-    if (backoff.type !== 'exponential' && backoff.type !== 'fixed') {
-        throw new ErrorClass(`${where}: "backoff.type" must be 'exponential' or 'fixed'`);
+/**
+ * An `'exponential'`, `'fixed'` or `'list'` backoff.
+ * @param {unknown} value
+ * @param {Scope} scope
+ * @param {string} [name] The name of the value in the messages. Default: `backoff`.
+ */
+export function checkBackoffRule(value, scope, name = 'backoff') {
+    const { where, ErrorClass } = scope;
+    const backoff = checkObject(value, ['type', 'delay', 'maxDelay', 'delays', 'jitter'], `"${name}" options`, scope);
+
+    if (backoff.type !== 'exponential' && backoff.type !== 'fixed' && backoff.type !== 'list') {
+        throw new ErrorClass(`${where}: "${name}.type" must be 'exponential', 'fixed' or 'list'`);
     }
 
-    const delayMs = checkDuration(backoff.delay, '"backoff.delay"', scope);
-
-    if (backoff.maxDelay !== undefined) {
-        if (backoff.type === 'fixed') {
-            throw new ErrorClass(`${where}: "backoff.maxDelay" is only for the exponential backoff`);
+    if (backoff.type === 'list') {
+        for (const key of ['delay', 'maxDelay']) {
+            if (backoff[key] !== undefined) {
+                throw new ErrorClass(`${where}: "${name}.${key}" is not for a list of waits: use "${name}.delays"`);
+            }
         }
 
-        if (checkDuration(backoff.maxDelay, '"backoff.maxDelay"', scope) < delayMs) {
-            throw new ErrorClass(`${where}: "backoff.maxDelay" must be at least "backoff.delay"`);
+        const { delays } = backoff;
+
+        if (!Array.isArray(delays) || !delays.length) {
+            throw new ErrorClass(`${where}: "${name}.delays" must be a non-empty array of durations`);
+        }
+
+        for (const [at, delay] of delays.entries()) {
+            checkDuration(delay, `"${name}.delays[${at}]"`, scope);
+        }
+    } else {
+        if (backoff.delays !== undefined) {
+            throw new ErrorClass(`${where}: "${name}.delays" is only for the list of waits (type 'list')`);
+        }
+
+        const delayMs = checkDuration(backoff.delay, `"${name}.delay"`, scope);
+
+        if (backoff.maxDelay !== undefined) {
+            if (backoff.type === 'fixed') {
+                throw new ErrorClass(`${where}: "${name}.maxDelay" is only for the exponential backoff`);
+            }
+
+            if (checkDuration(backoff.maxDelay, `"${name}.maxDelay"`, scope) < delayMs) {
+                throw new ErrorClass(`${where}: "${name}.maxDelay" must be at least "${name}.delay"`);
+            }
         }
     }
 
     const { jitter } = backoff;
 
     if (jitter !== undefined && (typeof jitter !== 'number' || !(jitter >= 0 && jitter <= 1))) {
-        throw new ErrorClass(`${where}: "backoff.jitter" must be a number from 0 to 1`);
+        throw new ErrorClass(`${where}: "${name}.jitter" must be a number from 0 to 1`);
     }
 }
 

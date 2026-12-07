@@ -342,6 +342,7 @@ export function createRunner({
             leaseEndsAt: Date.now() + t.leaseMs,
             startedAt: Date.now(),
             progressJson: null,
+            payload: undefined,
             replyLane: claimed.replyLane,
             forward: null,
         };

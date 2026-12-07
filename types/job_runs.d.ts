@@ -37,6 +37,10 @@ export type RunningJob = {
      * The latest forwardReply() call; null: none.
      */
     forward: import('./forward_reply.js').ForwardCall | null;
+    /**
+     * The payload of the run, for a backoff function. Undefined: not read yet.
+     */
+    payload: unknown;
 };
 export type HandlerOutcome = {
     /**
@@ -86,6 +90,7 @@ export type JobRuns = {
  * @property {string | null} progressJson The latest progress that the handler set, as JSON. Null: none.
  * @property {string | null} replyLane The lane of the address that the run holds; null: none (or it forwarded it).
  * @property {import('./forward_reply.js').ForwardCall | null} forward The latest forwardReply() call; null: none.
+ * @property {unknown} payload The payload of the run, for a backoff function. Undefined: not read yet.
  */
 /**
  * How the handler ended.
@@ -129,13 +134,6 @@ export type ProgressSink = {
      */
     dropped: (job: RunningJob, error: unknown) => void;
 };
-/**
- * What setProgress() of a run does with a value.
- * @typedef {object} ProgressSink
- * @property {number} maxBytes The largest value, in UTF-8 bytes of its JSON.
- * @property {(job: RunningJob) => void} set The run has a new value: to write.
- * @property {(job: RunningJob, error: unknown) => void} dropped A value that is not JSON, or too large: dropped.
- */
 /**
  * The context of a run, but its payload.
  * @param {RunningJob} job

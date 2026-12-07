@@ -267,6 +267,62 @@ describe('start()', () => {
         await expect(readJobs(p)).resolves.toMatchObject([{ attempts: 3 }]);
     });
 
+    test('a backoff function: gets the payload and the attempt; its 0 retries at once', async () => {
+        const { sqlane, p } = await freshSqlane({ pollInterval: '10s' });
+        const flaky = failingFirst(1, () => new Error('503'));
+        /** @type {unknown[]} */
+        const seen = [];
+        const lane = defineLane({
+            name: 'webhook',
+            backoff: ({ payload, job }) => {
+                seen.push({ payload, attempt: job.attempt });
+
+                return 0;
+            },
+        });
+
+        runnerOf(sqlane).mount([handle(lane, flaky.handler)]);
+        await runnerOf(sqlane).start();
+        await sqlane.enqueue(testAdapter.pool, lane, { url: 'https://example.com' });
+        // The poll is at 10 s: the retry runs by its own wake
+        await waitFor(async () => (await readJobs(p))[0]?.status === 'completed', 3000);
+
+        expect(seen).toStrictEqual([{ payload: { url: 'https://example.com' }, attempt: 1 }]);
+        expect(flaky.calls()).toBe(2);
+    });
+
+    test.each([
+        ['a list of waits: its entry', { backoff: { type: 'list', delays: ['1h', '2h'], jitter: 0 } }, {}, []],
+        ['a backoff function that throws: the default backoff, an error event', {
+            backoff: () => {
+                throw new Error('bug');
+            },
+        }, { defaults: { backoff: { type: 'list', delays: ['1h'], jitter: 0 } } }, ['backoff']],
+    ])('%s is the due time of the retry', async (_, laneOptions, sqlaneOptions, errorOperations) => {
+        const { sqlane, events } = await freshSqlane(/** @type {any} */ (sqlaneOptions));
+        /** @type {any} */
+        const options = laneOptions;
+        const lane = defineLane({ name: 'send_email', ...options });
+
+        runnerOf(sqlane).mount([handle(lane, () => {
+            throw new Error('smtp down');
+        })]);
+        await runnerOf(sqlane).start();
+
+        const { id } = await sqlane.enqueue(testAdapter.pool, lane, {});
+
+        await waitFor(() => events.some(event => event.type === 'retried'));
+
+        const record = await sqlane.jobs.get(id);
+
+        expect(events.find(event => event.type === 'retried')).toMatchObject({ delayMs: 3_600_000 });
+        expect(record).toMatchObject({ status: 'pending', attempts: 1 });
+        // The database's clock: within a few seconds of this one
+        expect(Math.abs(Number(record?.runAt) - Date.now() - 3_600_000)).toBeLessThan(5000);
+        expect(events.filter(event => event.type === 'error').map(event => /** @type {any} */ (event).operation))
+            .toStrictEqual(errorOperations);
+    });
+
     test('after the last attempt: failed, and its failure job runs with the failed job', async () => {
         const reportFailed = defineLane({ name: 'report_failed' });
         const build = defineLane({ name: 'build', maxAttempts: 2, backoff: fixedBackoff, failureLane: reportFailed });
