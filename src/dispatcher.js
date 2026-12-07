@@ -8,6 +8,7 @@ import { chooseRows, fill, rankLanes, replayTie, shareLanesOfRequests } from './
 import { incrementUs, waitUs } from './gcra.js';
 import { ANY_LANE } from './hint_channel.js';
 import { limitsRoom, localLimitsOf, roomOf, shareLanesOf } from './local_limits.js';
+import { nowUs } from './local_rates.js';
 import { isRateKey } from './rate_keys.js';
 import { isQuickRetryError } from './transient_error.js';
 import { createMonotonicUlid } from './ulid.js';
@@ -49,8 +50,8 @@ const CLAIM_LANES_PER_SLOT = 4;
  * @property {(dueLanes: string[]) => Promise<{ candidates: number, claimed: number }>} claimAndStart Claims the due
  *     jobs of the lanes, by share within the free slots, and starts them. For drain(). The lanes not handled here, or
  *     paused, are left out.
- * @property {(entry: HandlerEntry) => number} freeSlots The jobs of the lane that can start now: under its local
- *     limits and the runner's cap.
+ * @property {(entry: HandlerEntry, now?: number) => number} freeSlots The jobs of the lane that can start now (or at
+ *     `now`, in µs, for its local rate limits): under its local limits and the runner's cap.
  * @property {() => boolean} claiming A claim runs: it may have counted the free slots before a job ended.
  * @property {(lane: string) => boolean} claimsByGroup The lane is claimed by fair group now: its handler's definition
  *     has `fairGroup` and no job of it brought global limits.
@@ -92,8 +93,8 @@ function groupsLeft(rows, claimed) {
  * @param {(keys: readonly string[]) => Promise<void>} params.unblockKeys The unblock of the concurrency keys: never
  *     rejects.
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
- * @param {(entry: HandlerEntry) => void} params.wakeAfterRates Its local rate limits that admit no start now: a wake of
- *     their lanes when one may start.
+ * @param {(entry: HandlerEntry, now?: number) => void} params.wakeAfterRates Its local rate limits that admit no start
+ *     at `now` (µs): a wake of their lanes when one may start.
  * @param {(lane: string) => (group: import('./fair_groups.js').FairGroup) => number} params.groupRunningOf The jobs of
  *     each group of the lane that run in this process.
  * @returns {Dispatcher}
@@ -290,12 +291,13 @@ export function createDispatcher({
 
     /**
      * @param {HandlerEntry} entry
+     * @param {number} [now] In µs: the time of its local rate limits. Default: now.
      * @returns {number} The jobs of the lane that can start now: under its local limits and the runner's cap.
      */
-    function freeSlots(entry) {
+    function freeSlots(entry, now) {
         // Each poll checks every handled lane, and most have no limit: the check stays small enough for V8 to inline,
         // and the loops of limitsRoom() run only for the lanes with limits
-        const room = entry.limits.length || entry.rates.length ? limitsRoom(entry) : Infinity;
+        const room = entry.limits.length || entry.rates.length ? limitsRoom(entry, now) : Infinity;
 
         return Math.max(0, Math.min(room, freeProcessSlots()));
     }
@@ -896,8 +898,11 @@ export function createDispatcher({
         // Each poll checks every handled lane: the loop goes over the few with local rate limits only. A loop over all
         // of them cost an idle worker more instructions per poll (its allocations until optimized, then its compile)
         for (const entry of entriesWithLocalRates) {
-            if (!paused.has(entry.name) && freeSlots(entry) <= 0) {
-                wakeAfterRates(entry);
+            // One time for the room and the wake: see below
+            const now = nowUs();
+
+            if (!paused.has(entry.name) && freeSlots(entry, now) <= 0) {
+                wakeAfterRates(entry, now);
             }
         }
 
@@ -921,15 +926,18 @@ export function createDispatcher({
 
             for (const lane of [...scope.claim, ...scope.probe]) {
                 const entry = runnableEntry(lane);
+                // The room and the wake at one time: a rate quota that freed between two reads of the clock left the
+                // lane out of the turn with no timer armed, until the poll
+                const now = entry?.rates.length ? nowUs() : undefined;
 
-                if (entry && freeSlots(entry) > 0) {
+                if (entry && freeSlots(entry, now) > 0) {
                     lanes.add(lane);
                 } else if (entry) {
                     // No free slot: the turn after a completion looks at it again, or the time of its rate limit. Its
                     // passed due time no longer wakes a turn
                     (scope.claim.has(lane) ? backlog : wakeProbeLanes).add(lane);
                     unschedule(lane);
-                    wakeAfterRates(entry);
+                    wakeAfterRates(entry, now);
                 }
             }
         } else {

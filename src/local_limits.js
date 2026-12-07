@@ -36,21 +36,18 @@ export function localLimitsOf(entry) {
 
 /**
  * @param {HandlerEntry} entry
+ * @param {number} [now] In µs: the time of the rate limits. Default: now.
  * @returns {number} The lowest room of its local limits, of concurrency and of rate; Infinity without one.
  */
-export function limitsRoom(entry) {
+export function limitsRoom(entry, now = nowUs()) {
     let room = Infinity;
 
     for (const limit of entry.limits) {
         room = Math.min(room, limitRoom(limit));
     }
 
-    if (entry.rates.length) {
-        const now = nowUs();
-
-        for (const rate of entry.rates) {
-            room = Math.min(room, rateRoom(rate, now));
-        }
+    for (const rate of entry.rates) {
+        room = Math.min(room, rateRoom(rate, now));
     }
 
     return room;
@@ -98,8 +95,10 @@ export function ratesAdmitBefore(registry, lanes, at) {
 
 /**
  * @typedef {object} LocalRateWakes
- * @property {(entry: HandlerEntry) => void} wakeAfterRates The local rate limits of the lane that admit no start now:
- *     its lanes wake when one may start. A lane over one of them is left out of the turns, as a lane at its local cap.
+ * @property {(entry: HandlerEntry, now?: number) => void} wakeAfterRates The local rate limits of the lane that admit
+ *     no start at `now` (µs; default: now): its lanes wake when one may start. A lane over one of them is left out of
+ *     the turns, as a lane at its local cap. Give the time at which its room was read: with a later time, a quota that
+ *     freed in between arms no wake, and the lane waits for the poll.
  * @property {() => void} clear Forgets the limits, and stops the timer.
  */
 
@@ -130,13 +129,7 @@ export function createLocalRateWakes({ setTimer, clearTimer, wake }) {
     });
 
     return {
-        wakeAfterRates: (entry) => {
-            if (!entry.rates.length) {
-                return;
-            }
-
-            const now = nowUs();
-
+        wakeAfterRates: (entry, now = nowUs()) => {
             for (const rate of entry.rates) {
                 if (rateRoom(rate, now) <= 0) {
                     waitingRates.set(rate.limit.name, rate);

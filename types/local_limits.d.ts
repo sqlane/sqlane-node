@@ -24,9 +24,10 @@ export declare function roomOf(limit: LocalLimit): number;
 export declare function localLimitsOf(entry: HandlerEntry): readonly LocalLimit[];
 /**
  * @param {HandlerEntry} entry
+ * @param {number} [now] In µs: the time of the rate limits. Default: now.
  * @returns {number} The lowest room of its local limits, of concurrency and of rate; Infinity without one.
  */
-export declare function limitsRoom(entry: HandlerEntry): number;
+export declare function limitsRoom(entry: HandlerEntry, now?: number): number;
 /**
  * The lanes of a choice, with their counts now. The lanes of one limit share one room object; the room of a rate
  * limit is the starts that its quota admits now, one per job.
@@ -43,10 +44,12 @@ export declare function shareLanesOf(entries: HandlerEntry[]): import('./fair_sh
 export declare function ratesAdmitBefore(registry: import('./registry.js').Registry, lanes: string[], at: number): boolean;
 export type LocalRateWakes = {
     /**
-     * The local rate limits of the lane that admit no start now:
-     * its lanes wake when one may start. A lane over one of them is left out of the turns, as a lane at its local cap.
+     * The local rate limits of the lane that admit
+     * no start at `now` (µs; default: now): its lanes wake when one may start. A lane over one of them is left out of
+     * the turns, as a lane at its local cap. Give the time at which its room was read: with a later time, a quota that
+     * freed in between arms no wake, and the lane waits for the poll.
      */
-    wakeAfterRates: (entry: HandlerEntry) => void;
+    wakeAfterRates: (entry: HandlerEntry, now?: number) => void;
     /**
      * Forgets the limits, and stops the timer.
      */
@@ -54,8 +57,10 @@ export type LocalRateWakes = {
 };
 /**
  * @typedef {object} LocalRateWakes
- * @property {(entry: HandlerEntry) => void} wakeAfterRates The local rate limits of the lane that admit no start now:
- *     its lanes wake when one may start. A lane over one of them is left out of the turns, as a lane at its local cap.
+ * @property {(entry: HandlerEntry, now?: number) => void} wakeAfterRates The local rate limits of the lane that admit
+ *     no start at `now` (µs; default: now): its lanes wake when one may start. A lane over one of them is left out of
+ *     the turns, as a lane at its local cap. Give the time at which its room was read: with a later time, a quota that
+ *     freed in between arms no wake, and the lane waits for the poll.
  * @property {() => void} clear Forgets the limits, and stops the timer.
  */
 /**

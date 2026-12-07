@@ -136,3 +136,39 @@ test('a name over its local rate limit: a wake of the names of the limit when it
         vi.useRealTimers();
     }
 });
+
+test('the room and the wake at one time: a quota that frees after the read of the room still arms the wake', () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+
+    try {
+        const registry = registryOf();
+        const rated = entryOf(registry, 'rated');
+        /** @type {string[][]} */
+        const woken = [];
+        const wakes = createLocalRateWakes({
+            setTimer: (func, delayMs) => setTimeout(func, delayMs),
+            clearTimer: timer => clearTimeout(timer),
+            wake: names => woken.push(names),
+        });
+
+        // 2 per s: the next start in 500 ms
+        takeRate(rated.rates[0], nowUs());
+        takeRate(rated.rates[0], nowUs());
+
+        const at = nowUs();
+
+        expect(limitsRoom(rated, at)).toBe(0);
+        // The quota frees between the read of the room and the wake
+        vi.advanceTimersByTime(600);
+        // A wake at its own time arms nothing: the lane, left out of the turn, would wait for the poll
+        wakes.wakeAfterRates(rated);
+        expect(vi.getTimerCount()).toBe(0);
+        // At the time of the room: armed
+        wakes.wakeAfterRates(rated, at);
+        expect(vi.getTimerCount()).toBe(1);
+        vi.runOnlyPendingTimers();
+        expect(woken).toStrictEqual([['rated']]);
+    } finally {
+        vi.useRealTimers();
+    }
+});
