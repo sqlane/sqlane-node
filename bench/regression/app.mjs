@@ -81,6 +81,9 @@ const defineLane = lib.defineLane ?? lib.defineJob;
 const definitionsOption = lib.defineLane ? 'lanes' : 'jobs';
 // The runner of 10.0 (`createRunner`), with handlers and schedules to mount; the worker methods of the instance before
 const createRunner = lib.createRunner ?? null;
+// 12.0: the setup calls take one object (`createRunner({ sqlane })`, `defineHandler({ lane, handler })`,
+// `defineSchedule({ lane, … })`); the same release renamed `defineScheduleFiring`, which tells the versions apart
+const v12Setup = 'defineDatabaseScheduleFiring' in lib;
 const names = Array.from({ length: Number(args.names) }, (_, index) => `job_${String(index).padStart(4, '0')}`);
 const trace = args.trace
     ? generateTrace({ profile: args.trace, seed: Number(args.seed), seconds: Number(args['trace-seconds']) })
@@ -295,10 +298,51 @@ const sqlane = createInstance({
     },
 });
 
-// The runner of a worker or a scheduler of 10.0; before, the instance runs them
-const runner = createRunner && (role === 'worker' || role === 'scheduler')
-    ? createRunner(sqlane, { localMaxConcurrency: Number(args.cap) })
-    : null;
+/**
+ * The runner of a worker or a scheduler of 10.0; before, the instance runs them.
+ * @returns {any}
+ */
+function runnerOfRole() {
+    if (!createRunner || (role !== 'worker' && role !== 'scheduler')) {
+        return null;
+    }
+
+    const options = { localMaxConcurrency: Number(args.cap) };
+
+    return v12Setup ? createRunner({ sqlane, ...options }) : createRunner(sqlane, options);
+}
+
+const runner = runnerOfRole();
+
+/**
+ * Enqueues one job: one object since 12.0, `(connection, lane, payload, options)` in a baseline ref before it. 12.0's
+ * enqueue declares one parameter, 11.x's four.
+ * @param {{ connection: any, lane: any, payload: unknown } & Record<string, unknown>} params
+ * @returns {Promise<any>}
+ */
+function enqueueJob(params) {
+    if (sqlane.enqueue.length <= 1) {
+        return sqlane.enqueue(params);
+    }
+
+    const { connection, lane, payload, ...options } = params;
+
+    return sqlane.enqueue(connection, lane, payload, options);
+}
+
+/**
+ * Enqueues jobs of one lane: one object with `jobs` since 12.0, `(connection, lane, items)` with
+ * `{ payload, options }` items in a baseline ref before it.
+ * @param {{ connection: any, lane: any, jobs: ({ payload: unknown } & Record<string, unknown>)[] }} params
+ * @returns {Promise<any[]>}
+ */
+function enqueueJobs({ connection, lane, jobs }) {
+    if (sqlane.enqueueMany.length <= 1) {
+        return sqlane.enqueueMany({ connection, lane, jobs });
+    }
+
+    return sqlane.enqueueMany(connection, lane, jobs.map(({ payload, ...options }) => ({ payload, options })));
+}
 
 /**
  * Most jobs go to the 10 hot names, every 10th to one of the others.
@@ -329,13 +373,18 @@ async function operation(index, batch) {
                 payload: { index: (index * batch) + offset },
             }));
 
-            await sqlane.enqueueMany(pool, definition, items);
+            await enqueueJobs({ connection: pool, lane: definition, jobs: items });
             counts.jobs += batch;
         } else if (replyLane) {
-            await sqlane.enqueue(pool, definition, { index }, { replyTo: { lane: replyLane, correlation: { index } } });
+            await enqueueJob({
+                connection: pool,
+                lane: definition,
+                payload: { index },
+                replyTo: { lane: replyLane, correlation: { index } },
+            });
             counts.jobs++;
         } else {
-            await sqlane.enqueue(pool, definition, { index });
+            await enqueueJob({ connection: pool, lane: definition, payload: { index } });
             counts.jobs++;
         }
 
@@ -434,7 +483,7 @@ const replayProducer = {
             const job = jobs[index];
             const enqueue = (async () => {
                 try {
-                    await sqlane.enqueue(pool, definitions[job.name], job.payload);
+                    await enqueueJob({ connection: pool, lane: definitions[job.name], payload: job.payload });
                     counts.jobs++;
                     counts.ops++;
                 } catch (error) {
@@ -528,9 +577,9 @@ if (role === 'setup') {
     const handler = trace ? runTraceJob : async () => {};
 
     if (runner) {
-        runner.mount([...definitions, ...replyLane ? [replyLane] : []].map(definition => lib.defineHandler(
-            definition, handler,
-        )));
+        runner.mount([...definitions, ...replyLane ? [replyLane] : []].map(definition => (v12Setup
+            ? lib.defineHandler({ lane: definition, handler })
+            : lib.defineHandler(definition, handler))));
         await runner.start();
     } else {
         for (const definition of definitions) {
@@ -547,7 +596,9 @@ if (role === 'setup') {
         const every = String(args.every);
         const options = lib.nextScheduledTimes ? { key: 's', timing: { every } } : { key: 's', every };
 
-        runner.mount(definitions.map(definition => lib.defineSchedule(definition, options)));
+        runner.mount(definitions.map(definition => (v12Setup
+            ? lib.defineSchedule({ lane: definition, payload: {}, ...options })
+            : lib.defineSchedule(definition, options))));
         await runner.start();
     } else {
         for (const definition of definitions) {
