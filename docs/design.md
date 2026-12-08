@@ -1,6 +1,6 @@
 # sqlane design
 
-> Status: implemented, as published on npm. The API and the schema follow semantic versioning since 1.0. sqlane has no
+> Status: implemented, as published on npm. The API and the schema follow semantic versioning. sqlane has no
 > known production use yet. The [changelog](../CHANGELOG.md) lists what each version added.
 
 sqlane runs background jobs that are rows in the application's own SQL database (MySQL, MariaDB or PostgreSQL). The
@@ -86,7 +86,7 @@ reasons behind the shape of the API.
   definition the process knew, else the defaults: a producer without the definition silently enqueued jobs with other
   options (attempts, limits, retention) than the lane's. A producer imports the module of the lanes, which holds no
   handler code, so the definition costs it nothing. The reads and the admin methods (`jobs.list`, `retry`, `rerun`,
-  `cancel`, `remove`, `runner.pauseLocally`, `getStatus`) keep a name: they change no option of a job.
+  `cancel`, `remove`, `runner.pauseLocally`, `getLaneStatus`) keep a name: they change no option of a job.
 - **One adapter, raw connections.** The adapter gives the dialect and the queue's pool. `enqueue` takes the driver's
   own connection, so the job joins the app's transaction. A connection must be in a transaction, because MySQL cannot
   detect one safely.
@@ -123,6 +123,31 @@ reasons behind the shape of the API.
   long job needs no timeout. A job with global limits needs one (see [Global limits](#global-limits)).
 - **No implicit work.** `createSqlane` connects, migrates and starts nothing.
 
+Four rules fix the shape of every call and name, so that a reader can predict them:
+
+- **One object per call.** A function takes no argument, or one object of named parameters, chosen by key
+  names and never by the runtime type of an argument. The subject, `connection` and the options sit side by side;
+  a field holds an object only when that object is a value of its own, such as a filter, a schedule reference or a
+  timing. An unknown key and a second argument throw. A closed list of exceptions keeps a positional shape: an
+  adapter factory wraps a foreign object (`pgAdapter(pool, options)`); the error classes copy `Error(message,
+  options)`; a callback gets one context object; and a few calls take their one, required subject bare
+  (`runner.mount(parts)`, `limit.key(value)`, `setProgress(value)`). `connection` is required in every write from
+  outside a handler, so each write names its transaction. `payload` is required wherever a job gets one, `{}` for
+  none, so a forgotten payload is an error, not an empty object.
+- **Type names from the call.** The name of the function decides a type's suffix, never its fields:
+  `…Options` is the argument of a setup call (`define*`, `createSqlane`, `createRunner`, an adapter factory),
+  `…Params` the argument of any other call, `…Settings` a fragment shared by several of them, `…Result` a return
+  value, and `…Page` a result with a `nextCursor`. A name does not change when a field becomes required.
+- **Verbs and references.** `get…` returns the state of one identified thing; a report over many rows is a
+  noun (`stats`, `keyStats`, `fairGroupStats`); a collection is `list`. A thing names itself `name`; a row that refers
+  to it says `lane`, `limit` or `fairGroup`. A limit key in an output is `{ limit, key }` for both kinds of limit.
+  `limit` always names a limit: a page size is `pageSize`, a top-N count `top`.
+- **Errors by what to fix.** The class says where the fix lives. `InvalidStateError`: the order of calls
+  (a drain after `start()`, a call after `close()`). `SchemaNotReadyError`: the deployment (run `schema.migrate()`, or
+  deploy the newer version). `InvalidParamsError`, or a more specific class: the arguments of the call.
+  `ConfigError`: the code or configuration of a setup call, or the database server. Every class has a literal
+  `code`.
+
 ## Data
 
 Each table prefix (default `sqlane_`) has thirteen tables: the twelve tables below and `sqlane_migrations`. The names of
@@ -158,7 +183,7 @@ not depend on the `timezone` or `dateStrings` settings of the pool.
 | `timed_out_at`                                                        | ts(3) null        | Set on a timeout, cleared by the claim and by every transition out of `running`. For `stuck`.                                                                                  |
 | `last_error`                                                          | json null         |                                                                                                                                                                                |
 | `completed_retention_ms`, `failed_retention_ms`                       | bigint            | Frozen at enqueue.                                                                                                                                                             |
-| `failure_lane`                                                        | varchar(128) null | Not written since 10.0: the definition of the process that fails the job decides its failure lane.                                                                             |
+| `failure_lane`                                                        | varchar(128) null | Not written: the definition of the process that fails the job decides its failure lane.                                                                                        |
 | `created_at`, `started_at`, `finished_at`, `expires_at`, `updated_at` | ts(3)             |                                                                                                                                                                                |
 
 `attempts` counts the finished attempts: a completion, a retry and a failure each add one. A stall, a release, a
@@ -231,8 +256,8 @@ as the payloads: a job without an address pays one NULL column, `jobs.reply_lane
 | `last_reply_job_id`                             | varchar(255) null | The last reply job added.                                                                   |
 | `created_at`                                    | ts(3)             | Equal to the job's `created_at`, copied, never taken again: the order of `jobs.list`.       |
 
-The index `(reply_lane, created_at, id)` serves `jobs.list({ replyLane })` without a lane. It lives on this table, not
-on the jobs: MySQL and MariaDB have no partial index, so on the jobs it would cost every job an entry.
+The index `(reply_lane, created_at, id)` serves `jobs.list({ filter: { replyLane } })` without a lane. It lives on
+this table, not on the jobs: MySQL and MariaDB have no partial index, so on the jobs it would cost every job an entry.
 
 Every join of an address to its job is on `id` and `created_at`. An orphan row, left by a job deleted by hand, never
 matches a later job with the same id, and every insert is an upsert, so an orphan never blocks one.
@@ -342,18 +367,27 @@ This is harmless: every pin at or above the real version includes it, and it cou
 - `schema.migrate({ targetVersion })` applies the known migrations tagged at or below `targetVersion` that are not
   recorded, in id order. By default it applies every known migration.
 - `schema.rollback({ targetVersion })` reverts the recorded migrations tagged above `targetVersion`, newest first: the
-  down statements of each, then the delete of its record. It rejects when a recorded migration is unknown to this
-  version, because its down is not in this code. Every migration tagged after 6.0.0 has a down: today `0008_job_list`,
-  `0009_lanes` and `0010_pause`, then every new one. A down that drops a column or a table loses its data; its comment
-  and the changelog say so.
+  down statements of each, then the delete of its record. It rejects (`SchemaNotReadyError`, `unknown_migrations`)
+  when a recorded migration is unknown to this version, because its down is not in this code. Every migration tagged
+  after 6.0.0 has a down: today `0008_job_list`, `0009_lanes` and `0010_pause`, then every new one. A down that drops
+  a column or a table loses its data; its comment and the changelog say so.
 - `targetVersion` goes from `6.0.0` up to the higher of the installed version and the highest tag. `0005` and `0006`
   turned the mutex keys of 5.x into concurrency slots, which have no faithful reverse, so `6.0.0` is the floor.
 - `schema.drop()` drops every table that sqlane created under the prefix in any version, `IF EXISTS`: the current
   tables, the legacy `sqlane_mutexes` and `sqlane_job_keys`, then `sqlane_migrations` last, in one `DROP TABLE` (atomic
   on MySQL 8.4). It drops only if `sqlane_jobs` has `enqueue_token` and `lock_token` (every version since
-  `0001_initial`), or `sqlane_migrations` records `0001_initial`. Else it rejects and drops nothing.
-- `schema.rollback()` and `schema.drop()` reject while their instance is started or draining. Other processes on the
-  prefix are the app's concern.
+  `0001_initial`), or `sqlane_migrations` records `0001_initial`. Else it rejects (`ConfigError`: the tables are not
+  sqlane's) and drops nothing. A recorded migration unknown to this version: `SchemaNotReadyError`
+  (`unknown_migrations`), nothing dropped.
+- `schema.rollback()` and `schema.drop()` reject (`InvalidStateError`) while their instance is started or draining.
+  Other processes on the prefix are the app's concern.
+- **The class of an error says where its fix lives** (docs/api.md › Errors): `SchemaNotReadyError` for sqlane's own
+  tables or migrations (`missing_migrations`: migrate; `unknown_migrations`: a newer version migrated), with the
+  driver's error as `cause`; `InvalidStateError` for the order of the calls; `ConfigError` for code or config. Every
+  call of the API that reads or writes the tables turns a missing table, column or index of the driver
+  (`transient_error.js`) into `SchemaNotReadyError` (`schema_error.js`); the runner's background loops report the
+  driver's error as it is, after `start()` checked the migrations. A table that a newer major dropped is
+  `missing_migrations` too: the driver's code cannot tell "behind" from "ahead".
 
 **Locks.** All three methods hold the migration lock of the prefix, and wait for it up to `lockTimeout` (default
 `'10m'`). They run on one connection of the queue's pool.
@@ -386,8 +420,8 @@ commits, so a run can stop between two statements.
 
 **The migration ids** are matched, never counted. MySQL and MariaDB have no `0003`. The migrations of 6.0 drop the
 tables of 5.x, `sqlane_job_keys` and `sqlane_mutexes`. The schedules migration has the same id on every dialect. It is
-needed only with schedules: `start()` throws a `ConfigError` that asks for `schema.migrate()` when a process has
-schedules and the table is missing.
+needed only with schedules: `start()` throws a `SchemaNotReadyError` that asks for `schema.migrate()` when a process
+has schedules and the table is missing.
 
 **The reads.** `schema.getMigrationStatus()` tells what `schema.migrate()` would do, by the records.
 `schema.findSchemaProblems()` tells whether the queries of this version find what they need, by the catalog. They can
@@ -448,7 +482,8 @@ again; MariaDB has `IF NOT EXISTS`. The down drops both, with the pauses in them
 again. `runner.start()` and `runner.drain()` read the records of the migrations once per runner and reject without
 `0010_pause`: every claim and fire reads its table or its column. The check is not in the server check that
 `schema.migrate()` shares, which must work on a schema without it. A read of the pauses on a schema without it (a
-missing table or column: `42P01`, `42703`, `1146`, `1054`) is a `ConfigError` that asks for `schema.migrate()`.
+missing table or column: `42P01`, `42703`, `1146`, `1054`) is a `SchemaNotReadyError` that asks for
+`schema.migrate()`.
 
 `0011_fair_groups` adds `<prefix>jobs.fair_group` (nullable, no default: metadata only) and the index of the fair
 groups. PostgreSQL runs both in the transaction of the migration: the build of the index holds the lock of the table,
@@ -458,17 +493,18 @@ INSTANT), then the index (in place: the table stays writable); one `ALTER` with 
 has `IF NOT EXISTS`. The down drops the index, then the column, and the groups with it. It is optional in 10.x. From
 11.0 it is required: the status reads (`getMigrationStatus`, `findSchemaProblems`) require it, and the runner does
 too, through `0012_replies`, which comes after it: its claims, failure jobs and jobs of schedules always read and
-write the groups. An enqueue with a group on a schema without it, and `lanes.groupStats()`, are a `ConfigError` (a
-missing column: `42703`, `1054`); an enqueue without a group writes no `fair_group` column, with the statement of 10.0.
+write the groups. An enqueue with a group on a schema without it, and `lanes.fairGroupStats()`, are a
+`SchemaNotReadyError` that names it (a missing column: `42703`, `1054`); an enqueue without a group writes no
+`fair_group` column, with the statement without groups.
 
 `0012_replies` adds `<prefix>jobs.reply_lane` (nullable, no default: metadata only) and creates `<prefix>replies` with
 its index. PostgreSQL runs all three in the transaction of the migration. MySQL creates the table, then adds the
 column in a step of its own that runs only while the catalog lacks it (a nullable column at the end: INSTANT);
 MariaDB has `IF NOT EXISTS`. `0013_progress` creates `<prefix>progress`. Both are required in 11.0: every process that
 ends, cancels or removes a job writes its reply, and every claim reads `reply_lane`. `runner.start()` and
-`runner.drain()` reject without them, with the check of `0010_pause`; an enqueue and `sqlane.jobs` do not check, and
-fail on the missing table or column. The downs drop the tables and the column, and the addresses and progress with
-them: a job then never replies, and its progress is gone.
+`runner.drain()` reject without them, with the check of `0010_pause`; an enqueue and `sqlane.jobs` do not check: the
+missing table or column fails their statement, a `SchemaNotReadyError`. The downs drop the tables and the column, and
+the addresses and progress with them: a job then never replies, and its progress is gone.
 
 `0014_schedules_as_data` adds the definition columns of `<prefix>schedules` and `(lane, key)` unique, makes
 `last_slot_at` nullable, drops `spec`, adds the index `schedules_firing` `(defined_in, lane, fire_at)` and, on MySQL
@@ -491,9 +527,7 @@ sqlane follows semantic versioning, and its schema follows these rules.
 - Within a major, migrations only add. The code of a minor runs on the schema of its major's base, `X.0.0`. Only the
   feature that a later migration serves needs it, and that feature fails on its own SQL without it.
 - To upgrade within a major, run `schema.migrate()` before or after the deploy.
-- To upgrade to a new major, stop the processes of the old major, run `schema.migrate()`, then deploy. 8.0 is an
-  exception: it changes no table. Once `schema.migrate()` has run (it adds `0008_job_list` where a 7.0.x database lacks
-  it), 7.x and 8.0 processes can share a prefix during a rolling deploy.
+- To upgrade to a new major, stop the processes of the old major, run `schema.migrate()`, then deploy.
 - Run `schema.rollback()` only when no process of a newer version uses the prefix.
 - One place runs `schema.migrate()` for a prefix. The processes on one prefix run the same major.
 
@@ -543,18 +577,17 @@ In the caller's transaction, with its connection (with a pool: in a transaction 
    statement (a CTE).
 4. With `replyTo`: the address row, with the job's `created_at`, for the created jobs only. On PostgreSQL, one more CTE
    of the same statement; on MySQL and MariaDB, one more `INSERT` in the same transaction. A call without `replyTo`
-   runs the statements of 10.x.
+   runs the statements without addresses, unchanged.
 5. PostgreSQL with the NOTIFY hint: `pg_notify` in the same transaction, delivered on commit.
 
-A `connection` is a pool, an ORM instance, or a client in a transaction (the contract of every call that takes one,
-from 11.0). With a pool, sqlane runs the statements in a transaction of its own, so the job and its payload and
+A `connection` is a pool, an ORM instance, or a client in a transaction (the contract of every call that takes one). With a pool, sqlane runs the statements in a transaction of its own, so the job and its payload and
 address always commit together.
 
 Frozen in the row at enqueue: `maxAttempts`, `maxStalls`, both retentions, the keys and their maxes, the rate keys and
 their settings. Any process can then retry or stall the job without its definition. Read from the worker's definition
 at run time: `backoff`, `timeout`, `fairShareWeight`, the local limits, of concurrency and of rate, and `failureLane`
-(at the fail, [Failure jobs](#failure-jobs)). The column `failure_lane` stays, but sqlane no longer writes it: the
-rows of 9.x keep their value, which nothing reads.
+(at the fail, [Failure jobs](#failure-jobs)). The column `failure_lane` stays, but sqlane does not write it: the
+rows that have a value keep it, and nothing reads it.
 
 `enqueueMany` inserts many jobs in one statement per table and returns `{ id, created }[]` in input order. `created`
 comes from the call's `enqueue_token` (MySQL has no `RETURNING`): the payloads are inserted only for the rows with
@@ -1038,7 +1071,7 @@ the `result` is the handler's JSON text, spliced in; an `error` has no `stack`. 
 it, so MariaDB's quoting of nested JSON text does not matter. `maxPayloadBytes` does not apply.
 
 **One sequence for every end.** The completion, the fail, `jobs.cancel`, `jobs.remove` and the forward add three
-parts around their own write, which stays as in 10.x, and only when a job of the write holds an address:
+parts around their own write, which stays as without replies, and only when a job of the write holds an address:
 
 1. **Lock the addresses.** The only read of `sqlane_replies`: from the job rows by primary key, locked, with the
    address joined by primary key (`id` and `created_at`), and filtered by the end's own condition (the lock token of
@@ -1060,7 +1093,7 @@ the locking read of step 1 is current in a caller's REPEATABLE READ transaction 
 for a job row changed after the caller's snapshot, as the lock of the bulk methods already does.
 
 **The completion** of a batch with an address: in a transaction (on PostgreSQL, the completion without one is one
-statement on the pool): lock the addresses by id and lock token, the completion of 10.x, the `last_error` of the
+statement on the pool): lock the addresses by id and lock token, the completion without replies, the `last_error` of the
 invalid results among them, then the reply jobs. A job that step 1 does not return (its address moved by a forward
 whose acknowledgment was lost, or its lease lost) completes without a reply.
 
@@ -1109,11 +1142,11 @@ holds an address: a forwarded run neither replies nor has its value checked. The
 serializes it with any end of the job. A transient error runs the forward again, while the signal holds and within
 the 10 minutes.
 
-**Reads.** `jobs.get` and `jobs.list` join the address by primary key. `jobs.list({ replyLane })` with a lane adds that
-join to the lane's walk; without a lane, it walks the index `(reply_lane, created_at, id)` of `sqlane_replies` and
-joins each job by primary key (MySQL and MariaDB force the order). Both orders are those of `jobs.list`, since the
-address has the job's `created_at`. Without a lane, a page reads the reply lane's kept jobs until it fills, so a
-`status` filter that few of them pass reads them all. The bulk methods read a filter the same way.
+**Reads.** `jobs.get` and `jobs.list` join the address by primary key. `jobs.list` with `filter.replyLane` and a lane
+adds that join to the lane's walk; without a lane, it walks the index `(reply_lane, created_at, id)` of
+`sqlane_replies` and joins each job by primary key (MySQL and MariaDB force the order). Both orders are those of
+`jobs.list`, since the address has the job's `created_at`. Without a lane, a page reads the reply lane's kept jobs
+until it fills, so a `status` filter that few of them pass reads them all. The bulk methods read a filter the same way.
 
 ### Progress
 
@@ -1148,9 +1181,8 @@ process exits, and its default is the deadline plus one lease. After this time, 
 `exitsBy` lower if the app exits sooner.
 
 `close()` never rejects because of its options, so a shutdown always releases the jobs. Each invalid option logs a
-warning, and `close()` uses its default. This includes an unknown option, and an `exitsBy` that is earlier than the
-deadline. A handler that throws
-after the abort counts as unfinished, so its attempt is not used. `close()` resolves when the handlers have settled or
+warning, and `close()` uses its default. This includes an `exitsBy` that is earlier than the deadline. An unknown key
+logs a warning and is ignored. A handler that throws after the abort counts as unfinished, so its attempt is not used. `close()` resolves when the handlers have settled or
 the deadline has passed, and the releases are written. It ends only what sqlane opened, such as the LISTEN connection
 and the hint subscription. It never ends the app's pool.
 
@@ -1170,8 +1202,8 @@ and the hint subscription. It never ends the app's pool.
 
 ### Schedules
 
-`defineSchedule(lane, { key, timing, … })` defines a code-defined schedule next to its lane, and a runner fires it
-while it mounts it, before or after `start()`. A timing gives the **scheduled times**: the instants of a 5-field cron
+`defineSchedule({ lane, key, timing, payload, … })` defines a code-defined schedule next to its lane, and a runner
+fires it while it mounts it, before or after `start()`. A timing gives the **scheduled times**: the instants of a 5-field cron
 in an IANA time zone, or of an `every` interval counted from 1970 (`schedule_timing.js`). Its row is
 `<lane>:<key>`. A mount after `start()` registers and fires its schedules at once; an unmount stops them, and a fire in
 flight completes.
@@ -1216,7 +1248,7 @@ row with one plain `SELECT`. If it moved, the time is taken. If not, the process
 [`store/schedule_writes.js`](../src/store/schedule_writes.js)):
 
 1. The call is checked whole before any statement: its shape (1–1000 items, one lane, distinct keys:
-   `InvalidOptionsError`), then every field of every item (`schedule_fields.js`). The payload is checked as an enqueue
+   `InvalidParamsError`), then every field of every item (`schedule_fields.js`). The payload is checked as an enqueue
    would build the job: with a lane definition, its `fairGroup` and limit functions run on it.
 2. In the caller's transaction, or in a pool transaction of sqlane (retried on a deadlock or a serialization
    failure). The refusal is decided after the rows are locked and compared, before any change is written. PostgreSQL
@@ -1243,7 +1275,7 @@ plain read found. An unchanged row is not written (no row version, no binlog eve
 `VALUES()` or row alias. No column records what changed: the comparison is in JS.
 
 **Their fire.** A runner fires the database-defined schedules of the lanes it mounts a handler or a
-`defineScheduleFiring` of ([`schedule_firing.js`](../src/schedule_firing.js)). At each poll, on a wake, and at the
+`defineDatabaseScheduleFiring` of ([`schedule_firing.js`](../src/schedule_firing.js)). At each poll, on a wake, and at the
 soonest known `fire_at`, one read gives the soonest `fire_at` per lane (PostgreSQL: one index descent per lane;
 MySQL and MariaDB: `GROUP BY defined_in, lane`, a loose index scan; MariaDB 500 lanes per statement, below its
 `in_predicate_conversion_threshold`, which turns a longer `IN` list into a join over every database-defined row).
@@ -1264,8 +1296,8 @@ lock: the job has the old payload or the new one.
 
 **Why at most one job per time.** A time is decided only while the transaction holds the row lock. The row and the
 jobs commit together. `last_slot_at` outlives the job's retention, so the dedupe is permanent. The job id
-`<lane>:schedule:<key>:<ISO>` is a second guard; `job.schedule`, `jobs.list({ scheduleKey })` and the unfinished rows
-read the key from it.
+`<lane>:schedule:<key>:<ISO>` is a second guard; `job.schedule`, `filter.scheduleKey` of `jobs.list` and the
+unfinished rows read the key from it.
 
 **The clock.** The decisions use the database time of the fire transaction. The process estimates its skew from the
 statements that it runs anyway (the sample with the smallest round trip of the last 10 minutes, up to 50 ms), only to
@@ -1473,7 +1505,7 @@ writes outside the transaction its caller meant. `mode: 'batches'` is the except
 runs on the queue's pool, a transaction per batch.
 
 1. **Read** the candidates, without a lock: the ids with their status and whether their payload exists, or the jobs of
-   the filter. The ignored ids are decided here, and `strict` rejects before any lock.
+   the filter. The ignored ids are decided here, and `ifIgnored: 'throw'` rejects before any lock.
 2. **Lock** the rest by primary key, in id order (byte order: `ascii_bin`, `COLLATE "C"`), with the status checked
    again in the condition: in READ COMMITTED, a row changed meanwhile is evaluated again, and a row in another status is
    not locked. MySQL and MariaDB force the primary key, so the locks follow the id order. An id read but not locked
@@ -1576,8 +1608,8 @@ The table lists each guarantee and the mechanism that keeps it.
   and `error`. The app maps the events to its metrics. `schedule_fired` comes once per handled scheduled time in the
   cluster, from the process that handled it. `rate_limited` comes
   each time a handler's `RateLimitedError` makes its job wait. New event types may come in minor versions.
-- **Progress.** `JobRecord.progress` shows the latest progress of a running job, and `jobs.list({ replyLane, status:
-  'running' })` that of every running step of a client's requests.
+- **Progress.** `JobRecord.progress` shows the latest progress of a running job, and `jobs.list({ filter: { replyLane,
+  status: 'running' } })` that of every running step of a client's requests.
 - **Schedules.** `schedules.list()` and `get()` give the next and the latest handled time of each schedule, its last
   job, the streak of failures, and why runners do not fire it (`firingProblem`), from the table, for every process.
 - **Gauges.** For each lane, `lanes.stats()` returns the number of pending, blocked, due, running, stuck, failed
@@ -1594,7 +1626,11 @@ The table lists each guarantee and the mechanism that keeps it.
   on MySQL and MariaDB). The slots are aggregated per key. The details of the keys of the page are scalar subqueries:
   the count of blocked jobs (stopped at 1000 by a probe with `OFFSET 1000`), the keys, maxes and rate settings of the
   head job, the job of the newest slot, and the debt of a rate key. The max of a key and the next start of a rate key are
-  computed in JS from the head's stored settings, as the unblock computes them. No index of its own.
+  computed in JS from the head's stored settings, as the unblock computes them. No index of its own. The filters (`type`,
+  and the `limit` filter by name) narrow the keys before they are ranked, so `top` and `truncated` count only the
+  matching keys. The name filter compares the stored key: `k = <name> OR LEFT(k, <length + 1>) = '<name>:'`, with `@`
+  first for a rate limit; no `LIKE`, whose `_` is a wildcard and may be in a name. A name has no `:` and starts with a
+  letter, so it matches only the keys of its own limits. The filter narrows the rows ranked, not the scans.
 
 ## Supported versions
 
@@ -1661,7 +1697,8 @@ The source files in `src/` have snake_case names. These are the main ones:
   compares versions.
 - `server_check.js` checks the server at the first `start()` or `schema.migrate()`: the database of `dialect`, its
   version, and the `sql_mode` of MySQL and MariaDB. `create_runner.js` checks the migrations at `start()` and
-  `drain()`.
+  `drain()`. `schema_error.js` turns a missing table, column or index (`transient_error.js` reads the driver's codes)
+  into a `SchemaNotReadyError` for the calls of the API.
 - `cron.js` parses cron expressions and finds their times, `time_zone.js` reads wall-clock times from `Intl`,
   `schedule_timing.js` checks timings and computes their times, `schedule.js` checks the fields of a schedule,
   `schedule_decision.js` decides a time (pure), `schedule_ids.js` reads `job.schedule` from a job id,
@@ -1676,7 +1713,8 @@ The source files in `src/` have snake_case names. These are the main ones:
 - `errors.js` defines the error classes.
 - `store/` holds the SQL of each dialect behind one store interface.
 - `schema/` holds the schema of each dialect, as tagged migrations, and `expected.js`, what they create.
-- `adapters/` holds one adapter per driver or ORM.
+- `adapters/` holds one adapter per driver or ORM, each a subpath of the package that exports only its factory and
+  types. Their shared internals (`dialect.js`, `executors.js`, `knex_driver.js`, `adapter_types.js`) are in no subpath.
 
 Small helper modules, such as `backoff.js`, `duration.js` and `payload.js`, complete the list.
 

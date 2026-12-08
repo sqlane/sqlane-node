@@ -23,6 +23,12 @@ and [MariaDB](#mariadb).
 | [TypeORM](#typeorm)        | `@sqlane/core/adapter-typeorm`     | TypeORM 0.3 and 1.x           | ✅    | ✅      | ✅         |
 | [MikroORM](#mikroorm)      | `@sqlane/core/adapter-mikro-orm`   | MikroORM 6 and 7              | ✅    | ✅      | ✅         |
 
+Each subpath exports its factory, its `<Lib>AdapterOptions`, its `<Lib>Connection` (what `enqueue` takes, such as
+`PgConnection`, `PrismaConnection` or `MikroOrmConnection`) and the input types of the factory. Every
+`<Lib>AdapterOptions` is [`AdapterSettings`](api.md#adapters) (`dialect`, `allowUnsupportedDbVersion`,
+`allowUnsupportedDbConfiguration`, from `@sqlane/core`) and the adapter's own options.
+`Adapter` and `Executor`, also exported from `@sqlane/core`, are internal and may change in any release.
+
 In the examples below, `buildReport` is the lane definition of the [mysql2](#mysql2) example, and `reportId` is a
 string id of your app (a `dedupeKey` must be a string). `db`, `sql`, `prisma`, `sequelize`, `dataSource` and `orm` are your
 app's own instances, and `reports` and `Report` are your app's table and model.
@@ -64,7 +70,7 @@ export async function orderReport(reportId) {
     try {
         await connection.beginTransaction();
         await connection.query('INSERT INTO reports (id) VALUES (?)', [reportId]);
-        await sqlane.enqueue(connection, buildReport, { reportId }, { dedupeKey: reportId });
+        await sqlane.enqueue({ connection, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
         await connection.commit();
     } catch (error) {
         await connection.rollback();
@@ -75,10 +81,13 @@ export async function orderReport(reportId) {
 }
 
 // Worker: in the same process or in another one
-const runner = createRunner(sqlane);
+const runner = createRunner({ sqlane });
 
-runner.mount([defineHandler(buildReport, async ({ payload, signal }) => {
-    await generateReport(payload.reportId, { signal }); // your code: it stops when the signal aborts
+runner.mount([defineHandler({
+    lane: buildReport,
+    handler: async ({ payload, signal }) => {
+        await generateReport(payload.reportId, { signal }); // your code: it stops when the signal aborts
+    },
 })]);
 await runner.start();
 
@@ -119,7 +128,7 @@ const client = await appPool.connect();
 try {
     await client.query('BEGIN');
     await client.query('INSERT INTO reports (id) VALUES ($1)', [reportId]);
-    await sqlane.enqueue(client, buildReport, { reportId }, { dedupeKey: reportId });
+    await sqlane.enqueue({ connection: client, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
     await client.query('COMMIT');
 } catch (error) {
     await client.query('ROLLBACK');
@@ -180,7 +189,7 @@ const sqlane = createSqlane({
 
 await sql.begin(async (sql) => {
     await sql`INSERT INTO reports ${sql({ id: reportId })}`;
-    await sqlane.enqueue(sql, buildReport, { reportId }, { dedupeKey: reportId });
+    await sqlane.enqueue({ connection: sql, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
 });
 ```
 
@@ -222,7 +231,7 @@ const sqlane = createSqlane({ adapter: knexAdapter(queueDb, { dialect: 'postgres
 
 await db.transaction(async (trx) => {
     await trx('reports').insert({ id: reportId });
-    await sqlane.enqueue(trx, buildReport, { reportId }, { dedupeKey: reportId });
+    await sqlane.enqueue({ connection: trx, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
 });
 ```
 
@@ -268,7 +277,7 @@ const sqlane = createSqlane({ adapter: kyselyAdapter(queueDb, { dialect: 'postgr
 
 await db.transaction().execute(async (trx) => {
     await trx.insertInto('reports').values({ id: reportId }).execute();
-    await sqlane.enqueue(trx, buildReport, { reportId }, { dedupeKey: reportId });
+    await sqlane.enqueue({ connection: trx, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
 });
 ```
 
@@ -305,7 +314,7 @@ const sqlane = createSqlane({ adapter: drizzleAdapter(queueDb, { dialect: 'postg
 
 await db.transaction(async (tx) => {
     await tx.insert(reports).values({ id: reportId });
-    await sqlane.enqueue(tx, buildReport, { reportId }, { dedupeKey: reportId });
+    await sqlane.enqueue({ connection: tx, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
 });
 ```
 
@@ -355,7 +364,7 @@ const sqlane = createSqlane({ adapter: prismaAdapter(queuePrisma, { dialect: 'po
 
 await prisma.$transaction(async (tx) => {
     await tx.report.create({ data: { id: reportId } });
-    await sqlane.enqueue(tx, buildReport, { reportId }, { dedupeKey: reportId });
+    await sqlane.enqueue({ connection: tx, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
 });
 ```
 
@@ -429,7 +438,7 @@ const sqlane = createSqlane({ adapter: sequelizeAdapter(queueSequelize, { dialec
 
 await sequelize.transaction(async (t) => {
     await Report.create({ id: reportId }, { transaction: t });
-    await sqlane.enqueue(t, buildReport, { reportId }, { dedupeKey: reportId });
+    await sqlane.enqueue({ connection: t, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
 });
 ```
 
@@ -448,11 +457,11 @@ Sequelize.useCLS(createNamespace('app')); // You set it on the class, so all ins
 await sequelize.transaction(async () => {
     await Report.create({ id: reportId }); // This query runs in the CLS transaction.
     // This job joins the CLS transaction, so it commits or rolls back with the report.
-    await sqlane.enqueue(sequelize, buildReport, { reportId });
+    await sqlane.enqueue({ connection: sequelize, lane: buildReport, payload: { reportId } });
 });
 
 // Outside a CLS transaction, sqlane uses a transaction of its own.
-await sqlane.enqueue(sequelize, buildReport, { reportId });
+await sqlane.enqueue({ connection: sequelize, lane: buildReport, payload: { reportId } });
 ```
 
 A CLS transaction belongs to one Sequelize instance. The queue has its own instance, so always pass your app's
@@ -485,7 +494,7 @@ const sqlane = createSqlane({ adapter: typeOrmAdapter(queueDataSource, { dialect
 
 await dataSource.transaction(async (manager) => {
     await manager.save(Report, { id: reportId });
-    await sqlane.enqueue(manager, buildReport, { reportId }, { dedupeKey: reportId });
+    await sqlane.enqueue({ connection: manager, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
 });
 ```
 
@@ -510,6 +519,11 @@ The adapter supports MikroORM 6 and 7, with `@mikro-orm/mysql`, `@mikro-orm/mari
 `enqueue` accepts an `EntityManager`. If it is in a transaction, the job joins that transaction. Otherwise, the enqueue
 runs in a transaction of its own.
 
+**The `connection`.** Every call that takes a `connection` (`enqueue`, `enqueueMany`, the writes of `sqlane.jobs`,
+`sqlane.lanes` and `sqlane.schedules`) checks that it is an `EntityManager`, and rejects with an `InvalidParamsError`
+otherwise: `mikroOrmAdapter: "connection" must be a MikroORM EntityManager`. Pass `em`, a fork, or the `em` of
+`em.transactional()`.
+
 ```js
 import { createSqlane } from '@sqlane/core';
 import { mikroOrmAdapter } from '@sqlane/core/adapter-mikro-orm';
@@ -519,7 +533,7 @@ const sqlane = createSqlane({ adapter: mikroOrmAdapter(queueOrm.em, { dialect: '
 
 await orm.em.transactional(async (em) => {
     em.persist(em.create(Report, { id: reportId }));
-    await sqlane.enqueue(em, buildReport, { reportId }, { dedupeKey: reportId });
+    await sqlane.enqueue({ connection: em, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
 });
 ```
 
@@ -527,7 +541,7 @@ await orm.em.transactional(async (em) => {
 nested transaction (a savepoint) cannot see the outer commit, so the workers check the database a few times instead.
 
 **Caveats.** Inside `em.transactional()`, the global `EntityManager` refers to the current transaction, as it does
-for MikroORM's own queries. So `sqlane.enqueue(orm.em, …)` there commits or rolls back with that transaction. `em.begin()` and
+for MikroORM's own queries. So `sqlane.enqueue({ connection: orm.em, … })` there commits or rolls back with that transaction. `em.begin()` and
 `em.commit()` on a fork work too.
 
 **Prepared statements.** With `@mikro-orm/postgresql`, `{ prepare: true }` runs sqlane's SQL as named prepared
@@ -573,7 +587,8 @@ const sqlane = createSqlane({ adapter: drizzleAdapter(queueDb, { dialect: 'postg
 
 Each adapter takes the database as `dialect`: `'postgres'`, `'mysql'` or `'mariadb'`. It has no default. sqlane runs
 SQL of its own for each database, so the dialect must match the server. Without it, or with another value, the adapter
-throws a `ConfigError`.
+throws a `ConfigError`. So does an option that the adapter does not take, such as a misspelt `prepared`, or `prepare`
+on postgres.js, even when it is `undefined`: `pgAdapter: unknown options: prepared`.
 
 | Library     | `dialect`                                                                                                                          |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------- |
@@ -600,12 +615,13 @@ statement. On MySQL and MariaDB, a second statement reads the `sql_mode` of the 
 - The version is supported: MySQL 8.4, MariaDB 10.11 or PostgreSQL 15, or later.
 - MySQL and MariaDB: the `sql_mode` has the flags below.
 
-If a check fails, `start()` or `schema.migrate()` rejects with a `ConfigError`. The instance keeps the result, so
+If a check fails, `start()` or `schema.migrate()` rejects with a `ConfigError`. For a missing table or migration,
+`start()` and `drain()` reject with a `SchemaNotReadyError` instead. The instance keeps the result, so
 `schema.migrate()` then `start()` asks once. A process that only enqueues never asks. If the database is down, `start()`
-resolves anyway and emits an `error` event with the operation `server_check`. The worker then checks again before it
+resolves anyway and emits an [`error` event](api.md#events) (`server_check`). The worker then checks again before it
 claims a job, and claims nothing until the check passes; the stall recovery, the cleanup and the schedules wait for it
-too. If the check then fails, the worker emits the `ConfigError` as an `error` event, claims no job, runs no recovery or
-cleanup, and registers and fires no schedule.
+too. If the check then fails, the worker emits the error once, claims no job, runs no recovery or cleanup, and
+registers and fires no schedule.
 
 **Older versions.** With `allowUnsupportedDbVersion: true`, the adapter runs on a server below the supported version.
 sqlane then logs a warning once per instance, through the `logger` of `createSqlane`. It still checks the database.
@@ -655,7 +671,9 @@ for example in a `connection` event, the check does not see it.
 
 ## What `enqueue` accepts
 
-`enqueue` takes a connection of the same library as the adapter. There are two cases.
+`enqueue` takes a connection of the same library as the adapter, as its required `connection` param:
+`enqueue({ connection, lane, payload })`. `undefined` and `null` are an `InvalidParamsError`: to write on the queue's
+pool, pass that pool. There are two cases.
 
 - **A transaction, or a connection in a transaction.** The job joins your transaction. It commits or rolls back with
   your data.

@@ -71,7 +71,7 @@ each library's documentation and types. Versions are [at the bottom](#versions).
 
 | Library           | In your transaction                                                                                   | Drivers and ORMs                                                                                               |
 | ----------------- | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| sqlane            | `sqlane.enqueue(tx, lane, payload)`                                                                   | mysql2, pg, postgres.js, Knex, Kysely, Drizzle, Prisma, Sequelize, TypeORM, MikroORM ([adapters](adapters.md)) |
+| sqlane            | `sqlane.enqueue({ connection: tx, lane, payload })`                                                   | mysql2, pg, postgres.js, Knex, Kysely, Drizzle, Prisma, Sequelize, TypeORM, MikroORM ([adapters](adapters.md)) |
 | BullMQ            | — no API takes your connection                                                                        | —                                                                                                              |
 | pg-boss           | `boss.send(name, data, { db: fromKnex(tx) })`                                                         | Knex, Kysely, Drizzle, Prisma, PGlite, Bun SQL; any other through `executeSql`                                 |
 | Graphile Worker   | `SELECT graphile_worker.add_job(...)` on your client                                                  | any that runs SQL                                                                                              |

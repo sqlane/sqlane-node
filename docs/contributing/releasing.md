@@ -7,6 +7,12 @@
 3. To release: review and merge that pull request.
 4. Run the `Release` workflow: `gh workflow run release.yml --ref main` (or Actions → Release → Run workflow).
 5. Approve the `npm` deployment in the run. npm shows the version a few minutes later.
+6. After a new major: in a pull request, set `test/package_smoke/package.json` to the new major (`^N.0.0`) and run
+   `npm install` in that folder. Until it merges, the Package smoke test fails on every pull request: it requires the
+   lockfile to hold the latest major on npm.
+7. Once the tag `v12.0.0` exists: in a pull request, delete the shims in `bench/regression/app.mjs` and
+   `bench/regression/scenarios.mjs` that run a baseline ref without the one-object calls. From then on, a baseline ref
+   of `pnpm bench:regression` is `v12.0.0` or later.
 
 A merge to `main` requires the CI checks: Checks, Changeset, Package smoke test, Conventional Commits and the tests on each
 Node.js version. GitHub runs no workflow on a pull request that the default `GITHUB_TOKEN` opens, so the release

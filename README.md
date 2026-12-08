@@ -47,14 +47,14 @@ const sqlane = createSqlane({ adapter: drizzleAdapter(queueDb, { dialect: 'postg
 await sqlane.schema.migrate(); // creates the sqlane_* tables
 
 // Worker: runs the job after the commit, in this process or another
-const runner = createRunner(sqlane);
-runner.mount([defineHandler(sendReceipt, ({ payload }) => sendReceiptEmail(payload.orderId))]);
+const runner = createRunner({ sqlane });
+runner.mount([defineHandler({ lane: sendReceipt, handler: ({ payload }) => sendReceiptEmail(payload.orderId) })]);
 await runner.start();
 
 // Producer: the order and its job commit together, or not at all
 await db.transaction(async (tx) => {
     const [order] = await tx.insert(orders).values({ total: 42 }).returning();
-    await sqlane.enqueue(tx, sendReceipt, { orderId: order.id });
+    await sqlane.enqueue({ connection: tx, lane: sendReceipt, payload: { orderId: order.id } });
 });
 ```
 
@@ -62,7 +62,7 @@ await db.transaction(async (tx) => {
 <summary>The same with pg, postgres.js, mysql2, Knex, Kysely, Prisma, Sequelize, TypeORM or MikroORM</summary>
 
 Each adapter takes the queue's own pool or instance and the database as `dialect`: `'postgres'`, `'mysql'` or
-`'mariadb'`. Pass your transaction to `enqueue`.
+`'mariadb'`. Pass your transaction to `enqueue` as `connection`.
 
 [pg](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md#pg)
 
@@ -71,7 +71,7 @@ import { pgAdapter } from '@sqlane/core/adapter-pg';
 
 const adapter = pgAdapter(queuePool, { dialect: 'postgres' });
 // client: a PoolClient of your app's pool, after BEGIN
-await sqlane.enqueue(client, sendReceipt, { orderId });
+await sqlane.enqueue({ connection: client, lane: sendReceipt, payload: { orderId } });
 ```
 
 [postgres.js](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md#postgresjs)
@@ -81,7 +81,7 @@ import { postgresJsAdapter } from '@sqlane/core/adapter-postgres-js';
 
 const adapter = postgresJsAdapter(queueSql, { dialect: 'postgres' });
 await sql.begin(async (tx) => {
-    await sqlane.enqueue(tx, sendReceipt, { orderId });
+    await sqlane.enqueue({ connection: tx, lane: sendReceipt, payload: { orderId } });
 });
 ```
 
@@ -92,7 +92,7 @@ import { mysql2Adapter } from '@sqlane/core/adapter-mysql2';
 
 const adapter = mysql2Adapter(queuePool, { dialect: 'mysql' }); // or 'mariadb'
 // connection: a PoolConnection of your app's pool, after beginTransaction()
-await sqlane.enqueue(connection, sendReceipt, { orderId });
+await sqlane.enqueue({ connection, lane: sendReceipt, payload: { orderId } });
 ```
 
 [Knex](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md#knex)
@@ -102,7 +102,7 @@ import { knexAdapter } from '@sqlane/core/adapter-knex';
 
 const adapter = knexAdapter(queueKnex, { dialect: 'postgres' });
 await knex.transaction(async (trx) => {
-    await sqlane.enqueue(trx, sendReceipt, { orderId });
+    await sqlane.enqueue({ connection: trx, lane: sendReceipt, payload: { orderId } });
 });
 ```
 
@@ -113,7 +113,7 @@ import { kyselyAdapter } from '@sqlane/core/adapter-kysely';
 
 const adapter = kyselyAdapter(queueDb, { dialect: 'postgres' });
 await db.transaction().execute(async (trx) => {
-    await sqlane.enqueue(trx, sendReceipt, { orderId });
+    await sqlane.enqueue({ connection: trx, lane: sendReceipt, payload: { orderId } });
 });
 ```
 
@@ -124,7 +124,7 @@ import { prismaAdapter } from '@sqlane/core/adapter-prisma';
 
 const adapter = prismaAdapter(queuePrisma, { dialect: 'postgres' });
 await prisma.$transaction(async (tx) => {
-    await sqlane.enqueue(tx, sendReceipt, { orderId });
+    await sqlane.enqueue({ connection: tx, lane: sendReceipt, payload: { orderId } });
 });
 ```
 
@@ -135,7 +135,7 @@ import { sequelizeAdapter } from '@sqlane/core/adapter-sequelize';
 
 const adapter = sequelizeAdapter(queueSequelize, { dialect: 'postgres' });
 await sequelize.transaction(async (t) => {
-    await sqlane.enqueue(t, sendReceipt, { orderId });
+    await sqlane.enqueue({ connection: t, lane: sendReceipt, payload: { orderId } });
 });
 ```
 
@@ -146,7 +146,7 @@ import { typeOrmAdapter } from '@sqlane/core/adapter-typeorm';
 
 const adapter = typeOrmAdapter(queueDataSource, { dialect: 'postgres' });
 await dataSource.transaction(async (manager) => {
-    await sqlane.enqueue(manager, sendReceipt, { orderId });
+    await sqlane.enqueue({ connection: manager, lane: sendReceipt, payload: { orderId } });
 });
 ```
 
@@ -157,7 +157,7 @@ import { mikroOrmAdapter } from '@sqlane/core/adapter-mikro-orm';
 
 const adapter = mikroOrmAdapter(queueOrm.em, { dialect: 'postgres' });
 await orm.em.transactional(async (em) => {
-    await sqlane.enqueue(em, sendReceipt, { orderId });
+    await sqlane.enqueue({ connection: em, lane: sendReceipt, payload: { orderId } });
 });
 ```
 
@@ -302,9 +302,9 @@ export const sqlane = createSqlane({
 await sqlane.schema.migrate();
 ```
 
-**3. Enqueue in your transaction.** Pass your transaction to `enqueue`: the job commits or rolls back with the order. A
-`dedupeKey` deduplicates, and `delay` runs the job later
-([enqueue options](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneenqueue)).
+**3. Enqueue in your transaction.** Pass your transaction to `enqueue` as `connection`: the job commits or rolls back
+with the order. The job settings sit beside `payload`: a `dedupeKey` deduplicates, and `delay` runs the job later
+([job settings](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneenqueue)).
 
 ```ts
 // orders.ts
@@ -316,7 +316,10 @@ import { sqlane } from './sqlane.js';
 export async function placeOrder(total: number) {
     await db.transaction(async (tx) => {
         const [order] = await tx.insert(orders).values({ total }).returning();
-        await sqlane.enqueue(tx, sendReceipt, { orderId: order.id }, {
+        await sqlane.enqueue({
+            connection: tx,
+            lane: sendReceipt,
+            payload: { orderId: order.id },
             dedupeKey: `receipt-${order.id}`, // deduplicates
         });
     });
@@ -334,11 +337,14 @@ import { createRunner, defineHandler } from '@sqlane/core';
 import { sendReceipt } from './jobs.js';
 import { sqlane } from './sqlane.js';
 
-const runner = createRunner(sqlane, { localMaxConcurrency: 10 });
+const runner = createRunner({ sqlane, localMaxConcurrency: 10 });
 
 runner.mount([
-    defineHandler(sendReceipt, async ({ payload, signal }) => {
-        await sendReceiptEmail(payload.orderId, { signal }); // your code
+    defineHandler({
+        lane: sendReceipt,
+        handler: async ({ payload, signal }) => {
+            await sendReceiptEmail(payload.orderId, { signal }); // your code
+        },
     }),
 ]);
 await runner.start();
@@ -357,6 +363,7 @@ process.once('SIGTERM', () => sqlane.close({ deadline: '30s' })); // stops the r
 - The [examples folder](https://github.com/sqlane/sqlane-node/tree/main/examples) has more examples.
 - The [changelog](https://github.com/sqlane/sqlane-node/blob/main/CHANGELOG.md) lists what changed in each version. The
   migration guides show how to upgrade your code to a new major version:
+    - [11.x → 12.0](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/12.md)
     - [10.x → 11.0](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/11.md)
     - [9.x → 10.0](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/10.md)
     - [8.x → 9.0](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/9.md)
