@@ -1,4 +1,4 @@
-export { insertCoverage, readSchedules, registerSchedules, stampCoverage, } from './mysql_schedules.js';
+export { insertCoverage, readAllDatabaseLanes, readSchedules, registerSchedules, stampCoverage, } from './mysql_schedules.js';
 /** @type {import('./mysql_schedules.js').FireSlots} */
 export declare const fireSlots: import('./mysql_schedules.js').FireSlots;
 /** @type {import('./mysql_schedules.js').FireDatabaseSlots} */

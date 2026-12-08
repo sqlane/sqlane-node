@@ -12,7 +12,8 @@ MySQL also stands for MariaDB, except in [MariaDB](#mariadb), which lists the di
 1. **Transactional enqueue.** sqlane inserts a job with the connection of the caller's transaction. The job exists only
    if that transaction commits, and it never starts before its data is visible.
 2. **Cheap idle lanes.** 1000 lanes, most of them idle, cost about the same as 10. The database load of a
-   process does not grow with the number of handled lanes. It grows only with the lanes that have pending jobs.
+   process does not grow with the number of handled lanes. It grows only with the lanes that have pending jobs or
+   database-defined schedules; past a cap of the latter, with the handled lanes ([Schedules](#schedules)).
 3. **Low latency.** In the same process, a job starts right after the commit when the adapter sees the commit, and
    about 25 ms after it otherwise. In another process, a job starts within a few milliseconds with PostgreSQL NOTIFY,
    and about 25 ms after the commit with a hint. Without either, it starts within the poll interval, which is 5 s by
@@ -300,7 +301,8 @@ next_scheduled_at, key)` (the order of one lane) ([Schedule health](#schedule-he
 `next_scheduled_at` and `fire_at`: on MySQL and MariaDB it writes the entries of `schedules_firing` and of the two
 orders; on PostgreSQL (not a HOT update) of every index.
 The database-defined ones are found by `(defined_in, lane, fire_at)` (`schedules_firing`): a runner
-reads the soonest `fire_at` of its lanes once per poll, one index descent per lane, also when they have none. sqlane
+reads the soonest `fire_at` of the lanes that have them once per poll, one index descent per such lane, by a skip
+over the index; a lane without them costs nothing ([Schedules](#schedules)). sqlane
 deletes a row only at `schedules.remove()`: services that share the table each know only their own schedules.
 
 ### `sqlane_schedule_labels`
@@ -676,9 +678,10 @@ free for one turn, which comes at once.
 The process ignores the lanes that it does not handle. An idle lane has no pending row, so it costs nothing. With 1000
 lanes and pending jobs in 10 of them, the probe reads 10 index entries. A probe with one query per handled lane (a
 `UNION`) would grow with the number of all lanes. A runner also reads, at each poll and at least every minute, the soonest
-`fire_at` of the database-defined schedules of the lanes it handles or fires: one statement, one index descent per
-lane (MariaDB: one statement per 500 lanes), whether they have such schedules or not
-([Schedules](#schedules)).
+`fire_at` of the database-defined schedules of the lanes it handles or fires: one statement that skips from one lane
+with such schedules to the next, one index descent each, and none for a lane without. When the table has more such
+lanes than a cap (on PostgreSQL about a quarter of the handled lanes, rounded down to a power of two, 16 or more: 128
+of 1000), it lists its lanes instead, one descent each ([Schedules](#schedules)).
 
 These events wake the dispatcher:
 
@@ -1276,11 +1279,24 @@ plain read found. An unchanged row is not written (no row version, no binlog eve
 
 **Their fire.** A runner fires the database-defined schedules of the lanes it mounts a handler or a
 `defineDatabaseScheduleFiring` of ([`schedule_firing.js`](../src/schedule_firing.js)). At each poll, on a wake, and at the
-soonest known `fire_at`, one read gives the soonest `fire_at` per lane (PostgreSQL: one index descent per lane;
-MySQL and MariaDB: `GROUP BY defined_in, lane`, a loose index scan; MariaDB 500 lanes per statement, below its
-`in_predicate_conversion_threshold`, which turns a longer `IN` list into a join over every database-defined row).
-Lanes without rows cost nothing more. The lanes
-with rows get the coverage of the scope `''` (inserted once per process, stamped as above); each due lane is fired in
+soonest known `fire_at`, one read gives the soonest `fire_at` per lane whose rows fire (`fire_at` not null: a paused
+row has none). From 16 handled lanes, the read lists no lane: it skips from one lane with such rows to the next on
+`(defined_in, lane, fire_at)`, the lanes of other runners too, which the process then leaves out. PostgreSQL: a
+recursive CTE, one index descent per lane with database-defined rows, which takes the lane's first entry: `fire_at`
+sorts NULLs last, so it is the soonest, or NULL when no row of the lane fires (the lane is then left out). The descent
+has no `fire_at IS NOT NULL`: after `lane >`, PostgreSQL before 18 does not stop on it, and would walk the entries of
+a lane whose rows are all paused one by one. MySQL and MariaDB: `GROUP BY defined_in, lane`, a loose index scan, or a
+scan of the `'database'` entries of the index when the optimizer finds the lanes have few rows each. A lane without
+rows costs nothing. The skip stops past a cap of lanes (PostgreSQL: of the lanes it steps on, paused ones too; MySQL
+and MariaDB: of those whose rows fire): a quarter of the handled lanes on PostgreSQL, where one of its descents costs
+about 4 of a listed lane's; 4 times them on MySQL and MariaDB; rounded down to a power of two, 16 or more (1000
+handled lanes: 128 on PostgreSQL, 2048 on MySQL and MariaDB). The cap is a literal: a few statement texts, each with
+one generic plan (PostgreSQL plans a prepared statement with a `$n` limit again at each read). Past it, the read lists
+the handled lanes, and goes on listing them for `readEveryMs` (1 minute) before it tries the skip again: PostgreSQL, one
+index descent per lane (`unnest` and `LATERAL`); MySQL and MariaDB, `lane IN (…)` with `GROUP BY defined_in, lane`;
+MariaDB 500 lanes per statement, below its `in_predicate_conversion_threshold`, which turns a longer `IN` list into a
+join over every database-defined row. Below 16 handled lanes, the read lists them. The lanes with rows get the coverage
+of the scope `''` (inserted once per process, stamped as above); each due lane is fired in
 transactions of up to 100 rows: `… WHERE defined_in = 'database' AND lane = ? AND fire_at <= now ORDER BY fire_at
 FOR UPDATE SKIP LOCKED` (PostgreSQL: `now` is `(SELECT clock_timestamp())`, an index bound, not a filter), then the decision and the writes of the code-defined fire, with the payload and settings of
 the locked row. Every decided row moves `next_scheduled_at` and `fire_at`, so a lost or skipped time never stays due. A

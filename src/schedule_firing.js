@@ -1,9 +1,11 @@
 // The fire of the database-defined schedules of the lanes that a runner mounts (a handler of the lane, or
 // `defineDatabaseScheduleFiring({ lane })`). One read per poll: the soonest `fire_at` of each of its lanes that has
-// rows (one index descent per lane; a lane without rows costs nothing more). Then the coverage of those lanes (scope
-// `''`), and the fire of the lanes with due rows: their rows locked `SKIP LOCKED`, decided as the code-defined ones
-// (fire_slots.js). Its timer wakes at each poll, at the soonest `fire_at` it read, and on a write of a lane (a hint
-// `s:<lane>`, or this process). Only after start(): drain() fires nothing. See docs/design.md › Schedules.
+// rows. From 16 lanes, the read skips over the lanes that have rows, the runner's or not, one index descent each: a
+// lane without rows costs nothing. When they are more than a cap of its lanes, the read lists its lanes instead (one
+// descent per lane) until readEveryMs passes. Then the coverage of the lanes with rows (scope `''`), and the fire of
+// the lanes with due rows: their rows locked `SKIP LOCKED`, decided as the code-defined ones (fire_slots.js). Its timer
+// wakes at each poll, at the soonest `fire_at` it read, and on a write of a lane (a hint `s:<lane>`, or this process).
+// Only after start(): drain() fires nothing. See docs/design.md › Schedules.
 import { DEFAULT_DECISION_LIMITS } from './schedule_decision.js';
 import { toErrorJson } from './error_json.js';
 import { buildNewJob } from './new_job.js';
@@ -18,7 +20,8 @@ import { buildNewJob } from './new_job.js';
  *     commit): the reads again, this long after it. A commit within the last one is seen.
  * @property {number} stampEveryMs The coverage of the lanes with rows: stamped at least this often.
  * @property {number} readEveryMs The lanes are read at least this often, whatever the poll interval: their coverage
- *     stays younger than the 2 minutes after which a schedule shows `no_runner`.
+ *     stays younger than the 2 minutes after which a schedule shows `no_runner`. And the reads list the lanes this
+ *     long after a skip over the lanes with rows found more than its cap.
  * @property {number} stampMinAgeMs Not more often than this; and before a fire, when older.
  * @property {number} gapMs
  * @property {number} lateMs
@@ -28,6 +31,9 @@ import { buildNewJob } from './new_job.js';
  * @property {{ afterLock?: () => Promise<void>, afterInsert?: () => Promise<void> } | undefined} hooks For tests.
  * @property {(() => void) | null} onWake For the benchmarks: called at each read.
  */
+
+/** From this many lanes, a read skips over the lanes with rows (readAllDatabaseLanes); below it, it lists them */
+const SKIP_READ_MIN_LANES = 16;
 
 /** @type {FiringTimings} */
 export const DEFAULT_FIRING_TIMINGS = {
@@ -108,6 +114,8 @@ export function createScheduleFiring({
     const pollingSince = new Map();
     /** The local time of the last read that succeeded */
     let lastReadAt = -Infinity;
+    /** The local time until which the reads list the lanes: a skip found more lanes with rows than its cap */
+    let listUntil = -Infinity;
     let started = false;
     let stopped = false;
     /** @type {NodeJS.Timeout | null} */
@@ -314,6 +322,26 @@ export function createScheduleFiring({
     }
 
     /**
+     * The soonest `fire_at` of the lanes with rows: of every lane, filtered by the caller, from SKIP_READ_MIN_LANES
+     * lanes; else, or over the cap, of the lanes listed.
+     * @param {string[]} names
+     * @returns {ReturnType<import('./store/store.js').Store['readDatabaseLanes']>}
+     */
+    async function readLanes(names) {
+        if (names.length >= SKIP_READ_MIN_LANES && now() >= listUntil) {
+            const all = await store.readAllDatabaseLanes(names.length);
+
+            if (all) {
+                return all;
+            }
+
+            listUntil = now() + t.readEveryMs;
+        }
+
+        return store.readDatabaseLanes(names);
+    }
+
+    /**
      * One read of the lanes; their coverage; the fire of the due ones. Arms the next read.
      * @returns {Promise<void>}
      */
@@ -337,7 +365,7 @@ export function createScheduleFiring({
         let read;
 
         try {
-            read = await store.readDatabaseLanes(names);
+            read = await readLanes(names);
         } catch (error) {
             logFailure(error, names);
             nextReadAt = now() + Math.min(readIntervalMs, t.retryMs);
@@ -355,12 +383,16 @@ export function createScheduleFiring({
 
         lastReadAt = localNow;
 
+        // Not of a lane unmounted during the read: a remount of it starts a since of its own
         for (const lane of names) {
-            if (!pollingSince.has(lane)) {
+            if (lanes.has(lane) && !pollingSince.has(lane)) {
                 pollingSince.set(lane, localNow);
             }
         }
-        const withRows = read.lanes.filter(({ lane }) => lanes.has(lane));
+        // A skip reads the lanes of the other runners too, and of a lane added during the read (it has no pollingSince
+        // yet: the read that its add arms covers it); and a lane may have gone during the read
+        const named = new Set(names);
+        const withRows = read.lanes.filter(({ lane }) => named.has(lane) && lanes.has(lane));
         const due = withRows.filter(({ lane, fireAtMs }) => fireAtMs <= dbNowMs
             && (laneRetries.get(lane)?.at ?? 0) <= localNow);
         const insert = withRows.map(({ lane }) => lane).filter(lane => !covered.has(lane));

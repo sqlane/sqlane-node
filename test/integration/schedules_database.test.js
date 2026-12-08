@@ -14,6 +14,9 @@ import {
     ScheduleNotFoundError,
 } from '../../src/index.js';
 import { pgAdapter } from '../../src/adapters/pg.js';
+import { createScheduleFiring } from '../../src/schedule_firing.js';
+import { createStore } from '../../src/store/store.js';
+import { skipReadCap } from '../../src/store/schedule_sql.js';
 import { recordingAdapter, rowsReadBy } from './helpers/statements.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
@@ -766,9 +769,118 @@ const isLockDue = ({ sql }) => /SKIP LOCKED/.test(sql) && /fire_at <=/.test(sql)
 
 /**
  * @param {{ sql: string }} statement
- * @returns {boolean} The read of the soonest fire_at of the lanes.
+ * @returns {boolean} A read of the soonest fire_at of the lanes (PostgreSQL's skip: the first entry of each lane).
  */
-const isLanesRead = ({ sql }) => sql.includes('fire_at IS NOT NULL');
+const isLanesRead = ({ sql }) => sql.includes('fire_at IS NOT NULL') || sql.includes('WITH RECURSIVE d(lane, fire_at)');
+
+/**
+ * @param {{ sql: string, params: unknown[] }} statement
+ * @returns {boolean} The read of every lane with rows, without a list (readAllDatabaseLanes).
+ */
+const isSkipRead = statement => isLanesRead(statement) && !statement.params.length;
+
+/**
+ * @param {{ sql: string, params: unknown[] }} statement
+ * @returns {boolean} The read of the lanes listed (readDatabaseLanes).
+ */
+const isListRead = statement => isLanesRead(statement) && statement.params.length > 0;
+
+/**
+ * @param {string} prefix
+ * @param {number} count
+ * @returns {string[]} Lane names that sort in their order.
+ */
+const laneNames = (prefix, count) => Array.from({ length: count }, (_, index) => `${prefix}${String(index)
+    .padStart(5, '0')}`);
+
+/**
+ * @param {{ sql: string, params: unknown[] }[]} statements
+ * @returns {boolean[]} Whether each statement text that read the lanes, in order, is the skip (else the list).
+ */
+const lanesReadsOf = statements => [...new Map(statements.filter(isLanesRead)
+    .map(statement => [statement.sql, statement])).values()].map(isSkipRead);
+
+/** The reads of 1000 lanes that all have rows: over the cap of PostgreSQL (H/4), the skip then the list; under that of
+ * MySQL and MariaDB (4·H), the skip alone */
+const OVER_POSTGRES_CAP = isPostgres ? [true, false] : [true];
+
+/**
+ * @param {{ lanes: unknown[] } | null} read
+ * @returns {unknown[] | null}
+ */
+const lanesOrNull = read => read?.lanes ?? null;
+
+/**
+ * @param {unknown} value
+ * @returns {unknown} Null on PostgreSQL, else the value: a read over a cap of PostgreSQL, not of MySQL and MariaDB.
+ */
+const nullOnPostgres = value => (isPostgres ? null : value);
+
+/**
+ * @param {{ lane: string, fireAtMs: number }[]} lanes
+ * @returns {string[]} `lane fireAtMs`, sorted.
+ */
+const byLane = lanes => lanes.map(({ lane, fireAtMs }) => `${lane} ${fireAtMs}`).toSorted();
+
+/**
+ * @param {SqlaneEvent[]} events
+ * @returns {Set<string>} The lanes of the schedule_fired events.
+ */
+const firedLanes = events => new Set(events.flatMap(event => (event.type === 'schedule_fired' ? [event.lane] : [])));
+
+const NOW_SQL = isPostgres ? 'now()' : 'UTC_TIMESTAMP(3)';
+const KEY_COLUMN = isPostgres ? 'key' : '`key`';
+
+/**
+ * @template {unknown[]} A
+ * @template R
+ * @param {(...args: A) => Promise<R>} read
+ * @returns {{ read: (...args: A) => Promise<R>, count: () => number, release: () => void }} `read`, whose first call
+ *     returns only after `release()`.
+ */
+function holdingFirst(read) {
+    const { promise: released, resolve } = Promise.withResolvers();
+    let count = 0;
+
+    return {
+        read: async (...args) => {
+            count++;
+
+            const first = count === 1;
+            const result = await read(...args);
+
+            if (first) {
+                await released;
+            }
+
+            return result;
+        },
+        count: () => count,
+        release: () => resolve(undefined),
+    };
+}
+
+/**
+ * PostgreSQL: the index and table pages that a statement reads.
+ * @param {{ sql: string, params: unknown[] }} statement
+ * @returns {Promise<number>}
+ */
+async function blocksReadBy({ sql, params }) {
+    const [{ Plan: plan }] = /** @type {any} */ ((await database.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`,
+        params))[0]['QUERY PLAN']);
+
+    return plan['Shared Hit Blocks'] + plan['Shared Read Blocks'];
+}
+
+/** The cap of a skip of a runner of 20 lanes */
+const CAP_OF_20 = skipReadCap(isPostgres ? 20 / 4 : 20 * 4);
+
+/**
+ * @param {{ sql: string, params: unknown[] }} statement
+ * @returns {Promise<number>} PostgreSQL: the pages that it reads (an index scan counts as rows neither the entries
+ *     that it walks over nor the ones its index condition removes); MySQL and MariaDB: the index entries.
+ */
+const entriesReadBy = statement => (isPostgres ? blocksReadBy(statement) : rowsReadBy(database, statement));
 
 /**
  * Inserts database-defined rows by SQL: `count` per lane, the first `due` of them due an hour ago.
@@ -794,6 +906,27 @@ async function insertDatabaseRows(p, lanes, count, due) {
             VALUES ${chunk.map(() => `(?, ?, ?, 'database', 3600000, ${now}, '{}', 'latest', 'allow', 0, ${now},
                 ${now}, ${fireAt}, ${fireAt})`).join(', ')}`, chunk.flatMap(([id, lane, k, seconds]) => [id, lane, k,
             seconds, seconds]));
+    }
+}
+
+/**
+ * Inserts the paused database-defined rows of a lane by SQL (no fire_at), `k0`…: not by an update, which would leave
+ * the index entries of the rows before it.
+ * @param {string} p
+ * @param {string} lane
+ * @param {number} count
+ */
+async function insertPausedRows(p, lane, count) {
+    const now = isPostgres ? 'now()' : 'UTC_TIMESTAMP(3)';
+
+    for (let start = 0; start < count; start += 2000) {
+        const keys = Array.from({ length: Math.min(2000, count - start) }, (_, index) => `k${start + index}`);
+
+        // oxlint-disable-next-line no-await-in-loop -- in order
+        await query(`INSERT INTO ${p}schedules (id, lane, ${KEY_COLUMN}, defined_in, timing_every_ms, every_from, payload,
+                catch_up, overlap, jitter_offset_ms, created_at, updated_at, next_scheduled_at, paused_at)
+            VALUES ${keys.map(() => `(?, ?, ?, 'database', 3600000, ${now}, '{}', 'latest', 'allow', 0, ${now},
+                ${now}, ${now}, ${now})`).join(', ')}`, keys.flatMap(key => [`${lane}:${key}`, lane, key]));
     }
 }
 
@@ -881,32 +1014,280 @@ describe('the caller\'s connection', () => {
         });
 });
 
-describe('the cost of the reads of the firing', () => {
-    test('1000 lanes and a lane of 20,000 rows: the read of the lanes and the fire stay on the index', async () => {
-        const p = nextPrefix();
-        /** @type {{ sql: string, params: unknown[] }[]} */
-        const statements = [];
-        const adapter = recordingAdapter(testAdapter.adapter, statements);
-        const { sqlane } = instanceOn(p, { adapter, pollInterval: '200ms' });
-        const lanes = Array.from({ length: 999 }, (_, index) => `l${String(index).padStart(3, '0')}`);
+/**
+ * A runner of `handled` lanes, each fired by defineDatabaseScheduleFiring, on an instance whose statements are
+ * recorded.
+ * @param {string} p
+ * @param {string[]} handled
+ * @returns {Promise<{ runner: import('../../src/sqlane.js').Runner, statements: { sql: string, params: unknown[] }[],
+ *     events: SqlaneEvent[] }>}
+ */
+async function recordedFiring(p, handled) {
+    /** @type {{ sql: string, params: unknown[] }[]} */
+    const statements = [];
+    const adapter = recordingAdapter(testAdapter.adapter, statements);
+    const { sqlane, events } = instanceOn(p, { adapter, pollInterval: '200ms' });
+    const runner = runnerOf(sqlane);
 
-        await sqlane.schema.migrate();
+    runner.mount(handled.map(lane => defineDatabaseScheduleFiring({ lane: defineLane({ name: lane }) })));
+    await runner.start();
+
+    return { runner, statements, events };
+}
+
+describe('the cost of the reads of the firing', () => {
+    test('1000 lanes and a lane of 20,000 rows: the reads of the lanes and the fire stay on the index', async () => {
+        const p = nextPrefix();
+        const lanes = laneNames('l', 999);
+
+        await instanceOn(p).sqlane.schema.migrate();
         await insertDatabaseRows(p, 'big', 20_000, 5);
         await insertDatabaseRows(p, lanes, 1, 0);
         await query(`${ANALYZE} ${p}schedules`);
 
-        const runner = runnerOf(sqlane);
+        const { runner, statements } = await recordedFiring(p, ['big', ...lanes]);
 
-        runner.mount(['big', ...lanes].map(lane => defineDatabaseScheduleFiring({ lane: defineLane({ name: lane }) })));
-        await runner.start();
         await waitFor(() => statements.some(isLockDue));
         await runner.close();
 
-        const lanesRead = statements.find(isLanesRead);
-        const lockDue = statements.find(isLockDue);
+        const lanesReads = [...new Map(statements.filter(isLanesRead).map(statement => [statement.sql, statement]))
+            .values()];
+
+        expect(lanesReadsOf(statements)).toStrictEqual(OVER_POSTGRES_CAP);
 
         // At most a few index entries per lane, never the rows of the big lane
-        await expect(rowsReadBy(database, /** @type {any} */ (lanesRead))).resolves.toBeLessThan(5000);
-        await expect(rowsReadBy(database, /** @type {any} */ (lockDue))).resolves.toBeLessThan(200);
+        for (const lanesRead of lanesReads) {
+            // oxlint-disable-next-line no-await-in-loop -- one statement at a time
+            await expect(rowsReadBy(database, lanesRead)).resolves.toBeLessThan(5000);
+        }
+
+        await expect(rowsReadBy(database, /** @type {any} */ (statements.find(isLockDue)))).resolves.toBeLessThan(200);
     }, 60_000);
+
+    test.each([[0, [true]], [10, [true]], [1000, OVER_POSTGRES_CAP]])('%i lanes with database-defined rows among 1000 '
+        + 'handled: no list; one descent per lane with rows', async (withRows, expected) => {
+        const p = nextPrefix();
+        const handled = laneNames('h', 1000);
+
+        await instanceOn(p).sqlane.schema.migrate();
+        // 3 rows per lane, one of them paused; and the code-defined rows of 1000 lanes
+        await insertDatabaseRows(p, handled.slice(0, withRows), 3, 0);
+        await query(`UPDATE ${p}schedules SET paused_at = ${NOW_SQL}, fire_at = NULL WHERE ${KEY_COLUMN} = 'k0'`);
+
+        for (const lane of laneNames('c', 1000)) {
+            // oxlint-disable-next-line no-await-in-loop -- in order
+            await insertCodeRow(p, lane, 'a');
+        }
+
+        await query(`${ANALYZE} ${p}schedules`);
+
+        const { runner, statements } = await recordedFiring(p, handled);
+
+        await waitFor(() => lanesReadsOf(statements).length === expected.length);
+        await runner.close();
+
+        const skipRead = /** @type {{ sql: string, params: unknown[] }} */ (statements.find(isSkipRead));
+
+        // Over the cap of PostgreSQL, the list (one descent per handled lane): measured in the test above
+        expect(lanesReadsOf(statements)).toStrictEqual(expected);
+        expect(skipRead.params).toStrictEqual([]);
+        await expect(rowsReadBy(database, skipRead)).resolves.toBeLessThanOrEqual(10 + (4 * withRows));
+    }, 120_000);
+
+    test('10,000 lanes of other runners with rows: over the cap, the list until readEveryMs passes; the lanes fire',
+        async () => {
+            const p = nextPrefix();
+            const handled = laneNames('h', 20);
+
+            await instanceOn(p).sqlane.schema.migrate();
+            await insertDatabaseRows(p, laneNames('foreign', 10_000), 1, 0);
+            // Due an hour ago, created before
+            await insertDatabaseRows(p, handled, 1, 1);
+            await query(`UPDATE ${p}schedules SET created_at = created_at - ${AN_HOUR} - ${AN_HOUR}`);
+
+            const { runner, statements, events } = await recordedFiring(p, handled);
+
+            // Bounded by the test's timeout: a loaded machine fires them late, not never
+            await waitFor(() => firedKeys(events).length === 20, 100_000);
+            // More reads of the lanes, all of them lists
+            await waitFor(() => statements.filter(isListRead).length > 2, 100_000);
+            await runner.close();
+
+            const skipReads = statements.filter(isSkipRead);
+
+            expect(skipReads).toHaveLength(1);
+            expect(errorOperations(events)).toStrictEqual([]);
+            // The skip stops at cap + 1 lanes, of the 10,020: a few index entries each
+            await expect(rowsReadBy(database, skipReads[0])).resolves.toBeLessThanOrEqual(10 + (4 * (CAP_OF_20 + 1)));
+        }, 120_000);
+
+    test('a lane of 60,000 paused rows: the skip reads a few index entries of it, not each', async () => {
+        const p = nextPrefix();
+        /** @type {{ sql: string, params: unknown[] }[]} */
+        const statements = [];
+        const store = createStore(recordingAdapter(testAdapter.adapter, statements), p);
+
+        await instanceOn(p).sqlane.schema.migrate();
+        // Sorts before the lanes that fire. Inserted paused: an update would leave the entries of the rows before it,
+        // which a scan checks in the table one by one until a VACUUM that other tests' transactions may hold back
+        await insertPausedRows(p, 'a-paused', 60_000);
+        await insertDatabaseRows(p, laneNames('h', 5), 1, 0);
+        await query(`${ANALYZE} ${p}schedules`);
+
+        const read = /** @type {NonNullable<Awaited<ReturnType<typeof store.readAllDatabaseLanes>>>} */ (
+            await store.readAllDatabaseLanes(64));
+
+        expect(read.lanes.map(({ lane }) => lane)).toStrictEqual(laneNames('h', 5));
+        // 6 lanes, a few pages or entries each; PostgreSQL 15-17 walked the 60,000 entries, on about 50 index pages
+        await expect(entriesReadBy(statements[0])).resolves.toBeLessThan(30);
+    }, 60_000);
+
+    test('the skip reads, of the lanes handled, what the list reads: paused rows, rows without fire_at, code-defined '
+        + 'rows', async () => {
+        const p = nextPrefix();
+        const handled = laneNames('h', 40);
+        const store = createStore(testAdapter.adapter, p);
+
+        await instanceOn(p).sqlane.schema.migrate();
+        // Lanes 0-29: 3 rows; lanes 30-39 none. Others: 20 lanes of other runners
+        await insertDatabaseRows(p, [...handled.slice(0, 30), ...laneNames('other', 20)], 3, 1);
+        // Lanes 0-4: all paused; 5-9: the soonest paused; 10-14: no fire_at (a row being written by an older release)
+        await query(`UPDATE ${p}schedules SET paused_at = ${NOW_SQL}, fire_at = NULL
+            WHERE lane < 'h00005' OR (lane < 'h00010' AND ${KEY_COLUMN} = 'k0')`);
+        await query(`UPDATE ${p}schedules SET fire_at = NULL WHERE lane >= 'h00010' AND lane < 'h00015'`);
+
+        // Code-defined rows: on lanes without database-defined ones, and next to them, with a soonest fire_at
+        for (const [lane, key] of [['h00035', 'c'], ['h00020', 'c'], ['h00000', 'c']]) {
+            // oxlint-disable-next-line no-await-in-loop -- in order
+            await insertCodeRow(p, lane, key);
+        }
+
+        await query(`UPDATE ${p}schedules SET fire_at = ${NOW_SQL} - ${AN_HOUR} - ${AN_HOUR} WHERE defined_in = 'code'`);
+
+        const listed = await store.readDatabaseLanes(handled);
+        // Caps of 64 lanes or more: PostgreSQL H/4, MySQL and MariaDB 4·H
+        const all = /** @type {NonNullable<Awaited<ReturnType<typeof store.readAllDatabaseLanes>>>} */ (
+            await store.readAllDatabaseLanes(256));
+        const handledSet = new Set(handled);
+
+        // 20 lanes with rows that fire: 5-9 (their next row) and 15-29
+        expect(listed.lanes).toHaveLength(20);
+        expect(byLane(all.lanes.filter(({ lane }) => handledSet.has(lane)))).toStrictEqual(byLane(listed.lanes));
+        expect(all.lanes.filter(({ lane }) => !handledSet.has(lane))).toHaveLength(20);
+        expect(all.dbNowMs).toBeGreaterThan(Date.now() - 60_000);
+        // 40 lanes with rows: over the cap of 16 lanes on PostgreSQL (16), not on MySQL and MariaDB (64); over the
+        // floor of 16 on all
+        expect(lanesOrNull(await store.readAllDatabaseLanes(16))).toStrictEqual(nullOnPostgres(all.lanes));
+        await expect(store.readAllDatabaseLanes(4)).resolves.toBeNull();
+    });
+});
+
+describe('a runner of more than 16 lanes', () => {
+    test('fires the database-defined schedules of each, from a skip over the lanes with rows; not those of the lanes of '
+        + 'other runners, nor covers them', async () => {
+        const handled = laneNames('h', 24);
+        const { sqlane, p } = await freshSqlane();
+        // 5 lanes of other runners, due: under the cap with the 5 of this runner (PostgreSQL 16, MySQL and MariaDB 64)
+        await insertDatabaseRows(p, laneNames('foreign', 5), 1, 1);
+        const { runner, statements, events } = await recordedFiring(p, handled);
+
+        for (const lane of handled.slice(0, 5)) {
+            // oxlint-disable-next-line no-await-in-loop -- in order
+            await sqlane.schedules.create({ connection: testAdapter.pool,
+                schedule: item('a', { lane: defineLane({ name: lane }), timing: { every: '1s' } }) });
+        }
+
+        await waitFor(() => firedLanes(events).size === 5);
+        // A few more reads, each with the lanes of other runners
+        const skips = statements.filter(isSkipRead).length;
+
+        await waitFor(() => statements.filter(isSkipRead).length >= skips + 3);
+        await runner.close();
+        expect(statements.filter(isListRead)).toStrictEqual([]);
+        expect(errorOperations(events)).toStrictEqual([]);
+        expect(firedLanes(events)).toStrictEqual(new Set(handled.slice(0, 5)));
+        await expect(query(`SELECT lane FROM ${p}schedule_coverage ORDER BY lane`)).resolves.toStrictEqual(
+            handled.slice(0, 5).map(lane => ({ lane })));
+    });
+
+    test('a lane mounted during a skip: not covered from that read (its since is not known), but from the next',
+        async () => {
+            const p = nextPrefix();
+            const store = createStore(testAdapter.adapter, p);
+            const skip = holdingFirst(store.readAllDatabaseLanes);
+            /** @type {{ type: string }[]} */
+            const events = [];
+
+            await instanceOn(p).sqlane.schema.migrate();
+            await insertDatabaseRows(p, 'late', 1, 0);
+
+            const firing = createScheduleFiring({
+                store: { ...store, readAllDatabaseLanes: skip.read }, defaults: /** @type {any} */ ({}),
+                maxPayloadBytes: 1_000_000, notifyChannel: null, pollIntervalMs: 60_000, onCreated: () => {},
+                emit: event => events.push(event), logger: undefined,
+            });
+
+            for (const lane of laneNames('h', 16)) {
+                firing.add(/** @type {any} */ ({ name: lane }));
+            }
+
+            firing.start();
+
+            try {
+                await waitFor(() => skip.count() === 1);
+                firing.add(/** @type {any} */ ({ name: 'late' }));
+                skip.release();
+                await waitFor(async () => (await query(`SELECT lane FROM ${p}schedule_coverage`)).length === 1);
+            } finally {
+                await firing.stop();
+            }
+
+            expect(events).toStrictEqual([]);
+        });
+
+    test('a lane unmounted during a skip: neither covered nor fired from that read', async () => {
+        const p = nextPrefix();
+        const store = createStore(testAdapter.adapter, p);
+        const skip = holdingFirst(store.readAllDatabaseLanes);
+        const handled = laneNames('h', 16);
+        /** @type {string[]} */
+        const fires = [];
+
+        await instanceOn(p).sqlane.schema.migrate();
+        // Both due; `gone` before the others in the index
+        await insertDatabaseRows(p, ['gone', handled[0]], 1, 1);
+
+        const firing = createScheduleFiring({
+            store: {
+                ...store,
+                readAllDatabaseLanes: skip.read,
+                // Records the fire, without a job: it is the read that is tested
+                fireDatabaseSlots: async ({ lane }) => {
+                    fires.push(lane);
+
+                    return { clock: null, decided: [], busy: [], deferred: [], failed: [], unreadable: [], locked: 0 };
+                },
+            },
+            defaults: /** @type {any} */ ({}), maxPayloadBytes: 1_000_000, notifyChannel: null, pollIntervalMs: 60_000,
+            onCreated: () => {}, emit: () => {}, logger: undefined,
+        });
+
+        for (const lane of [...handled, 'gone']) {
+            firing.add(/** @type {any} */ ({ name: lane }));
+        }
+
+        firing.start();
+
+        try {
+            await waitFor(() => skip.count() === 1);
+            firing.remove(/** @type {any} */ ({ name: 'gone' }));
+            skip.release();
+            await waitFor(() => fires.includes(handled[0]));
+        } finally {
+            await firing.stop();
+        }
+
+        expect(fires).toStrictEqual([handled[0]]);
+        await expect(query(`SELECT lane FROM ${p}schedule_coverage`)).resolves.toStrictEqual([{ lane: handled[0] }]);
+    });
 });

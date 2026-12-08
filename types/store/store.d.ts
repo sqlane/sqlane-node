@@ -500,7 +500,7 @@ export type StoreMethods = {
     /**
      * One
      * statement on the queue's pool, no lock: the soonest `fire_at` of the database-defined schedules of each lane
-     * that has one.
+     * that has one. MariaDB: one statement per 500 lanes.
      */
     readDatabaseLanes: (lanes: string[]) => Promise<{
         dbNowMs: number | null;
@@ -509,6 +509,18 @@ export type StoreMethods = {
             fireAtMs: number;
         }[];
     }>;
+    /**
+     *     One statement on the queue's pool, no lock, no list: the same, for every lane that has one, of this runner or
+     *     not. Null when they are more than the cap of `handled` lanes: H/4 on PostgreSQL (the lanes with
+     *     database-defined rows, paused or not), 4·H on MySQL and MariaDB, rounded down to a power of two, 16 or more.
+     */
+    readAllDatabaseLanes: (handled: number) => Promise<{
+        dbNowMs: number | null;
+        lanes: {
+            lane: string;
+            fireAtMs: number;
+        }[];
+    } | null>;
     /**
      * The coverage of the scope `''` of
      * lanes, in a queue transaction of its own: inserts the missing rows of `insert`, stamps `stamp` (SKIP LOCKED). A

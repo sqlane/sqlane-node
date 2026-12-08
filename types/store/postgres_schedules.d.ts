@@ -101,6 +101,28 @@ export declare function readDatabaseLanes(executor: Executor, p: string, lanes: 
     }[];
 }>;
 /**
+ * The soonest `fire_at` of the database-defined schedules of every lane that has a row that fires, of this runner or
+ * not, without a list of lanes: a recursive CTE skips from one lane with database-defined rows to the next on
+ * (defined_in, lane, fire_at), one descent per lane, and takes the lane's first entry. `fire_at` sorts NULLs last: the
+ * soonest, or NULL when the lane has no row that fires (all paused), which is left out. No `fire_at IS NOT NULL` in the
+ * descent: after `lane >`, PostgreSQL before 18 walks a lane's NULL entries one by one, here only the first. The cap
+ * counts the lanes stepped on, paused ones too. A descent costs about 4 of those of readDatabaseLanes: worth it up to a
+ * quarter of the handled lanes. The cap is a literal: with a `$n` limit, PostgreSQL plans the prepared statement again
+ * at each read.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {number} handled The lanes that the runner reads.
+ * @returns {Promise<{ dbNowMs: number | null, lanes: { lane: string, fireAtMs: number }[] } | null>} Null: more lanes
+ *     than the cap of `handled`.
+ */
+export declare function readAllDatabaseLanes(executor: Executor, p: string, handled: number): Promise<{
+    dbNowMs: number | null;
+    lanes: {
+        lane: string;
+        fireAtMs: number;
+    }[];
+} | null>;
+/**
  * Inserts the missing coverage rows of scopes, covered from the database time, or from `sinceMs` when given.
  * @param {Executor} executor
  * @param {string} p

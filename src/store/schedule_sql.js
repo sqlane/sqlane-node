@@ -14,6 +14,14 @@ export function epochMs(family, column) {
 }
 
 /**
+ * The most lanes of a read of every lane with database-defined schedules (readAllDatabaseLanes): `ideal` rounded down
+ * to a power of two, 16 or more. One SQL text per power of two: a few prepared statements.
+ * @param {number} ideal
+ * @returns {number}
+ */
+export const skipReadCap = ideal => 2 ** Math.floor(Math.log2(Math.max(ideal, 16)));
+
+/**
  * @param {unknown} value Milliseconds, as a driver returns them (a string for a bigint), or null.
  * @returns {number | null}
  */
