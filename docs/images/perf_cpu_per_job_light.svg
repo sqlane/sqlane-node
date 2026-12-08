@@ -21,10 +21,10 @@
 <text x="656" y="433" font-size="12" fill="#59636e">M instr.</text>
 <text x="0" y="458" font-size="13" fill="#59636e">*: enqueue after the COMMIT, not in the caller's transaction.</text>
 <text x="166" y="113" font-size="14" fill="#1f2328" text-anchor="end" font-weight="600">sqlane</text>
-<rect x="174" y="99" width="10.1" height="18" fill="#2a78d6"/>
-<rect x="186.06972409388888" y="99" width="10.0" height="18" fill="#eb6834"/>
-<path d="M198.09362885277778,99H225.4A4,4 0 0 1 229.4,103V113A4,4 0 0 1 225.4,117H198.09362885277778Z" fill="#1baf7a"/>
-<text x="235.4" y="113" font-size="14" fill="#1f2328" font-weight="600">3.6 M</text>
+<rect x="174" y="99" width="9.4" height="18" fill="#2a78d6"/>
+<rect x="185.36206047722223" y="99" width="10.1" height="18" fill="#eb6834"/>
+<path d="M197.47494678,99H223.0A4,4 0 0 1 227.0,103V113A4,4 0 0 1 223.0,117H197.47494678Z" fill="#1baf7a"/>
+<text x="233.0" y="113" font-size="14" fill="#1f2328" font-weight="600">3.5 M</text>
 <text x="166" y="149" font-size="14" fill="#1f2328" text-anchor="end">BullMQ (Redis)*</text>
 <rect x="174" y="135" width="22.6" height="18" fill="#2a78d6"/>
 <rect x="198.59971823333333" y="135" width="9.1" height="18" fill="#eb6834"/>

@@ -15,8 +15,8 @@
 <text x="643" y="411" font-size="12" fill="#9198a1">statements</text>
 <text x="0" y="436" font-size="13" fill="#9198a1">*: enqueue after the COMMIT, not in the caller's transaction.</text>
 <text x="166" y="91" font-size="14" fill="#f0f6fc" text-anchor="end" font-weight="600">sqlane</text>
-<path d="M174,77H215.1A4,4 0 0 1 219.1,81V91A4,4 0 0 1 215.1,95H174Z" fill="#3987e5"/>
-<text x="225.1" y="91" font-size="14" fill="#f0f6fc" font-weight="600">3.0</text>
+<path d="M174,77H215.0A4,4 0 0 1 219.0,81V91A4,4 0 0 1 215.0,95H174Z" fill="#3987e5"/>
+<text x="225.0" y="91" font-size="14" fill="#f0f6fc" font-weight="600">3.0</text>
 <text x="166" y="127" font-size="14" fill="#f0f6fc" text-anchor="end">BullMQ (Redis)*</text>
 <text x="174.0" y="127" font-size="14" fill="#9198a1">60 Redis commands, most inside 5 Lua script calls: another unit</text>
 <text x="166" y="163" font-size="14" fill="#f0f6fc" text-anchor="end">BullMQ (PostgreSQL)*</text>

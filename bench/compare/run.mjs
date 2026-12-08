@@ -1530,6 +1530,42 @@ function medianRow(rows) {
     return row;
 }
 
+/**
+ * The dates of the parts after this run. A run of every library dates the part. A run of some (`--libs`) keeps the
+ * part's date, that of the other libraries' rows, and dates the part of these libraries in `libraries`: their rows
+ * come from a later run, which the documents say.
+ * @param {Record<string, any>} saved
+ * @param {string} date
+ * @returns {Record<string, any>}
+ */
+function datesOf(saved, date) {
+    const { libraries: savedLibraries = {}, ...parts } = saved;
+    /** @type {Record<string, Record<string, string>>} */
+    const libraries = structuredClone(savedLibraries);
+
+    for (const library of LIBRARIES) {
+        const own = libraries[library] ?? {};
+
+        for (const part of PARTS) {
+            if (args.libs && parts[part]) {
+                own[part] = date;
+            } else {
+                delete own[part];
+            }
+        }
+
+        libraries[library] = own;
+    }
+
+    for (const part of PARTS) {
+        parts[part] = args.libs && parts[part] ? parts[part] : date;
+    }
+
+    const dated = Object.entries(libraries).filter(([, own]) => Object.keys(own).length);
+
+    return { ...parts, ...dated.length && { libraries: Object.fromEntries(dated) } };
+}
+
 process.once('SIGINT', () => {
     for (const cleanup of cleanups.splice(0).toReversed()) {
         try {
@@ -1570,7 +1606,7 @@ try {
         ...saved,
         date,
         node: process.version,
-        dates: { ...saved.dates, ...Object.fromEntries([...PARTS].map(part => [part, date])) },
+        dates: datesOf(saved.dates ?? {}, date),
         // The machine of each part: its numbers compare with those of other parts only on the same one. latency: the
         // delay of the loopback (netem), null without one; kernelCounted: the instructions include the kernel's
         // (Linux); repeats: the runs of each workload of the jobs and the schedules, whose medians the rows have

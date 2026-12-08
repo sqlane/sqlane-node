@@ -1473,12 +1473,27 @@ function conditions() {
     const { machines, dates } = compare;
     const perf = machines.perf;
     const machine = machineName(perf) ?? 'unknown machine';
-    const runDays = [...new Set([dates.perf, throughputRows.length && dates.throughput, dates.cron].filter(Boolean)
-        .map(day))];
+    /**
+     * @param {Record<string, string>} [own] The dates of the parts of a library measured in a run of its own.
+     * @returns {string[]} The days of the rows.
+     */
+    const daysOf = (own = {}) => [...new Set(['perf', throughputRows.length && 'throughput', 'cron']
+        .flatMap(part => (part && (own[part] ?? dates[part])) || []).map(day))];
+    const runDays = daysOf();
     // sqlane: the checkout of the run, which the date names; its package.json version is the last release, not the code
     const versions = LIBS.map(({ id, name, versionName }) => (id === 'sqlane'
-        ? `sqlane (measured on ${runDays.join(' and ')})`
+        ? `sqlane (measured on ${daysOf(dates.libraries?.sqlane).join(' and ')})`
         : `${versionName ?? name} ${versionOf(id)}`));
+    // `bench:vs-other-libs --libs`: the rows of these libraries come from a run of their own
+    const ownRuns = Object.entries(dates.libraries ?? {}).map(([id, own]) => {
+        const later = Object.entries(own).every(([part, at]) => !dates[part] || at > dates[part]);
+        const ownDays = daysOf(own);
+        const when = ownDays.join(', ') === runDays.join(', ') ? 'the same day' : `on ${ownDays.join(' and ')}`;
+        const run = later ? 'a later run' : 'another run';
+
+        return `**${LIBS.find(lib => lib.id === id)?.name ?? id}'s rows** come from ${run} than those of the other `
+            + `libraries, ${when}, on the same machine, with the same procedure.`;
+    });
     const parallel = [...new Set([machines.perf.parallel, machines.cron.parallel])];
     const latency = perf.latency
         ? `${perf.latency.oneWayMs} ms each way on the container's loopback (netem), so each round trip between a `
@@ -1493,6 +1508,7 @@ function conditions() {
         + `Debian ${container.debian}, Node.js ${compare.node.replace(/^v/u, '')}, PostgreSQL ${container.postgres} `
         + `and Redis ${container.redis}.`,
         `**Versions:** ${versions.join(', ')}.`,
+        ...ownRuns,
         `**Network:** ${latency}`,
         '**Workers:** one worker process with 8 concurrent jobs; pg-boss has its slots per queue, so up to 8 per job '
         + 'name.',
