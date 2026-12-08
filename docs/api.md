@@ -20,15 +20,18 @@ await sqlane.schema.migrate(); // once, at deploy: creates the sqlane tables
 const client = await appPool.connect();
 await client.query('BEGIN');
 const { rows } = await client.query('INSERT INTO orders (total) VALUES ($1) RETURNING id', [42]);
-await sqlane.enqueue(client, sendReceipt, { orderId: rows[0].id });
+await sqlane.enqueue({ connection: client, lane: sendReceipt, payload: { orderId: rows[0].id } });
 await client.query('COMMIT');
 client.release();
 
 // Worker: runs the job after the commit, in this process or another
-const runner = createRunner(sqlane);
+const runner = createRunner({ sqlane });
 runner.mount([
-    defineHandler(sendReceipt, async ({ payload }) => {
-        await sendReceiptEmail(payload.orderId); // your code
+    defineHandler({
+        lane: sendReceipt,
+        handler: async ({ payload }) => {
+            await sendReceiptEmail(payload.orderId); // your code
+        },
     }),
 ]);
 await runner.start();
@@ -51,7 +54,7 @@ await runner.start();
     - [`defineConcurrencyLimit`](#defineconcurrencylimit)
     - [`defineRateLimit`](#defineratelimit)
     - [`defineSchedule`](#defineschedule)
-    - [`defineScheduleFiring`](#defineschedulefiring)
+    - [`defineDatabaseScheduleFiring`](#definedatabaseschedulefiring)
     - [`nextScheduledTimes`](#nextscheduledtimes)
     - [`backoffDelay`](#backoffdelay)
 - [sqlane instance](#sqlane-instance)
@@ -67,7 +70,7 @@ await runner.start();
         - [`sqlane.jobs.remove`](#sqlanejobsremove)
     - [`sqlane.jobs.keyStats`](#sqlanejobskeystats)
     - [`sqlane.lanes.stats`](#sqlanelanesstats)
-    - [`sqlane.lanes.groupStats`](#sqlanelanesgroupstats)
+    - [`sqlane.lanes.fairGroupStats`](#sqlanelanesfairgroupstats)
     - [`sqlane.lanes.pauseGlobally` and `resumeGlobally`](#sqlanelanespauseglobally-and-resumeglobally)
     - [`sqlane.schedules.create` and `createMany`](#sqlaneschedulescreate-and-createmany)
         - [Schedule items](#schedule-items)
@@ -95,7 +98,7 @@ await runner.start();
     - [`runner.drain`](#runnerdrain)
     - [`runner.close`](#runnerclose)
     - [`runner.pauseLocally` and `resumeLocally`](#runnerpauselocally-and-resumelocally)
-    - [`runner.getStatus`](#runnergetstatus)
+    - [`runner.getLaneStatus` and `getScheduleStatus`](#runnergetlanestatus-and-getschedulestatus)
 - [Behavior](#behavior)
     - [Job lifecycle](#job-lifecycle)
     - [Where job options come from](#where-job-options-come-from)
@@ -127,6 +130,7 @@ await runner.start();
         - [Recipes](#recipes)
     - [Replies and progress](#replies-and-progress)
 - [Types](#types)
+    - [`EnqueueResult`](#enqueueresult)
     - [`JobRecord` and `JobError`](#jobrecord-and-joberror)
     - [`ReplyPayload`](#replypayload)
     - [`FailedJobPayload`](#failedjobpayload)
@@ -222,7 +226,8 @@ defineLane<P = any, R = unknown>(options: LaneOptions<P>): LaneDefinition<P, R>
 
 **Errors.** `defineLane` throws `ConfigError` (message prefix `defineLane("<name>")`) when an option is invalid or
 unknown, such as `localConcurrencyLimits`; when `fairGroup` comes with global limits; or when `failureLane` is not a
-lane definition, is the lane itself, or has a `failureLane` of its own.
+lane definition, is the lane itself, or has a `failureLane` of its own. More than one argument throws `ConfigError`
+too: `defineLane(): takes one object: defineLane({ name, … })`.
 
 **Notes**
 
@@ -234,7 +239,7 @@ lane definition, is the lane itself, or has a `failureLane` of its own.
   `globalConcurrencyLimits` needs one, here or in `createSqlane({ defaults })`, or `runner.mount()` throws
   `ConfigError`.
 - **Limit and group functions** are synchronous and run at enqueue; an enqueue option of the same name replaces their
-  result. An invalid fair group name rejects the enqueue with `InvalidOptionsError`. See
+  result. An invalid fair group name rejects the enqueue with `InvalidParamsError`. See
   [Concurrency and rate limits](#concurrency-and-rate-limits) and [Fair groups](#fair-groups).
 - **`failureLane`** gets a job with a [`FailedJobPayload`](#failedjobpayload).
 
@@ -265,7 +270,8 @@ The `backoff` option sets the wait after a failed attempt: a rule, an object wit
 | `delays`   | array of [`Duration`](#durations)    | required; only for `'list'` | The waits after attempts 1, 2, 3…; at least one entry; `0` is allowed.          |
 | `jitter`   | number, 0–1                          | `0.2`                       | The largest share of the wait that sqlane removes at random.                    |
 
-The default backoff is `{ type: 'exponential', delay: '5s', maxDelay: '1h', jitter: 0.2 }`.
+The default backoff is `{ type: 'exponential', delay: '5s', maxDelay: '1h', jitter: 0.2 }`. The three types are
+exported from `@sqlane/core` as `ExponentialBackoff`, `FixedBackoff` and `ListBackoff`; `BackoffRule` is any of them.
 
 **Notes**
 
@@ -373,9 +379,12 @@ export const callWebhook = defineLane<{ url: string }>({
     },
 });
 
-export const callWebhookHandler = defineHandler(callWebhook, async ({ payload, signal }) => {
-    const response = await fetch(payload.url, { method: 'POST', signal });
-    if (!response.ok) throw new HttpStatusError(response.status);
+export const callWebhookHandler = defineHandler({
+    lane: callWebhook,
+    handler: async ({ payload, signal }) => {
+        const response = await fetch(payload.url, { method: 'POST', signal });
+        if (!response.ok) throw new HttpStatusError(response.status);
+    },
 });
 ```
 
@@ -391,13 +400,16 @@ export const fetchFeed = defineLane<{ feedUrl: string }>({
     backoff: ({ job }) => (job.attempt < 3 ? '10s' : '5m'),
 });
 
-export const fetchFeedHandler = defineHandler(fetchFeed, async ({ payload, signal }) => {
-    const response = await fetch(payload.feedUrl, { signal });
-    const retryAfter = response.headers.get('retry-after'); // null when absent
-    if (response.status === 503 && retryAfter !== null && /^\d+$/.test(retryAfter)) {
-        throw new RetryJobError('The feed asks to wait', { delay: `${retryAfter}s` });
-    }
-    if (!response.ok) throw new Error(`The feed answered ${response.status}`); // the lane's backoff
+export const fetchFeedHandler = defineHandler({
+    lane: fetchFeed,
+    handler: async ({ payload, signal }) => {
+        const response = await fetch(payload.feedUrl, { signal });
+        const retryAfter = response.headers.get('retry-after'); // null when absent
+        if (response.status === 503 && retryAfter !== null && /^\d+$/.test(retryAfter)) {
+            throw new RetryJobError('The feed asks to wait', { delay: `${retryAfter}s` });
+        }
+        if (!response.ok) throw new Error(`The feed answered ${response.status}`); // the lane's backoff
+    },
 });
 ```
 
@@ -426,7 +438,8 @@ export const buildReport = defineLane({ name: 'build_report' });
   client that wants a typed result needs the lane to declare `R`.
 - **`R = void`** declares a handler that returns nothing: its reply's `result` is `null`. For "a result or nothing",
   declare `X | null` and return `null`.
-- `HandlerPayload<J>` and `HandlerResult<J>` give the `P` and `R` of a lane definition `J`.
+- `HandlerPayload<J>` and `HandlerResult<J>` give the `P` and `R` of a lane definition `J`. `DeclaredPayload<J>` gives
+  the `P` that `J` declares, `never` for a lane without one.
 - **Declaration files.** A package built with `declaration: true` can export lanes, handlers and schedules as
   inferred. Annotate an exported limit, instance or runner with its exported type (`ConcurrencyLimit`, `RateLimit`,
   `Sqlane<C>`, `Runner`), or TypeScript reports TS2883.
@@ -436,43 +449,46 @@ export const buildReport = defineLane({ name: 'build_report' });
 Defines how a process runs the jobs of a lane: the function to call, and the lane's settings in this process.
 
 ```ts
-defineHandler<J extends LaneDefinition>(
-    lane: J,
-    fn: Handler<HandlerPayload<J>, HandlerResult<J>>,
-    options?: HandlerOptions,
-): LaneHandler<HandlerPayload<J>>
+defineHandler<J extends LaneDefinition>(options: HandlerOptions<J>): LaneHandler<HandlerPayload<J>>
 
+type HandlerOptions<J extends LaneDefinition = LaneDefinition> =
+    { lane: J, handler: Handler<HandlerPayload<J>, HandlerResult<J>> } & HandlerSettings;
 type Handler<P = any, R = any> = (context: HandlerContext<P, R>) => HandlerReturn<R> | Promise<HandlerReturn<R>>;
 ```
 
-| Parameter | Type              | Description                                                                         |
-| --------- | ----------------- | ----------------------------------------------------------------------------------- |
-| `lane`    | a lane definition | The lane whose jobs this handler runs, as [`defineLane`](#definelane) returns it.   |
-| `fn`      | `Handler`         | Runs one attempt of a job; it receives [the handler context](#the-handler-context). |
-| `options` | `HandlerOptions`  | The lane's settings in each process that mounts this handler, below.                |
+| Option                   | Type                                                                | Default  | Description                                                                                                       |
+| ------------------------ | ------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
+| `lane`                   | a lane definition                                                   | required | The lane whose jobs this handler runs, as [`defineLane`](#definelane) returns it.                                 |
+| `handler`                | `Handler`                                                           | required | Runs one attempt of a job; it receives [the handler context](#the-handler-context).                               |
+| `fairShareWeight`        | integer, 1–1000                                                     | `1`      | The lane's share of the runner's capacity; see [`localMaxConcurrency`](#how-a-runner-shares-localmaxconcurrency). |
+| `localConcurrencyLimits` | array of [`defineConcurrencyLimit`](#defineconcurrencylimit) values | none     | A job starts only while each has room in this runner.                                                             |
+| `localRateLimits`        | array of [`defineRateLimit`](#defineratelimit) values               | none     | Limits how often this runner starts the lane's jobs.                                                              |
 
-| Option                   | Type                                                                | Default | Description                                                                                                       |
-| ------------------------ | ------------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------- |
-| `fairShareWeight`        | integer, 1–1000                                                     | `1`     | The lane's share of the runner's capacity; see [`localMaxConcurrency`](#how-a-runner-shares-localmaxconcurrency). |
-| `localConcurrencyLimits` | array of [`defineConcurrencyLimit`](#defineconcurrencylimit) values | none    | A job starts only while each has room in this runner.                                                             |
-| `localRateLimits`        | array of [`defineRateLimit`](#defineratelimit) values               | none    | Limits how often this runner starts the lane's jobs.                                                              |
+The last three are the lane's settings in each process that mounts this handler: `HandlerSettings`. TypeScript types
+the payload and the result of `handler` from `lane`, in either key order. A wrapper generic over the lane passes its
+options on: `function withLog<J extends LaneDefinition>(options: HandlerOptions<J>) { return defineHandler(options); }`.
 
-**Returns** a frozen `LaneHandler`: `lane`, `handler` (your `fn`) and frozen copies of the options.
+**Returns** a frozen `LaneHandler`: `lane`, `handler` and frozen copies of the settings, the fields of its input.
 
 **Errors.** `defineHandler` throws `ConfigError` (message prefix `defineHandler("<lane name>")`) when `lane` is not a
-lane definition, `fn` is not a function, an option is invalid or unknown, a local limit array names a limit twice, or
-`localRateLimits` holds a `key()` or `cost()` result.
+lane definition, `handler` is not a function, an option is invalid or unknown, a local limit array names a limit twice,
+or `localRateLimits` holds a `key()` or `cost()` result. A positional call `defineHandler(lane, fn, options)` throws
+`ConfigError`: `defineHandler(): takes one object: defineHandler({ lane, handler, ...settings })`.
 
 **Notes**
 
-- **How `fn` ends** decides what happens to the job; see [How a handler ends](#how-a-handler-ends).
-- **What `fn` returns.** `HandlerReturn<R>` is the lane's `R`, JSON-compatible, or a
+- **How `handler` ends** decides what happens to the job; see [How a handler ends](#how-a-handler-ends).
+- **Local and global limits.** `localConcurrencyLimits` and `localRateLimits` are handler settings: one runner counts
+  them in memory, so they take limit definitions without keys. The lane's (or the job's) `globalConcurrencyLimits` and
+  `globalRateLimits` are counted in the database across every process, and take limit keys (`limit.key(value)`), built
+  from the payload by the lane's callback.
+- **What `handler` returns.** `HandlerReturn<R>` is the lane's `R`, JSON-compatible, or a
   [`ForwardedReply<R>`](#forwardreply); any value on a lane without `R`. It matters only for a job that holds a
   [reply address](#replies-and-progress).
 - **A handler written apart** from `defineHandler` can be typed as `Handler<P, R>`. A bare `Handler<P>` accepts every
   handler of `P`.
 - **Local limits** count in one runner; see [Concurrency and rate limits](#concurrency-and-rate-limits).
-- **Make `fn` idempotent.** A job runs at least once, and may run again after its work is done; see
+- **Make `handler` idempotent.** A job runs at least once, and may run again after its work is done; see
   [Job lifecycle](#job-lifecycle).
 
 **Example.** At most 4 ERP calls at once per worker process:
@@ -480,9 +496,13 @@ lane definition, `fn` is not a function, an option is invalid or unknown, a loca
 ```ts
 const erpCalls = defineConcurrencyLimit({ name: 'erp_calls', max: 4 });
 
-export const syncOrderHandler = defineHandler(syncOrder, async ({ payload, signal }) => {
-    await erp.pushOrder(payload.orderId, { signal });
-}, { localConcurrencyLimits: [erpCalls] });
+export const syncOrderHandler = defineHandler({
+    lane: syncOrder,
+    localConcurrencyLimits: [erpCalls],
+    handler: async ({ payload, signal }) => {
+        await erp.pushOrder(payload.orderId, { signal });
+    },
+});
 ```
 
 #### The handler context
@@ -499,18 +519,22 @@ The handler's argument, one per attempt.
 
 **`job`** is a `JobInfo`:
 
-| Field                     | Type                                      | Description                                              |
-| ------------------------- | ----------------------------------------- | -------------------------------------------------------- |
-| `id`                      | `string`                                  | The job id.                                              |
-| `lane`                    | `string`                                  | The lane name.                                           |
-| `attempt`                 | `number`                                  | The current attempt, 1 for the first run.                |
-| `maxAttempts`             | `number`                                  | Fixed at enqueue; a `one_more` retry raises it.          |
-| `enqueuedAt`              | `Date`                                    | When the job was enqueued.                               |
-| `globalConcurrencyLimits` | `readonly { key: string, max: number }[]` | Global concurrency limit keys and maxes, sorted by key.  |
-| `schedule`                | `JobSchedule \| null`                     | The schedule that added the job; else `null`. See below. |
-| `runAt`                   | `Date`                                    | When the job may start; jobs start in this order.        |
-| `startedAt`               | `Date`                                    | When this attempt started, by the database clock.        |
-| `fairGroup`               | `string \| null`                          | The job's [fair group](#fair-groups), or `null`.         |
+| Field                     | Type                             | Description                                                                  |
+| ------------------------- | -------------------------------- | ---------------------------------------------------------------------------- |
+| `id`                      | `string`                         | The job id.                                                                  |
+| `lane`                    | `string`                         | The lane name.                                                               |
+| `attempt`                 | `number`                         | The current attempt, 1 for the first run.                                    |
+| `maxAttempts`             | `number`                         | Fixed at enqueue; a `one_more` retry raises it.                              |
+| `enqueuedAt`              | `Date`                           | When the job was enqueued.                                                   |
+| `globalConcurrencyLimits` | `readonly JobConcurrencyLimit[]` | Global concurrency limit keys and maxes, in lock order (by `<limit>:<key>`). |
+| `schedule`                | `JobSchedule \| null`            | The schedule that added the job; else `null`. See below.                     |
+| `runAt`                   | `Date`                           | When the job may start; jobs start in this order.                            |
+| `startedAt`               | `Date`                           | When this attempt started, by the database clock.                            |
+| `fairGroup`               | `string \| null`                 | The job's [fair group](#fair-groups), or `null`.                             |
+
+**`job.globalConcurrencyLimits`**: `{ limit, key, max }` each, as in
+[`JobRecord`](#jobrecord-and-joberror): `order.key(42)` is `{ limit: 'order', key: '42', max }`, `order` itself
+`{ limit: 'order', key: null, max }`.
 
 **`job.schedule`**, a `JobSchedule`, read from the job id: `key` (the schedule key; its lane is the job's lane),
 `scheduledAt` (`Date`, the scheduled time, also when the job runs late) and `addedBy` (`'scheduled_time'`).
@@ -533,9 +557,12 @@ The handler's argument, one per attempt.
 **Example**
 
 ```ts
-export const sendEmailHandler = defineHandler(sendEmail, async ({ payload, job, signal }) => {
-    logger.info({ jobId: job.id, attempt: job.attempt });
-    await fetch(mailApiUrl, { method: 'POST', body: JSON.stringify(payload), signal });
+export const sendEmailHandler = defineHandler({
+    lane: sendEmail,
+    handler: async ({ payload, job, signal }) => {
+        logger.info({ jobId: job.id, attempt: job.attempt });
+        await fetch(mailApiUrl, { method: 'POST', body: JSON.stringify(payload), signal });
+    },
 });
 ```
 
@@ -564,8 +591,9 @@ fields, to `lastError`, the failure job and the reply.
 
 ```ts
 class FatalJobError extends SqlaneError {
+    readonly code: 'FATAL_JOB';
     readonly details: unknown;
-    constructor(message: string, options?: ErrorOptions & { details?: unknown });
+    constructor(message: string, options?: FatalJobErrorOptions); // ErrorOptions & { details?: unknown }
 }
 ```
 
@@ -577,8 +605,9 @@ without jitter; an invalid `delay` falls back to the [backoff](#backoff), a back
 
 ```ts
 class RetryJobError extends SqlaneError {
+    readonly code: 'RETRY_JOB';
     readonly delay: Duration;
-    constructor(message: string, options: ErrorOptions & { delay: Duration });
+    constructor(message: string, options: RetryJobErrorOptions); // ErrorOptions & { delay: Duration }
 }
 ```
 
@@ -586,14 +615,14 @@ class RetryJobError extends SqlaneError {
 limits, it uses no attempt.
 
 ```ts
+type RateLimitedErrorOptions = { retryAfter: Duration; limit?: RateLimit | RateLimitKey; cause?: unknown };
+
 class RateLimitedError extends SqlaneError {
+    readonly code: 'RATE_LIMITED';
     readonly limit: RateLimit | RateLimitKey | undefined;
     readonly retryAfter: Duration;
-    constructor(options: {
-        limit?: RateLimit | RateLimitKey;
-        retryAfter: Duration;
-        cause?: unknown;
-    });
+    constructor(message: string, options: RateLimitedErrorOptions);
+    constructor(options: RateLimitedErrorOptions);
 }
 ```
 
@@ -605,7 +634,8 @@ class RateLimitedError extends SqlaneError {
 
 A `limit` that is not one of the job's rate limits, or a job with no rate limits at all, makes it act as a
 `RetryJobError` with a `delay` of `retryAfter`: it then uses an attempt, and the backoff is not used.
-For what the pause does, see [Concurrency and rate limits](#concurrency-and-rate-limits). The constructor throws
+For what the pause does, see [Concurrency and rate limits](#concurrency-and-rate-limits). Without a `message`, the
+message names the key and the wait, such as `Rate limited on erp_api: retry after 60000 ms`. The constructor throws
 `InvalidRateLimitError` when an option is invalid or unknown.
 
 **Notes**
@@ -620,12 +650,15 @@ For what the pause does, see [Concurrency and rate limits](#concurrency-and-rate
 const erpApi = defineRateLimit({ name: 'erp_api', max: 100, per: '1m' });
 export const syncOrder = defineLane<{ orderId: number }>({ name: 'sync_order', globalRateLimits: () => [erpApi] });
 
-export const syncOrderHandler = defineHandler(syncOrder, async ({ payload, signal }) => {
-    const response = await fetch(`${erpUrl}/orders/${payload.orderId}`, { method: 'PUT', signal });
-    if (response.status === 404) throw new FatalJobError(`Order ${payload.orderId} is not in the ERP`);
-    if (response.status === 429) throw new RateLimitedError({ retryAfter: '1m' });
-    if (response.status === 503) throw new RetryJobError('ERP is down', { delay: '1m' });
-    if (!response.ok) throw new Error(`ERP answered ${response.status}`);
+export const syncOrderHandler = defineHandler({
+    lane: syncOrder,
+    handler: async ({ payload, signal }) => {
+        const response = await fetch(`${erpUrl}/orders/${payload.orderId}`, { method: 'PUT', signal });
+        if (response.status === 404) throw new FatalJobError(`Order ${payload.orderId} is not in the ERP`);
+        if (response.status === 429) throw new RateLimitedError('ERP returned 429', { retryAfter: '1m' });
+        if (response.status === 503) throw new RetryJobError('ERP is down', { delay: '1m' });
+        if (!response.ok) throw new Error(`ERP answered ${response.status}`);
+    },
 });
 ```
 
@@ -660,9 +693,12 @@ setProgress<V>(value: V & NoInfer<Jsonable<V>>): void
 **Example**
 
 ```ts
-defineHandler(renderInvoice, async ({ payload, setProgress }) => {
-    const pdfUrl = await renderPdf(payload.invoiceId, { onProgress: percent => setProgress({ percent }) });
-    return { pdfUrl };
+defineHandler({
+    lane: renderInvoice,
+    handler: async ({ payload, setProgress }) => {
+        const pdfUrl = await renderPdf(payload.invoiceId, { onProgress: percent => setProgress({ percent }) });
+        return { pdfUrl };
+    },
 });
 ```
 
@@ -672,18 +708,19 @@ Enqueues the next step of a pipeline and moves this job's reply address to it: t
 not.
 
 ```ts
-forwardReply<J extends LaneDefinition<any, R>, P>(
-    lane: J,
-    payload: EnqueuePayload<J, P>,
-    options?: ForwardReplyOptions,
-): Promise<ForwardedReply<R>>
+forwardReply<J extends LaneDefinition<any, R>>(params: ForwardReplyParams<J>): Promise<ForwardedReply<R>>
 ```
 
-| Parameter | Type                  | Description                                                                    |
-| --------- | --------------------- | ------------------------------------------------------------------------------ |
-| `lane`    | a lane definition     | The next step's lane; its `R` must be this lane's `R`.                         |
-| `payload` | JSON value            | The next job's payload, as in [`enqueue`](#sqlaneenqueue).                     |
-| `options` | `ForwardReplyOptions` | The options of [`enqueue`](#sqlaneenqueue), without `replyTo` and `dedupeKey`. |
+| Parameter        | Type              | Description                                                                                              |
+| ---------------- | ----------------- | -------------------------------------------------------------------------------------------------------- |
+| `lane`           | a lane definition | Required. The next step's lane; its `R` must be this lane's `R`.                                         |
+| `payload`        | JSON value        | Required. The next job's payload, as in [`enqueue`](#sqlaneenqueue); `{}` when there is nothing to send. |
+| the job settings | `JobSettings`     | Optional, beside them: the settings of [`enqueue`](#sqlaneenqueue) without `dedupeKey` and `replyTo`.    |
+
+`ForwardReplyParams` is `enqueue`'s params without `connection`, `dedupeKey` and `replyTo`: `{ lane, payload }` and
+`JobSettings` (`delay` or `runAt`, `maxAttempts`, `maxStalls`, `retention`, the global limits). A setting set to
+`undefined` counts as absent. `connection`, `dedupeKey` and `replyTo` are unknown keys, also when set to `undefined`:
+the forward sets them itself.
 
 **Returns** a promise of a `ForwardedReply<R>`, once the next job and the move have committed. Return it from the
 handler. Its one field, `nextJob`, is `{ id, created }` as `enqueue` returns it; `created` is `false` when an earlier
@@ -691,20 +728,22 @@ run of this job forwarded.
 
 **Errors.** It throws synchronously:
 
-| Error                 | When                                                                        |
-| --------------------- | --------------------------------------------------------------------------- |
-| `InvalidOptionsError` | Another call of this run is pending or has resolved, or the run has ended.  |
-| `InvalidOptionsError` | The next lane is the reply lane of this job's address.                      |
-| as `enqueue`          | The next job's lane, payload, options or limits are invalid; see `enqueue`. |
+| Error                | When                                                                                                       |
+| -------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `InvalidParamsError` | Another call of this run is pending or has resolved, or the run has ended.                                 |
+| `InvalidParamsError` | A key is unknown, `payload` is missing, or the call is positional: `forwardReply(lane, payload, options)`. |
+| `InvalidParamsError` | The next lane is the reply lane of this job's address.                                                     |
+| as `enqueue`         | The next job's lane, payload, settings or limits are invalid; see `enqueue`.                               |
 
 The promise rejects:
 
-| Error            | When                                                       |
-| ---------------- | ---------------------------------------------------------- |
-| `signal.reason`  | `signal` has aborted, before or during the call; no write. |
-| `LeaseLostError` | This run no longer owns its job.                           |
+| Error                 | When                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `signal.reason`       | `signal` has aborted, before or during the call; no write.                                                          |
+| `LeaseLostError`      | This run no longer owns its job.                                                                                    |
+| `SchemaNotReadyError` | A table, column or index of sqlane is missing (`reason: 'missing_migrations'`), with the driver's error as `cause`. |
 
-Database errors reject too; sqlane first retries a deadlock or a serialization failure.
+Other database errors reject too; sqlane first retries a deadlock or a serialization failure.
 
 **Notes**
 
@@ -729,9 +768,12 @@ Database errors reject too; sqlane first retries a deadlock or a serialization f
 const parseFile = defineLane<{ fileUrl: string }, { importedCount: number }>({ name: 'import.parse_file' });
 const loadRows = defineLane<{ rows: string[] }, { importedCount: number }>({ name: 'import.load_rows' });
 
-defineHandler(parseFile, async ({ payload, forwardReply }) => {
-    const rows = await parse(payload.fileUrl);
-    return forwardReply(loadRows, { rows }); // a retry finds the same next job
+defineHandler({
+    lane: parseFile,
+    handler: async ({ payload, forwardReply }) => {
+        const rows = await parse(payload.fileUrl);
+        return forwardReply({ lane: loadRows, payload: { rows } }); // a retry finds the same next job
+    },
 });
 ```
 
@@ -758,7 +800,7 @@ one limit key for all its jobs.
 
 | Error                          | When                                                                                                                                   |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `ConfigError`                  | `defineConcurrencyLimit` gets an invalid `name` or `max`, or an unknown option.                                                        |
+| `ConfigError`                  | `defineConcurrencyLimit` gets an invalid `name` or `max`, an unknown option, or more than one argument.                                |
 | `InvalidConcurrencyLimitError` | `key()` gets a value that is not a string or safe integer; or, at enqueue, a limit key is invalid or gets two `max` values in one job. |
 
 **Notes**
@@ -799,7 +841,8 @@ defineRateLimit(options: { name: string, max: number, per: Duration, burst?: num
 **Returns** a frozen `RateLimit`: `{ name, max, per, burst, key, cost }`. `per` is in milliseconds.
 
 **`limit.key(value, { cost? })`** returns a frozen `RateLimitKey`, `{ limit, key, cost }`: `value` (a string or safe
-integer, such as an API token) gets its own quota, and `key` is `String(value)`.
+integer, such as an API token) gets its own quota, and `key` is `String(value)`. The options' type is
+`RateLimitKeyOptions`.
 
 **`limit.cost(n)`** returns a `RateLimitKey` with `key: null`: the whole limit, with a cost of `n`.
 
@@ -809,7 +852,7 @@ integer, such as an API token) gets its own quota, and `key` is `String(value)`.
 
 | Error                   | When                                                                                                                                               |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ConfigError`           | `defineRateLimit` gets an invalid or unknown option, or `max` is above the microseconds of `per`.                                                  |
+| `ConfigError`           | `defineRateLimit` gets an invalid or unknown option or more than one argument, or `max` is above the microseconds of `per`.                        |
 | `InvalidRateLimitError` | `key()` gets a value that is not a string or safe integer, a cost outside 1–`burst`, or an unknown option; `cost()` gets a cost outside 1–`burst`. |
 | `InvalidRateLimitError` | At enqueue, a limit key is invalid or gets two settings in one job.                                                                                |
 
@@ -837,17 +880,18 @@ Defines a code-defined schedule: a timing that adds a job to a lane at each sche
 fire it.
 
 ```ts
-defineSchedule<J extends LaneDefinition, P>(
-    lane: J,
-    options: ScheduleOptions<J, P>,
-): ScheduleDefinition<HandlerPayload<J>>
+defineSchedule<J extends LaneDefinition, P = JsonValue>(options: ScheduleOptions<J, P>): ScheduleDefinition<HandlerPayload<J>>
+
+type ScheduleOptions<J extends LaneDefinition = LaneDefinition, P = JsonValue> =
+    { lane: J, key: string, timing: ScheduleTiming } & ScheduleSettings & PayloadField<J, P>;
 ```
 
 | Option    | Type                                 | Default    | Description                                                                          |
 | --------- | ------------------------------------ | ---------- | ------------------------------------------------------------------------------------ |
+| `lane`    | a lane definition                    | required   | The lane of the jobs, as [`defineLane`](#definelane) returns it.                     |
 | `key`     | `string`                             | required   | Names the schedule within its lane: 1–64 printable ASCII characters; case-sensitive. |
 | `timing`  | `{ cron, timeZone? }` \| `{ every }` | required   | When it fires; see [Schedules](#schedules).                                          |
-| `payload` | JSON value                           | `{}`       | The payload of every job; required when the lane has a payload type.                 |
+| `payload` | JSON value                           | required   | The payload of every job: the lane's payload type; `{}` for none.                    |
 | `labels`  | `Record<string, string>`             | `{}`       | Up to 16 names with string values.                                                   |
 | `catchUp` | `'latest'` \| `'none'`               | `'latest'` | Times that passed while no runner fired it: one job for the latest, or none.         |
 | `overlap` | `'allow'` \| `'prevent'`             | `'allow'`  | `'prevent'`: a time adds no job while a job of the schedule is unfinished.           |
@@ -858,19 +902,29 @@ name, default `'UTC'`); `{ every: Duration }` is an interval from `'1s'` to `'1d
 See [Timing](#timing), [Cron syntax](#cron-syntax), [catch-up](#on-time-late-and-catch-up), [overlap](#overlap) and
 [jitter](#jitter).
 
+`ScheduleOptions` is the literal of a schedule in code and in the database alike: the same object goes to
+`defineSchedule` and to [`sqlane.schedules.create`](#sqlaneschedulescreate-and-createmany) or
+[`upsert`](#sqlaneschedulesupsert-and-upsertmany), so a schedule moves between them by copy and paste.
+
 **Returns** a frozen `ScheduleDefinition<P>`: `{ lane, key, timing, payload, labels, catchUp, overlap, jitter }`,
 `payload` as a frozen JSON copy.
 
 **Errors.** `defineSchedule` throws `ConfigError` (message prefix `defineSchedule("<lane>")`) when:
 
-- `lane` is not a lane definition, an option is unknown, or `catchUp` or `overlap` has another value;
+- `lane` is not a lane definition, an option is unknown (also one set to `undefined`), or `catchUp` or `overlap` has
+  another value;
+- `payload` is missing: `defineSchedule("<lane>"): "payload" is required: pass {} for none`;
 - `key` is missing, or not 1–64 printable ASCII characters without a space at either end;
-- `timing` is missing, has not exactly one of `cron` and `every`, or has `timeZone` with `every`;
+- `timing` is missing, has an unknown key (also one set to `undefined`), has not exactly one of `cron` and `every`, or
+  has `timeZone` with `every`;
 - `cron` is invalid or never fires in the next 50 years, such as `'0 0 30 2 *'`; `timeZone` is unknown;
 - `every` is under `'1s'` or over `'1d'`;
 - `jitter` is not positive, over `'1d'`, or over `every`;
 - a label name or value is invalid, or there are more than 16;
 - `payload` does not survive `JSON.stringify`.
+
+A positional call `defineSchedule(lane, options)` throws `ConfigError`:
+`defineSchedule(): takes one object: defineSchedule({ lane, key, timing, payload, ...settings })`.
 
 [`runner.mount()`](#runnermount) throws `ConfigError` when sqlane would refuse the schedule's job, such as a payload
 larger than `maxPayloadBytes`, or when the runner already mounts a schedule with the same lane and key.
@@ -884,7 +938,8 @@ larger than `maxPayloadBytes`, or when the runner already mounts a schedule with
 **Example**
 
 ```ts
-export const nightlyReport = defineSchedule(buildReport, {
+export const nightlyReport = defineSchedule({
+    lane: buildReport,
     key: 'nightly',
     timing: { cron: '0 3 * * *', timeZone: 'Europe/Berlin' },
     payload: { reportId: 'nightly' },
@@ -893,35 +948,41 @@ export const nightlyReport = defineSchedule(buildReport, {
 runner.mount([buildReportHandler, nightlyReport]); // in the worker
 ```
 
-### `defineScheduleFiring`
+### `defineDatabaseScheduleFiring`
 
 Makes a runner fire the database-defined schedules of a lane, without a handler of it: their jobs wait for the
-runners that handle the lane.
+runners that handle the lane. Code-defined schedules fire where they are mounted.
 
 ```ts
-defineScheduleFiring<J extends LaneDefinition>(lane: J): ScheduleFiring<HandlerPayload<J>>
+defineDatabaseScheduleFiring<J extends LaneDefinition>(
+    options: DatabaseScheduleFiringOptions<J>,
+): DatabaseScheduleFiring<HandlerPayload<J>>
+
+type DatabaseScheduleFiringOptions<J extends LaneDefinition = LaneDefinition> = { lane: J };
 ```
 
-**Returns** a frozen `ScheduleFiring`: `{ lane }`, a part of [`runner.mount`](#runnermount).
+**Returns** a frozen `DatabaseScheduleFiring`: `{ lane }`, a part of [`runner.mount`](#runnermount).
 
-**Errors.** `ConfigError` when `lane` is not a lane definition.
+**Errors.** `ConfigError` (message prefix `defineDatabaseScheduleFiring()`) when `lane` is not a lane definition, or an
+option is unknown. A lane alone, `defineDatabaseScheduleFiring(lane)`, throws `ConfigError`:
+`defineDatabaseScheduleFiring(): takes one object: defineDatabaseScheduleFiring({ lane })`.
 
 **Notes**
 
 - **Who fires a database-defined schedule.** A started runner that mounts a handler of its lane, or
-  `defineScheduleFiring(lane)`. Mount it in a service that stays up when the lane's workers scale to zero.
+  `defineDatabaseScheduleFiring({ lane })`. Mount it in a service that stays up when the lane's workers scale to zero.
 - **No row, no cost.** A runner reads the soonest due time of its lanes once per poll, on a write's wake, and at that
   time. Lanes without database-defined schedules cost nothing more.
 - **The lane definition** of the firing runner builds the jobs, as a handler's would.
-- [`runner.getStatus(lane).firesDatabaseSchedules`](#runnergetstatus) is `true` when a handler or a firing of the lane
-  is mounted.
+- [`runner.getLaneStatus({ lane }).firesDatabaseSchedules`](#runnergetlanestatus-and-getschedulestatus) is `true` when
+  a handler or a firing of the lane is mounted.
 
 **Example**
 
 ```ts
-import { defineScheduleFiring } from '@sqlane/core';
+import { defineDatabaseScheduleFiring } from '@sqlane/core';
 
-schedulerRunner.mount([defineScheduleFiring(buildReport)]); // a service that stays up
+schedulerRunner.mount([defineDatabaseScheduleFiring({ lane: buildReport })]); // a service that stays up
 ```
 
 ### `nextScheduledTimes`
@@ -929,20 +990,21 @@ schedulerRunner.mount([defineScheduleFiring(buildReport)]); // a service that st
 The next scheduled times of a timing, for display or to check user input. No database.
 
 ```ts
-nextScheduledTimes(options: { timing, count?, after? }): Date[]
+nextScheduledTimes(params: NextScheduledTimesParams): Date[]
 ```
 
-| Option   | Type                                       | Default  | Description                              |
-| -------- | ------------------------------------------ | -------- | ---------------------------------------- |
-| `timing` | `ScheduleTiming` \| `StoredScheduleTiming` | required | An input timing, or a record's `timing`. |
-| `count`  | integer, 1–100                             | `1`      | How many times.                          |
-| `after`  | `Date`                                     | now      | The times are strictly after it.         |
+| Parameter | Type                                       | Default  | Description                              |
+| --------- | ------------------------------------------ | -------- | ---------------------------------------- |
+| `timing`  | `ScheduleTiming` \| `StoredScheduleTiming` | required | An input timing, or a record's `timing`. |
+| `count`   | integer, 1–100                             | `1`      | How many times.                          |
+| `after`   | `Date`                                     | now      | The times are strictly after it.         |
 
 **Returns** instants, soonest first; fewer than `count` only when the timing has no more. It ignores pauses and
 jitter. An input `{ every }` counts from `after`.
 
-**Errors.** `InvalidScheduleError` (`invalidFields`) for an invalid timing, or a stored one this version cannot read
-(`cron` and `every` both `null`); `InvalidOptionsError` for `count`, `after` or an unknown option.
+**Errors.** `InvalidScheduleError` (`invalidFields`) for an invalid timing, such as one with an unknown key (also one
+set to `undefined`), or a stored one this version cannot read (`cron` and `every` both `null`); `InvalidParamsError`
+for `count`, `after` or an unknown param.
 
 **Example**
 
@@ -967,7 +1029,7 @@ backoffDelay(params: { rule, attempt }): number
 **Returns** an integer of milliseconds: what sqlane would wait after `attempt` if `rule` were the lane's backoff. The
 rule's jitter applies, `0.2` unless it sets one; with `jitter: 0` the result is exact.
 
-**Errors.** `InvalidOptionsError` (message prefix `backoffDelay`) when a param is missing or unknown, `rule` is not a
+**Errors.** `InvalidParamsError` (message prefix `backoffDelay`) when a param is missing or unknown, `rule` is not a
 valid rule, a function included, or `attempt` is not an integer ≥ 1. In a backoff function, that error is a throw:
 the job retries after the default backoff.
 
@@ -981,7 +1043,8 @@ backoffDelay({ rule: { type: 'exponential', delay: '5s', maxDelay: '1h' }, attem
 ## sqlane instance
 
 The sqlane instance that [`createSqlane`](#createsqlane) returns enqueues jobs, reads and changes them, and manages the
-tables. It needs no runner, so a web process or a script uses it alone. It works before
+tables. Its namespaces have the types `SqlaneJobs<C>`, `SqlaneLanes<C>`, `SqlaneSchedules<C>` and `SqlaneSchema`. It
+needs no runner, so a web process or a script uses it alone. It works before
 [`runner.start()`](#runnerstart) and, except for `createRunner` and schema changes, after
 [`sqlane.close()`](#sqlaneclose).
 
@@ -1010,7 +1073,7 @@ createSqlane<C>(options: SqlaneOptions<C>): Sqlane<C>
 **`adapter`** fixes `C`: the connections and transactions that `enqueue` accepts. sqlane claims jobs (a runner claims
 a job when it takes a due one to run it) and writes results through its pool.
 
-**`defaults`.** Each omitted field keeps its built-in default. Lanes and enqueue options override
+**`defaults`.** Each omitted field keeps its built-in default. Lanes and enqueue settings override
 them; see [Where job options come from](#where-job-options-come-from).
 
 | Field         | Type                         | Built-in default                                            |
@@ -1021,8 +1084,8 @@ them; see [Where job options come from](#where-job-options-come-from).
 | `retention`   | `{ completed?, failed? }`    | `{ completed: '1h', failed: '30d' }`, each field on its own |
 | `timeout`     | [`Duration`](#durations) > 0 | none: an attempt may run without end                        |
 
-**`logger`.** Methods `debug`, `info`, `warn` and `error`, each `(object: object, message?: string)`, so pino fits as
-it is. [`createRunner`](#createrunner) can give the runner its own.
+**`logger`.** Methods `debug`, `info`, `warn` and `error`, each `(object: object, message?: string)` (the type
+`LogFn`), so pino fits as it is. [`createRunner`](#createrunner) can give the runner its own.
 
 | Level   | What sqlane logs                                                                                     |
 | ------- | ---------------------------------------------------------------------------------------------------- |
@@ -1061,15 +1124,21 @@ export const sqlane = createSqlane({
 Adds one job to a lane, in your transaction or in a short transaction of its own.
 
 ```ts
-sqlane.enqueue(connection, lane, payload, options?): Promise<{ id: string, created: boolean }>
+sqlane.enqueue(params: EnqueueParams): Promise<EnqueueResult>
 ```
 
-| Parameter    | Type                                                  | Description                                                |
-| ------------ | ----------------------------------------------------- | ---------------------------------------------------------- |
-| `connection` | a pool, an ORM instance, or a client in a transaction | Where sqlane writes the job.                               |
-| `lane`       | a lane definition                                     | The job's lane, as [`defineLane`](#definelane) returns it. |
-| `payload`    | JSON value                                            | The data that the handler receives.                        |
-| `options`    | `EnqueueOptions`                                      | Settings for this job only; see below.                     |
+| Parameter        | Type                                                  | Description                                                                         |
+| ---------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `connection`     | a pool, an ORM instance, or a client in a transaction | Required. Where sqlane writes the job.                                              |
+| `lane`           | a lane definition                                     | Required. The job's lane, as [`defineLane`](#definelane) returns it.                |
+| `payload`        | JSON value                                            | Required. The data that the handler receives; `{}` when there is nothing to send.   |
+| the job settings | see below                                             | Optional, beside the others: `dedupeKey`, `delay` or `runAt`, overrides, `replyTo`. |
+
+The type of the params is `EnqueueParams<C, J>`: `{ connection, lane, payload }` and the job settings,
+`EnqueueSettings` (`JobSettings` with `dedupeKey` and `replyTo`). A setting set to `undefined` counts as absent; its
+type takes `undefined` too, also under `exactOptionalPropertyTypes`. An unknown key is an `InvalidParamsError`, and so
+are the call-level keys that are reserved for later releases: `jobs`, `mode` and every `if…` key, whatever their value,
+`undefined` too.
 
 **`connection`** decides when the job becomes visible:
 
@@ -1077,15 +1146,17 @@ sqlane.enqueue(connection, lane, payload, options?): Promise<{ id: string, creat
   the client: sqlane cannot always tell, and a client outside a transaction is not supported.
 - A pool, or an ORM instance outside a transaction: at once; sqlane commits the job in a short transaction of its own.
 
-Every method that takes a `connection` takes these; see [What `enqueue` accepts](adapters.md#what-enqueue-accepts).
+It is required: `undefined` or `null` is an `InvalidParamsError` before any query. Every method that takes a
+`connection` takes these; see [What `enqueue` accepts](adapters.md#what-enqueue-accepts).
 
-**`payload`** must survive `JSON.stringify`, without lone surrogates or NUL characters, within
-[`maxPayloadBytes`](#createsqlane). The handler gets a JSON round trip: a `Date` arrives as a string. A typed lane,
-such as `defineLane<{ userId: number }>(…)`, lets TypeScript check it.
+**`payload`** is required for every lane, typed or not: write `payload: {}` when there is nothing to send. It must
+survive `JSON.stringify`, without lone surrogates or NUL characters, within [`maxPayloadBytes`](#createsqlane). The
+handler gets a JSON round trip: a `Date` arrives as a string. A typed lane, such as
+`defineLane<{ userId: number }>(…)`, lets TypeScript check it; a lane without a payload type takes any JSON value.
 
-**Options.** All optional; an unknown option is an error.
+**Job settings.** All optional.
 
-| Option                    | Type                             | Description                                                                     |
+| Setting                   | Type                             | Description                                                                     |
 | ------------------------- | -------------------------------- | ------------------------------------------------------------------------------- |
 | `dedupeKey`               | `string`                         | Gives the job a fixed id, so a second enqueue with it adds nothing.             |
 | `delay`                   | [Duration](#durations)           | How long the job waits before it may start; default `0`.                        |
@@ -1097,35 +1168,39 @@ such as `defineLane<{ userId: number }>(…)`, lets TypeScript check it.
 | `globalRateLimits`        | array of limits or limit keys    | Replaces the lane's global rate limits; `[]` clears them.                       |
 | `replyTo`                 | `{ lane, correlation? } \| null` | Where the job's end is sent: see [Replies and progress](#replies-and-progress). |
 
-An omitted option comes from [the lane or `defaults`](#where-job-options-come-from). `backoff`, `timeout`,
+An omitted setting comes from [the lane or `defaults`](#where-job-options-come-from). `backoff`, `timeout`,
 `failureLane` and `fairGroup` are lane settings only.
 
-**Returns** a promise of `{ id, created }`:
-
-| Field     | Type      | Description                                                           |
-| --------- | --------- | --------------------------------------------------------------------- |
-| `id`      | `string`  | The job id: `<lane>:<dedupeKey>`, or a new ULID without a dedupe key. |
-| `created` | `boolean` | `true` only when this call added the job.                             |
+**Returns** a promise of an [`EnqueueResult`](#enqueueresult), `{ id, created }`: the job id, and `true` only when
+this call added the job.
 
 **Errors.** `enqueue` checks everything before it writes, so a rejected call adds no job.
 
-| Error                          | When                                                                                     |
-| ------------------------------ | ---------------------------------------------------------------------------------------- |
-| `InvalidOptionsError`          | The lane, payload, an option, the dedupe key or the lane's fair group result is invalid. |
-| `InvalidOptionsError`          | `replyTo` is invalid; see the notes.                                                     |
-| `PayloadTooLargeError`         | The payload JSON is larger than `maxPayloadBytes`.                                       |
-| `InvalidConcurrencyLimitError` | A global concurrency limit or its limit key is invalid, or the job has more than 10.     |
-| `InvalidRateLimitError`        | A global rate limit is invalid, or the job has more than 10 limit keys in all.           |
+| Error                          | When                                                                                                                               |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `InvalidParamsError`           | `connection` is `undefined` or `null`, `payload` is `undefined`, a key is unknown or reserved, or the call is positional.          |
+| `InvalidParamsError`           | The lane, payload, a setting, the dedupe key or the lane's fair group result is invalid.                                           |
+| `InvalidParamsError`           | `replyTo` is invalid; see the notes.                                                                                               |
+| `PayloadTooLargeError`         | The payload JSON is larger than `maxPayloadBytes`.                                                                                 |
+| `InvalidConcurrencyLimitError` | A global concurrency limit or its limit key is invalid, or the job has more than 10.                                               |
+| `InvalidRateLimitError`        | A global rate limit is invalid, or the job has more than 10 limit keys in all.                                                     |
+| `SchemaNotReadyError`          | A table, column or index of sqlane is missing (`reason: 'missing_migrations'`), with the driver's error as `cause`; see the notes. |
 
-Errors from the database, the driver or the lane's `fairGroup` function pass through unchanged. See [Errors](#errors).
+Other errors from the database, the driver or the lane's `fairGroup` function pass through unchanged. See
+[Errors](#errors).
 
 **Notes**
 
+- **A positional call.** `enqueue(connection, lane, payload, options)` rejects with an `InvalidParamsError` that
+  names the one-object form: `enqueue(): takes one object: enqueue({ connection, lane, payload, ...settings })`.
+- **A missing table.** Run [`schema.migrate`](#sqlaneschemamigrate). For a job with a fair group, the message of
+  the `SchemaNotReadyError` names the migration `0011_fair_groups`.
 - **Dedupe key.** 1 to 120 printable ASCII characters, no leading or trailing space, not starting with `schedule:`.
   The same dedupe key in two lanes gives two jobs.
-- **An existing job.** When a job with the same id exists, in any status, `enqueue` ignores the call's options and
-  returns `{ id, created: false }`. The id is free again once the job is removed or cleaned up. `replyTo` is ignored
-  too: the existing job keeps its own reply address, or none. Put what identifies the requester in the dedupe key.
+- **An existing job.** When a job with the same id exists, in any status, `enqueue` ignores the call's settings and
+  payload and returns `{ id, created: false }` (a [dedupe hit](#enqueueresult)). The id is free again once the job is
+  removed or cleaned up. `replyTo` is ignored too: the existing job keeps its own reply address, or none. Put what
+  identifies the requester in the dedupe key.
 - **`replyTo.lane`** is a lane definition of the same tables (database and `tablePrefix`). It is not the job's own
   lane, and has no global limits and no fair group. Its `R` must match the job lane's `R`; any lane accepts an untyped
   reply lane.
@@ -1136,14 +1211,25 @@ Errors from the database, the driver or the lane's `fairGroup` function pass thr
   [Concurrency and rate limits](#concurrency-and-rate-limits) and [Fair groups](#fair-groups).
 - **Waking runners.** A new job wakes the lane's runners: in this process at once, in others through [`hint`](#hint)
   or PostgreSQL `notify`, else at their next poll. After `sqlane.close()`, other processes are not woken.
+- **A generic wrapper.** A function generic over the lane that takes an `EnqueueParams<C, J>` passes it to `enqueue`
+  without type arguments, and so do wrappers over `EnqueueManyParams<C, J>`, `EnqueueManyJob<J>[]` and
+  `ForwardReplyParams<J>`: import these types from `@sqlane/core`. A job spread into new params with a generic lane,
+  `enqueue({ connection, lane, ...job })`, needs the lane type: `enqueue<J>(…)`.
 
 **Example**
 
 ```ts
 await client.query('BEGIN');
 await client.query('INSERT INTO users (id, email) VALUES ($1, $2)', [userId, email]);
-const { id, created } = await sqlane.enqueue(client, sendWelcome, { userId }, { dedupeKey: `welcome-${userId}` });
+const { id, created } = await sqlane.enqueue({
+    connection: client,
+    lane: sendWelcome,
+    payload: { userId },
+    dedupeKey: `welcome-${userId}`,
+});
 await client.query('COMMIT');
+
+await sqlane.enqueue({ connection: pool, lane: nightlyCleanup, payload: {} }); // no payload type: still required
 ```
 
 ### `sqlane.enqueueMany`
@@ -1151,36 +1237,48 @@ await client.query('COMMIT');
 Adds many jobs of one lane in one call, in your transaction or in a short transaction of its own.
 
 ```ts
-sqlane.enqueueMany(connection, lane, items): Promise<{ id: string, created: boolean }[]>
+sqlane.enqueueMany(params: EnqueueManyParams): Promise<EnqueueResult[]>
 ```
 
-| Parameter    | Type                                                  | Description                                                       |
-| ------------ | ----------------------------------------------------- | ----------------------------------------------------------------- |
-| `connection` | a pool, an ORM instance, or a client in a transaction | Where sqlane writes the jobs, as in `enqueue`.                    |
-| `lane`       | a lane definition                                     | The lane of every job.                                            |
-| `items`      | array of `{ payload, options? }`                      | One entry per job, with the rules of [`enqueue`](#sqlaneenqueue). |
+| Parameter    | Type                                                  | Description                                                                                                       |
+| ------------ | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `connection` | a pool, an ORM instance, or a client in a transaction | Required. Where sqlane writes the jobs, as in `enqueue`.                                                          |
+| `lane`       | a lane definition                                     | Required. The lane of every job: one lane per call.                                                               |
+| `jobs`       | array of `EnqueueManyJob`                             | Required. One entry per job: `{ payload, ...settings }`, the params of `enqueue` without `connection` and `lane`. |
 
-**Returns** one `{ id, created }` per item, in order. An empty `items` returns `[]`.
+A job is an `enqueue` call minus `connection` and `lane`: it spreads into one, `enqueue({ connection, lane, ...job })`.
+Its `payload` is required, and its settings sit beside it, as in [`enqueue`](#sqlaneenqueue). A job has no `lane` of
+its own: the key is unknown.
 
-**Errors.** Every item is checked before any write, so one bad item adds no job. `InvalidOptionsError` when `items`
-is not an array; each item can raise the errors of `enqueue`.
+**Returns** one [`EnqueueResult`](#enqueueresult) per job, in order. An empty `jobs` returns `[]`.
+
+**Errors.** Every job is checked before any write, so one bad job adds no job. `InvalidParamsError` when
+`connection` is missing (also with `jobs: []`), when `jobs` is not an array, when a job has an unknown key, or has the
+key `options` (the message says to put the settings beside `payload`), or when the call is positional,
+`enqueueMany(connection, lane, items)`; each job can raise the errors of `enqueue`. The message of a job's error names
+its index: `enqueueMany("send_email"): jobs[3]: …`.
 
 **Notes**
 
 - **The connection.** All jobs commit or roll back together: with your transaction, or in one of sqlane's own.
-- **Dedupe keys.** When items share a dedupe key, the first adds the job; later ones, and items whose job already
+- **Dedupe keys.** When jobs share a dedupe key, the first adds the job; later ones, and jobs whose job already
   exists, get `created: false`.
 - **Waking runners.** At least one new job wakes the lane's runners once.
-- **One lane per call.** For several lanes, make one call per lane in the same transaction. Likewise, all items of
+- **One lane per call.** For several lanes, make one call per lane in the same transaction. Likewise, all jobs of
   one call share one reply lane type: make one call per reply lane type.
+- **Payload types.** On a lane without a payload type, one call may mix payloads, such as `{ a: 1 }`, `{ b: 'x' }`
+  and `1`, inline or in an array built before the call; each is checked as JSON. In a prebuilt array whose payloads
+  differ in a nested object, annotate the array: `const jobs: EnqueueManyJob<typeof lane>[] = …`.
 
 **Example**
 
 ```ts
-await sqlane.enqueueMany(trx, syncUser, users.map(user => ({
-    payload: { userId: user.id },
-    options: { dedupeKey: `user-${user.id}` },
-})));
+const results = await sqlane.enqueueMany({
+    connection: trx,
+    lane: syncUser,
+    jobs: users.map(user => ({ payload: { userId: user.id }, dedupeKey: `user-${user.id}`, maxAttempts: 5 })),
+});
+const added = results.filter(result => result.created).length;
 ```
 
 ### `sqlane.jobs.get`
@@ -1188,8 +1286,10 @@ await sqlane.enqueueMany(trx, syncUser, users.map(user => ({
 Reads one job by its id, with its payload.
 
 ```ts
-sqlane.jobs.get<P = any>(jobId: string): Promise<JobRecord<P> | null>
+sqlane.jobs.get<P = any>(params: JobGetParams): Promise<JobRecord<P> | null>
 ```
+
+`JobGetParams`:
 
 | Parameter | Type     | Description                                                        |
 | --------- | -------- | ------------------------------------------------------------------ |
@@ -1197,8 +1297,10 @@ sqlane.jobs.get<P = any>(jobId: string): Promise<JobRecord<P> | null>
 
 **Returns** a [`JobRecord`](#jobrecord-and-joberror), or `null` when no job has this id (also after cleanup).
 
-**Errors.** `InvalidOptionsError` when `jobId` is not a string. Database and driver errors pass through. See
-[Errors](#errors).
+**Errors.** `InvalidParamsError` when `jobId` is not a string, a key is unknown, or the call is positional,
+`jobs.get(jobId)`: `jobs.get(): takes one object: jobs.get({ jobId })`. `SchemaNotReadyError`
+(`reason: 'missing_migrations'`, the driver's error as `cause`) when a table, column or index of sqlane is missing.
+Other database and driver errors pass through. See [Errors](#errors).
 
 **Notes**
 
@@ -1214,7 +1316,7 @@ sqlane.jobs.get<P = any>(jobId: string): Promise<JobRecord<P> | null>
 **Example**
 
 ```ts
-const job = await sqlane.jobs.get<{ reportId: string }>(reportJobId);
+const job = await sqlane.jobs.get<{ reportId: string }>({ jobId: reportJobId });
 ```
 
 ### `sqlane.jobs.list`
@@ -1222,11 +1324,17 @@ const job = await sqlane.jobs.get<{ reportId: string }>(reportJobId);
 Lists the jobs of one lane, or of one reply lane across all lanes, newest first, one page at a time.
 
 ```ts
-sqlane.jobs.list<J extends LaneDefinition | string>(
-    filter: JobFilter<J>,
-    options?: ListJobsOptions,
-): Promise<JobPage<HandlerPayload<J>>>
+sqlane.jobs.list<J extends LaneDefinition | string>(params: JobListParams<J>): Promise<JobPage<HandlerPayload<J>>>
 ```
+
+`JobListParams`:
+
+| Parameter        | Type               | Default  | Description                                                    |
+| ---------------- | ------------------ | -------- | -------------------------------------------------------------- |
+| `filter`         | `JobFilter`, below | required | Which jobs.                                                    |
+| `pageSize`       | integer, 1–1000    | `100`    | The most jobs on one page.                                     |
+| `cursor`         | `string \| null`   | `null`   | The previous page's `nextCursor`; `null` reads the first page. |
+| `includePayload` | `boolean`          | `false`  | Adds each job's `payload` to its record.                       |
 
 **Filter**
 
@@ -1237,14 +1345,6 @@ sqlane.jobs.list<J extends LaneDefinition | string>(
 | `status`      | [`JobStatus`](#job-lifecycle) or a list of statuses | every status                 | Keeps only jobs with one of these statuses.                            |
 | `scheduleKey` | `string`                                            | none                         | With `lane`: keeps only the jobs of the lane's schedule with this key. |
 
-**Options**
-
-| Option           | Type             | Default | Description                                                    |
-| ---------------- | ---------------- | ------- | -------------------------------------------------------------- |
-| `limit`          | integer, 1–1000  | `100`   | The most jobs on one page.                                     |
-| `cursor`         | `string \| null` | `null`  | The previous page's `nextCursor`; `null` reads the first page. |
-| `includePayload` | `boolean`        | `false` | Adds each job's `payload` to its record.                       |
-
 **Returns** a page:
 
 | Field        | Type                                     | Description                                         |
@@ -1252,16 +1352,22 @@ sqlane.jobs.list<J extends LaneDefinition | string>(
 | `jobs`       | [`JobRecord[]`](#jobrecord-and-joberror) | The jobs of the page, newest first.                 |
 | `nextCursor` | `string \| null`                         | The next page's cursor, or `null` on the last page. |
 
-**Errors.** `list` rejects with `InvalidOptionsError` when:
+**Errors.** `list` rejects with `InvalidParamsError` when:
 
-| Argument                              | Invalid when                                                                        |
-| ------------------------------------- | ----------------------------------------------------------------------------------- |
-| `filter` or `options`                 | Not an object, or has an unknown field; a known field set to `undefined` is absent. |
-| `lane`, `replyLane` or `status`       | `lane` is missing without `replyLane`, or `lane` or `replyLane` is invalid.         |
-| `status`                              | `status` holds an unknown status, is empty or repeats one.                          |
-| `limit`, `includePayload` or `cursor` | A value is invalid, or `cursor` is not from `list` or belongs to another filter.    |
+| Argument                                 | Invalid when                                                                              |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `params` or `filter`                     | Not an object, or has an unknown field; a known field set to `undefined` is absent.       |
+| the call                                 | A positional call `jobs.list(filter, options)`, a filter key beside `filter`, or `limit`. |
+| `lane`, `replyLane` or `status`          | `lane` is missing without `replyLane`, or `lane` or `replyLane` is invalid.               |
+| `status`                                 | `status` holds an unknown status, is empty or repeats one.                                |
+| `pageSize`, `includePayload` or `cursor` | A value is invalid, or `cursor` is not from `list` or belongs to another filter.          |
 
-Database and driver errors pass through. See [Errors](#errors).
+The messages name the one-object form: `jobs.list(): takes one object: jobs.list({ filter, pageSize, cursor,
+includePayload })`, `jobs.list(): "lane" is a filter key: jobs.list({ filter: { lane, … } })` and
+`jobs.list: the page size is "pageSize": jobs.list({ filter, pageSize })`.
+
+It rejects with `SchemaNotReadyError` (`reason: 'missing_migrations'`, the driver's error as `cause`) when a table,
+column or index of sqlane is missing. Other database and driver errors pass through. See [Errors](#errors).
 
 **Notes**
 
@@ -1276,10 +1382,16 @@ Database and driver errors pass through. See [Errors](#errors).
 
 **Paging**
 
-- Pass each `nextCursor` as `cursor` until it is `null`. Keep the same filter: leaving out `status` differs from
-  listing all five. `limit` and `includePayload` may change.
+- Pass the same params with each `nextCursor` as `cursor` (`params = { ...params, cursor: page.nextCursor }`) until
+  it is `null`. Keep the same filter: leaving out `status` differs from listing all five. `pageSize` and
+  `includePayload` may change.
+- **TypeScript.** Declare the params with their type (`let params: JobListParams<typeof lane>`) and reassign them, as
+  in the example: TypeScript infers `page`. A loop that builds each call's params from the previous page's cursor
+  (`list({ ...params, cursor })` with `cursor = page.nextCursor`) needs `page` annotated (`JobPage<…>`): `list` is
+  generic, so TypeScript would infer `page` and `cursor` from each other (error TS7022 under `noImplicitAny`, an
+  `any` page without it).
 - A cursor is opaque and works from any process on the same tables. It grants nothing: not an access token.
-- A page may hold fewer jobs than `limit`, even none, while `nextCursor` is set.
+- A page may hold fewer jobs than `pageSize`, even none, while `nextCursor` is set.
 - Each page applies `status` when read, and holds only jobs after the previous page's last. A job enqueued while you
   page shows only on a new first page.
 
@@ -1287,17 +1399,20 @@ Database and driver errors pass through. See [Errors](#errors).
 
 ```ts
 // The steps of this client's requests that run now, with their progress
-const { jobs } = await sqlane.jobs.list({ replyLane: invoiceRendered, status: 'running' });
+const { jobs } = await sqlane.jobs.list({ filter: { replyLane: invoiceRendered, status: 'running' } });
 
-let cursor: string | null = null;
-do {
-    // The annotation keeps TypeScript from inferring page and cursor from each other
-    const page: JobPage<{ reportId: string }> = await sqlane.jobs.list(
-        { lane: buildReport, status: 'failed' },
-        { limit: 50, cursor },
-    );
-    cursor = page.nextCursor;
-} while (cursor !== null);
+// The failed reports with their payloads, 50 at a time
+let params: JobListParams<typeof buildReport> = {
+    filter: { lane: buildReport, status: 'failed' },
+    pageSize: 50,
+    includePayload: true,
+};
+for (;;) {
+    const page = await sqlane.jobs.list(params);
+    for (const job of page.jobs) console.log(job.id, job.payload?.reportId);
+    if (page.nextCursor === null) break;
+    params = { ...params, cursor: page.nextCursor };
+}
 ```
 
 ### `sqlane.jobs.retry`, `rerun`, `cancel` and `remove`
@@ -1319,17 +1434,18 @@ sqlane.jobs.remove(params: BulkParams): Promise<BulkResult>
 | `cancel` | `pending`, `blocked`                        | both                           |
 | `remove` | `pending`, `blocked`, `completed`, `failed` | all four                       |
 
-**Parameters.** One object. Pass exactly one of `jobIds` and `matching`. `undefined` counts as absent.
+**Parameters.** One object: `RetryParams` for `retry`, `BulkParams` for the others, both a `JobTargets` with more
+fields. Pass exactly one of `jobIds` and `matching`. `undefined` counts as absent.
 
-| Parameter               | Type                                                  | Default    | Description                                                         |
-| ----------------------- | ----------------------------------------------------- | ---------- | ------------------------------------------------------------------- |
-| `connection`            | a pool, an ORM instance, or a client in a transaction | required   | Where the call runs; see Transactions below.                        |
-| `jobIds`                | `string[]`                                            | —          | Full job ids, 1 to 1000 distinct ones; repeats count once.          |
-| `matching`              | `JobScope`                                            | —          | Every job that matches when the call runs; see below.               |
-| `mode`                  | `'atomic'` \| `'batches'`                             | `'atomic'` | One transaction, or one per batch of up to 1000 jobs.               |
-| `strict`                | `boolean`                                             | `false`    | With `jobIds`: rejects the whole call when any id would be ignored. |
-| `includeAffectedJobIds` | `boolean`                                             | `false`    | Adds the changed jobs' ids to the result.                           |
-| `budget`                | `'reset'` \| `'one_more'`                             | `'reset'`  | `retry` only; see [`retry`](#sqlanejobsretry).                      |
+| Parameter               | Type                                                  | Default    | Description                                                                   |
+| ----------------------- | ----------------------------------------------------- | ---------- | ----------------------------------------------------------------------------- |
+| `connection`            | a pool, an ORM instance, or a client in a transaction | required   | Where the call runs; see Transactions below.                                  |
+| `jobIds`                | `string[]`                                            | —          | Full job ids, 1 to 1000 distinct ones; repeats count once.                    |
+| `matching`              | `JobScope`                                            | —          | Every job that matches when the call runs; see below.                         |
+| `mode`                  | `'atomic'` \| `'batches'`                             | `'atomic'` | One transaction, or one per batch of up to 1000 jobs.                         |
+| `ifIgnored`             | `'report'` \| `'throw'`                               | `'report'` | With `jobIds`: `'throw'` rejects the whole call when any id would be ignored. |
+| `includeAffectedJobIds` | `boolean`                                             | `false`    | Adds the changed jobs' ids to the result.                                     |
+| `budget`                | `'reset'` \| `'one_more'`                             | `'reset'`  | `retry` only; see [`retry`](#sqlanejobsretry).                                |
 
 `connection` is required, except with `mode: 'batches'`. That mode takes `matching` and no `connection`: it runs on
 sqlane's own pool. An id that cannot be a job id finds no job, as with [`jobs.get`](#sqlanejobsget).
@@ -1350,7 +1466,7 @@ sqlane's own pool. An id that cannot be a job id finds no job, as with [`jobs.ge
 | `affectedJobIds` | `string[]`         | The changed jobs' ids, unordered; only with `includeAffectedJobIds`. |
 | `ignoredJobs`    | `BulkIgnoredJob[]` | With `jobIds`: each unchanged id, in order of first appearance.      |
 
-`BulkIgnoredJob`:
+`BulkIgnoredJob` (exported from `@sqlane/core`):
 
 | Field    | Type                                          | Description                                                                             |
 | -------- | --------------------------------------------- | --------------------------------------------------------------------------------------- |
@@ -1362,15 +1478,16 @@ More reasons may come in a minor version: handle an unknown `reason`.
 
 **Errors.**
 
-| Error                 | When                                                                              |
-| --------------------- | --------------------------------------------------------------------------------- |
-| `InvalidOptionsError` | A parameter is missing, invalid or unknown, or two parameters do not go together. |
-| `IgnoredJobsError`    | `strict` is `true` and the call would ignore some ids. The call changed nothing.  |
+| Error                 | When                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `InvalidParamsError`  | A parameter is missing, invalid or unknown, or two parameters do not go together.                                   |
+| `IgnoredJobsError`    | `ifIgnored` is `'throw'` and the call would ignore some ids. The call changed nothing.                              |
+| `SchemaNotReadyError` | A table, column or index of sqlane is missing (`reason: 'missing_migrations'`), with the driver's error as `cause`. |
 
-`IgnoredJobsError` has the code `IGNORED_JOBS` and an `ignoredJobs` list. Database and driver errors pass through.
+`IgnoredJobsError` has the code `IGNORED_JOBS` and an `ignoredJobs` list. Other database and driver errors pass through.
 See [Errors](#errors). Parameters that do not go together: both or neither of `jobIds` and `matching`; no
-`connection` without `mode: 'batches'`; `mode: 'batches'` with `jobIds` or `connection`; `strict` with `matching`;
-`budget` with `rerun`, `cancel` or `remove`. A second argument, such as an options object, is an `InvalidOptionsError`
+`connection` without `mode: 'batches'`; `mode: 'batches'` with `jobIds` or `connection`; `ifIgnored` with `matching`;
+`budget` with `rerun`, `cancel` or `remove`. A second argument, such as an options object, is an `InvalidParamsError`
 too.
 
 **Transactions.**
@@ -1415,14 +1532,15 @@ cancelled or removed and counts as affected. sqlane logs a warning at once; the 
 **Notes**
 
 - A job claimed by a runner during the call is left, and reported with its new status (or `not_found`).
-- A call that is not all or nothing may have changed some jobs before it rejected. Call it again without `strict`.
+- A call that is not all or nothing may have changed some jobs before it rejected. Call it again with
+  `ifIgnored: 'report'`.
 - No runner needed: they work before `runner.start()` and after `runner.close()`.
 
 **Example**
 
 ```ts
 try {
-    await sqlane.jobs.cancel({ connection: appPool, jobIds, strict: true });
+    await sqlane.jobs.cancel({ connection: appPool, jobIds, ifIgnored: 'throw' });
 } catch (error) {
     if (error instanceof IgnoredJobsError) console.warn(error.ignoredJobs);
     else throw error;
@@ -1442,10 +1560,10 @@ Other parameters and result: see
 
 **`budget`** sets the retried job's attempts:
 
-| Value               | Effect on the job                                                                          |
-| ------------------- | ------------------------------------------------------------------------------------------ |
-| `'reset'` (default) | `attempts` and `stalls` go back to 0: full `maxAttempts` and `maxStalls` again.            |
-| `'one_more'`        | `maxAttempts` becomes `attempts + 1`; `stalls` stays and `maxStalls` rises to it if lower. |
+| Value               | Effect on the job                                                                              |
+| ------------------- | ---------------------------------------------------------------------------------------------- |
+| `'reset'` (default) | `attemptsMade` and `stalls` go back to 0: full `maxAttempts` and `maxStalls` again.            |
+| `'one_more'`        | `maxAttempts` becomes `attemptsMade + 1`; `stalls` stays and `maxStalls` rises to it if lower. |
 
 The new maximums stay: a later `'reset'` does not restore the enqueue's values.
 
@@ -1478,7 +1596,7 @@ Parameters and result: see [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobs
 
 - The job changes in place: its id, `enqueuedAt`, `startedAt`, payload, dedupe key, `maxAttempts`, `maxStalls`,
   retention and global limits stay as stored.
-- `attempts` and `stalls` go back to 0. `finishedAt`, `expiresAt` and `blockedOn` become `null`; `lastError` stays
+- `attemptsMade` and `stalls` go back to 0. `finishedAt`, `expiresAt` and `blockedOn` become `null`; `lastError` stays
   until the next error.
 - `runAt` is now, or later while an earlier run still keeps a place in a global concurrency limit key (after a
   [stall](#stalls) or a [release on close](#closing-a-runner)).
@@ -1508,7 +1626,7 @@ Parameters and result: see [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobs
 - `lastError` becomes `{ name: 'JobCancelledError', message: 'Cancelled by jobs.cancel()', code: 'JOB_CANCELLED' }`,
   without a stack. A handler may throw the same error, so only a `cancelled` [event](#events) proves a cancel; a
   cancel in your transaction emits none.
-- `attempts` and the payload stay, so `retry` can run the job again. No failure job is added.
+- `attemptsMade` and the payload stay, so `retry` can run the job again. No failure job is added.
 - A job with a reply address replies an `error` with this `JobCancelledError`.
 
 **Example**
@@ -1543,39 +1661,53 @@ await sqlane.jobs.remove({ connection: appPool, jobIds: [`send_email:welcome-${u
 
 ### `sqlane.jobs.keyStats`
 
-Lists the global limit keys where jobs wait, worst first, for alerts on blocked jobs or full concurrency limit keys.
+Lists the global limit keys where jobs wait, worst first, for alerts on blocked jobs or full concurrency limit keys;
+all of them, or the keys of one limit.
 
 ```ts
-sqlane.jobs.keyStats(options?: KeyStatsOptions): Promise<KeyStatsPage>
+sqlane.jobs.keyStats(params?: JobKeyStatsParams): Promise<JobKeyStatsResult>
 ```
 
-| Option    | Type                        | Default     | Description                             |
-| --------- | --------------------------- | ----------- | --------------------------------------- |
-| `limit`   | integer, 1–1000             | `100`       | The most limit keys in the result.      |
-| `type`    | `'concurrency'` \| `'rate'` | all types   | Only limit keys of this type.           |
-| `orderBy` | `'blocked'` \| `'held'`     | `'blocked'` | Which limit keys come first; see Notes. |
+`JobKeyStatsParams`:
 
-**Returns** a `KeyStatsPage`:
+| Parameter | Type                                                | Default     | Description                                    |
+| --------- | --------------------------------------------------- | ----------- | ---------------------------------------------- |
+| `limit`   | a `ConcurrencyLimit`, a `RateLimit` or a limit name | every limit | Only the limit keys of this limit; see Filter. |
+| `type`    | `'concurrency'` \| `'rate'`                         | all types   | Only limit keys of this type.                  |
+| `top`     | integer, 1–1000                                     | `100`       | The most limit keys in the result.             |
+| `orderBy` | `'blocked'` \| `'held'`                             | `'blocked'` | Which limit keys come first; see Notes.        |
 
-| Field       | Type         | Description                                                   |
-| ----------- | ------------ | ------------------------------------------------------------- |
-| `keys`      | `KeyStats[]` | The limit keys, worst first.                                  |
-| `truncated` | `boolean`    | `true` when more matched than `limit`; there is no next page. |
+**Filter.** `limit` selects the rows whose `limit` is that limit's name: all its keys, and the limit itself
+(`key: null`).
+
+- A definition matches its own type: `limit: perCustomer` returns concurrency entries only.
+- A name matches the limits of both types with that name, unless `type` narrows it. A name that no limit key uses
+  returns `{ keys: [], truncated: false }`.
+- A key of a limit (`perCustomer.key(42)`) is not a filter: find its entry by `key` in the result.
+- The filters apply first, then the order, then `top`, so the keys of other limits never take places in the result.
+
+**Returns** a `JobKeyStatsResult`:
+
+| Field       | Type         | Description                                                            |
+| ----------- | ------------ | ---------------------------------------------------------------------- |
+| `keys`      | `KeyStats[]` | The matching limit keys, worst first, at most `top`.                   |
+| `truncated` | `boolean`    | `true` when more limit keys matched than `top`; there is no next page. |
 
 **Concurrency entries.** A limit key has `max` places, each held while a job runs in it. After a [stall](#stalls) or
 a [release on close](#closing-a-runner), a place lingers a while, as the old handler may still run.
 
-| Field                | Type             | Description                                                                              |
-| -------------------- | ---------------- | ---------------------------------------------------------------------------------------- |
-| `type`               | `'concurrency'`  | The entry type.                                                                          |
-| `key`                | `string`         | The full limit key, as in `JobRecord.globalConcurrencyLimits`.                           |
-| `max`                | `number \| null` | The jobs that may run at once, or `null` when unknown.                                   |
-| `held`               | `number`         | Places held by running jobs.                                                             |
-| `lingering`          | `number`         | Places that ended runs still keep.                                                       |
-| `blocked`            | `number`         | Jobs blocked on this limit key, up to 1000.                                              |
-| `blockedTruncated`   | `boolean`        | `true` when more than 1000 are blocked.                                                  |
-| `oldestBlockedAgeMs` | `number \| null` | Now minus the oldest blocked job's `runAt`; `null` when none.                            |
-| `oldestHeldAgeMs`    | `number \| null` | Age of the oldest held or lingering place, from its run's `startedAt`; `null` when none. |
+| Field                | Type             | Description                                                                                     |
+| -------------------- | ---------------- | ----------------------------------------------------------------------------------------------- |
+| `type`               | `'concurrency'`  | The entry type.                                                                                 |
+| `limit`              | `string`         | The concurrency limit's name.                                                                   |
+| `key`                | `string \| null` | The limit key value, or `null` for the limit itself, as in `JobRecord.globalConcurrencyLimits`. |
+| `max`                | `number \| null` | The jobs that may run at once, or `null` when unknown.                                          |
+| `held`               | `number`         | Places held by running jobs.                                                                    |
+| `lingering`          | `number`         | Places that ended runs still keep.                                                              |
+| `blocked`            | `number`         | Jobs blocked on this limit key, up to 1000.                                                     |
+| `blockedTruncated`   | `boolean`        | `true` when more than 1000 are blocked.                                                         |
+| `oldestBlockedAgeMs` | `number \| null` | Now minus the oldest blocked job's `runAt`; `null` when none.                                   |
+| `oldestHeldAgeMs`    | `number \| null` | Age of the oldest held or lingering place, from its run's `startedAt`; `null` when none.        |
 
 **Rate entries.**
 
@@ -1591,8 +1723,20 @@ a [release on close](#closing-a-runner), a place lingers a while, as the old han
 
 `type` may gain members in a minor version: give a `switch` on it a `default` branch.
 
-**Errors.** `InvalidOptionsError` when an option is invalid or unknown, or for `orderBy: 'held'` with `type: 'rate'`.
-`undefined` counts as absent.
+**Errors.** `keyStats` rejects before any query with `InvalidParamsError` when:
+
+| Argument                 | Invalid when                                                                                     |
+| ------------------------ | ------------------------------------------------------------------------------------------------ |
+| the call                 | `params` is not an object or is a limit definition, or another argument follows it.              |
+| `params`                 | It has an unknown field; a known field set to `undefined` is absent.                             |
+| `limit`                  | It is a number, a key of a limit, a name that does not match the name pattern, or another value. |
+| `limit` and `type`       | The definition's type is not `type`, such as a `RateLimit` with `type: 'concurrency'`.           |
+| `orderBy`                | It is `'held'` for rate limit keys only: with `type: 'rate'` or a `RateLimit`.                   |
+| `top`, `type`, `orderBy` | `top` is not an integer from 1 to 1000, or `type` or `orderBy` is not one of its values.         |
+
+A number as `limit` gets the message `jobs.keyStats: "limit" filters by a limit; the page size is "top":
+keyStats({ top: 20 })`. `keyStats` rejects with `SchemaNotReadyError` (`reason: 'missing_migrations'`) when a table,
+column or index of sqlane is missing.
 
 **Notes**
 
@@ -1602,6 +1746,7 @@ a [release on close](#closing-a-runner), a place lingers a while, as the old han
 - **`'held'` order:** concurrency limit keys with held or lingering places, by `oldestHeldAgeMs`; then the other
   concurrency limit keys; then rate limit keys, by `oldestBlockedAgeMs`.
 - **Ties** go by stored limit key, in byte order.
+- **`top` and `truncated`** count only the limit keys that match `limit` and `type`.
 - A job counts only on the limit key in its `JobRecord.blockedOn`.
 - A job becomes `blocked` only when a runner tries to claim it, so a lane that no process runs shows nothing here: use
   `oldestDueAgeMs` of [`sqlane.lanes.stats`](#sqlanelanesstats).
@@ -1613,8 +1758,11 @@ a [release on close](#closing-a-runner), a place lingers a while, as the old han
 **Example**
 
 ```ts
-const [worst] = (await sqlane.jobs.keyStats({ limit: 10 })).keys;
+const [worst] = (await sqlane.jobs.keyStats({ top: 10 })).keys;
 if ((worst?.oldestBlockedAgeMs ?? 0) > 5 * 60_000) console.error('sqlane: jobs blocked > 5 min', worst);
+
+// The 10 customers with the oldest blocked syncs; limit: 'sync_per_customer', type: 'concurrency' does the same
+const { keys, truncated } = await sqlane.jobs.keyStats({ limit: perCustomer, top: 10 });
 ```
 
 ### `sqlane.lanes.stats`
@@ -1622,15 +1770,15 @@ if ((worst?.oldestBlockedAgeMs ?? 0) > 5 * 60_000) console.error('sqlane: jobs b
 Counts the jobs of each lane by status, for dashboards and alerts.
 
 ```ts
-sqlane.lanes.stats(): Promise<LaneStats[]>
+sqlane.lanes.stats(): Promise<LaneStatsResult>
 ```
 
-**Returns** a promise of one `LaneStats` per lane that has jobs in any status or is paused by
-[`lanes.pauseGlobally`](#sqlanelanespauseglobally-and-resumeglobally), sorted by lane name.
+**Returns** a promise of a `LaneStatsResult`, `{ lanes }`: one `LaneStats` per lane that has jobs in any status or is
+paused by [`lanes.pauseGlobally`](#sqlanelanespauseglobally-and-resumeglobally), sorted by lane name.
 
 | Field            | Type             | Description                                                                         |
 | ---------------- | ---------------- | ----------------------------------------------------------------------------------- |
-| `name`           | `string`         | The name of the lane.                                                               |
+| `lane`           | `string`         | The name of the lane.                                                               |
 | `pending`        | `number`         | The jobs that wait to run, whether their run time has come or not.                  |
 | `due`            | `number`         | The pending jobs whose run time has come; they are part of `pending`.               |
 | `blocked`        | `number`         | The jobs that wait for a full global concurrency limit key or for rate limit quota. |
@@ -1641,8 +1789,8 @@ sqlane.lanes.stats(): Promise<LaneStats[]>
 | `oldestDueAgeMs` | `number \| null` | How long the oldest due pending job has waited, in milliseconds; `null` when none.  |
 | `pausedGlobally` | `boolean`        | `true` while `lanes.pauseGlobally` holds the lane.                                  |
 
-**Errors.** `stats` rejects with `ConfigError` when the schema is not migrated. Errors from the database pass through
-unchanged.
+**Errors.** `stats` rejects with `SchemaNotReadyError` (`reason: 'missing_migrations'`) when the schema is not
+migrated. Other errors from the database pass through unchanged.
 
 **Notes**
 
@@ -1656,41 +1804,42 @@ unchanged.
 **Example**
 
 ```ts
-for (const lane of await sqlane.lanes.stats()) {
-    if (!lane.pausedGlobally && (lane.oldestDueAgeMs ?? 0) > 5 * 60_000) {
-        logger.warn(`Lane ${lane.name} has waited ${lane.oldestDueAgeMs} ms`);
+const { lanes } = await sqlane.lanes.stats();
+
+for (const row of lanes) {
+    if (!row.pausedGlobally && (row.oldestDueAgeMs ?? 0) > 5 * 60_000) {
+        logger.warn(`Lane ${row.lane} has waited ${row.oldestDueAgeMs} ms`);
     }
 }
 ```
 
-### `sqlane.lanes.groupStats`
+### `sqlane.lanes.fairGroupStats`
 
 Counts the jobs of each [fair group](#fair-groups) of one lane, worst first.
 
 ```ts
-sqlane.lanes.groupStats(lane: LaneDefinition | string, options?: GroupStatsOptions): Promise<GroupStatsPage>
+sqlane.lanes.fairGroupStats(params: LaneFairGroupStatsParams): Promise<LaneFairGroupStatsResult>
 ```
 
-| Parameter | Type                             | Description                      |
-| --------- | -------------------------------- | -------------------------------- |
-| `lane`    | a lane definition or a lane name | The lane whose groups you count. |
+`LaneFairGroupStatsParams`:
 
-| Option    | Type                         | Default       | Description                              |
-| --------- | ---------------------------- | ------------- | ---------------------------------------- |
-| `limit`   | integer, 1–1000              | `100`         | The most groups in the result.           |
-| `orderBy` | `'oldestDue'` \| `'pending'` | `'oldestDue'` | Which groups come first (see the notes). |
+| Parameter | Type                             | Default       | Description                              |
+| --------- | -------------------------------- | ------------- | ---------------------------------------- |
+| `lane`    | a lane definition or a lane name | required      | The lane whose groups you count.         |
+| `top`     | integer, 1–1000                  | `100`         | The most groups in the result.           |
+| `orderBy` | `'oldestDue'` \| `'pending'`     | `'oldestDue'` | Which groups come first (see the notes). |
 
-**Returns** a promise of `{ groups, truncated }`: `groups` holds at most `limit` `GroupStats`, worst first, and
-`truncated` is `true` when more groups matched. A `GroupStats` has `fairGroup` (`string | null`; `null` stands for the
-jobs without a group) and the `pending`, `due`, `blocked`, `running` and `oldestDueAgeMs` fields of
-[`LaneStats`](#sqlanelanesstats), for that group.
+**Returns** a promise of a `LaneFairGroupStatsResult`, `{ fairGroups, truncated }`: `fairGroups` holds at most `top`
+`FairGroupStats`, worst first, and `truncated` is `true` when more groups matched. A `FairGroupStats` has `fairGroup`
+(`string | null`; `null` stands for the jobs without a group) and the `pending`, `due`, `blocked`, `running` and
+`oldestDueAgeMs` fields of [`LaneStats`](#sqlanelanesstats), for that group.
 
 **Errors.**
 
-| Error                 | When                                                                                       |
-| --------------------- | ------------------------------------------------------------------------------------------ |
-| `InvalidOptionsError` | `lane` is neither a lane definition nor a lane name, or an option is invalid or unknown.   |
-| `ConfigError`         | The migration `0011_fair_groups` is missing: run [`schema.migrate`](#sqlaneschemamigrate). |
+| Error                 | When                                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `InvalidParamsError`  | The params are not one object, `lane` is neither a lane definition nor a lane name, or a field is invalid or unknown (`limit`: use `top`). |
+| `SchemaNotReadyError` | The migration `0011_fair_groups`, or a table, is missing (`reason: 'missing_migrations'`): run [`schema.migrate`](#sqlaneschemamigrate).   |
 
 **Notes**
 
@@ -1698,15 +1847,15 @@ jobs without a group) and the `pending`, `due`, `blocked`, `running` and `oldest
   one entry, with `fairGroup: null`.
 - **Order.** `'oldestDue'`: largest `oldestDueAgeMs` first, groups with no due job last. `'pending'`: most pending
   jobs first. Ties go by group name in byte order, with the `null` group last.
-- **No cursor.** To see more groups, raise `limit`.
+- **No cursor.** To see more groups, raise `top`.
 - **Paused lanes.** `oldestDueAgeMs` keeps growing: check `pausedGlobally` in [`lanes.stats`](#sqlanelanesstats).
 - **Cost.** It reads every unfinished job of the lane: poll it every few seconds at most. No runner is needed.
 
 **Example**
 
 ```ts
-const { groups } = await sqlane.lanes.groupStats(sendEmail, { limit: 20 });
-const late = groups.filter(group => (group.oldestDueAgeMs ?? 0) > 10 * 60_000);
+const { fairGroups } = await sqlane.lanes.fairGroupStats({ lane: sendEmail, top: 20 });
+const late = fairGroups.filter(group => (group.oldestDueAgeMs ?? 0) > 10 * 60_000);
 ```
 
 ### `sqlane.lanes.pauseGlobally` and `resumeGlobally`
@@ -1731,10 +1880,10 @@ your transaction, that work runs after your commit.
 
 | Error                 | When                                                                                                               |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `InvalidOptionsError` | `connection` or `lane` is missing, `lane` is neither a lane definition nor a lane name, or a parameter is unknown. |
-| `ConfigError`         | The schema is not migrated.                                                                                        |
+| `InvalidParamsError`  | `connection` or `lane` is missing, `lane` is neither a lane definition nor a lane name, or a parameter is unknown. |
+| `SchemaNotReadyError` | The schema is not migrated (`reason: 'missing_migrations'`).                                                       |
 
-Errors from the database or the driver pass through unchanged.
+Other errors from the database or the driver pass through unchanged.
 
 **Notes**
 
@@ -1759,11 +1908,16 @@ await sqlane.lanes.resumeGlobally({ connection: appPool, lane: sendEmail });
 ### `sqlane.schedules.create` and `createMany`
 
 Creates database-defined schedules: your app writes them at run time, such as a digest a user sets up. A runner that
-mounts a handler of the lane, or [`defineScheduleFiring`](#defineschedulefiring), fires them.
+mounts a handler of the lane, or [`defineDatabaseScheduleFiring`](#definedatabaseschedulefiring), fires them.
 
 ```ts
-sqlane.schedules.create(params: { connection, schedule, ifExists? }): Promise<ScheduleWriteResult>
-sqlane.schedules.createMany(params: { connection, schedules, ifExists?, ifInvalid? }): Promise<ScheduleWriteResult[]>
+sqlane.schedules.create(params: ScheduleCreateParams): Promise<ScheduleWriteResult>
+sqlane.schedules.createMany(params: ScheduleCreateManyParams): Promise<ScheduleWriteResult[]>
+
+type ScheduleCreateParams<C, J, P> = { connection: C, schedule: ScheduleOptions<J, P>, ifExists?: 'throw' | 'keep' };
+type ScheduleCreateManyParams<C, J, P> = {
+    connection: C, schedules: readonly ScheduleOptions<J, P>[], ifExists?: 'throw' | 'keep', ifInvalid?: 'throw' | 'report',
+};
 ```
 
 | Parameter    | Type                                                  | Default   | Description                                                                                                                                                                               |
@@ -1777,16 +1931,19 @@ sqlane.schedules.createMany(params: { connection, schedules, ifExists?, ifInvali
 
 **Errors.** A refused call writes nothing, and your transaction stays usable.
 
-| Error                        | When                                                                                                                                                                                 |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `InvalidScheduleError`       | An invalid field: `invalidFields` lists every one of every item.                                                                                                                     |
-| `ScheduleAlreadyExistsError` | `ifExists: 'throw'` and existing keys: `schedules` lists each, with its `definedIn`.                                                                                                 |
-| `InvalidOptionsError`        | A missing `connection`, an unknown parameter, two lanes or a repeated key in one call; over 1000 items: `schedules.createMany: "schedules" takes 1 to 1000 schedules, got 52000: …`. |
-| `ConfigError`                | The schema is not migrated.                                                                                                                                                          |
+| Error                        | When                                                                                                                                                                                                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `InvalidScheduleError`       | An invalid field, such as an unknown key of `timing` (also one set to `undefined`): `invalidFields` lists every one of every item.                                                                                                   |
+| `ScheduleAlreadyExistsError` | `ifExists: 'throw'` and existing keys: `schedules` lists each, with its `definedIn`.                                                                                                                                                 |
+| `InvalidParamsError`         | A missing `connection`, an unknown parameter or schedule field (also one set to `undefined`), two lanes or a repeated key in one call; over 1000 items: `schedules.createMany: "schedules" takes 1 to 1000 schedules, got 52000: …`. |
+| `SchemaNotReadyError`        | The schema is not migrated (`reason: 'missing_migrations'`).                                                                                                                                                                         |
 
-Errors from the database or the driver pass through unchanged.
+Other errors from the database or the driver pass through unchanged.
 
 #### Schedule items
+
+A schedule item is a `ScheduleOptions`, the literal of [`defineSchedule`](#defineschedule): one shape in code and in
+the database, so a schedule moves between them by copy and paste.
 
 | Field     | Type                                   | Default    | Description                                                                                                                                                                                                         |
 | --------- | -------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1810,6 +1967,10 @@ Errors from the database or the driver pass through unchanged.
 - **Concurrent creates** of one key: the second waits for the first transaction, then throws (or keeps), or creates
   it if the first rolled back.
 - **Imports**: write chunks of 1000, each in a transaction of its own or all in yours.
+- **Payload types.** On a lane without a payload type, the items of one `createMany` or `upsertMany` may have
+  different payloads, such as `{ a: 1 }`, `{ b: 'x' }` and `1`, inline or in an array built before the call; each is
+  checked as JSON. In a prebuilt array whose payloads differ in a nested object, annotate the array:
+  `const schedules: ScheduleOptions<typeof lane>[] = …`.
 - **Time zones** are stored in their IANA case: `asia/kolkata` as `Asia/Kolkata`, an alias such as `us/pacific` as
   `US/Pacific`.
 
@@ -1836,8 +1997,11 @@ await db.transaction(async (tx) => {
 Creates each database-defined schedule, or changes the given fields of the stored one.
 
 ```ts
-sqlane.schedules.upsert(params: { connection, schedule }): Promise<ScheduleWriteResult>
-sqlane.schedules.upsertMany(params: { connection, schedules, ifInvalid? }): Promise<ScheduleWriteResult[]>
+sqlane.schedules.upsert(params: ScheduleUpsertParams): Promise<ScheduleWriteResult>
+sqlane.schedules.upsertMany(params: ScheduleUpsertManyParams): Promise<ScheduleWriteResult[]>
+
+type ScheduleUpsertParams<C, J, P> = { connection: C, schedule: ScheduleOptions<J, P> };
+type ScheduleUpsertManyParams<C, J, P> = { connection: C, schedules: readonly ScheduleOptions<J, P>[], ifInvalid?: 'throw' | 'report' };
 ```
 
 The parameters of [`create`](#sqlaneschedulescreate-and-createmany), without `ifExists`.
@@ -1861,8 +2025,8 @@ also `'defined_in_code'` and, with `ifInvalid: 'report'`, `'invalid'`.
 Changes the given fields of database-defined schedules.
 
 ```ts
-sqlane.schedules.update(params: { connection, schedule: { lane, key, ...changes }, ifNotFound? }): Promise<ScheduleWriteResult>
-sqlane.schedules.updateMany(params: { connection, schedules, ifNotFound?, ifInvalid? }): Promise<ScheduleWriteResult[]>
+sqlane.schedules.update(params: ScheduleUpdateParams): Promise<ScheduleWriteResult>
+sqlane.schedules.updateMany(params: ScheduleUpdateManyParams): Promise<ScheduleWriteResult[]>
 ```
 
 | Parameter    | Type                                                        | Default   | Description                                                                                                             |
@@ -1876,8 +2040,8 @@ sqlane.schedules.updateMany(params: { connection, schedules, ifNotFound?, ifInva
 `'defined_in_code'` and `'invalid'`.
 
 **Errors.** `ScheduleNotFoundError`, `ScheduleDefinedInCodeError` (`update`), `InvalidScheduleError` (also a change
-that conflicts with a stored field, such as an `every` below the stored `jitter`), `InvalidOptionsError`,
-`ConfigError`. A refused call writes nothing, and your transaction stays usable.
+that conflicts with a stored field, such as an `every` below the stored `jitter`), `InvalidParamsError`,
+`SchemaNotReadyError`. A refused call writes nothing, and your transaction stays usable.
 
 **What a change does**
 
@@ -1930,7 +2094,7 @@ such as `'timing.timeZone'`. More outcomes may come in a minor version.
 Reads one schedule stored in the database. No runner is needed.
 
 ```ts
-sqlane.schedules.get(params: { schedule: ScheduleRef | ScheduleDefinition }): Promise<ScheduleRecord | null>
+sqlane.schedules.get(params: ScheduleGetParams): Promise<ScheduleRecord | null>
 ```
 
 `schedule` is `{ lane, key }`, with a lane definition or name, or a schedule definition. A lane definition types
@@ -1939,8 +2103,8 @@ sqlane.schedules.get(params: { schedule: ScheduleRef | ScheduleDefinition }): Pr
 **Returns** the [`ScheduleRecord`](#schedulerecord), with its payload, or `null` when the lane has no schedule with
 the key. A code-defined schedule has a row once a started runner has mounted it.
 
-**Errors.** `InvalidOptionsError` for an invalid `schedule`; `ConfigError` when the schema is not migrated. Errors
-from the database or the driver pass through unchanged.
+**Errors.** `InvalidParamsError` for an invalid `schedule`; `SchemaNotReadyError` when the schema is not migrated.
+Other errors from the database or the driver pass through unchanged.
 
 ### `sqlane.schedules.list`
 
@@ -1948,10 +2112,14 @@ Lists the schedules stored in the database, from all processes, one page at a ti
 scheduled time.
 
 ```ts
-sqlane.schedules.list(params?: ListSchedulesOptions): Promise<SchedulePage>
+sqlane.schedules.list<L extends LaneDefinition | string = string>(
+    params?: ScheduleListParams<L>,
+): Promise<SchedulePage<HandlerPayload<L>>>
 ```
 
-| Option                       | Type                                         | Default        | Description                                                                                |
+`ScheduleListParams`:
+
+| Parameter                    | Type                                         | Default        | Description                                                                                |
 | ---------------------------- | -------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------ |
 | `filter.lane`                | a lane definition or name, or a list of them | every lane     | The schedules of these lanes.                                                              |
 | `filter.definedIn`           | `'code'` \| `'database'`                     | both           | One kind.                                                                                  |
@@ -1960,19 +2128,21 @@ sqlane.schedules.list(params?: ListSchedulesOptions): Promise<SchedulePage>
 | `filter.minFailedJobsInARow` | integer, from 1                              | none           | `failedJobsInARow` at least this. `1`: the latest ended scheduled job failed.              |
 | `filter.minOverdue`          | `Duration`                                   | none           | `overdueMs` at least this.                                                                 |
 | `filter.firingProblem`       | `'no_runner'` \| `'job_not_added'`           | none           | `firingProblem.reason` is this.                                                            |
-| `limit`                      | integer, 1–1000                              | `100`          | The most schedules on one page.                                                            |
+| `pageSize`                   | integer, 1–1000                              | `100`          | The most schedules on one page.                                                            |
 | `cursor`                     | `string \| null`                             | `null`         | The previous page's `nextCursor`.                                                          |
 | `orderBy`                    | `'laneAndKey'` \| `'nextScheduledAt'`        | `'laneAndKey'` | `'laneAndKey'`: each schedule exactly once while you page. `'nextScheduledAt'`: see below. |
 | `includePayload`             | `boolean`                                    | `false`        | Adds each schedule's `payload`.                                                            |
 
-**Returns** `{ schedules, nextCursor }`: up to `limit` records, and the next page's cursor, `null` on the last page.
-Pass it back with the same filter and order.
+**Returns** `{ schedules, nextCursor }`: up to `pageSize` records, and the next page's cursor, `null` on the last
+page. Pass it back with the same filter and order (`params = { ...params, cursor: page.nextCursor }`). One lane
+definition as `filter.lane` types `payload`; a name, a list or no lane gives `any`. In TypeScript, page as the example
+does, or annotate `page` (`SchedulePage<…>`): see [`jobs.list` › Paging](#sqlanejobslist).
 
 **`orderBy: 'nextScheduledAt'`.** The soonest next time first (ties by lane, then key), then the schedules without
 one (paused) by lane and key. A schedule whose next time moves while you page (it fired, or it was changed) can show
 twice or not at all; `'laneAndKey'` shows each exactly once.
 
-**Cost.** A page reads about `limit` schedules over a million, with any filter, alone or with `lane`, except:
+**Cost.** A page reads about `pageSize` schedules over a million, with any filter, alone or with `lane`, except:
 
 - `minFailedJobsInARow`, `minOverdue`, `firingProblem: 'job_not_added'`, and `paused: true` without
   `'nextScheduledAt'`, read every matching schedule and sort them. `minOverdue` also reads the schedules whose
@@ -1984,8 +2154,10 @@ twice or not at all; `'laneAndKey'` shows each exactly once.
 How each read uses the indexes: [design.md › Schedule health](design.md#schedule-health); measured at a million:
 [Benchmarks](contributing/benchmarks.md#scale).
 
-**Errors.** `InvalidOptionsError` for an invalid option, or a cursor of another filter or order; `ConfigError` when
-the schema is not migrated. Errors from the database or the driver pass through unchanged.
+**Errors.** `InvalidParamsError` for an invalid or unknown parameter, `limit`
+(`schedules.list: the page size is "pageSize": schedules.list({ pageSize })`), or a cursor of another filter or
+order; `SchemaNotReadyError` when the schema is not migrated. Other errors from the database or the driver pass through
+unchanged.
 
 #### `ScheduleRecord`
 
@@ -2025,8 +2197,8 @@ good adds one; a cancelled or removed job, and a run-now job, never count. It se
 **`firingProblem`.**
 
 - `{ reason: 'no_runner', lastRunnerSeenAt }`: no runner that fires the schedule (a handler of its lane, or a
-  `defineScheduleFiring`, for a database-defined one; a runner that mounts it, for a code-defined one) read it for
-  2 minutes, after the first 2 minutes of the schedule and of each resume. `lastRunnerSeenAt`: when one last did,
+  `defineDatabaseScheduleFiring`, for a database-defined one; a runner that mounts it, for a code-defined one) read it
+  for 2 minutes, after the first 2 minutes of the schedule and of each resume. `lastRunnerSeenAt`: when one last did,
   `null` if never since the schedule was created.
 - `{ reason: 'job_not_added', since, scheduledAt, failedTriesInARow, error }`: runners try to add the job of
   `scheduledAt`, and sqlane refuses it (a payload over `maxPayloadBytes`, a lane's `fairGroup` or limit function that
@@ -2038,12 +2210,13 @@ good adds one; a cancelled or removed job, and a run-now job, never count. It se
 **Example.** Every schedule whose latest ended job failed:
 
 ```ts
-let cursor = null;
-do {
-    const page = await sqlane.schedules.list({ filter: { minFailedJobsInARow: 1 }, cursor });
+let params: ScheduleListParams = { filter: { minFailedJobsInARow: 1 } };
+for (;;) {
+    const page = await sqlane.schedules.list(params);
     for (const schedule of page.schedules) console.log(schedule.lane, schedule.key, schedule.failedJobsInARow);
-    cursor = page.nextCursor;
-} while (cursor);
+    if (page.nextCursor === null) break;
+    params = { ...params, cursor: page.nextCursor };
+}
 ```
 
 ### `sqlane.schedules.pause` and `resume`
@@ -2069,9 +2242,9 @@ sqlane.schedules.resume(params: SchedulePauseParams): Promise<ScheduleBulkResult
 **Returns** a `ScheduleBulkResult`: `matchedCount` (found), `affectedCount` (changed: a reason already there, or not
 there, changes nothing) and `notFound` (`{ lane, key }[]`, with `ifNotFound: 'report'`).
 
-**Errors.** `ScheduleNotFoundError`, `InvalidOptionsError` (two selectors, a lane with no key, `connection` with
-`'batches'`, `ifNotFound` with `matching`, an invalid `reason`), `ConfigError`. A refused call writes nothing, and your
-transaction stays usable. Errors from the database or the driver pass through unchanged.
+**Errors.** `ScheduleNotFoundError`, `InvalidParamsError` (two selectors, a lane with no key, `connection` with
+`'batches'`, `ifNotFound` with `matching`, an invalid `reason`), `SchemaNotReadyError`. A refused call writes nothing,
+and your transaction stays usable. Other errors from the database or the driver pass through unchanged.
 
 **Notes**
 
@@ -2103,7 +2276,7 @@ await sqlane.schedules.pause({ mode: 'batches', matching: { lane: buildReport },
 Deletes schedules: their rows, pauses and labels.
 
 ```ts
-sqlane.schedules.remove(params: ScheduleRemoveParams): Promise<ScheduleBulkResult & { cancelledJobCount: number }>
+sqlane.schedules.remove(params: ScheduleRemoveParams): Promise<ScheduleRemoveResult>
 ```
 
 The parameters of [`pause`](#sqlaneschedulespause-and-resume), without `reason`, and:
@@ -2143,19 +2316,23 @@ await db.transaction(async (tx) => {
 Adds one job of a schedule now, with its stored payload.
 
 ```ts
-sqlane.schedules.runNow(params: { connection, schedule: { lane: LaneDefinition, key } | ScheduleDefinition }): Promise<{ jobId: string }>
+sqlane.schedules.runNow(params: ScheduleRunNowParams): Promise<EnqueueResult>
+
+type ScheduleRunNowParams<C, J> = { connection: C, schedule: { lane: J, key: string } | ScheduleDefinition };
 ```
 
 `schedule.lane` must be a lane definition: the job takes its options. An admin UI that has lane names keeps a map of
 its lane definitions.
 
-**Returns** `{ jobId }`: `<lane>:schedule:<key>:run_now:<ULID>`, the ULID of the database time of the call.
+**Returns** an [`EnqueueResult`](#enqueueresult), `{ id, created: true }`: `id` is
+`<lane>:schedule:<key>:run_now:<ULID>`, the ULID of the database time of the call, so `created` is always `true`.
 `job.schedule` is `{ key, scheduledAt, addedBy: 'run_now' }`.
 
-**Errors.** `ScheduleNotFoundError`; `InvalidOptionsError` for a lane name, or a code-defined schedule whose payload no
+**Errors.** `ScheduleNotFoundError`; `InvalidParamsError` for a lane name, or a code-defined schedule whose payload no
 runner of 11 stored yet; the errors of [`enqueue`](#sqlaneenqueue) for the stored payload with the lane definition
-(`PayloadTooLargeError`, `InvalidConcurrencyLimitError`, `InvalidRateLimitError`, `InvalidOptionsError`); `ConfigError`.
-Errors from the database, the driver or the lane's functions pass through unchanged.
+(`PayloadTooLargeError`, `InvalidConcurrencyLimitError`, `InvalidRateLimitError`, `InvalidParamsError`);
+`SchemaNotReadyError`.
+Other errors from the database, the driver or the lane's functions pass through unchanged.
 
 **Notes**
 
@@ -2183,9 +2360,9 @@ sqlane.schedules.moveToLane(params: { connection, mode?, from, to }): Promise<Mo
 **Returns** `{ movedCount, conflictingKeys, conflictingCount }`: a key that `to` already has stays in `from`;
 `conflictingKeys` lists the first 1000.
 
-**Errors.** `InvalidOptionsError` (`to` not a lane definition, `from` the same lane as `to`, `connection` with
-`mode: 'batches'`, or missing without it), `ConfigError`. A key created in `to` while the move runs: the database's
-duplicate key error. Errors from the database or the driver pass through unchanged.
+**Errors.** `InvalidParamsError` (`to` not a lane definition, `from` the same lane as `to`, `connection` with
+`mode: 'batches'`, or missing without it), `SchemaNotReadyError`. A key created in `to` while the move runs: the
+database's duplicate key error. Other errors from the database or the driver pass through unchanged.
 
 **Notes**
 
@@ -2197,10 +2374,10 @@ duplicate key error. Errors from the database or the driver pass through unchang
 Creates or updates the tables of sqlane: it applies the missing migrations, in order.
 
 ```ts
-sqlane.schema.migrate(options?: MigrateOptions): Promise<{ applied: string[] }>
+sqlane.schema.migrate(params?: SchemaMigrateParams): Promise<SchemaMigrateResult>
 ```
 
-| Option          | Type                     | Default         | Description                                                             |
+| Parameter       | Type                     | Default         | Description                                                             |
 | --------------- | ------------------------ | --------------- | ----------------------------------------------------------------------- |
 | `targetVersion` | `'X.Y.Z'`                | every migration | Applies only the migrations of this sqlane version and the ones before. |
 | `lockTimeout`   | [`Duration`](#durations) | `'10m'`         | How long `migrate` waits for another process that is migrating.         |
@@ -2210,31 +2387,32 @@ none is missing.
 
 **Errors.**
 
-| Error                       | When                                                                                            |
-| --------------------------- | ----------------------------------------------------------------------------------------------- |
-| `InvalidOptionsError`       | `lockTimeout` is invalid, or `targetVersion` is not a valid version (see the notes).            |
-| `MigrationLockTimeoutError` | Another process holds the migration lock for longer than `lockTimeout`.                         |
-| `ConfigError`               | The database server is not the adapter's dialect, is too old, or has an unsupported `sql_mode`. |
-| `ClosedError`               | You call it after `sqlane.close()`.                                                             |
+| Error                       | When                                                                                                                                                               |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `InvalidParamsError`        | `lockTimeout` is invalid, `targetVersion` is not a valid version (see the notes), a key is unknown (also one set to `undefined`), or the params are not an object. |
+| `MigrationLockTimeoutError` | Another process holds the migration lock for longer than `lockTimeout`.                                                                                            |
+| `ConfigError`               | The database server is not the adapter's dialect, is too old, or has an unsupported `sql_mode`.                                                                    |
+| `ClosedError`               | You call it after `sqlane.close()`.                                                                                                                                |
 
 **Notes**
 
 - **When to call it.** At deploy, before any process of the new version runs jobs. `createSqlane` and
   `runner.start()` never migrate. Concurrent calls are safe: one applies.
-- **`targetVersion`** is `'X.Y.Z'`, from `'6.0.0'` up to the installed version (an installed `10.0.0-rc.1` counts as
-  `10.0.0`). `'v9.0.0'`, `'9.0'` and pre-releases are invalid.
+- **`targetVersion`** is `'X.Y.Z'`, from `'6.0.0'` up to the installed version (an installed `12.1.0-rc.1` counts as
+  `12.1.0`). `'v12.0.0'`, `'12.0'` and pre-releases are invalid.
 - **Required and optional.** A migration up to `X.0.0` of the installed major version is required. A later one is
   optional: only its feature needs it. Replies and progress need `0012_replies` and `0013_progress`, both required.
 - **The server check** runs at the first `migrate()` or `runner.start()` of an instance, and again after a failure.
 
 **Running it from your own migration tool.** Each migration file calls `migrate` with a pinned version. Its `down`
-calls [`rollback`](#sqlaneschemarollback) to the previous version, or [`drop`](#sqlaneschemadrop) in the first file.
+calls [`rollback`](#sqlaneschemarollback) to the version that the file before it pins, or [`drop`](#sqlaneschemadrop)
+in the first file.
 Run it outside your tool's transaction, with your app's `tablePrefix` and, in `down`, a short `lockTimeout`.
 
 **Example.** A Knex migration file; `config` makes Knex run it without a transaction:
 
 ```ts
-// migrations/20261201_sqlane_11_0_0.ts
+// migrations/20261201_sqlane_12_0_0.ts
 import type { Knex } from 'knex';
 import { createSqlane } from '@sqlane/core';
 import { knexAdapter } from '@sqlane/core/adapter-knex';
@@ -2244,11 +2422,11 @@ export const config = { transaction: false };
 const sqlaneOf = (knex: Knex) => createSqlane({ adapter: knexAdapter(knex, { dialect: 'postgres' }) });
 
 export async function up(knex: Knex) {
-    await sqlaneOf(knex).schema.migrate({ targetVersion: '11.0.0' });
+    await sqlaneOf(knex).schema.migrate({ targetVersion: '12.0.0' });
 }
 
 export async function down(knex: Knex) {
-    await sqlaneOf(knex).schema.rollback({ targetVersion: '10.1.0', lockTimeout: '10s' });
+    await sqlaneOf(knex).schema.rollback({ targetVersion: '11.0.0', lockTimeout: '10s' });
 }
 ```
 
@@ -2257,10 +2435,10 @@ export async function down(knex: Knex) {
 Takes the tables back to an older sqlane version: it reverts the migrations tagged above that version, newest first.
 
 ```ts
-sqlane.schema.rollback(options: RollbackOptions): Promise<{ reverted: string[] }>
+sqlane.schema.rollback(params: SchemaRollbackParams): Promise<SchemaRollbackResult>
 ```
 
-| Option          | Type                     | Default  | Description                                                            |
+| Parameter       | Type                     | Default  | Description                                                            |
 | --------------- | ------------------------ | -------- | ---------------------------------------------------------------------- |
 | `targetVersion` | `'X.Y.Z'`                | required | The version to go back to, from `'6.0.0'` up to the installed version. |
 | `lockTimeout`   | [`Duration`](#durations) | `'10m'`  | How long it waits for the migration lock, and for each table's lock.   |
@@ -2270,19 +2448,21 @@ sqlane.schema.rollback(options: RollbackOptions): Promise<{ reverted: string[] }
 
 **Errors.**
 
-| Error                       | When                                                                                                |
-| --------------------------- | --------------------------------------------------------------------------------------------------- |
-| `InvalidOptionsError`       | `targetVersion` is missing or invalid, or `lockTimeout` is invalid.                                 |
-| `MigrationLockTimeoutError` | The migration lock or a table's lock is not free within `lockTimeout`.                              |
-| `ConfigError`               | A newer version applied a migration unknown here, or this instance's runner is started or draining. |
-| `ClosedError`               | You call it after `sqlane.close()`.                                                                 |
+| Error                       | When                                                                                                                                              |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `InvalidParamsError`        | `targetVersion` is missing or invalid, `lockTimeout` is invalid, a key is unknown (also one set to `undefined`), or the params are not an object. |
+| `MigrationLockTimeoutError` | The migration lock or a table's lock is not free within `lockTimeout`.                                                                            |
+| `SchemaNotReadyError`       | A newer version applied a migration unknown here (`reason: 'unknown_migrations'`): its down statements are not in this code. Nothing reverted.    |
+| `InvalidStateError`         | This instance's runner is started, starting or draining.                                                                                          |
+| `ClosedError`               | You call it after `sqlane.close()`.                                                                                                               |
 
 **Notes**
 
 - **`targetVersion`** follows the rules of [`migrate`](#sqlaneschemamigrate).
 - **Data loss.** A reverted migration that drops a column or table loses its data.
-- **Database-defined schedules.** A rollback below 11.0 deletes them, with their labels and health: 10.x has no such
-  schedule, and a migration back to 11.0 would turn their rows into code-defined schedules that no code defines.
+- **Database-defined schedules.** A rollback to a `targetVersion` below `'11.0.0'` deletes them, with their labels and
+  health: the schema there has no such schedule, and a migration back up would turn their rows into code-defined
+  schedules that no code defines.
   Export them first, for example with `schedules.list({ filter: { definedIn: 'database' } })`. The jobs they added
   stay.
 - **Who may run.** Only when no process of a newer version uses the tables.
@@ -2293,7 +2473,7 @@ sqlane.schema.rollback(options: RollbackOptions): Promise<{ reverted: string[] }
 **Example.** See the `down` in [`migrate`](#sqlaneschemamigrate):
 
 ```ts
-const { reverted } = await sqlane.schema.rollback({ targetVersion: '10.1.0', lockTimeout: '10s' });
+const { reverted } = await sqlane.schema.rollback({ targetVersion: '11.0.0', lockTimeout: '10s' });
 ```
 
 ### `sqlane.schema.drop`
@@ -2301,10 +2481,10 @@ const { reverted } = await sqlane.schema.rollback({ targetVersion: '10.1.0', loc
 Drops every table of sqlane under the table prefix, with all its data.
 
 ```ts
-sqlane.schema.drop(options?: DropOptions): Promise<{ dropped: string[] }>
+sqlane.schema.drop(params?: SchemaDropParams): Promise<SchemaDropResult>
 ```
 
-| Option        | Type                     | Default | Description                                                          |
+| Parameter     | Type                     | Default | Description                                                          |
 | ------------- | ------------------------ | ------- | -------------------------------------------------------------------- |
 | `lockTimeout` | [`Duration`](#durations) | `'10m'` | How long it waits for the migration lock, and for the tables' locks. |
 
@@ -2313,13 +2493,14 @@ when no table exists.
 
 **Errors.**
 
-| Error                       | When                                                                                                |
-| --------------------------- | --------------------------------------------------------------------------------------------------- |
-| `InvalidOptionsError`       | `lockTimeout` is invalid.                                                                           |
-| `MigrationLockTimeoutError` | The migration lock or a table's lock is not free within `lockTimeout`.                              |
-| `ConfigError`               | The tables under the prefix were not created by sqlane. It drops nothing.                           |
-| `ConfigError`               | A newer version applied a migration unknown here, or this instance's runner is started or draining. |
-| `ClosedError`               | You call it after `sqlane.close()`.                                                                 |
+| Error                       | When                                                                                                                                  |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `InvalidParamsError`        | `lockTimeout` is invalid, a key is unknown (also one set to `undefined`), or the params are not an object.                            |
+| `MigrationLockTimeoutError` | The migration lock or a table's lock is not free within `lockTimeout`.                                                                |
+| `ConfigError`               | The tables under the prefix were not created by sqlane. It drops nothing.                                                             |
+| `SchemaNotReadyError`       | A newer version applied a migration unknown here (`reason: 'unknown_migrations'`): its tables would be left behind. It drops nothing. |
+| `InvalidStateError`         | This instance's runner is started, starting or draining.                                                                              |
+| `ClosedError`               | You call it after `sqlane.close()`.                                                                                                   |
 
 **Notes**
 
@@ -2346,12 +2527,12 @@ sqlane.schema.getMigrationStatus(): Promise<MigrationStatus>
 
 **Returns** a promise of a `MigrationStatus`:
 
-| Field             | Type       | Description                                                                       |
-| ----------------- | ---------- | --------------------------------------------------------------------------------- |
-| `ok`              | `boolean`  | `true` when `missingRequired` is empty.                                           |
-| `missingRequired` | `string[]` | The ids of missing migrations that this version's queries need.                   |
-| `missingOptional` | `string[]` | The ids of missing migrations that only some features need.                       |
-| `unknownApplied`  | `string[]` | The ids of applied migrations that this version does not know; `ok` ignores them. |
+| Field             | Type       | Description                                                                                                                                            |
+| ----------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ok`              | `boolean`  | `true` when `missingRequired` is empty. Unknown migrations do not make it `false`.                                                                     |
+| `missingRequired` | `string[]` | The ids of missing migrations tagged at or below `X.0.0` of the installed major, such as `'0014_schedules_as_data'`: this version's queries need them. |
+| `missingOptional` | `string[]` | The ids of missing migrations tagged above `X.0.0`: only the features they serve need them.                                                            |
+| `unknownApplied`  | `string[]` | The ids of applied migrations that this version does not know, sorted: a newer version migrated the database. `ok` ignores them.                       |
 
 **Notes**
 
@@ -2359,13 +2540,31 @@ sqlane.schema.getMigrationStatus(): Promise<MigrationStatus>
 - **A read only.** It never rejects because of a mismatch; database errors still reject.
 - **Records, not tables.** To check the tables themselves, use [`findSchemaProblems`](#sqlaneschemafindschemaproblems).
 - **Not automatic.** Call it at boot, in a readiness probe or in a deploy check.
+- **A newer schema.** `unknownApplied` is how a deployment tells a database that a newer version migrated: see the
+  [table below](#a-database-that-a-newer-version-migrated). A startup that should refuse such a database checks it
+  itself.
 
 **Example**
 
 ```ts
 const status = await sqlane.schema.getMigrationStatus();
 if (!status.ok) throw new Error(`Missing sqlane migrations: ${status.missingRequired.join(', ')}`);
+if (status.unknownApplied.length > 0) logger.info({ unknownApplied: status.unknownApplied }, 'newer sqlane schema');
 ```
+
+#### A database that a newer version migrated
+
+Recorded migrations unknown to this version. Within a major, migrations only add, and a minor runs on the schema of
+any later minor: a runner keeps running on a database that a newer process migrated, during a rolling deploy.
+
+| Call                                                                    | What it does                                                                                                                                                                                                                                        |
+| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`runner.start`](#runnerstart), [`drain`](#runnerdrain)                 | Run. They check only that the migrations they need are recorded; they never read the unknown ones.                                                                                                                                                  |
+| `enqueue*`, `forwardReply`, every read and write                        | Run. A column or table that a newer migration added is ignored. If a newer major dropped or renamed something this version needs, the call rejects with `SchemaNotReadyError` `missing_migrations`: the database cannot tell "behind" from "ahead". |
+| [`schema.migrate`](#sqlaneschemamigrate)                                | Applies the known migrations that are not recorded, ignores the unknown ones, and resolves.                                                                                                                                                         |
+| `schema.getMigrationStatus`                                             | Lists them in `unknownApplied`; `ok` ignores them. Never rejects for the schema state.                                                                                                                                                              |
+| [`schema.findSchemaProblems`](#sqlaneschemafindschemaproblems)          | Ignores extra tables, columns and indexes: it checks only what this version's migrations create.                                                                                                                                                    |
+| [`schema.rollback`](#sqlaneschemarollback), [`drop`](#sqlaneschemadrop) | Reject before any change: `SchemaNotReadyError` `unknown_migrations`. The down statements, or the tables, of the unknown migrations are not in this code.                                                                                           |
 
 ### `sqlane.schema.findSchemaProblems`
 
@@ -2387,6 +2586,8 @@ none has `required: true`. Each `SchemaProblem` has these fields:
 | `expected` | `string`      | What this version expects, for a wrong type, nullability or index.                                   |
 | `found`    | `string`      | What the database has, for a wrong type, nullability or index.                                       |
 | `required` | `boolean`     | `false` when the problem comes from an optional migration.                                           |
+
+`SchemaIssue`, exported from `@sqlane/core`, is the union of these:
 
 | `issue`             | Meaning                                                      |
 | ------------------- | ------------------------------------------------------------ |
@@ -2423,20 +2624,21 @@ app.get('/ready', async (req, res) => {
 Closes the runner of this process, if any, then stops waking the other processes.
 
 ```ts
-sqlane.close(options?: CloseOptions): Promise<void>
+sqlane.close(params?: CloseParams): Promise<void>
 ```
 
-It takes the options of [`runner.close`](#runnerclose) and passes them to the runner.
+It takes the params of [`runner.close`](#runnerclose) and passes them to the runner.
 
 **Returns** a promise that resolves once the runner is closed and sqlane has stopped its [`hint`](#hint). A second
 call returns the same promise.
 
-**Errors.** `close` never rejects because of its options.
+**Errors.** `close` never rejects because of its params. It warns of them as [`runner.close`](#runnerclose) does,
+through the runner's `logger`, or through its own `logger` when it has no runner.
 
 **What it adds to `runner.close`**
 
 - **Wake-ups stop.** sqlane drops the wake-ups it has not sent: those jobs run at the next poll.
-- **The instance is closed at once.** `createRunner(sqlane)` throws `ClosedError`, and `schema.migrate`, `rollback`
+- **The instance is closed at once.** `createRunner({ sqlane })` throws `ClosedError`, and `schema.migrate`, `rollback`
   and `drop` reject with it. `enqueue`, `enqueueMany` and the reads still work, without waking other processes.
 - **Your pools** and `hint` connections stay open: end them after `close`.
 
@@ -2463,13 +2665,16 @@ All runner methods are synchronous, except `start`, `drain` and `close`.
 Creates the runner of this process for a sqlane instance.
 
 ```ts
-createRunner(sqlane: Sqlane<any>, options?: RunnerOptions): Runner
+createRunner(options: RunnerOptions): Runner
+
+type RunnerOptions = { sqlane: Sqlane<any>, localMaxConcurrency?: number, logger?: Logger };
 ```
 
-| Option                | Type        | Default                      | Description                                          |
-| --------------------- | ----------- | ---------------------------- | ---------------------------------------------------- |
-| `localMaxConcurrency` | integer ≥ 1 | `10`                         | How many handlers this runner runs at the same time. |
-| `logger`              | `Logger`    | the sqlane instance's logger | Where the runner writes its logs.                    |
+| Option                | Type          | Default                      | Description                                                            |
+| --------------------- | ------------- | ---------------------------- | ---------------------------------------------------------------------- |
+| `sqlane`              | `Sqlane<any>` | required                     | The instance whose jobs it runs, from [`createSqlane`](#createsqlane). |
+| `localMaxConcurrency` | integer ≥ 1   | `10`                         | How many handlers this runner runs at the same time.                   |
+| `logger`              | `Logger`      | the sqlane instance's logger | Where the runner writes its logs.                                      |
 
 **Returns** a frozen `Runner`. Its events go to the `onEvent` of the sqlane instance (see
 [`createSqlane`](#createsqlane)).
@@ -2481,7 +2686,11 @@ createRunner(sqlane: Sqlane<any>, options?: RunnerOptions): Runner
 | `ConfigError` | An option is invalid or unknown.                                       |
 | `ConfigError` | The sqlane instance has a runner already.                              |
 | `ConfigError` | `sqlane` is not a sqlane instance made by this copy of `@sqlane/core`. |
+| `ConfigError` | A positional call `createRunner(sqlane, options)`, or more arguments.  |
 | `ClosedError` | You called [`sqlane.close`](#sqlaneclose) before.                      |
+
+The message of a positional call names the object form:
+`createRunner(): takes one object: createRunner({ sqlane, … })`.
 
 **Notes**
 
@@ -2494,7 +2703,7 @@ createRunner(sqlane: Sqlane<any>, options?: RunnerOptions): Runner
 **Example**
 
 ```ts
-export const runner = createRunner(sqlane, { localMaxConcurrency: 20 });
+export const runner = createRunner({ sqlane, localMaxConcurrency: 20 });
 ```
 
 ### `runner.mount`
@@ -2502,28 +2711,28 @@ export const runner = createRunner(sqlane, { localMaxConcurrency: 20 });
 Adds handlers and schedules to this runner.
 
 ```ts
-runner.mount(parts: readonly (LaneHandler | ScheduleDefinition | ScheduleFiring)[]): Mount
+runner.mount(parts: readonly (LaneHandler | ScheduleDefinition | DatabaseScheduleFiring)[]): Mount
 ```
 
-| Parameter | Type                                     | Description                                                                                                                                                        |
-| --------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `parts`   | array of handlers, schedules and firings | Handlers from [`defineHandler`](#definehandler), schedules from [`defineSchedule`](#defineschedule), firings from [`defineScheduleFiring`](#defineschedulefiring). |
+| Parameter | Type                                     | Description                                                                                                                                                                        |
+| --------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `parts`   | array of handlers, schedules and firings | Handlers from [`defineHandler`](#definehandler), schedules from [`defineSchedule`](#defineschedule), firings from [`defineDatabaseScheduleFiring`](#definedatabaseschedulefiring). |
 
 **Returns** a frozen `Mount`. Its [`unmount()`](#mountunmount) removes all the parts of this call.
 
 **Errors.** `mount` checks all parts first. When it throws, it mounts nothing.
 
-| Error         | When                                                                                                            |
-| ------------- | --------------------------------------------------------------------------------------------------------------- |
-| `ConfigError` | `parts` is not an array, or a part is not a handler, a schedule or a firing.                                    |
-| `ConfigError` | A lane has a handler mounted here already, or `parts` holds two handlers of one lane.                           |
-| `ConfigError` | A schedule with the same lane and key is mounted here already, or `parts` holds it twice.                       |
-| `ConfigError` | Two different lane definitions share one name, among the mounted lanes, their failure lanes and schedule lanes. |
-| `ConfigError` | Two handlers use local limits of one name with different settings.                                              |
-| `ConfigError` | A lane has `globalConcurrencyLimits` but no `timeout`, in its definition or in `createSqlane({ defaults })`.    |
-| `ConfigError` | A schedule's job would be refused at enqueue, for example for its payload size or its global limits.            |
-| `ConfigError` | [`runner.drain()`](#runnerdrain) is running.                                                                    |
-| `ClosedError` | The runner is closed.                                                                                           |
+| Error               | When                                                                                                            |
+| ------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `ConfigError`       | `parts` is not an array, or a part is not a handler, a schedule or a firing.                                    |
+| `ConfigError`       | A lane has a handler mounted here already, or `parts` holds two handlers of one lane.                           |
+| `ConfigError`       | A schedule with the same lane and key is mounted here already, or `parts` holds it twice.                       |
+| `ConfigError`       | Two different lane definitions share one name, among the mounted lanes, their failure lanes and schedule lanes. |
+| `ConfigError`       | Two handlers use local limits of one name with different settings.                                              |
+| `ConfigError`       | A lane has `globalConcurrencyLimits` but no `timeout`, in its definition or in `createSqlane({ defaults })`.    |
+| `ConfigError`       | A schedule's job would be refused at enqueue, for example for its payload size or its global limits.            |
+| `InvalidStateError` | [`runner.drain()`](#runnerdrain) is running.                                                                    |
+| `ClosedError`       | The runner is closed (an `InvalidStateError` too).                                                              |
 
 **Notes**
 
@@ -2536,10 +2745,13 @@ runner.mount(parts: readonly (LaneHandler | ScheduleDefinition | ScheduleFiring)
 
 ```ts
 runner.mount([
-    defineHandler(sendEmail, async ({ payload, signal }) => {
-        await mailer.send(payload.to, { signal });
+    defineHandler({
+        lane: sendEmail,
+        handler: async ({ payload, signal }) => {
+            await mailer.send(payload.to, { signal });
+        },
     }),
-    defineSchedule(buildReport, { key: 'hourly', cron: '0 * * * *', payload: { reportId: 'hourly' } }),
+    defineSchedule({ lane: buildReport, key: 'hourly', timing: { cron: '0 * * * *' }, payload: { reportId: 'hourly' } }),
 ]);
 ```
 
@@ -2551,7 +2763,7 @@ Removes all the parts of one `runner.mount()` call from this runner, at once.
 mount.unmount(): void
 ```
 
-**Errors.** `unmount` throws `ConfigError` while [`runner.drain()`](#runnerdrain) runs. After
+**Errors.** `unmount` throws `InvalidStateError` while [`runner.drain()`](#runnerdrain) runs. After
 [`runner.close`](#runnerclose), it does nothing.
 
 **Notes**
@@ -2586,17 +2798,21 @@ runner.start(): Promise<void>
 
 **Errors.**
 
-| Error         | When                                                                                                 |
-| ------------- | ---------------------------------------------------------------------------------------------------- |
-| `ConfigError` | The sqlane tables are missing or out of date: run [`sqlane.schema.migrate()`](#sqlaneschemamigrate). |
-| `ConfigError` | The database server does not match the adapter's `dialect`, or fails its check.                      |
-| `ConfigError` | [`runner.drain()`](#runnerdrain) is running.                                                         |
-| `ClosedError` | The runner is closed.                                                                                |
+| Error                 | When                                                                                                                                  |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `SchemaNotReadyError` | The sqlane tables are missing or out of date (`reason: 'missing_migrations'`): run [`sqlane.schema.migrate()`](#sqlaneschemamigrate). |
+| `ConfigError`         | The database server does not match the adapter's `dialect`, or fails its check.                                                       |
+| `InvalidStateError`   | [`runner.drain()`](#runnerdrain) is running.                                                                                          |
+| `ClosedError`         | The runner is closed.                                                                                                                 |
 
 **Notes**
 
 - **Database down.** `start` resolves anyway, emits an `error` [event](#events), and retries on its own; it claims
-  nothing until its checks pass.
+  nothing until its checks pass. When the database comes back and a check fails with a `SchemaNotReadyError` or a
+  `ConfigError`, it emits that `error` event once and stops: no claim, no retry. Migrate or fix the config, then
+  start a new process.
+- **A newer schema** does not stop it: see
+  [a database that a newer version migrated](#a-database-that-a-newer-version-migrated).
 - After a rejected start, you can call `start()` again. A second call to a started runner does nothing.
 
 **Example**
@@ -2604,8 +2820,8 @@ runner.start(): Promise<void>
 ```ts
 await sqlane.schema.migrate();
 
-const runner = createRunner(sqlane);
-runner.mount([defineHandler(sendEmail, ({ payload }) => mailer.send(payload.to))]);
+const runner = createRunner({ sqlane });
+runner.mount([defineHandler({ lane: sendEmail, handler: ({ payload }) => mailer.send(payload.to) })]);
 await runner.start();
 ```
 
@@ -2614,10 +2830,10 @@ await runner.start();
 Runs the due jobs of the mounted lanes until none is left, without `start()`: for tests and scripts.
 
 ```ts
-runner.drain(options?: DrainOptions): Promise<DrainResult>
+runner.drain(params?: RunnerDrainParams): Promise<DrainResult>
 ```
 
-| Option           | Type                     | Default | Description                                            |
+| Parameter        | Type                     | Default | Description                                            |
 | ---------------- | ------------------------ | ------- | ------------------------------------------------------ |
 | `timeout`        | [`Duration`](#durations) | `'10s'` | How long `drain` may run before it rejects.            |
 | `includeDelayed` | `boolean`                | `false` | Also runs delayed jobs and retries in backoff at once. |
@@ -2632,19 +2848,19 @@ runner.drain(options?: DrainOptions): Promise<DrainResult>
 
 **Errors.**
 
-| Error                 | When                                                                                                 |
-| --------------------- | ---------------------------------------------------------------------------------------------------- |
-| `DrainTimeoutError`   | The drain did not finish within `timeout`; its code is `DRAIN_TIMEOUT`.                              |
-| `InvalidOptionsError` | `timeout` is not a valid duration.                                                                   |
-| `ConfigError`         | The runner has started, or is starting.                                                              |
-| `ConfigError`         | Another `drain()` runs.                                                                              |
-| `ConfigError`         | The sqlane tables are missing or out of date: run [`sqlane.schema.migrate()`](#sqlaneschemamigrate). |
-| `ClosedError`         | The runner is closed.                                                                                |
+| Error                 | When                                                                                                                                  |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `DrainTimeoutError`   | The drain did not finish within `timeout`; its code is `DRAIN_TIMEOUT`.                                                               |
+| `InvalidParamsError`  | `timeout` is not a valid duration, a key is unknown (also one set to `undefined`), or the params are not an object.                   |
+| `InvalidStateError`   | The runner has started, or is starting.                                                                                               |
+| `InvalidStateError`   | Another `drain()` runs.                                                                                                               |
+| `SchemaNotReadyError` | The sqlane tables are missing or out of date (`reason: 'missing_migrations'`): run [`sqlane.schema.migrate()`](#sqlaneschemamigrate). |
+| `ClosedError`         | The runner is closed.                                                                                                                 |
 
 **Notes**
 
 - `drain` fires no schedule: enqueue a job of the schedule's lane to test its handler.
-- **During a drain**, `mount`, [`unmount`](#mountunmount) and `start` throw `ConfigError`; a pause applies to the
+- **During a drain**, `mount`, [`unmount`](#mountunmount) and `start` throw `InvalidStateError`; a pause applies to the
   next claims.
 - **Retries in tests.** A failed attempt waits for its backoff: call `drain({ includeDelayed: true })` once per
   attempt to run it at once.
@@ -2655,8 +2871,8 @@ runner.drain(options?: DrainOptions): Promise<DrainResult>
 beforeAll(() => sqlane.schema.migrate());
 
 test('sends the email', async () => {
-    runner.mount([defineHandler(sendEmail, ({ payload }) => { sent.push(payload.to); })]);
-    await sqlane.enqueue(queuePool, sendEmail, { to: 'ana@example.com' });
+    runner.mount([defineHandler({ lane: sendEmail, handler: ({ payload }) => { sent.push(payload.to); } })]);
+    await sqlane.enqueue({ connection: queuePool, lane: sendEmail, payload: { to: 'ana@example.com' } });
 
     const { completed } = await runner.drain();
     assert.equal(completed, 1);
@@ -2671,10 +2887,10 @@ Stops the runner of this process. It claims no more jobs and gives the running h
 them.
 
 ```ts
-runner.close(options?: CloseOptions): Promise<void>
+runner.close(params?: CloseParams): Promise<void>
 ```
 
-| Option     | Type                       | Default                                          | Description                                                                |
+| Parameter  | Type                       | Default                                          | Description                                                                |
 | ---------- | -------------------------- | ------------------------------------------------ | -------------------------------------------------------------------------- |
 | `deadline` | [`Duration`](#durations)   | `'30s'`                                          | How long close waits for the running handlers, from the call.              |
 | `mode`     | `'release'` \| `'abandon'` | `'release'`                                      | What happens to the jobs whose handlers have not finished by the deadline. |
@@ -2683,8 +2899,9 @@ runner.close(options?: CloseOptions): Promise<void>
 **Returns** a promise that resolves once every handler settled or the deadline passed, and unfinished jobs are
 released.
 
-**Errors.** `close` never rejects. An invalid or unknown option logs a warning and falls back to its default. A failed
-release write emits an `error` [event](#events).
+**Errors.** `close` never rejects. An invalid option logs a warning and falls back to its default. An unknown key
+(also one set to `undefined`), params that are not an object, and an argument after the params log a warning on each
+call and are ignored. A failed release write emits an `error` [event](#events).
 
 **Notes**
 
@@ -2698,7 +2915,7 @@ release write emits an `error` [event](#events).
 - **Set `exitsBy`** to your platform's `SIGTERM` grace period.
 - **A second call** returns the same promise and ignores its options.
 - **After close.** `start()` and `drain()` reject with `ClosedError` (code `CLOSED`), and `mount()` throws it.
-  `createRunner(sqlane)` throws `ConfigError` (one runner per instance); after `sqlane.close()`, `ClosedError`.
+  `createRunner({ sqlane })` throws `ConfigError` (one runner per instance); after `sqlane.close()`, `ClosedError`.
   Enqueues and reads still work.
 - `close` never ends your pools. [`sqlane.close`](#sqlaneclose) closes the runner with the same options.
 
@@ -2716,21 +2933,24 @@ process.once('SIGTERM', async () => {
 Stops or restarts the claims of one lane in this runner only.
 
 ```ts
-runner.pauseLocally(lane: LaneDefinition | string): void
-runner.resumeLocally(lane: LaneDefinition | string): void
+runner.pauseLocally(params: RunnerPauseParams): void
+runner.resumeLocally(params: RunnerPauseParams): void
 ```
 
-| Parameter | Type                             | Description                        |
-| --------- | -------------------------------- | ---------------------------------- |
-| `lane`    | a lane definition or a lane name | The lane, or the name of the lane. |
+| Parameter | Type                             | Description                                  |
+| --------- | -------------------------------- | -------------------------------------------- |
+| `lane`    | a lane definition or a lane name | Required. The lane, or the name of the lane. |
 
-**Errors.** Both throw `InvalidOptionsError` when `lane` is neither a lane definition nor a string.
+**Errors.** Both throw `InvalidParamsError` when `lane` is neither a lane definition nor a lane name, for an unknown
+parameter, and for a lane passed bare, `pauseLocally(lane)`:
+`pauseLocally(): takes one object: pauseLocally({ lane })`.
 
 **Notes**
 
 - Running jobs finish; pending jobs stay for other processes. Mounted schedules of the lane go on firing.
 - A pause works before the lane is mounted and survives an unmount. Both methods are idempotent.
-- To pause a lane in every process, use [`sqlane.lanes.pauseGlobally`](#sqlanelanespauseglobally-and-resumeglobally).
+- To pause a lane in every process, use [`sqlane.lanes.pauseGlobally`](#sqlanelanespauseglobally-and-resumeglobally),
+  which takes the same `lane` with a `connection`.
 
 | Pause                 | Where         | Stored    | Lasts                  |
 | --------------------- | ------------- | --------- | ---------------------- |
@@ -2740,51 +2960,60 @@ runner.resumeLocally(lane: LaneDefinition | string): void
 **Example**
 
 ```ts
-runner.pauseLocally(sendEmail);
-mailer.once('healthy', () => runner.resumeLocally(sendEmail));
+runner.pauseLocally({ lane: sendEmail });
+mailer.once('healthy', () => runner.resumeLocally({ lane: sendEmail }));
 ```
 
-### `runner.getStatus`
+### `runner.getLaneStatus` and `getScheduleStatus`
 
-Returns what this runner does with a lane or a schedule.
+Return what this runner does with a lane, or with a schedule.
 
 ```ts
-runner.getStatus(lane: LaneDefinition | string): LaneRunStatus
-runner.getStatus(schedule: ScheduleDefinition): ScheduleRunStatus
+runner.getLaneStatus(params: RunnerGetLaneStatusParams): RunnerLaneStatus
+runner.getScheduleStatus(params: RunnerGetScheduleStatusParams): RunnerScheduleStatus
 ```
 
-| Parameter  | Type                             | Description                                   |
-| ---------- | -------------------------------- | --------------------------------------------- |
-| `lane`     | a lane definition or a lane name | The lane, or the name of the lane.            |
-| `schedule` | a schedule definition            | The schedule. A string is always a lane name. |
+| Parameter  | Type                                                                  | Description                                                                                |
+| ---------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `lane`     | a lane definition or a lane name                                      | `getLaneStatus`. Required. The lane, or the name of the lane.                              |
+| `schedule` | `{ lane, key }` (a lane definition or name), or a schedule definition | `getScheduleStatus`. Required. The schedule, as in [`schedules.get`](#sqlaneschedulesget). |
 
-**Returns** for a lane, a `LaneRunStatus`:
+**Returns** for a lane, a `RunnerLaneStatus`:
 
-| Field                    | Type      | Description                                                                                                               |
-| ------------------------ | --------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `mounted`                | `boolean` | A handler of the lane is mounted in this runner.                                                                          |
-| `pausedLocally`          | `boolean` | [`runner.pauseLocally`](#runnerpauselocally-and-resumelocally) holds the lane.                                            |
-| `running`                | `number`  | The lane's jobs that run in this runner, by any of its handlers.                                                          |
-| `fairGroups`             | `boolean` | This runner claims the lane by [fair group](#fair-groups) now.                                                            |
-| `firesDatabaseSchedules` | `boolean` | This runner fires the lane's database-defined schedules: a handler or a [firing](#defineschedulefiring) of it is mounted. |
+| Field                    | Type      | Description                                                                                                                       |
+| ------------------------ | --------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `mounted`                | `boolean` | A handler of the lane is mounted in this runner.                                                                                  |
+| `pausedLocally`          | `boolean` | [`runner.pauseLocally`](#runnerpauselocally-and-resumelocally) holds the lane.                                                    |
+| `running`                | `number`  | The lane's jobs that run in this runner, by any of its handlers.                                                                  |
+| `claimsByFairGroup`      | `boolean` | This runner claims the lane by [fair group](#fair-groups) now.                                                                    |
+| `firesDatabaseSchedules` | `boolean` | This runner fires the lane's database-defined schedules: a handler or a [firing](#definedatabaseschedulefiring) of it is mounted. |
 
-For a schedule, a `ScheduleRunStatus`: `{ mounted }`, `true` when the schedule is mounted here.
+For a schedule, a `RunnerScheduleStatus`: `{ mounted }`, `true` when the schedule is mounted here.
 
-**Errors.** `getStatus` throws `InvalidOptionsError` when the argument is neither a definition nor a string.
+**Errors.** `InvalidParamsError` for a `lane` that is neither a lane definition nor a string, a `schedule` that is
+neither a schedule definition nor a valid `{ lane, key }` (a string such as `'build_report:nightly'` too), an unknown
+parameter (a top-level `lane` and `key` in `getScheduleStatus` too: `schedule` holds them), and an argument that is not
+one object: `getLaneStatus(): takes one object: getLaneStatus({ lane })`.
 
 **Notes**
 
-- An unknown or invalid name returns `mounted: false`.
-- **`fairGroups`** is `true` when the mounted lane has a `fairGroup` and no job of the lane carries global limits
-  (such as one enqueued by an older deploy).
+- An unknown lane or an invalid lane name returns `mounted: false`; so does an unknown schedule. A `{ lane, key }`
+  with an invalid lane name or key throws, as in `schedules.get`.
+- `mounted` is about this runner's code-defined schedules: a database-defined schedule is never mounted. Its firing
+  shows in `getLaneStatus({ lane }).firesDatabaseSchedules`.
+- **`claimsByFairGroup`** is `true` when the mounted lane has a `fairGroup` and no job of the lane carries global
+  limits (such as one enqueued by an older deploy).
 - **`running`** counts jobs of an old handler too, after an [unmount](#mountunmount).
-- It reads memory only. For all processes, use [`sqlane.lanes.stats`](#sqlanelanesstats).
+- They read memory only. For all processes, use [`sqlane.lanes.stats`](#sqlanelanesstats).
 
 **Example**
 
 ```ts
 app.get('/health/jobs', (req, res) => {
-    res.json({ email: runner.getStatus(sendEmail), nightly: runner.getStatus('build_report:nightly').mounted });
+    res.json({
+        email: runner.getLaneStatus({ lane: sendEmail }),
+        nightly: runner.getScheduleStatus({ schedule: { lane: buildReport, key: 'nightly' } }).mounted,
+    });
 });
 ```
 
@@ -2831,7 +3060,7 @@ A blocked job's `JobRecord.blockedOn` says what it waits for. There is no `cance
 
 #### Attempts and retries
 
-- `JobRecord.attempts` counts the finished attempts; in the handler, `job.attempt` is the current one, from 1.
+- `JobRecord.attemptsMade` counts the finished attempts; in the handler, `job.attempt` is the current one, from 1.
 - The lane's `maxAttempts` (default 3, fixed at enqueue) sets the number of attempts.
 - By [how the handler ends](#how-a-handler-ends):
 
@@ -2867,7 +3096,7 @@ A blocked job's `JobRecord.blockedOn` says what it waits for. There is no `cance
 - A stall happens when the runner stops renewing: the process exited or hung, the lease was lost, or
   `mode: 'abandon'` on close.
 - Another runner then makes the job `pending`, after a delay that grows with each stall, and adds 1 to
-  `JobRecord.stalls`, not to `attempts`. Event: `stalled`.
+  `JobRecord.stalls`, not to `attemptsMade`. Event: `stalled`.
 - The lane's `maxStalls` (default 2, fixed at enqueue) sets how many stalls a job survives. After more, the next
   claim fails the job without running it, with a `StalledError`, and sqlane adds the failure job.
 
@@ -2896,9 +3125,9 @@ after `exitsBy`, so the old handler cannot overlap it. `'abandon'` lets it stall
 #### Example
 
 ```ts
-const job = await sqlane.jobs.get(jobId);
+const job = await sqlane.jobs.get({ jobId });
 
-if (job?.status === 'failed') console.log(job.attempts, job.stalls, job.lastError?.name);
+if (job?.status === 'failed') console.log(job.attemptsMade, job.stalls, job.lastError?.name);
 ```
 
 ### Where job options come from
@@ -2945,10 +3174,13 @@ const sqlane = createSqlane({ adapter, defaults: { timeout: '10m' } });
 const sendEmail = defineLane<{ to: string }>({ name: 'send_email', maxAttempts: 5 });
 
 // maxAttempts 5 (lane), maxStalls 2 (built-in), timeout '10m' (defaults)
-await sqlane.enqueue(trx, sendEmail, { to: 'ada@example.com' });
+await sqlane.enqueue({ connection: trx, lane: sendEmail, payload: { to: 'ada@example.com' } });
 
 // This job only
-await sqlane.enqueue(trx, sendEmail, { to: 'ada@example.com' }, {
+await sqlane.enqueue({
+    connection: trx,
+    lane: sendEmail,
+    payload: { to: 'ada@example.com' },
     maxAttempts: 1,
     retention: { completed: '1d' },
 });
@@ -2976,7 +3208,8 @@ A concurrency limit caps how many jobs run at once; a rate limit, how many start
   `limit.key(value)` gives one per value, such as `perCustomer.key(42)`.
 
 **Blocked jobs.** A due job becomes `blocked` when one of its global limit keys has no room or quota left.
-`JobRecord.blockedOn` names that limit key.
+`JobRecord.blockedOn` names that limit key: its `limit` and `key`, `{ type: 'concurrency', limit: 'order', key: '42' }`
+for `order.key(42)`.
 
 - Waiting uses no attempt. The job becomes `pending` when its limit key has room again.
 - It keeps its `runAt`: blocked jobs of one limit key leave in `runAt` order, and on a rate limit key a new job waits
@@ -3056,16 +3289,16 @@ With more due jobs than `localMaxConcurrency`, the running jobs settle in propor
 | 8 (B has 1 due job)   | 3             | 1             | 7      | 1      |
 
 Capacity that a lane cannot use goes to the other lanes, as in the last row.
-[`runner.getStatus(lane)`](#runnergetstatus) shows `running`.
+[`runner.getLaneStatus({ lane })`](#runnergetlanestatus-and-getschedulestatus) shows `running`.
 
 **Example.** Payments get five times the capacity of reports, and reports still progress:
 
 ```ts
-const runner = createRunner(sqlane, { localMaxConcurrency: 12 });
+const runner = createRunner({ sqlane, localMaxConcurrency: 12 });
 
 runner.mount([
-    defineHandler(chargeCard, chargeCardHandler, { fairShareWeight: 5 }),
-    defineHandler(buildReport, buildReportHandler),
+    defineHandler({ lane: chargeCard, handler: chargeCardHandler, fairShareWeight: 5 }),
+    defineHandler({ lane: buildReport, handler: buildReportHandler }),
 ]);
 ```
 
@@ -3092,8 +3325,9 @@ A fair group splits one lane between its users, such as tenants, so one large ba
   `defineLane` throws `ConfigError`.
 - **Dedupe keys** are unique per lane, not per group: include the group when two groups may share a value.
 
-`JobRecord.fairGroup` and the [events](#events) carry the group. [`runner.getStatus(lane)`](#runnergetstatus) shows
-`fairGroups: true`; [`lanes.groupStats`](#sqlanelanesgroupstats) shows each group's backlog.
+`JobRecord.fairGroup` and the [events](#events) carry the group.
+[`runner.getLaneStatus({ lane })`](#runnergetlanestatus-and-getschedulestatus) shows `claimsByFairGroup: true`;
+[`lanes.fairGroupStats`](#sqlanelanesfairgroupstats) shows each group's backlog.
 
 **Example.** A tenant with 100,000 due emails does not hold back a tenant with 2:
 
@@ -3110,10 +3344,10 @@ A schedule adds a job to its lane at each scheduled time, with a stored payload:
 `timing: { cron: '0 8 * * *', timeZone: 'Asia/Kolkata' }`, 08:00 Kolkata time each day. A lane has at most one
 schedule per key, of either kind:
 
-| Kind             | Defined with                                                                        | Changed by                                | Fired by the started runners that mount                                   |
-| ---------------- | ----------------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------- |
-| code-defined     | [`defineSchedule`](#defineschedule)                                                 | a deploy                                  | the schedule definition                                                   |
-| database-defined | [`sqlane.schedules.create`](#sqlaneschedulescreate-and-createmany) and other writes | your app at run time, in its transactions | a handler of its lane, or [`defineScheduleFiring`](#defineschedulefiring) |
+| Kind             | Defined with                                                                        | Changed by                                | Fired by the started runners that mount                                                   |
+| ---------------- | ----------------------------------------------------------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------- |
+| code-defined     | [`defineSchedule`](#defineschedule)                                                 | a deploy                                  | the schedule definition                                                                   |
+| database-defined | [`sqlane.schedules.create`](#sqlaneschedulescreate-and-createmany) and other writes | your app at run time, in its transactions | a handler of its lane, or [`defineDatabaseScheduleFiring`](#definedatabaseschedulefiring) |
 
 Both kinds share the listing, the record type, the pauses and the rules below. No `sqlane.schedules` method needs a
 runner.
@@ -3125,7 +3359,7 @@ import { createRunner, createSqlane, defineHandler, defineLane, defineSchedule }
 
 export const sendDigest = defineLane<{ userId: number }>({ name: 'send_digest' });
 export const purgeSessions = defineLane({ name: 'purge_sessions' });
-export const purgeNightly = defineSchedule(purgeSessions, { key: 'nightly', timing: { cron: '0 3 * * *' } });
+export const purgeNightly = defineSchedule({ lane: purgeSessions, key: 'nightly', timing: { cron: '0 3 * * *' }, payload: {} });
 
 // Web process: the schedule commits with the user, or not at all
 await db.transaction(async (tx) => {
@@ -3143,10 +3377,10 @@ await db.transaction(async (tx) => {
 });
 
 // Worker: the handler of send_digest fires its database-defined schedules; purgeNightly is mounted
-const runner = createRunner(sqlane);
+const runner = createRunner({ sqlane });
 runner.mount([
-    defineHandler(sendDigest, async ({ payload, job }) => sendDigestEmail(payload.userId, job.schedule?.scheduledAt)),
-    defineHandler(purgeSessions, async () => purgeExpiredSessions()),
+    defineHandler({ lane: sendDigest, handler: async ({ payload, job }) => sendDigestEmail(payload.userId, job.schedule?.scheduledAt) }),
+    defineHandler({ lane: purgeSessions, handler: async () => purgeExpiredSessions() }),
     purgeNightly,
 ]);
 await runner.start();
@@ -3171,7 +3405,7 @@ await sqlane.schedules.remove({ connection: db, schedule: digest });
 | `get`, `list`               | both                                                           | `null`; not listed                                                    |
 
 - **One object of named parameters** per call, as the writes of `sqlane.jobs` and `sqlane.lanes`. An unknown
-  parameter is an `InvalidOptionsError`; `undefined` counts as absent.
+  parameter, or an argument after the object, is an `InvalidParamsError`; `undefined` counts as absent.
 - **`connection` is required in every write.** A client in your transaction (Drizzle `tx`, Kysely `trx`, a `pg`
   client after `BEGIN`): the write commits with it, and a rollback leaves no trace. A pool or an ORM instance outside a
   transaction: sqlane's own short transaction. `mode: 'batches'` takes no `connection`: it runs on sqlane's own pool.
@@ -3195,8 +3429,9 @@ await sqlane.schedules.remove({ connection: db, schedule: digest });
   job.
 - **A lane that no runner fires** keeps its schedules as they are: never deleted, never in the way of other
   schedules. They show [`firingProblem`](#schedulerecord) `no_runner`.
-- **Lanes whose workers scale to zero.** Mount [`defineScheduleFiring(lane)`](#defineschedulefiring) in a service that
-  stays up: the jobs wait as pending until a worker comes.
+- **Lanes whose workers scale to zero.** Mount
+  [`defineDatabaseScheduleFiring({ lane })`](#definedatabaseschedulefiring) in a service that stays up: the jobs wait as
+  pending until a worker comes.
 
 #### Jobs added by a schedule
 
@@ -3213,8 +3448,8 @@ job [events](#events) have `schedule`, a `JobSchedule`, or `null` for other jobs
   time.
 - **Stale work.** A handler that must not do stale work compares `job.schedule.scheduledAt` with the clock.
 - **Job id** `<lane>:schedule:<key>:<scheduled time>`, such as `build_report:schedule:nightly:2026-11-11T02:00:00.000Z`.
-  [`sqlane.enqueue`](#sqlaneenqueue) rejects a dedupe key that starts with `schedule:`, with `InvalidOptionsError`.
-- **A schedule's jobs**: `jobs.list({ lane, scheduleKey })`. **A job's schedule**:
+  [`sqlane.enqueue`](#sqlaneenqueue) rejects a dedupe key that starts with `schedule:`, with `InvalidParamsError`.
+- **A schedule's jobs**: `jobs.list({ filter: { lane, scheduleKey } })`. **A job's schedule**:
   `sqlane.schedules.get({ schedule: { lane: job.lane, key: job.schedule.key } })`.
 - Each handled time emits a `schedule_fired` [event](#events), with `late` and `jobId`, in the process that handled it.
 
@@ -3244,8 +3479,8 @@ job [events](#events) have `schedule`, a `JobSchedule`, or `null` for other jobs
 | `every`     | `number \| null` | An interval, in milliseconds.                                 |
 | `everyFrom` | `Date \| null`   | An interval: the scheduled times are `everyFrom + n × every`. |
 
-`cron` and `every` both `null`: a timing that a later version of sqlane wrote, or a code-defined schedule of 10.x
-that no runner has mounted since the upgrade. Show it as unknown.
+`cron` and `every` both `null`: a timing that a later version of sqlane wrote, or a code-defined schedule whose
+definition no runner has stored yet. Show it as unknown.
 
 #### Cron syntax
 
@@ -3448,10 +3683,10 @@ instead of all at 08:00. `job.schedule.scheduledAt` and `nextScheduledAt` stay t
 sqlane does not know which lanes your code defines: it sees which lanes the started runners fire. Two cases show
 `no_runner`:
 
-| Case                                                           | `lastRunnerSeenAt`                                  | What to do                                                                                                              |
-| -------------------------------------------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| The lane's service is scaled to zero, or all its pods are down | Recent: minutes or hours ago                        | Nothing: when a runner comes back, `catchUp` decides. Or mount `defineScheduleFiring(lane)` in a service that stays up. |
-| No code handles the lane (renamed, deleted, a typo)            | `null`, or older than your longest planned downtime | `moveToLane`, or `remove` with `matching: { lane: 'old_name' }`.                                                        |
+| Case                                                           | `lastRunnerSeenAt`                                  | What to do                                                                                                                          |
+| -------------------------------------------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| The lane's service is scaled to zero, or all its pods are down | Recent: minutes or hours ago                        | Nothing: when a runner comes back, `catchUp` decides. Or mount `defineDatabaseScheduleFiring({ lane })` in a service that stays up. |
+| No code handles the lane (renamed, deleted, a typo)            | `null`, or older than your longest planned downtime | `moveToLane`, or `remove` with `matching: { lane: 'old_name' }`.                                                                    |
 
 #### Bulk sizes
 
@@ -3629,13 +3864,12 @@ export async function syncDigests() {
 
     // 2. Orphans: digests whose row is gone. Page the lane's database-defined schedules, and remove those without a
     //    row, checked under a lock: a user who enables the digest at that moment keeps it.
-    let cursor: string | null = null;
-    do {
-        const page = await sqlane.schedules.list({
-            filter: { lane: sendDigest, definedIn: 'database' },
-            limit: 1000,
-            cursor,
-        });
+    let params: ScheduleListParams<typeof sendDigest> = {
+        filter: { lane: sendDigest, definedIn: 'database' },
+        pageSize: 1000,
+    };
+    for (;;) {
+        const page = await sqlane.schedules.list(params);
         // Only the keys that this sync writes: a schedule created by hand in this lane stays
         const digests = page.schedules.filter((schedule) => /^user-\d+$/.test(schedule.key));
         await db.transaction(async (tx) => {
@@ -3652,8 +3886,9 @@ export async function syncDigests() {
                 });
             }
         });
-        cursor = page.nextCursor;
-    } while (cursor);
+        if (page.nextCursor === null) break;
+        params = { ...params, cursor: page.nextCursor };
+    }
 }
 ```
 
@@ -3673,15 +3908,18 @@ rolling deploy, with no hour synced twice and none missed.
 ```ts
 // The lane of the global hourly sync and its handler, already in production
 export const syncBilling = defineLane({ name: 'sync_billing' });
-export const syncBillingHandler = defineHandler(syncBilling, () => syncAllTenants()); // your code
+export const syncBillingHandler = defineHandler({ lane: syncBilling, handler: () => syncAllTenants() }); // your code
 export const syncTenantBilling = defineLane<{ tenantId: number }>({ name: 'sync_tenant_billing' });
-export const syncTenantBillingHandler = defineHandler(syncTenantBilling, ({ payload }) => syncTenant(payload.tenantId));
-export const billingHourly = defineSchedule(syncBilling, { key: 'hourly', timing: { cron: '0 * * * *' } });
+export const syncTenantBillingHandler = defineHandler({ lane: syncTenantBilling, handler: ({ payload }) => syncTenant(payload.tenantId) });
+export const billingHourly = defineSchedule({ lane: syncBilling, key: 'hourly', timing: { cron: '0 * * * *' }, payload: {} });
 export const billingCutover = defineLane({ name: 'billing_cutover' });
-export const billingCutoverHandler = defineHandler(billingCutover, () => db.transaction(async (tx) => {
-    await sqlane.schedules.pause({ connection: tx, schedule: billingHourly, reason: 'replaced' });
-    await sqlane.schedules.resume({ connection: tx, matching: { lane: syncTenantBilling }, reason: 'cutover' });
-}));
+export const billingCutoverHandler = defineHandler({
+    lane: billingCutover,
+    handler: () => db.transaction(async (tx) => {
+        await sqlane.schedules.pause({ connection: tx, schedule: billingHourly, reason: 'replaced' });
+        await sqlane.schedules.resume({ connection: tx, matching: { lane: syncTenantBilling }, reason: 'cutover' });
+    }),
+});
 
 // Release N still mounts billingHourly, and adds the new lanes' handlers
 billingRunner.mount([syncBillingHandler, syncTenantBillingHandler, billingCutoverHandler, billingHourly]);
@@ -3707,7 +3945,7 @@ for (const chunk of chunks(allTenants, 1000)) {
 }
 
 // 2. After the rollout: switch in one transaction, at the end of an hour
-await sqlane.enqueue(db, billingCutover, {}, { runAt: new Date('2026-12-07T10:59:30Z') });
+await sqlane.enqueue({ connection: db, lane: billingCutover, payload: {}, runAt: new Date('2026-12-07T10:59:30Z') });
 
 // 3. After release N+1, which no longer mounts billingHourly
 await sqlane.schedules.remove({ connection: db, schedule: billingHourly, allowCodeDefined: true });
@@ -3732,7 +3970,7 @@ app.get('/admin/schedules', async (req, res) => {
         },
         // Sorted by the next run, for a screen; 'laneAndKey' for exports and bulk actions
         orderBy: 'nextScheduledAt',
-        limit: 50,
+        pageSize: 50,
         cursor: req.query.cursor ?? null,
     });
     res.json(page);
@@ -3748,8 +3986,8 @@ app.post('/admin/schedules/:lane/:key/run-now', async (req, res) => {
     const lane = lanesByName.get(req.params.lane);
     if (!lane) return res.status(404).json({ error: 'lane not defined in this release' });
     try {
-        const { jobId } = await sqlane.schedules.runNow({ connection: db, schedule: { lane, key: req.params.key } });
-        res.json({ jobId }); // the next scheduled time still runs
+        const { id } = await sqlane.schedules.runNow({ connection: db, schedule: { lane, key: req.params.key } });
+        res.json({ jobId: id }); // the next scheduled time still runs
     } catch (error) {
         if (error instanceof ScheduleNotFoundError) return res.sendStatus(404);
         throw error;
@@ -3776,15 +4014,18 @@ export const onEvent = (event: SqlaneEvent) => {
 
 // "Overdue for over 1 hour", no runner included, which has no event: a code-defined schedule polls
 export const opsWatch = defineLane({ name: 'ops_watch' });
-export const overdueWatch = defineSchedule(opsWatch, { key: 'overdue', timing: { every: '1m' } });
-export const opsWatchHandler = defineHandler(opsWatch, async () => {
-    const { schedules } = await sqlane.schedules.list({ filter: { minOverdue: '1h' }, limit: 50 });
-    if (schedules.length) page('overdue schedules', schedules.map((s) => `${s.lane}/${s.key}: ${s.firingProblem?.reason ?? 'behind'}`));
+export const overdueWatch = defineSchedule({ lane: opsWatch, key: 'overdue', timing: { every: '1m' }, payload: {} });
+export const opsWatchHandler = defineHandler({
+    lane: opsWatch,
+    handler: async () => {
+        const { schedules } = await sqlane.schedules.list({ filter: { minOverdue: '1h' }, pageSize: 50 });
+        if (schedules.length) page('overdue schedules', schedules.map((s) => `${s.lane}/${s.key}: ${s.firingProblem?.reason ?? 'behind'}`));
+    },
 });
 
 // From a failed job to its schedule
 export async function scheduleOfJob(jobId: string) {
-    const job = await sqlane.jobs.get(jobId);
+    const job = await sqlane.jobs.get({ jobId });
     return job?.schedule ? sqlane.schedules.get({ schedule: { lane: job.lane, key: job.schedule.key } }) : null;
 }
 ```
@@ -3802,9 +4043,12 @@ the end. The client runs that lane's handler, so a result arrives as a job, with
 // Service: a lane definition that clients import
 export const renderInvoice = defineLane<{ invoiceId: string }, { pdfUrl: string }>({ name: 'billing.render_invoice' });
 
-defineHandler(renderInvoice, async ({ payload, setProgress }) => {
-    const pdfUrl = await renderPdf(payload.invoiceId, { onProgress: percent => setProgress({ percent }) });
-    return { pdfUrl };
+defineHandler({
+    lane: renderInvoice,
+    handler: async ({ payload, setProgress }) => {
+        const pdfUrl = await renderPdf(payload.invoiceId, { onProgress: percent => setProgress({ percent }) });
+        return { pdfUrl };
+    },
 });
 
 // Client
@@ -3812,18 +4056,24 @@ const invoiceRendered = defineLane<ReplyPayload<{ pdfUrl: string }, { orderId: n
     name: 'shop.invoice_rendered',
 });
 
-const { id } = await services.enqueue(servicesPool, renderInvoice, { invoiceId }, {
+const { id } = await services.enqueue({
+    connection: servicesPool,
+    lane: renderInvoice,
+    payload: { invoiceId },
     dedupeKey: `shop:${orderId}`,
     replyTo: { lane: invoiceRendered, correlation: { orderId } }, // required: the correlation type is not nullable
 });
 
-defineHandler(invoiceRendered, async ({ payload }) => {
-    const { correlation } = payload; // shared fields: read them before the switch
-    switch (payload.outcome) {
-        case 'result': return attachInvoice(correlation.orderId, payload.result.pdfUrl);
-        case 'error': return markFailed(correlation.orderId, payload.error.message);
-        default: return markFailed(correlation.orderId, 'unknown outcome');
-    }
+defineHandler({
+    lane: invoiceRendered,
+    handler: async ({ payload }) => {
+        const { correlation } = payload; // shared fields: read them before the switch
+        switch (payload.outcome) {
+            case 'result': return attachInvoice(correlation.orderId, payload.result.pdfUrl);
+            case 'error': return markFailed(correlation.orderId, payload.error.message);
+            default: return markFailed(correlation.orderId, 'unknown outcome');
+        }
+    },
 });
 ```
 
@@ -3864,14 +4114,16 @@ defineHandler(invoiceRendered, async ({ payload }) => {
 moves to the next job, in one transaction with its enqueue. The last step replies once, with the first job as
 `requestJob`, and `replyNumber` goes on across the steps.
 
-**Finding a client's jobs.** `jobs.list({ replyLane })` lists the jobs that reply to a lane, in every lane of a
-service's pipeline; the bulk methods take the same filter as `matching`. `JobRecord.replyTo` shows a job's address.
+**Finding a client's jobs.** `jobs.list({ filter: { replyLane } })` lists the jobs that reply to a lane, in every
+lane of a service's pipeline; the bulk methods take the same filter as `matching`. `JobRecord.replyTo` shows a job's
+address.
 
 **Progress.** A handler calls [`setProgress`](#setprogress); `JobRecord.progress` shows the latest written value while
 the job runs.
 
 ```ts
-const { jobs } = await services.jobs.list({ replyLane: invoiceRendered, status: 'running' }); // every running step
+// Every running step
+const { jobs } = await services.jobs.list({ filter: { replyLane: invoiceRendered, status: 'running' } });
 for (const job of jobs) {
     if (job.progress) showProgress(job.replyTo?.correlation, job.progress.value);
 }
@@ -3881,6 +4133,25 @@ await services.jobs.cancel({ connection: servicesPool, matching: { replyLane: in
 
 ## Types
 
+### `EnqueueResult`
+
+What [`enqueue`](#sqlaneenqueue) returns, and [`enqueueMany`](#sqlaneenqueuemany) for each job, and
+[`schedules.runNow`](#sqlaneschedulesrunnow). Exported from `@sqlane/core`.
+
+```ts
+type EnqueueResult = { id: string; created: boolean };
+```
+
+| Field     | Type      | Description                                                                                                                |
+| --------- | --------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `id`      | `string`  | The job id: `<lane>:<dedupeKey>`, a new ULID without a dedupe key, or `<lane>:schedule:<key>:run_now:<ULID>` for `runNow`. |
+| `created` | `boolean` | `true` only when this call added the job.                                                                                  |
+
+**A dedupe hit.** When a job with the id exists, in any status, nothing is added and `created` is `false`; the call's
+settings, payload and `replyTo` are ignored, and the existing job keeps its own. The id is free again once the job is
+removed or cleaned up (see [Retention](#retention)). In `enqueueMany`, the first job with a dedupe key adds the job;
+later jobs with the same key get `created: false`. A `runNow` id has a new ULID, so its `created` is always `true`.
+
 ### `JobRecord` and `JobError`
 
 A `JobRecord` is a job as [`sqlane.jobs.get`](#sqlanejobsget) and [`sqlane.jobs.list`](#sqlanejobslist) read it. A
@@ -3888,35 +4159,35 @@ A `JobRecord` is a job as [`sqlane.jobs.get`](#sqlanejobsget) and [`sqlane.jobs.
 
 **`JobRecord<P>`.** Every field is always present, except `payload`.
 
-| Field                     | Type                                               | Description                                                             |
-| ------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------- |
-| `id`                      | `string`                                           | The full job id.                                                        |
-| `lane`                    | `string`                                           | The name of the job's lane.                                             |
-| `status`                  | `JobStatus`                                        | See [Job lifecycle](#job-lifecycle).                                    |
-| `attempts`                | `number`                                           | Finished attempts: each run that completes, is retried or fails adds 1. |
-| `maxAttempts`             | `number`                                           | The most attempts, fixed at enqueue.                                    |
-| `stalls`                  | `number`                                           | How often the job's lease ended while it ran.                           |
-| `maxStalls`               | `number`                                           | The most stalls survived, fixed at enqueue.                             |
-| `runAt`                   | `Date`                                             | When the job may start; for a started job, when its last run was due.   |
-| `enqueuedAt`              | `Date`                                             | The insert time, not the commit time.                                   |
-| `startedAt`               | `Date \| null`                                     | The start of the last run; `null` if it never ran.                      |
-| `finishedAt`              | `Date \| null`                                     | When it completed or failed for good, else `null`.                      |
-| `expiresAt`               | `Date \| null`                                     | From when cleanup may delete the finished job, else `null`.             |
-| `schedule`                | `JobSchedule \| null`                              | The schedule that added the job, else `null`.                           |
-| `stuck`                   | `boolean`                                          | `true` when `running` past its timeout.                                 |
-| `lastError`               | `JobError \| null`                                 | The last error written to the job.                                      |
-| `blockedOn`               | `BlockedOn \| null`                                | What a `blocked` job waits for, else `null`.                            |
-| `globalConcurrencyLimits` | `readonly { key, max }[]`                          | Its global concurrency limit keys.                                      |
-| `globalRateLimits`        | `readonly { limit, key, max, per, burst, cost }[]` | Its global rate limit keys.                                             |
-| `replyTo`                 | object \| `null`                                   | Its reply address, below; `null` if it never had one.                   |
-| `progress`                | `{ value: JsonValue, updatedAt: Date } \| null`    | The progress of its current run, while it runs; else `null`.            |
-| `payload`                 | `P`                                                | The payload as JSON gives it back.                                      |
+| Field                     | Type                                            | Description                                                             |
+| ------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------- |
+| `id`                      | `string`                                        | The full job id.                                                        |
+| `lane`                    | `string`                                        | The name of the job's lane.                                             |
+| `status`                  | `JobStatus`                                     | See [Job lifecycle](#job-lifecycle).                                    |
+| `attemptsMade`            | `number`                                        | Finished attempts: each run that completes, is retried or fails adds 1. |
+| `maxAttempts`             | `number`                                        | The most attempts, fixed at enqueue.                                    |
+| `stalls`                  | `number`                                        | How often the job's lease ended while it ran.                           |
+| `maxStalls`               | `number`                                        | The most stalls survived, fixed at enqueue.                             |
+| `runAt`                   | `Date`                                          | When the job may start; for a started job, when its last run was due.   |
+| `enqueuedAt`              | `Date`                                          | The insert time, not the commit time.                                   |
+| `startedAt`               | `Date \| null`                                  | The start of the last run; `null` if it never ran.                      |
+| `finishedAt`              | `Date \| null`                                  | When it completed or failed for good, else `null`.                      |
+| `expiresAt`               | `Date \| null`                                  | From when cleanup may delete the finished job, else `null`.             |
+| `schedule`                | `JobSchedule \| null`                           | The schedule that added the job, else `null`.                           |
+| `stuck`                   | `boolean`                                       | `true` when `running` past its timeout.                                 |
+| `lastError`               | `JobError \| null`                              | The last error written to the job.                                      |
+| `blockedOn`               | `BlockedOn \| null`                             | What a `blocked` job waits for, else `null`.                            |
+| `globalConcurrencyLimits` | `readonly JobConcurrencyLimit[]`                | Its global concurrency limit keys: `{ limit, key, max }`.               |
+| `globalRateLimits`        | `readonly JobRateLimit[]`                       | Its global rate limit keys: `{ limit, key, max, per, burst, cost }`.    |
+| `replyTo`                 | object \| `null`                                | Its reply address, below; `null` if it never had one.                   |
+| `progress`                | `{ value: JsonValue, updatedAt: Date } \| null` | The progress of its current run, while it runs; else `null`.            |
+| `payload`                 | `P`                                             | The payload as JSON gives it back.                                      |
 
 **Notes on `JobRecord`**
 
 - **`status`.** `pending` excludes `blocked`; a cancelled job is `failed`. `JobStatus` gains members only in a major
   version.
-- **`attempts`.** A stall, a release by `runner.close` and a wait for rate limit quota add none. See
+- **`attemptsMade`.** A stall, a release by `runner.close` and a wait for rate limit quota add none. See
   [Attempts and retries](#attempts-and-retries).
 - **`runAt`.** A `blocked` job, or one waiting after a global `RateLimitedError`, keeps its `runAt`.
 - **`stuck`.** Its handler may still run; see [Timeout](#timeout).
@@ -3930,12 +4201,12 @@ A `JobRecord` is a job as [`sqlane.jobs.get`](#sqlanejobsget) and [`sqlane.jobs.
 
 **Limit keys: which `key` is which.**
 
-| Where                                                                      | `limit`                          | `key`                                                             |
-| -------------------------------------------------------------------------- | -------------------------------- | ----------------------------------------------------------------- |
-| `globalConcurrencyLimits`, `blockedOn` of type `'concurrency'`             | none                             | The full limit key: `order:42` for `order.key(42)`, or `order`.   |
-| `globalRateLimits`, `blockedOn` of type `'rate'`, the `rate_limited` event | The limit name, such as `stripe` | The value passed to `limit.key()`, such as `'acct_1'`, or `null`. |
-
-[`jobs.keyStats`](#sqlanejobskeystats) follows the same rule. Both arrays are sorted by full limit key. In
+Every limit key in an output has the same two fields: `limit`, the limit's name, and `key`, the value passed to
+`limit.key()` as a string, or `null` for the limit itself. `order.key(42)` reads `{ limit: 'order', key: '42' }`,
+`order` reads `{ limit: 'order', key: null }`, `stripe.key('acct_1')` reads `{ limit: 'stripe', key: 'acct_1' }`.
+This holds for `globalConcurrencyLimits`, `globalRateLimits`, `blockedOn`, [`jobs.keyStats`](#sqlanejobskeystats),
+`job.globalConcurrencyLimits` in a [handler](#the-handler-context) and the `rate_limited` event. A key value may
+contain `:`; a limit name may not. Both arrays are sorted by the full limit key, `<limit>:<key>`. In
 `globalRateLimits`, `per` is in ms and `cost` is the quota one start uses.
 
 **`replyTo`.**
@@ -3963,11 +4234,11 @@ replyTo: {
 A job that forwarded keeps its `replyTo`, with `forwardedToJobId` set; it no longer replies. `JsonValue` is any JSON
 value as sqlane reads it back: a string, number, boolean, `null`, array or plain object of them.
 
-**`BlockedOn`.**
+**`BlockedOn`** (exported from `@sqlane/core`).
 
 ```ts
 type BlockedOn =
-    | { type: 'concurrency'; key: string }
+    | { type: 'concurrency'; limit: string; key: string | null }
     | { type: 'rate'; limit: string; key: string | null };
 ```
 
@@ -3993,13 +4264,15 @@ type BlockedOn =
 **Example.** Why each job waits:
 
 ```ts
-const { jobs } = await sqlane.jobs.list({ lane: sendEmail, status: ['blocked', 'pending'] });
+const { jobs } = await sqlane.jobs.list({ filter: { lane: sendEmail, status: ['blocked', 'pending'] } });
 
 for (const job of jobs) {
     const stalled = job.lastError?.name === 'StalledError';
+    const { blockedOn } = job;
     const waitsFor =
-        job.blockedOn?.type === 'concurrency' ? `key ${job.blockedOn.key}`
-        : job.blockedOn?.type === 'rate' ? `limit ${job.blockedOn.limit}`
+        blockedOn?.type === 'concurrency'
+            ? `limit ${blockedOn.limit}${blockedOn.key === null ? '' : `, key ${blockedOn.key}`}`
+        : blockedOn?.type === 'rate' ? `limit ${blockedOn.limit}`
         : 'its run time';
     console.log(job.id, waitsFor, stalled ? '(stalled before)' : '');
 }
@@ -4071,7 +4344,7 @@ type FailedJobPayload = {
 - **Which failure lane.** The one in the lane definition mounted in the failing runner.
 - **An ordinary job.** It takes its options from the failure lane's definition; `maxPayloadBytes` does not apply.
 - **`job.attempt` after stalls.** A job past `maxStalls` fails without running again: `job.attempt` is then one more
-  than `JobRecord.attempts`.
+  than `JobRecord.attemptsMade`.
 
 **Example.** A failure lane for `build_report`:
 
@@ -4081,9 +4354,12 @@ import { defineHandler, defineLane, type FailedJobPayload } from '@sqlane/core';
 export const buildReportFailed = defineLane<FailedJobPayload>({ name: 'build_report_failed' });
 export const buildReport = defineLane<{ reportId: string }>({ name: 'build_report', failureLane: buildReportFailed });
 
-export const reportFailure = defineHandler(buildReportFailed, async ({ payload: { job, error } }) => {
-    const { reportId } = job.payload as { reportId: string };
-    console.error(`report ${reportId} (job ${job.id}) failed at attempt ${job.attempt}: ${error.message}`);
+export const reportFailure = defineHandler({
+    lane: buildReportFailed,
+    handler: async ({ payload: { job, error } }) => {
+        const { reportId } = job.payload as { reportId: string };
+        console.error(`report ${reportId} (job ${job.id}) failed at attempt ${job.attempt}: ${error.message}`);
+    },
 });
 ```
 
@@ -4168,51 +4444,79 @@ await Promise.all([publisher.quit(), subscriber.quit()]);
 
 Every error sqlane creates is a `SqlaneError` with a stable `code`. All classes are exported from `@sqlane/core`.
 
-| Class                          | `code`                      | When                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ------------------------------ | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ConfigError`                  | `CONFIG`                    | An option of [`createSqlane`](#createsqlane), [`createRunner`](#createrunner), a definition, [`runner.mount`](#runnermount) or an adapter is invalid; the server fails its check; the schema lacks a migration; or a call conflicts with the runner's state, such as `mount()` during `drain()`. Also the `error` of an `error` event when a [backoff function](#a-backoff-function) returns an invalid value. |
-| `InvalidOptionsError`          | `INVALID_OPTIONS`           | An argument of `enqueue`, `enqueueMany`, `forwardReply`, `sqlane.jobs`, `.lanes`, `.schedules`, `.schema`, `runner.drain`, `pauseLocally`, `resumeLocally`, `getStatus` or [`backoffDelay`](#backoffdelay) is invalid.                                                                                                                                                                                         |
-| `PayloadTooLargeError`         | `PAYLOAD_TOO_LARGE`         | An enqueued payload's JSON exceeds `maxPayloadBytes`.                                                                                                                                                                                                                                                                                                                                                          |
-| `InvalidConcurrencyLimitError` | `INVALID_CONCURRENCY_LIMIT` | A global concurrency limit or limit key is invalid, or a job has more than 10 concurrency limit keys.                                                                                                                                                                                                                                                                                                          |
-| `InvalidRateLimitError`        | `INVALID_RATE_LIMIT`        | A global rate limit is invalid, a job has more than 10 limit keys in all, or `new RateLimitedError()` gets invalid options.                                                                                                                                                                                                                                                                                    |
-| `ClosedError`                  | `CLOSED`                    | `start`, `drain` or `mount` after [`runner.close`](#runnerclose), or `createRunner` or a schema change after [`sqlane.close`](#sqlaneclose).                                                                                                                                                                                                                                                                   |
-| `DrainTimeoutError`            | `DRAIN_TIMEOUT`             | [`runner.drain`](#runnerdrain) passes its `timeout`.                                                                                                                                                                                                                                                                                                                                                           |
-| `MigrationLockTimeoutError`    | `MIGRATION_LOCK_TIMEOUT`    | [`schema.migrate`](#sqlaneschemamigrate), [`rollback`](#sqlaneschemarollback) or [`drop`](#sqlaneschemadrop) waits past `lockTimeout` for its lock.                                                                                                                                                                                                                                                            |
-| `IgnoredJobsError`             | `IGNORED_JOBS`              | A [bulk `sqlane.jobs` method](#sqlanejobsretry-rerun-cancel-and-remove) with `strict: true` would ignore some ids; nothing changes.                                                                                                                                                                                                                                                                            |
-| `JobTimeoutError`              | `JOB_TIMEOUT`               | An attempt passes the lane's `timeout`: aborts the [`signal`](#the-handler-context) and fails the attempt.                                                                                                                                                                                                                                                                                                     |
-| `ShutdownError`                | `SHUTDOWN`                  | [`runner.close`](#runnerclose) reaches its deadline with the handler running: aborts its `signal`.                                                                                                                                                                                                                                                                                                             |
-| `LeaseLostError`               | `LEASE_LOST`                | The runner cannot renew the lease in time: aborts the handler's `signal`; [`forwardReply()`](#forwardreply) rejects with it when the run no longer owns its job.                                                                                                                                                                                                                                               |
-| `MissingPayloadError`          | `MISSING_PAYLOAD`           | The job's payload is missing: the job fails for good.                                                                                                                                                                                                                                                                                                                                                          |
-| `JobCancelledError`            | `JOB_CANCELLED`             | The `lastError` of a job that [`jobs.cancel`](#sqlanejobscancel) cancelled.                                                                                                                                                                                                                                                                                                                                    |
-| `JobRemovedError`              | `JOB_REMOVED`               | The reply error of a waiting job that [`jobs.remove`](#sqlanejobsremove) deleted.                                                                                                                                                                                                                                                                                                                              |
-| `InvalidResultError`           | `INVALID_RESULT`            | A handler's return value is not JSON, or larger than `maxPayloadBytes`, or a `ForwardedReply` that this run did not make, for a job with a reply address: the job completes, and replies this error.                                                                                                                                                                                                           |
-| `FatalJobError`                | `FATAL_JOB`                 | Thrown by your handler to fail the job at once; see [How a handler ends](#how-a-handler-ends).                                                                                                                                                                                                                                                                                                                 |
-| `RetryJobError`                | `RETRY_JOB`                 | Thrown by your handler to retry after its own `delay` instead of the backoff.                                                                                                                                                                                                                                                                                                                                  |
-| `InvalidScheduleError`         | `INVALID_SCHEDULE`          | A schedule item of a [`sqlane.schedules` write](#sqlaneschedulescreate-and-createmany) is invalid, or a timing of [`nextScheduledTimes`](#nextscheduledtimes).                                                                                                                                                                                                                                                 |
-| `ScheduleAlreadyExistsError`   | `SCHEDULE_ALREADY_EXISTS`   | [`schedules.create`](#sqlaneschedulescreate-and-createmany) with `ifExists: 'throw'` found keys. Nothing written.                                                                                                                                                                                                                                                                                              |
-| `ScheduleNotFoundError`        | `SCHEDULE_NOT_FOUND`        | [`schedules.update`](#sqlaneschedulesupdate-and-updatemany), `pause`, `resume` or `remove` with `ifNotFound: 'throw'`, or `runNow`, found no schedule with a key. Nothing written.                                                                                                                                                                                                                             |
-| `ScheduleDefinedInCodeError`   | `SCHEDULE_DEFINED_IN_CODE`  | `schedules.upsert` or `update` of a key of a code-defined schedule, or `remove` of one without `allowCodeDefined`. Nothing written.                                                                                                                                                                                                                                                                            |
-| `RateLimitedError`             | `RATE_LIMITED`              | Thrown by your handler when the other side limits the rate: the job waits for its rate limit, using no attempt.                                                                                                                                                                                                                                                                                                |
+| Class                          | `code`                      | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------ | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ConfigError`                  | `CONFIG`                    | A configuration to fix in code: an option of [`createSqlane`](#createsqlane), [`createRunner`](#createrunner), a definition, [`runner.mount`](#runnermount) or an adapter is invalid, or `createSqlane` or `unmount()` gets an argument that it does not take; a positional setup call (`createRunner(sqlane)`, `defineHandler(lane, fn)`, `defineSchedule(lane, options)`), whose message names the object form; the database server fails its check (dialect, version, `sql_mode`); a second runner for one sqlane; tables under the prefix that sqlane did not create, in [`schema.drop`](#sqlaneschemadrop). Also the `error` of an `error` event when a [backoff function](#a-backoff-function) returns an invalid value, or a code-defined schedule that a database-defined one shadows. |
+| `InvalidParamsError`           | `INVALID_PARAMS`            | An argument of a call that is not a setup call is invalid: `enqueue`, `enqueueMany`, `forwardReply`, a method of `sqlane.jobs`, `.lanes`, `.schedules` or `.schema`, a runner's `start`, `drain`, `pauseLocally`, `resumeLocally`, `getLaneStatus` or `getScheduleStatus`, [`nextScheduledTimes`](#nextscheduledtimes) or [`backoffDelay`](#backoffdelay). This includes a `connection`, such as one that is not an EntityManager for [`mikroOrmAdapter`](adapters.md#mikroorm), an unknown key of the params, also one set to `undefined`, and an argument after the params object (or any argument of a call that takes none, such as `lanes.stats()`). `close` never throws for its params: it logs a warning.                                                                              |
+| `PayloadTooLargeError`         | `PAYLOAD_TOO_LARGE`         | An enqueued payload's JSON exceeds `maxPayloadBytes`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `InvalidConcurrencyLimitError` | `INVALID_CONCURRENCY_LIMIT` | A global concurrency limit or limit key is invalid, or a job has more than 10 concurrency limit keys.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `InvalidRateLimitError`        | `INVALID_RATE_LIMIT`        | A global rate limit is invalid, a job has more than 10 limit keys in all, or `new RateLimitedError()` gets invalid options or a message that is not a string.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `InvalidStateError`            | `INVALID_STATE`             | A call that the lifecycle state of the sqlane instance or the runner does not allow, such as `start()` during [`runner.drain`](#runnerdrain); the closed state is its subclass `ClosedError`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `ClosedError`                  | `CLOSED`                    | `start`, `drain` or `mount` after [`runner.close`](#runnerclose), or `createRunner` or a schema change after [`sqlane.close`](#sqlaneclose). An `InvalidStateError`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `SchemaNotReadyError`          | `SCHEMA_NOT_READY`          | sqlane's own tables or recorded migrations are not what the call needs; `reason` tells which (see the notes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `DrainTimeoutError`            | `DRAIN_TIMEOUT`             | [`runner.drain`](#runnerdrain) passes its `timeout`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `MigrationLockTimeoutError`    | `MIGRATION_LOCK_TIMEOUT`    | [`schema.migrate`](#sqlaneschemamigrate), [`rollback`](#sqlaneschemarollback) or [`drop`](#sqlaneschemadrop) waits past `lockTimeout` for its lock.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `IgnoredJobsError`             | `IGNORED_JOBS`              | A [bulk `sqlane.jobs` method](#sqlanejobsretry-rerun-cancel-and-remove) with `ifIgnored: 'throw'` would ignore some ids; nothing changes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `JobTimeoutError`              | `JOB_TIMEOUT`               | An attempt passes the lane's `timeout`: aborts the [`signal`](#the-handler-context) and fails the attempt.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `ShutdownError`                | `SHUTDOWN`                  | [`runner.close`](#runnerclose) reaches its deadline with the handler running: aborts its `signal`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `LeaseLostError`               | `LEASE_LOST`                | The runner cannot renew the lease in time: aborts the handler's `signal`; [`forwardReply()`](#forwardreply) rejects with it when the run no longer owns its job.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `MissingPayloadError`          | `MISSING_PAYLOAD`           | The job's payload is missing: the job fails for good.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `JobCancelledError`            | `JOB_CANCELLED`             | The `lastError` of a job that [`jobs.cancel`](#sqlanejobscancel) cancelled.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `JobRemovedError`              | `JOB_REMOVED`               | The reply error of a waiting job that [`jobs.remove`](#sqlanejobsremove) deleted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `InvalidResultError`           | `INVALID_RESULT`            | A handler's return value is not JSON, or larger than `maxPayloadBytes`, or a `ForwardedReply` that this run did not make, for a job with a reply address: the job completes, and replies this error.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `FatalJobError`                | `FATAL_JOB`                 | Thrown by your handler to fail the job at once; see [How a handler ends](#how-a-handler-ends).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `RetryJobError`                | `RETRY_JOB`                 | Thrown by your handler to retry after its own `delay` instead of the backoff.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `InvalidScheduleError`         | `INVALID_SCHEDULE`          | A schedule item of a [`sqlane.schedules` write](#sqlaneschedulescreate-and-createmany) is invalid, or a timing of [`nextScheduledTimes`](#nextscheduledtimes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `ScheduleAlreadyExistsError`   | `SCHEDULE_ALREADY_EXISTS`   | [`schedules.create`](#sqlaneschedulescreate-and-createmany) with `ifExists: 'throw'` found keys. Nothing written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `ScheduleNotFoundError`        | `SCHEDULE_NOT_FOUND`        | [`schedules.update`](#sqlaneschedulesupdate-and-updatemany), `pause`, `resume` or `remove` with `ifNotFound: 'throw'`, or `runNow`, found no schedule with a key. Nothing written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `ScheduleDefinedInCodeError`   | `SCHEDULE_DEFINED_IN_CODE`  | `schedules.upsert` or `update` of a key of a code-defined schedule, or `remove` of one without `allowCodeDefined`. Nothing written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `RateLimitedError`             | `RATE_LIMITED`              | Thrown by your handler when the other side limits the rate: the job waits for its rate limit, using no attempt. `new RateLimitedError(message, { retryAfter, limit?, cause? })`, or without the `message`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
-Each method lists the errors it throws. Database and driver errors pass through unchanged.
+Each method lists the errors it throws. Other database and driver errors pass through unchanged.
+
+An unknown key has one message form: `<call>: unknown <what>: <keys>`, such as `drain(): unknown params: deadline`,
+`pgAdapter: unknown options: prepared` or `schedules.create: unknown fields of a schedule: bogus`. In a field of
+`invalidFields`, the form is `has unknown fields: <keys>`. [`close`](#runnerclose) logs a warning instead:
+`sqlane: close(): unknown params: <keys>`.
 
 **`SqlaneError`.** The base class of all the classes above; it extends `Error`.
 
-| Field   | Type      | Description                                  |
-| ------- | --------- | -------------------------------------------- |
-| `code`  | `string`  | Such as `'CONFIG'`.                          |
-| `name`  | `string`  | Such as `'ConfigError'`.                     |
-| `cause` | `unknown` | The cause passed to the constructor, if any. |
+| Field   | Type              | Description                                                                              |
+| ------- | ----------------- | ---------------------------------------------------------------------------------------- |
+| `code`  | `SqlaneErrorCode` | Such as `'CONFIG'`. Each class has its literal code, such as `ConfigError`'s `'CONFIG'`. |
+| `name`  | `string`          | Such as `'ConfigError'`.                                                                 |
+| `cause` | `unknown`         | The cause passed to the constructor, if any.                                             |
 
-Extra fields: `InvalidScheduleError.invalidFields` (`{ itemIndex, key, field, message }[]`),
+`SqlaneErrorCode`, exported from `@sqlane/core`, is the union of the codes in the table above. It may grow in a minor
+release: keep a `default` branch when you switch on it. The constructor of `SqlaneError` takes a `SqlaneErrorCode` too.
+
+Extra fields: `SchemaNotReadyError.reason` (`SchemaNotReadyReason`: `'missing_migrations'` or `'unknown_migrations'`; it
+may grow in a minor release), `InvalidScheduleError.invalidFields` (`{ itemIndex, key, field, message }[]`),
 `ScheduleAlreadyExistsError.schedules` (`{ lane, key, definedIn }[]`), `ScheduleNotFoundError.schedules` and
 `ScheduleDefinedInCodeError.schedules` (`{ lane, key }[]`), `IgnoredJobsError.ignoredJobs` (the jobs the call would
 have ignored, as its result lists them), `RetryJobError.delay` (the wait before the next attempt), `RateLimitedError.limit` and `retryAfter` (the rate limit
 the handler named, if any, and the wait it asked for), and `FatalJobError.details` (the structured data, as given).
+The options of the constructors are exported as `<Class>Options`: `SchemaNotReadyErrorOptions`,
+`RateLimitedErrorOptions`, `IgnoredJobsErrorOptions`, `FatalJobErrorOptions`, `RetryJobErrorOptions`,
+`InvalidScheduleErrorOptions`, `ScheduleAlreadyExistsErrorOptions`, `ScheduleNotFoundErrorOptions` and
+`ScheduleDefinedInCodeErrorOptions`.
 
 **Notes**
 
-- **Checking an error.** Use `instanceof` with the exported class, or compare `code`; both work for every class.
+- **`InvalidStateError` cases.** The fix is the order of the calls: `start()`, `mount()` or `unmount()` during
+  [`runner.drain`](#runnerdrain); `drain()` after `start()` or during another drain;
+  [`schema.rollback`](#sqlaneschemarollback) or [`drop`](#sqlaneschemadrop) while this instance's runner is started,
+  starting or draining.
+- **`SchemaNotReadyError` reasons.** `'missing_migrations'`: a table, column, index or required migration is missing;
+  run [`schema.migrate`](#sqlaneschemamigrate). [`runner.start`](#runnerstart), [`drain`](#runnerdrain) and every
+  call that reads or writes sqlane's tables throw it, with the driver's error as `cause`. `'unknown_migrations'`: a
+  newer version migrated the database, and [`schema.rollback`](#sqlaneschemarollback) or
+  [`drop`](#sqlaneschemadrop) cannot proceed without that version.
+- **Behind or ahead.** A table or column that a newer major dropped is `'missing_migrations'` too: the driver's error
+  cannot tell "behind" from "ahead";
+  [`getMigrationStatus().unknownApplied`](#a-database-that-a-newer-version-migrated) can.
+- **Checking an error.** Use `instanceof` with the exported class, or compare `code`; both work for every class. A
+  `ClosedError` is also an `InvalidStateError`.
 - **Errors of a job.** `JobTimeoutError`, `ShutdownError` and `LeaseLostError` reach your handler as `signal.reason`.
   A job's `lastError` is a plain [`JobError`](#jobrecord-and-joberror): check its `name`.
 - **`JobCancelledError` in a handler.** Throwing it is an ordinary failure: the job is retried or fails as usual. The
@@ -4224,11 +4528,15 @@ the handler named, if any, and the wait it asked for), and `FatalJobError.detail
 
 ```ts
 try {
-    await sqlane.enqueue(pool, buildExport, req.body);
+    await sqlane.enqueue({ connection: pool, lane: buildExport, payload: req.body });
 } catch (error) {
-    if (error instanceof PayloadTooLargeError) return res.status(413).end();
-    if (error instanceof SqlaneError && error.code === 'INVALID_OPTIONS') return res.status(400).end();
-    throw error;
+    if (!(error instanceof SqlaneError)) throw error;
+    switch (error.code) {
+        case 'PAYLOAD_TOO_LARGE': return res.status(413).end();
+        case 'INVALID_PARAMS': return res.status(400).end();
+        case 'SCHEMA_NOT_READY': return res.status(503).end();
+        default: throw error;
+    }
 }
 ```
 
@@ -4241,7 +4549,8 @@ onEvent?: (event: SqlaneEvent) => void
 ```
 
 `onEvent` gets the events of the instance (`cancelled`, `error`, also without a runner) and of its runners. Switch on
-`type`. `SqlaneEvent` is exported from `@sqlane/core`.
+`type`. `SqlaneEvent` is exported from `@sqlane/core`, and so is `JobEvent`: the events of a job, with the common fields
+below.
 
 **Common fields.** Every event but `error`, `schedule_fired` and `schedule_job_not_added` has these fields; those
 have only their own.
@@ -4289,18 +4598,39 @@ have only their own.
 - `schedule_job_not_added`: `failedTriesInARow` (`number`), the refused tries of all runners in a row, this one
   included; `error` (`JobError`), why sqlane refused the job. 5 s, then backing off to 60 s, between the tries of a
   runner; the schedule shows [`firingProblem`](#schedulerecord) `job_not_added`.
-- `operation` (`string`): what failed, such as `hint_publish` (see [`Hint`](#hint)), or one of these:
+- `operation` (`ErrorOperation`, exported from `@sqlane/core`): what failed, one of the values below. A minor version
+  may add values: give a `switch` on it a `default` branch.
 
-| `operation`                    | When                                                                                                                                                                    |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reply_job`                    | The database refused a reply job; a `reply_not_added` event comes too.                                                                                                  |
-| `error_details`                | A `FatalJobError`'s `details` is not JSON or larger than 16 KiB; dropped.                                                                                               |
-| `backoff`                      | A [backoff function](#a-backoff-function) threw or returned a value that is not a duration; the job retries after the default backoff.                                  |
-| `progress_value`               | `setProgress()` got a value that is not JSON or too large; dropped.                                                                                                     |
-| `progress_write`               | A runner failed to write progress; it tries again at the next interval.                                                                                                 |
-| `write_result`                 | A runner failed to write a run's end (it retries for 10 minutes), or a `forwardReply` did not settle in time.                                                           |
-| `schedule_fire`                | A runner failed to register or fire its schedules (a database error); it retries with a backoff. A job that sqlane refuses is a `schedule_job_not_added` event instead. |
-| `schedule_defined_in_database` | A mounted schedule's lane and key belong to a database-defined schedule: the runner does not fire it.                                                                   |
+| `operation`                    | When                                                                                                                                                                                                                                                            |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `after_commit`                 | The work after the commit of a write failed: the wake, the hint or the unblock after an enqueue, a bulk jobs call, a schedules write, or a global pause or resume.                                                                                              |
+| `backoff`                      | A [backoff function](#a-backoff-function) threw or returned a value that is not a duration; the job retries after the default backoff.                                                                                                                          |
+| `delete_expired_jobs`          | The deletion of [expired jobs](#retention) failed; it runs again at its next interval.                                                                                                                                                                          |
+| `dispatch`                     | A claim turn of the runner failed; the next turn tries again.                                                                                                                                                                                                   |
+| `drain`                        | A claim round of [`drain()`](#runnerdrain) lost a race (a deadlock); the next round does the work again.                                                                                                                                                        |
+| `error_details`                | A `FatalJobError`'s `details` is not JSON or larger than 16 KiB; dropped.                                                                                                                                                                                       |
+| `failure_job`                  | The database refused the failure job of a failed job; a `failure_job_not_added` event comes too.                                                                                                                                                                |
+| `fold_schedule_ends`           | Recording the ends of the jobs of schedules failed; it is tried again soon.                                                                                                                                                                                     |
+| `hint_listen`                  | `Hint.subscribe` rejected at `start()`; the runner starts and polls.                                                                                                                                                                                            |
+| `hint_message`                 | Code that ran on a message of the [`hint`](#hint) threw.                                                                                                                                                                                                        |
+| `hint_publish`                 | `Hint.publish` rejected.                                                                                                                                                                                                                                        |
+| `hint_unsubscribe`             | The unsubscribe function of the hint rejected.                                                                                                                                                                                                                  |
+| `mark_timed_out`               | Writing the timeout of an attempt failed.                                                                                                                                                                                                                       |
+| `progress_value`               | `setProgress()` got a value that is not JSON or too large; dropped.                                                                                                                                                                                             |
+| `progress_write`               | A runner failed to write progress; it tries again at the next interval.                                                                                                                                                                                         |
+| `read_payloads`                | Reading the payloads of claimed jobs failed; the jobs are released.                                                                                                                                                                                             |
+| `recover_stale_jobs`           | The recovery of [stalled](#stalls) jobs failed; it runs again at its next interval.                                                                                                                                                                             |
+| `release`                      | Releasing claimed jobs failed: after `read_payloads`, or at [`runner.close`](#runnerclose).                                                                                                                                                                     |
+| `renew_leases`                 | Renewing the leases of running jobs failed or took too long.                                                                                                                                                                                                    |
+| `reply_job`                    | The database refused a reply job; a `reply_not_added` event comes too.                                                                                                                                                                                          |
+| `resume`                       | The unblock or the wake after [`lanes.resumeGlobally`](#sqlanelanespauseglobally-and-resumeglobally) failed.                                                                                                                                                    |
+| `run_job`                      | An unexpected error while running a job, outside the handler's own result.                                                                                                                                                                                      |
+| `schedule_defined_in_database` | A mounted schedule's lane and key belong to a database-defined schedule: the runner does not fire it.                                                                                                                                                           |
+| `schedule_fire`                | A runner failed to register or fire its schedules (a database error); it retries with a backoff. A job that sqlane refuses is a `schedule_job_not_added` event instead.                                                                                         |
+| `server_check`                 | The [server check](adapters.md#the-dialect-and-the-server-check) of `start()` could not run (the database is down) and runs again before the first claim; or it failed then, with a `ConfigError` or a `SchemaNotReadyError` (once; the runner claims nothing). |
+| `start_job`                    | Internal invariant: one claim returned a job twice; it runs once.                                                                                                                                                                                               |
+| `unblock`                      | Unblocking the jobs that waited on a key of a global limit failed.                                                                                                                                                                                              |
+| `write_result`                 | A runner failed to write a run's end (it retries for 10 minutes), or a `forwardReply` did not settle in time.                                                                                                                                                   |
 
 **Notes**
 
@@ -4348,7 +4678,8 @@ An adapter connects sqlane to your database library. Create one over the queue's
 Knex, Kysely, Drizzle and the ORMs support all three databases. sqlane runs on MySQL 8.4+, MariaDB 10.11+ and
 PostgreSQL 15+; [`adapters.md`](adapters.md) lists the supported library versions.
 
-**Options.** Every factory takes these options:
+**Options.** Every factory takes these, the type `AdapterSettings` (exported from `@sqlane/core`); each
+`<Lib>AdapterOptions` adds the adapter's own:
 
 | Option                            | Type                                 | Default  | Description                                                          |
 | --------------------------------- | ------------------------------------ | -------- | -------------------------------------------------------------------- |
@@ -4363,12 +4694,13 @@ pg and postgres.js take only `'postgres'`; mysql2 takes `'mysql'` or `'mariadb'`
 | `notify`  | `boolean` | `false`                     | pg, postgres.js, Drizzle on PostgreSQL             | Wakes the other processes by LISTEN/NOTIFY, on commit. |
 | `prepare` | `boolean` | `true` for pg, else `false` | pg, and Knex, Sequelize and MikroORM on PostgreSQL | Uses named prepared statements.                        |
 
-**Errors.** The factory throws `ConfigError` for an invalid option, or a `dialect` that the library (not Kysely or
-Prisma) reports wrong. The first [`runner.start`](#runnerstart), [`schema.migrate`](#sqlaneschemamigrate),
-[`rollback`](#sqlaneschemarollback) or [`drop`](#sqlaneschemadrop) checks the server and throws `ConfigError` for
-another database than `dialect`, or a version below the supported one (unless `allowUnsupportedDbVersion`). On MySQL
-and MariaDB, it also throws for `NO_BACKSLASH_ESCAPES` in `sql_mode` and, unless `allowUnsupportedDbConfiguration`,
-for `ALLOW_INVALID_DATES` or a missing required flag:
+**Errors.** The factory throws `ConfigError` for an invalid option, an option that it does not take (also one set to
+`undefined`), or a `dialect` that the library (not Kysely or Prisma) reports wrong. The first
+[`runner.start`](#runnerstart), [`schema.migrate`](#sqlaneschemamigrate), [`rollback`](#sqlaneschemarollback) or
+[`drop`](#sqlaneschemadrop) checks the server and throws `ConfigError` for another database than `dialect`, or a
+version below the supported one (unless `allowUnsupportedDbVersion`). On MySQL and MariaDB, it also throws for
+`NO_BACKSLASH_ESCAPES` in `sql_mode` and, unless `allowUnsupportedDbConfiguration`, for `ALLOW_INVALID_DATES` or a
+missing required flag:
 
 | Database | Required flags                                                                                                |
 | -------- | ------------------------------------------------------------------------------------------------------------- |

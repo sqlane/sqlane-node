@@ -19,7 +19,9 @@ is needed because its drivers take `@mikro-orm/core` as a peer, and an npm alias
 `pnpm install` at the root also installs this folder, through `pnpm:devPreinstall`.
 
 The public types are what editors show on hover, so each of them says what it is. `src/types.js` holds the typedefs:
-lint requires a description for each of their fields. `src/sqlane.ts` holds the interface of an instance, the one
+lint requires a description for each of their fields. `src/index.js` re-exports all of them (`export *`), so a
+signature and the type that an app imports are one alias (TypeScript infers a generic alias's type arguments only
+from the same alias); a typedef that is not public goes in `src/internal_types.js`. `src/sqlane.ts` holds the interface of an instance, the one
 TypeScript file: `scripts/check_api_docs.js` requires a description, `@param` texts and a `@returns` text for each
 method. It is type-only, and npm gets its declarations, not the file.
 
