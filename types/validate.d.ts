@@ -32,6 +32,22 @@ export declare function isPlainObject(value: unknown): value is Record<string, u
  */
 export declare function checkObject(value: unknown, allowedKeys: readonly string[], label: string, { where, ErrorClass }: Scope): Record<string, unknown>;
 /**
+ * A call takes one object of params, or none: an argument after them throws.
+ * @param {number} extra The count of the arguments after the params; of a call without params, of all its arguments.
+ * @param {string} message E.g. `schedules.get(): takes one object: schedules.get({ schedule })`.
+ * @param {new (message: string) => Error} ErrorClass `InvalidParamsError`; `ConfigError` in a setup call.
+ */
+export declare function checkNoExtraArguments(extra: number, message: string, ErrorClass: new (message: string) => Error): void;
+/**
+ * The params of `close()`, which never rejects because of them, so a shutdown always releases its jobs: an
+ * argument after the params, params that are not an object, and unknown keys (`undefined` too) log a warning and are
+ * ignored. On each call.
+ * @param {import('./types.js').Logger | undefined} logger
+ * @param {unknown} params
+ * @param {number} extra The count of the arguments after the params.
+ */
+export declare function warnCloseParams(logger: import('./types.js').Logger | undefined, params: unknown, extra: number): void;
+/**
  * Throws if a write has no connection: sqlane does not fall back to its own pool.
  * @param {unknown} connection
  * @param {Scope} scope

@@ -3,7 +3,7 @@
 // primary key in id order with their status checked again, write guarded by the status; a cancel or a remove adds the
 // replies of the waiting jobs that hold an address. After the commit: the events, the wakes and the unblocks. The SQL
 // is in store/job_writes.js.
-import { IgnoredJobsError, InvalidOptionsError, JobCancelledError, JobRemovedError } from './errors.js';
+import { IgnoredJobsError, InvalidParamsError, JobCancelledError, JobRemovedError } from './errors.js';
 import { toErrorJson } from './error_json.js';
 import { isPossibleJobId, laneFilterOf, shown, statusesOf } from './jobs_api.js';
 import {
@@ -17,6 +17,7 @@ import {
     retryJobs,
 } from './store/job_writes.js';
 import { isRateKey } from './rate_keys.js';
+import { withSchemaError } from './schema_error.js';
 import { isQuickRetryError } from './transient_error.js';
 import { checkObject, checkWriteMode, isPlainObject } from './validate.js';
 
@@ -34,7 +35,7 @@ export const ACCEPTED = {
     remove: ['pending', 'blocked', 'completed', 'failed'],
 };
 const MAX_IDS = 1000;
-/** The fields of `matching`: at the top level, the filter of 10.x */
+/** The fields of `matching`: at the top level, a filter that throws */
 const FILTER_FIELDS = new Set(['lane', 'replyLane', 'status']);
 /** The jobs of a batch */
 const BATCH_SIZE = 1000;
@@ -89,7 +90,7 @@ async function owned(transaction, func) {
  * @property {string[] | null} ids The distinct ids, in the order of their first appearance. Null: a filter.
  * @property {import('./store/job_writes.js').Filter | null} filter
  * @property {'atomic' | 'batches'} mode
- * @property {boolean} strict
+ * @property {'report' | 'throw'} ifIgnored `'throw'`: an ignored id rejects the call, which changes nothing.
  * @property {boolean} includeAffectedJobIds
  * @property {'reset' | 'one_more'} budget
  * @property {unknown} connection
@@ -99,28 +100,28 @@ async function owned(transaction, func) {
 /**
  * @param {Operation} operation
  * @param {unknown} params `{ connection, jobIds | matching, ... }`, or `{ mode: 'batches', matching, ... }`.
- * @param {number} [extra] The count of the arguments after the params: the (selector, options) form of 10.x.
+ * @param {number} [extra] The count of the arguments after the params: a positional (selector, options) call.
  * @returns {BulkCall}
- * @throws {InvalidOptionsError}
+ * @throws {InvalidParamsError}
  */
 export function checkBulk(operation, params, extra = 0) {
     const where = `jobs.${operation}`;
-    const scope = { where, ErrorClass: InvalidOptionsError };
+    const scope = { where, ErrorClass: InvalidParamsError };
 
     if (extra > 0) {
-        throw new InvalidOptionsError(`${where}: takes one object, { connection, jobIds } or { connection, matching }, `
+        throw new InvalidParamsError(`${where}: takes one object, { connection, jobIds } or { connection, matching }, `
             + 'not (selector, options)');
     }
 
-    const names = ['connection', 'mode', 'jobIds', 'matching', 'strict', 'includeAffectedJobIds',
+    const names = ['connection', 'mode', 'jobIds', 'matching', 'ifIgnored', 'includeAffectedJobIds',
         ...(operation === 'retry' ? ['budget'] : [])];
 
     if (isPlainObject(params)) {
         const filterFields = Object.keys(params).filter(key => FILTER_FIELDS.has(key));
 
-        // The filter of 10.x, at the top level
+        // A filter at the top level
         if (filterFields.length) {
-            throw new InvalidOptionsError(`${where}: move ${filterFields.map(key => `"${key}"`).join(', ')} into `
+            throw new InvalidParamsError(`${where}: move ${filterFields.map(key => `"${key}"`).join(', ')} into `
                 + `"matching": { connection, matching: { ${filterFields.join(', ')} } }`);
         }
     }
@@ -130,42 +131,42 @@ export function checkBulk(operation, params, extra = 0) {
         mode: givenMode,
         jobIds,
         matching,
-        strict = false,
+        ifIgnored,
         includeAffectedJobIds = false,
         budget = 'reset',
     } = checkObject(params, names, 'params', scope);
 
     if ((jobIds === undefined) === (matching === undefined)) {
-        throw new InvalidOptionsError(`${where}: takes "jobIds" or "matching": one of them`);
+        throw new InvalidParamsError(`${where}: takes "jobIds" or "matching": one of them`);
     }
 
     if (givenMode === 'batches' && jobIds !== undefined) {
-        throw new InvalidOptionsError(`${where}: mode 'batches' takes "matching", not "jobIds"`);
+        throw new InvalidParamsError(`${where}: mode 'batches' takes "matching", not "jobIds"`);
     }
 
     const mode = checkWriteMode({ connection, mode: givenMode }, scope);
 
     if (budget !== 'reset' && budget !== 'one_more') {
-        throw new InvalidOptionsError(`${where}: "budget" must be 'reset' or 'one_more', got ${shown(budget)}`);
+        throw new InvalidParamsError(`${where}: "budget" must be 'reset' or 'one_more', got ${shown(budget)}`);
     }
 
-    if (typeof strict !== 'boolean') {
-        throw new InvalidOptionsError(`${where}: "strict" must be a boolean, got ${shown(strict)}`);
+    if (ifIgnored !== undefined && ifIgnored !== 'report' && ifIgnored !== 'throw') {
+        throw new InvalidParamsError(`${where}: "ifIgnored" must be 'report' or 'throw', got ${shown(ifIgnored)}`);
     }
 
     if (typeof includeAffectedJobIds !== 'boolean') {
-        throw new InvalidOptionsError(`${where}: "includeAffectedJobIds" must be a boolean, got ${
+        throw new InvalidParamsError(`${where}: "includeAffectedJobIds" must be a boolean, got ${
             shown(includeAffectedJobIds)}`);
     }
 
     const ids = jobIds === undefined ? null : idsOf(jobIds, where);
     const filter = matching === undefined ? null : filterOf(operation, matching, where);
 
-    if (strict && filter) {
-        throw new InvalidOptionsError(`${where}: "strict" is for "jobIds": "matching" reports no ignored job`);
+    if (ifIgnored !== undefined && filter) {
+        throw new InvalidParamsError(`${where}: "ifIgnored" is for "jobIds": "matching" reports no ignored job`);
     }
 
-    return { ids, filter, mode, strict, includeAffectedJobIds, budget, connection };
+    return { ids, filter, mode, ifIgnored: ifIgnored ?? 'report', includeAffectedJobIds, budget, connection };
 }
 
 /**
@@ -175,20 +176,20 @@ export function checkBulk(operation, params, extra = 0) {
  */
 function idsOf(jobIds, where) {
     if (!Array.isArray(jobIds)) {
-        throw new InvalidOptionsError(`${where}: "jobIds" must be an array of strings`);
+        throw new InvalidParamsError(`${where}: "jobIds" must be an array of strings`);
     }
 
     // A loop, not Array#some: it skips the holes of a sparse array
     for (const id of jobIds) {
         if (typeof id !== 'string') {
-            throw new InvalidOptionsError(`${where}: "jobIds" must be an array of strings`);
+            throw new InvalidParamsError(`${where}: "jobIds" must be an array of strings`);
         }
     }
 
     const ids = [...new Set(/** @type {string[]} */ (jobIds))];
 
     if (!ids.length || ids.length > MAX_IDS) {
-        throw new InvalidOptionsError(`${where}: "jobIds" must have 1 to ${MAX_IDS} distinct ids, got ${ids.length}`);
+        throw new InvalidParamsError(`${where}: "jobIds" must have 1 to ${MAX_IDS} distinct ids, got ${ids.length}`);
     }
 
     return ids;
@@ -202,18 +203,18 @@ function idsOf(jobIds, where) {
  */
 function filterOf(operation, matching, where) {
     if (!isPlainObject(matching)) {
-        throw new InvalidOptionsError(`${where}: "matching" must be an object`);
+        throw new InvalidParamsError(`${where}: "matching" must be an object`);
     }
 
     const { lane: givenLane, replyLane: givenReply, status } = checkObject(
         matching,
         ['lane', 'replyLane', 'status'],
         'fields of "matching"',
-        { where, ErrorClass: InvalidOptionsError },
+        { where, ErrorClass: InvalidParamsError },
     );
 
     if (givenLane === undefined && givenReply === undefined) {
-        throw new InvalidOptionsError(`${where}: "matching" needs "lane" or "replyLane"`);
+        throw new InvalidParamsError(`${where}: "matching" needs "lane" or "replyLane"`);
     }
 
     const { lane, replyLane } = laneFilterOf(givenLane, givenReply, where);
@@ -223,7 +224,7 @@ function filterOf(operation, matching, where) {
     const others = statuses.filter(item => !accepted.includes(item));
 
     if (others.length) {
-        throw new InvalidOptionsError(`${where}: "status" takes ${accepted.join(', ')}; it does not change ${
+        throw new InvalidParamsError(`${where}: "status" takes ${accepted.join(', ')}; it does not change ${
             others.join(', ')} jobs`);
     }
 
@@ -260,8 +261,8 @@ function filterOf(operation, matching, where) {
  * @property {string} tablePrefix
  * @property {(lane: string, committed: boolean) => void} wakeFor
  * @property {(keys: string[]) => Promise<void>} unblockKeys Never rejects.
- * @property {(event: import('./types.js').EmittedEvent) => void} emit
- * @property {(operation: string, error: unknown) => void} reportError
+ * @property {(event: import('./internal_types.js').EmittedEvent) => void} emit
+ * @property {(operation: import('./types.js').ErrorOperation, error: unknown) => void} reportError
  * @property {import('./types.js').Logger | undefined} logger
  * @property {string | null} notifyChannel
  */
@@ -414,7 +415,7 @@ export function createBulk({
             // In the order of the ids: the early and the late ones together
             ignored = call.ids.filter(id => reasons.has(id)).map(id => /** @type {BulkIgnoredJob} */ (reasons.get(id)));
 
-            if (call.strict && ignored.length) {
+            if (call.ifIgnored === 'throw' && ignored.length) {
                 throw ignoredError(operation, ignored);
             }
         }
@@ -560,7 +561,7 @@ export function createBulk({
         const work = async (/** @type {Executor} */ executor) => {
             const { candidates, ignored } = await readCandidates(executor, operation, call);
 
-            if (call.strict && ignored.length) {
+            if (call.ifIgnored === 'throw' && ignored.length) {
                 throw ignoredError(operation, ignored);
             }
 
@@ -646,7 +647,7 @@ export function createBulk({
         ids: null,
         filter: null,
         mode: 'atomic',
-        strict: false,
+        ifIgnored: 'report',
         includeAffectedJobIds: false,
         budget: 'reset',
         connection: undefined,
@@ -659,7 +660,9 @@ export function createBulk({
         /** @type {number} */ extra,
     ) => {
         const call = checkBulk(operation, params, extra);
-        const outcome = call.mode === 'batches' ? await runBatches(operation, call) : await runAtomic(operation, call);
+        const outcome = await withSchemaError(`jobs.${operation}`, () => call.mode === 'batches'
+            ? runBatches(operation, call)
+            : runAtomic(operation, call));
 
         return {
             affectedCount: outcome.count,
@@ -693,6 +696,8 @@ function statusesOfCall(operation, call) {
  * @returns {IgnoredJobsError}
  */
 function ignoredError(operation, ignored) {
-    return new IgnoredJobsError(`jobs.${operation}: strict, and ${ignored.length} of its ids would be ignored: ${
-        ignored.map(job => `${job.jobId} (${job.reason})`).join(', ')}`, { ignoredJobs: [...ignored] });
+    const listed = ignored.map(job => `${job.jobId} (${job.reason})`).join(', ');
+
+    return new IgnoredJobsError(`jobs.${operation}: ifIgnored: 'throw', and ${ignored.length} of its ids would be `
+        + `ignored: ${listed}`, { ignoredJobs: [...ignored] });
 }

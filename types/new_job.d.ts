@@ -1,3 +1,5 @@
+/** The settings of an enqueued job: `EnqueueSettings` */
+export declare const ENQUEUE_OPTION_NAMES: string[];
 export type NewJob = {
     /**
      * `<lane>:<dedupeKey>`, or a ULID.
@@ -80,8 +82,13 @@ export type NewJobParams = {
     definition: import('./types.js').LaneDefinition;
     defaults: import('./defaults.js').ResolvedDefaults;
     payload: unknown;
-    options: import('./types.js').EnqueueOptions | undefined;
+    options: import('./types.js').EnqueueSettings | undefined;
     maxPayloadBytes: number;
+    /**
+     * The prefix of its errors, e.g. `enqueueMany("convert"): jobs[2]`. Default:
+     * `enqueue("<lane>")`.
+     */
+    where?: string;
     /**
      * The scheduled time of a schedule: the job gets its
      * dedupe key, which an enqueue cannot give (its prefix is reserved). For the scheduler. `runNow`: the ULID of a
@@ -98,4 +105,4 @@ export type NewJobParams = {
  * @param {NewJobParams} params
  * @returns {NewJob}
  */
-export declare function buildNewJob({ lane, definition, defaults, payload, options, maxPayloadBytes, slot }: NewJobParams): NewJob;
+export declare function buildNewJob({ lane, definition, defaults, payload, options, maxPayloadBytes, where, slot, }: NewJobParams): NewJob;

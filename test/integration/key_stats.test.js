@@ -7,7 +7,7 @@ import {
     defineConcurrencyLimit,
     defineLane,
     defineRateLimit,
-    InvalidOptionsError,
+    InvalidParamsError,
 } from '../../src/index.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
@@ -152,7 +152,7 @@ async function block(p, ids, key, ago) {
 async function insertSlot(p, { key, slot, jobId, heldMs, takenAgo }) {
     await raw(`INSERT INTO ${p}concurrency_slots (limit_key, slot, job_id, lock_token, held_until, created_at)
         VALUES (?, ?, ?, 'raw', ${heldMs === null ? 'NULL' : msAgo()}, ${msAgo()})`,
-    [key, slot, jobId, ...heldMs === null ? [] : [-heldMs], takenAgo]);
+    [key, slot, jobId, ...(heldMs === null ? [] : [-heldMs]), takenAgo]);
 }
 
 /**
@@ -180,7 +180,7 @@ async function waitFor(condition, timeoutMs = 5000) {
     const deadline = Date.now() + timeoutMs;
 
     // oxlint-disable-next-line no-await-in-loop -- polls
-    while (!await condition()) {
+    while (!(await condition())) {
         if (Date.now() > deadline) {
             throw new Error('waitFor: timed out');
         }
@@ -195,13 +195,13 @@ async function waitFor(condition, timeoutMs = 5000) {
  * @param {Sqlane} sqlane
  * @param {import('../../src/types.js').LaneDefinition | string} lane A definition, or the name of a lane of the tests.
  * @param {number} count
- * @param {import('../../src/types.js').EnqueueOptions} options
+ * @param {import('../../src/types.js').EnqueueSettings} options
  * @returns {Promise<string[]>}
  */
 async function enqueued(sqlane, lane, count, options) {
-    const items = Array.from({ length: count }, () => ({ payload: {}, options }));
+    const jobs = Array.from({ length: count }, () => ({ payload: {}, ...options }));
     const definition = typeof lane === 'string' ? testLane(lane) : lane;
-    const results = await sqlane.enqueueMany(testAdapter.pool, definition, /** @type {any[]} */ (items));
+    const results = await sqlane.enqueueMany({ connection: testAdapter.pool, lane: definition, jobs });
 
     return results.map(({ id }) => id);
 }
@@ -210,12 +210,12 @@ const ORDER = defineConcurrencyLimit({ name: 'order', max: 2 });
 
 /**
  * @param {import('../../src/types.js').KeyStats[]} keys
- * @returns {string[]} The stored key of each: `@<limit>[:<key>]` for a rate key.
+ * @returns {string[]} The stored key of each: `<limit>[:<key>]`, `@<limit>[:<key>]` for a rate key.
  */
 function storedKeys(keys) {
     return keys.map((key) => {
         if (key.type !== 'rate') {
-            return key.key;
+            return key.key === null ? key.limit : `${key.limit}:${key.key}`;
         }
 
         return key.key === null ? `@${key.limit}` : `@${key.limit}:${key.key}`;
@@ -245,24 +245,24 @@ describe('keyStats', () => {
             return promise;
         })]);
         await runnerOf(sqlane).start();
-        await sqlane.enqueue(testAdapter.pool, sync, {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: sync, payload: {} });
         await waitFor(() => started.length === 1);
 
         const blocked = await enqueued(sqlane, sync, 2, {});
 
-        await waitFor(async () => (await sqlane.jobs.list({ lane: 'sync', status: 'blocked' })).jobs.length === 2);
+        await waitFor(async () => (await sqlane.jobs.list({ filter: { lane: 'sync', status: 'blocked' } })).jobs.length === 2);
 
         const before = await dbNow();
         const { keys, truncated } = /** @type {{ keys: any[], truncated: boolean }} */ (await sqlane.jobs.keyStats());
         const after = await dbNow();
-        const heads = await Promise.all(blocked.map(id => sqlane.jobs.get(id)));
+        const heads = await Promise.all(blocked.map(id => sqlane.jobs.get({ jobId: id })));
         const headRunAt = Math.min(...heads.map(job => Number(job?.runAt)));
 
         resolve(undefined);
         expect(truncated).toBe(false);
         expect(keys).toStrictEqual([{
             type: 'concurrency',
-            key: 'one:a',
+            limit: 'one', key: 'a',
             max: 1,
             held: 1,
             lingering: 0,
@@ -294,8 +294,9 @@ describe('keyStats', () => {
         expect(storedKeys(keys)).toStrictEqual(['order:a', 'order:b']);
 
         expect(keys).toMatchObject([
-            { type: 'concurrency', key: 'order:a', held: 0, lingering: 1, blocked: 0, max: 2, oldestBlockedAgeMs: null },
-            { type: 'concurrency', key: 'order:b', held: 1, lingering: 0, blocked: 0, max: null },
+            { type: 'concurrency', limit: 'order', key: 'a', held: 0, lingering: 1, blocked: 0, max: 2,
+                oldestBlockedAgeMs: null },
+            { type: 'concurrency', limit: 'order', key: 'b', held: 1, lingering: 0, blocked: 0, max: null },
         ]);
         expect(keys[0].oldestHeldAgeMs).toBeGreaterThanOrEqual(4999);
         expect(keys[0].oldestHeldAgeMs).toBeLessThan(9000);
@@ -311,14 +312,65 @@ describe('keyStats', () => {
             signal.addEventListener('abort', resolve);
         }))]);
         await runnerOf(first).start();
-        await first.enqueue(testAdapter.pool, sync, {});
-        await waitFor(async () => (await first.jobs.list({ lane: 'sync', status: 'running' })).jobs.length === 1);
+        await first.enqueue({ connection: testAdapter.pool, lane: sync, payload: {} });
+        await waitFor(async () => (await first.jobs.list({ filter: { lane: 'sync', status: 'running' } })).jobs.length === 1);
         await first.close({ deadline: '50ms', exitsBy: '5s' });
 
         await expect(first.jobs.keyStats()).resolves.toMatchObject({
-            keys: [{ type: 'concurrency', key: 'order:a', held: 0, lingering: 1, blocked: 0, max: 2 }],
+            keys: [{ type: 'concurrency', limit: 'order', key: 'a', held: 0, lingering: 1, blocked: 0, max: 2 }],
         });
     });
+
+    test('a concurrency row: the limit name and the key value; a keyless limit: key null; a value with ":" whole',
+        async () => {
+            const { sqlane, p } = await fresh();
+            const tenant = defineConcurrencyLimit({ name: 'tenant', max: 3 });
+            const whole = defineConcurrencyLimit({ name: 'whole', max: 4 });
+            const [keyed] = await enqueued(sqlane, 'a', 1, { globalConcurrencyLimits: [tenant.key('a:b')] });
+            const [keyless] = await enqueued(sqlane, 'b', 1, { globalConcurrencyLimits: [whole] });
+
+            await block(p, [keyed], 'tenant:a:b', 2000);
+            await block(p, [keyless], 'whole', 1000);
+
+            const { keys } = await sqlane.jobs.keyStats();
+
+            expect(keys).toStrictEqual([
+                {
+                    type: 'concurrency',
+                    limit: 'tenant',
+                    key: 'a:b',
+                    max: 3,
+                    held: 0,
+                    lingering: 0,
+                    blocked: 1,
+                    blockedTruncated: false,
+                    oldestBlockedAgeMs: expect.any(Number),
+                    oldestHeldAgeMs: null,
+                },
+                {
+                    type: 'concurrency',
+                    limit: 'whole',
+                    key: null,
+                    max: 4,
+                    held: 0,
+                    lingering: 0,
+                    blocked: 1,
+                    blockedTruncated: false,
+                    oldestBlockedAgeMs: expect.any(Number),
+                    oldestHeldAgeMs: null,
+                },
+            ]);
+            await expect(sqlane.jobs.get({ jobId: keyed })).resolves.toMatchObject({
+                status: 'blocked',
+                blockedOn: { type: 'concurrency', limit: 'tenant', key: 'a:b' },
+                globalConcurrencyLimits: [{ limit: 'tenant', key: 'a:b', max: 3 }],
+            });
+            await expect(sqlane.jobs.get({ jobId: keyless })).resolves.toMatchObject({
+                status: 'blocked',
+                blockedOn: { type: 'concurrency', limit: 'whole', key: null },
+                globalConcurrencyLimits: [{ limit: 'whole', key: null, max: 4 }],
+            });
+        });
 
     test('max: of the oldest blocked job; else of the newest slot\'s job; null when that job is gone', async () => {
         const { sqlane, p } = await fresh();
@@ -331,7 +383,7 @@ describe('keyStats', () => {
         await block(p, [newer], 'k:x', 1000);
         const blocked = /** @type {any[]} */ ((await sqlane.jobs.keyStats()).keys);
 
-        expect(blocked).toMatchObject([{ key: 'k:x', max: 2, blocked: 2 }]);
+        expect(blocked).toMatchObject([{ limit: 'k', key: 'x', max: 2, blocked: 2 }]);
         // The oldest of the two blocked jobs
         expect(blocked[0].oldestBlockedAgeMs).toBeGreaterThanOrEqual(1999);
 
@@ -344,7 +396,7 @@ describe('keyStats', () => {
 
         const keys = /** @type {any[]} */ ((await sqlane.jobs.keyStats({ orderBy: 'held' })).keys);
 
-        expect(keys.find(key => key.key === 'k:y')).toMatchObject({ max: 5, held: 2 });
+        expect(keys.find(key => `${key.limit}:${key.key}` === 'k:y')).toMatchObject({ max: 5, held: 2 });
 
         // Two slots taken at one time: the higher job id
         const [first] = await enqueued(sqlane, 'e', 1, { globalConcurrencyLimits: [five.key('z')] });
@@ -358,14 +410,14 @@ describe('keyStats', () => {
 
         // ULIDs of one process grow: the second job has the higher id
         expect([second, first].toSorted()).toStrictEqual([first, second]);
-        expect(tied.find(key => key.key === 'k:z')).toMatchObject({ max: 2, held: 2 });
+        expect(tied.find(key => `${key.limit}:${key.key}` === 'k:z')).toMatchObject({ max: 2, held: 2 });
 
         // The newest slot's job is removed (its slot stays): null
         await sqlane.jobs.remove({ connection: testAdapter.pool, jobIds: [newHolder] });
 
         const after = /** @type {any[]} */ ((await sqlane.jobs.keyStats({ orderBy: 'held' })).keys);
 
-        expect(after.find(key => key.key === 'k:y')).toMatchObject({ max: null });
+        expect(after.find(key => `${key.limit}:${key.key}` === 'k:y')).toMatchObject({ max: null });
     });
 
     test('a rate key with blocked jobs: its limit, key and next start; 0 once its time has come', async () => {
@@ -500,7 +552,7 @@ describe('keyStats', () => {
 
             expect(storedKeys(keys))
                 .toStrictEqual(['z:1', 'both:1', 'm:1', 'held:1', 'a:1', 'blocked:1', 'blk:b', 'blk:a', '@r', '@rb', '@ra']);
-            await expect(sqlane.jobs.keyStats({ type: 'rate', orderBy: 'held' })).rejects.toThrow(InvalidOptionsError);
+            await expect(sqlane.jobs.keyStats({ type: 'rate', orderBy: 'held' })).rejects.toThrow(InvalidParamsError);
         });
 
     test('type filters the keys', async () => {
@@ -512,7 +564,7 @@ describe('keyStats', () => {
 
         await expect(sqlane.jobs.keyStats({ type: 'rate' })).resolves.toMatchObject({ keys: [{ type: 'rate' }] });
         await expect(sqlane.jobs.keyStats({ type: 'concurrency' })).resolves.toMatchObject({
-            keys: [{ type: 'concurrency', key: 'c:1' }],
+            keys: [{ type: 'concurrency', limit: 'c', key: '1' }],
         });
     });
 
@@ -523,27 +575,30 @@ describe('keyStats', () => {
         await block(p, many.slice(0, 1000), 'k:1000', 1000);
         await block(p, many.slice(1000), 'k:1001', 1000);
         await expect(sqlane.jobs.keyStats({ type: 'concurrency' })).resolves.toMatchObject({
-            keys: [{ key: 'k:1000', blocked: 1000, blockedTruncated: false }, { key: 'k:1001', blocked: 1 }],
+            keys: [
+                { limit: 'k', key: '1000', blocked: 1000, blockedTruncated: false },
+                { limit: 'k', key: '1001', blocked: 1 },
+            ],
         });
         await block(p, many.slice(1000), 'k:1000', 1000);
         await expect(sqlane.jobs.keyStats({ type: 'concurrency' })).resolves.toMatchObject({
-            keys: [{ key: 'k:1000', blocked: 1000, blockedTruncated: true }],
+            keys: [{ limit: 'k', key: '1000', blocked: 1000, blockedTruncated: true }],
         });
     });
 
-    test('limit and truncated', async () => {
+    test('top and truncated', async () => {
         const { sqlane, p } = await fresh();
         const ids = await enqueued(sqlane, 'a', 3, {});
 
         await block(p, [ids[0]], 'k:1', 3000);
         await block(p, [ids[1]], 'k:2', 2000);
         await block(p, [ids[2]], 'k:3', 1000);
-        await expect(sqlane.jobs.keyStats({ limit: 2 })).resolves.toMatchObject({
-            keys: [{ key: 'k:1' }, { key: 'k:2' }],
+        await expect(sqlane.jobs.keyStats({ top: 2 })).resolves.toMatchObject({
+            keys: [{ limit: 'k', key: '1' }, { limit: 'k', key: '2' }],
             truncated: true,
         });
-        await expect(sqlane.jobs.keyStats({ limit: 3 })).resolves.toMatchObject({ truncated: false });
-        await expect(sqlane.jobs.keyStats({ limit: 3 })).resolves.toHaveProperty('keys.length', 3);
+        await expect(sqlane.jobs.keyStats({ top: 3 })).resolves.toMatchObject({ truncated: false });
+        await expect(sqlane.jobs.keyStats({ top: 3 })).resolves.toHaveProperty('keys.length', 3);
     });
 
     test('not shown: a due job that no claim has seen; a job counts only on the key it is blocked on', async () => {
@@ -556,7 +611,8 @@ describe('keyStats', () => {
 
         await expect(sqlane.jobs.keyStats()).resolves.toStrictEqual({ keys: [], truncated: false });
         await block(p, [twoKeys], 'other:b', 1000);
-        await expect(sqlane.jobs.keyStats()).resolves.toMatchObject({ keys: [{ key: 'other:b', blocked: 1 }] });
+        await expect(sqlane.jobs.keyStats()).resolves
+            .toMatchObject({ keys: [{ limit: 'other', key: 'b', blocked: 1 }] });
         await expect(sqlane.jobs.keyStats()).resolves.toHaveProperty('keys.length', 1);
     });
 
@@ -572,31 +628,37 @@ describe('keyStats', () => {
 
         const { keys: [key] } = await sqlane.jobs.keyStats();
 
-        expect(key).toMatchObject({ type: 'concurrency', key: 'order:a', max: 2, held: 0, lingering: 0, blocked: 1 });
+        expect(key).toMatchObject({ type: 'concurrency', limit: 'order', key: 'a', max: 2, held: 0, lingering: 0,
+            blocked: 1 });
 
         // A process that does not handle the name sweeps: the job is pending, and the key is gone
         const sweeper = sqlaneOn(p, { timings: { ...TIMINGS, recoveryIntervalMs: 100 } });
 
         await runnerOf(sweeper).start();
-        await waitFor(async () => (await sqlane.jobs.get(job))?.status === 'pending');
+        await waitFor(async () => (await sqlane.jobs.get({ jobId: job }))?.status === 'pending');
         await expect(sqlane.jobs.keyStats()).resolves.toStrictEqual({ keys: [], truncated: false });
     });
 
     test.each([
         [{ unknown: 1 }],
-        [{ limit: 0 }],
-        [{ limit: 1001 }],
-        [{ limit: 1.5 }],
-        [{ limit: '5' }],
+        [{ top: 0 }],
+        [{ top: 1001 }],
+        [{ top: 1.5 }],
+        [{ top: '5' }],
+        [{ limit: 20 }],
+        [{ limit: 'ERP' }],
+        [{ limit: ORDER.key('a') }],
+        [{ limit: { name: 'order' } }],
+        [{ limit: ORDER, type: 'rate' }],
         [{ type: 'mutex' }],
         [{ type: null }],
         [{ orderBy: 'age' }],
         [null],
         ['x'],
-    ])('rejects %j with an InvalidOptionsError', async (options) => {
+    ])('rejects %j with an InvalidParamsError', async (params) => {
         const { sqlane } = await fresh();
 
-        await expect(sqlane.jobs.keyStats(/** @type {any} */ (options))).rejects.toThrow(InvalidOptionsError);
+        await expect(sqlane.jobs.keyStats(/** @type {any} */ (params))).rejects.toThrow(InvalidParamsError);
     });
 
     test('without the index of 0008_job_list', async () => {
@@ -609,14 +671,145 @@ describe('keyStats', () => {
         const [job] = await enqueued(sqlane, 'a', 1, { globalConcurrencyLimits: [ORDER.key('a')] });
 
         await block(p, [job], 'order:a', 1000);
-        await expect(sqlane.jobs.keyStats()).resolves.toMatchObject({ keys: [{ key: 'order:a', blocked: 1, max: 2 }] });
+        await expect(sqlane.jobs.keyStats()).resolves
+            .toMatchObject({ keys: [{ limit: 'order', key: 'a', blocked: 1, max: 2 }] });
     });
 
-    test('undefined options count as absent', async () => {
+    test('undefined params count as absent', async () => {
         const { sqlane } = await fresh();
 
-        await expect(sqlane.jobs.keyStats({ limit: undefined, type: undefined, orderBy: undefined }))
+        await expect(sqlane.jobs.keyStats({ limit: undefined, type: undefined, top: undefined, orderBy: undefined }))
             .resolves.toStrictEqual({ keys: [], truncated: false });
         await expect(sqlane.jobs.keyStats(undefined)).resolves.toStrictEqual({ keys: [], truncated: false });
+    });
+});
+
+/**
+ * Blocks one job on each stored key, the first key the oldest.
+ * @param {Sqlane} sqlane
+ * @param {string} p
+ * @param {string[]} keys
+ * @returns {Promise<void>}
+ */
+async function blockEach(sqlane, p, keys) {
+    const ids = await enqueued(sqlane, 'a', keys.length, {});
+
+    for (const [at, key] of keys.entries()) {
+        // oxlint-disable-next-line no-await-in-loop -- one key after the other
+        await block(p, [ids[at]], key, 100_000 - at * 1000);
+    }
+}
+
+/**
+ * @param {Promise<import('../../src/types.js').JobKeyStatsResult>} result
+ * @returns {Promise<string[]>} The stored keys of the result.
+ */
+async function keysOf(result) {
+    return storedKeys((await result).keys);
+}
+
+describe('keyStats: the limit filter', () => {
+    const erpTenant = defineConcurrencyLimit({ name: 'erp_tenant', max: 2 });
+    const erpRate = defineRateLimit({ name: 'erp_tenant', max: 10, per: '1s' });
+
+    test('by definition and by name, of each type: all the keys of the limit, its keyless one and its held keys too',
+        async () => {
+            const { sqlane, p } = await fresh();
+
+            await blockEach(sqlane, p, ['erp_tenant:acme', 'erp_tenant', 'other:1', '@erp_tenant:acme', '@erp_tenant',
+                '@other']);
+            // A key that only a slot shows
+            await insertSlot(p, { key: 'erp_tenant:held', slot: 0, jobId: 'x', heldMs: null, takenAgo: 1000 });
+
+            const concurrency = ['erp_tenant:acme', 'erp_tenant', 'erp_tenant:held'];
+            const rate = ['@erp_tenant:acme', '@erp_tenant'];
+
+            await expect(keysOf(sqlane.jobs.keyStats({ limit: erpTenant }))).resolves.toStrictEqual(concurrency);
+            await expect(keysOf(sqlane.jobs.keyStats({ limit: erpRate }))).resolves.toStrictEqual(rate);
+            await expect(keysOf(sqlane.jobs.keyStats({ limit: 'erp_tenant', type: 'concurrency' })))
+                .resolves.toStrictEqual(concurrency);
+            await expect(keysOf(sqlane.jobs.keyStats({ limit: 'erp_tenant', type: 'rate' })))
+                .resolves.toStrictEqual(rate);
+            // A name of both types, without type: the keys of both, in one order
+            await expect(keysOf(sqlane.jobs.keyStats({ limit: 'erp_tenant' }))).resolves.toStrictEqual([
+                'erp_tenant:acme', 'erp_tenant', '@erp_tenant:acme', '@erp_tenant', 'erp_tenant:held',
+            ]);
+            await expect(sqlane.jobs.keyStats({ limit: erpTenant })).resolves.toMatchObject({
+                keys: [
+                    { type: 'concurrency', limit: 'erp_tenant', key: 'acme', blocked: 1 },
+                    { type: 'concurrency', limit: 'erp_tenant', key: null, blocked: 1 },
+                    { type: 'concurrency', limit: 'erp_tenant', key: 'held', blocked: 0, held: 1 },
+                ],
+                truncated: false,
+            });
+            await expect(sqlane.jobs.keyStats({ limit: 'other', type: 'rate' })).resolves.toMatchObject({
+                keys: [{ type: 'rate', limit: 'other', key: null }],
+            });
+        });
+
+    test('top cuts after the filter: 10 of the 11 keys of the limit, older keys of another limit not counted',
+        async () => {
+            const { sqlane, p } = await fresh();
+            // The other limit's keys are the oldest: without the filter, they would take 5 of the 10 places
+            const others = Array.from({ length: 5 }, (_, at) => `order:${at}`);
+            const own = Array.from({ length: 11 }, (_, at) => `erp_tenant:t${String(at).padStart(2, '0')}`);
+
+            await blockEach(sqlane, p, [...others, ...own]);
+
+            const page = await sqlane.jobs.keyStats({ limit: erpTenant, top: 10 });
+
+            expect(storedKeys(page.keys)).toStrictEqual(own.slice(0, 10));
+            expect(page.truncated).toBe(true);
+            await expect(keysOf(sqlane.jobs.keyStats({ top: 10 })))
+                .resolves.toStrictEqual([...others, ...own.slice(0, 5)]);
+            await expect(sqlane.jobs.keyStats({ limit: erpTenant, top: 11 }))
+                .resolves.toMatchObject({ truncated: false });
+            await expect(sqlane.jobs.keyStats({ limit: 'erp_tenant', top: 12 }))
+                .resolves.toHaveProperty('keys.length', 11);
+            await expect(sqlane.jobs.keyStats({ limit: 'order', top: 5 })).resolves.toMatchObject({ truncated: false });
+            await expect(sqlane.jobs.keyStats({ limit: 'order', top: 4 })).resolves.toMatchObject({ truncated: true });
+        });
+
+    test('a name that no key uses: no key, not truncated', async () => {
+        const { sqlane, p } = await fresh();
+
+        await blockEach(sqlane, p, ['order:1', '@order']);
+        await expect(sqlane.jobs.keyStats({ limit: 'nobody' })).resolves.toStrictEqual({ keys: [], truncated: false });
+        await expect(sqlane.jobs.keyStats({ limit: 'nobody', top: 1 }))
+            .resolves.toStrictEqual({ keys: [], truncated: false });
+    });
+
+    test('exact names: "_" is no wildcard; a name is no prefix of a longer one, of either type', async () => {
+        const { sqlane, p } = await fresh();
+
+        // `a_b` LIKE-matches `axb`; `erp` is a prefix of `erp_tenant`, `erp.x`, `erpx`; `@` keys are rate keys
+        await blockEach(sqlane, p, ['axb:1', 'axb', 'a_b:1', 'erp_tenant:acme', 'erp_tenant', 'erpx:1', 'erp.x',
+            'erp:1', 'erp', '@erp', '@erp_tenant:1', '@axb:1']);
+
+        await expect(keysOf(sqlane.jobs.keyStats({ limit: 'a_b' }))).resolves.toStrictEqual(['a_b:1']);
+        await expect(keysOf(sqlane.jobs.keyStats({ limit: 'axb' }))).resolves.toStrictEqual(['axb:1', 'axb', '@axb:1']);
+        await expect(keysOf(sqlane.jobs.keyStats({ limit: 'erp' }))).resolves.toStrictEqual(['erp:1', 'erp', '@erp']);
+        await expect(keysOf(sqlane.jobs.keyStats({ limit: 'erp', type: 'concurrency' })))
+            .resolves.toStrictEqual(['erp:1', 'erp']);
+        await expect(keysOf(sqlane.jobs.keyStats({ limit: 'erp', type: 'rate' }))).resolves.toStrictEqual(['@erp']);
+        await expect(keysOf(sqlane.jobs.keyStats({ limit: erpTenant })))
+            .resolves.toStrictEqual(['erp_tenant:acme', 'erp_tenant']);
+        await expect(keysOf(sqlane.jobs.keyStats({ limit: erpRate }))).resolves.toStrictEqual(['@erp_tenant:1']);
+        await expect(keysOf(sqlane.jobs.keyStats({ limit: 'erp.x' }))).resolves.toStrictEqual(['erp.x']);
+    });
+
+    test('orderBy held with the filter: the held keys of the limit first, then its other keys', async () => {
+        const { sqlane, p } = await fresh();
+
+        await blockEach(sqlane, p, ['erp_tenant:old', 'order:1', 'erp_tenant:new']);
+        await insertSlot(p, { key: 'erp_tenant:slot', slot: 0, jobId: 'x', heldMs: null, takenAgo: 1000 });
+        await insertSlot(p, { key: 'erp_tenant:new', slot: 0, jobId: 'y', heldMs: null, takenAgo: 5000 });
+        await insertSlot(p, { key: 'order:2', slot: 0, jobId: 'z', heldMs: null, takenAgo: 9000 });
+
+        await expect(keysOf(sqlane.jobs.keyStats({ limit: erpTenant, orderBy: 'held' }))).resolves
+            .toStrictEqual(['erp_tenant:new', 'erp_tenant:slot', 'erp_tenant:old']);
+        await expect(keysOf(sqlane.jobs.keyStats({ limit: 'erp_tenant', orderBy: 'held', top: 2 }))).resolves
+            .toStrictEqual(['erp_tenant:new', 'erp_tenant:slot']);
+        await expect(sqlane.jobs.keyStats({ limit: erpRate, orderBy: 'held' })).rejects.toThrow(InvalidParamsError);
     });
 });

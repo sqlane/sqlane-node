@@ -11,7 +11,7 @@ import {
     defineLane,
     defineRateLimit,
     defineSchedule,
-    defineScheduleFiring,
+    defineDatabaseScheduleFiring,
     FatalJobError,
     IgnoredJobsError,
     InvalidResultError,
@@ -63,20 +63,20 @@ export async function publicApiTypes() {
         timeout: '1m',
     });
     const sqlane = createSqlane({ adapter: mysql2Adapter(mysqlPool, { dialect: 'mysql' }) });
-    const runner = createRunner(sqlane, { localMaxConcurrency: 10 });
+    const runner = createRunner({ sqlane, localMaxConcurrency: 10 });
 
     // enqueue: the result
-    expectTypeOf(await sqlane.enqueue(connection, job, { reportId: 'r1' }))
+    expectTypeOf(await sqlane.enqueue({ connection, lane: job, payload: { reportId: 'r1' } }))
         .toEqualTypeOf(/** @type {{ id: string, created: boolean }} */ ({ id: '', created: true }));
-    expectTypeOf(await sqlane.enqueueMany(mysqlPool, job, [{ payload: { a: 1 } }]))
+    expectTypeOf(await sqlane.enqueueMany({ connection: mysqlPool, lane: job, jobs: [{ payload: { a: 1 } }] }))
         .toEqualTypeOf(/** @type {import('@sqlane/core').EnqueueResult[]} */ ([]));
 
     // enqueue: the connections of the adapter
-    await sqlane.enqueue(mysqlPool, job, {});
+    await sqlane.enqueue({ connection: mysqlPool, lane: job, payload: {} });
     // @ts-expect-error a lane name is not a definition: the definition gives the job its options
-    await sqlane.enqueue(connection, 'build_report', {});
+    await sqlane.enqueue({ connection, lane: 'build_report', payload: {} });
     // @ts-expect-error a pg client is not a connection of the mysql2 adapter
-    await sqlane.enqueue(await pgPool.connect(), job, {});
+    await sqlane.enqueue({ connection: await pgPool.connect(), lane: job, payload: {} });
 
     const pgSqlane = createSqlane({ adapter: pgAdapter(pgPool, { dialect: 'postgres', notify: true }) });
 
@@ -100,12 +100,10 @@ export async function publicApiTypes() {
         .toEqualTypeOf(/** @type {import('@sqlane/core').SchemaProblem[]} */ ([]));
     // @ts-expect-error rollback needs a target
     await sqlane.schema.rollback({});
-    // @ts-expect-error migrate() is now schema.migrate()
-    await sqlane.migrate();
 
-    await pgSqlane.enqueue(await pgPool.connect(), job, {});
+    await pgSqlane.enqueue({ connection: await pgPool.connect(), lane: job, payload: {} });
     // @ts-expect-error a mysql2 connection is not a connection of the pg adapter
-    await pgSqlane.enqueue(connection, job, {});
+    await pgSqlane.enqueue({ connection, lane: job, payload: {} });
 
     // Named prepared statements: opt-in for knex, Sequelize and MikroORM (PostgreSQL)
     const pgKnex = knex({ client: 'pg' });
@@ -223,42 +221,47 @@ export async function publicApiTypes() {
     /** @type {Payload} */
     const payload = { reportId: 'r1', tags: [], nested: { at: null } };
 
-    await sqlane.enqueue(connection, job, payload); // an interface with optional fields
+    await sqlane.enqueue({ connection, lane: job, payload }); // an interface with optional fields
     // @ts-expect-error a Date is not JSON
-    await sqlane.enqueue(connection, job, { at: new Date() });
+    await sqlane.enqueue({ connection, lane: job, payload: { at: new Date() } });
     // @ts-expect-error a Map is not JSON
-    await sqlane.enqueue(connection, job, { ids: new Map() });
+    await sqlane.enqueue({ connection, lane: job, payload: { ids: new Map() } });
     // @ts-expect-error a function is not JSON
-    await sqlane.enqueue(connection, job, { callback: () => 1 });
+    await sqlane.enqueue({ connection, lane: job, payload: { callback: () => 1 } });
     // @ts-expect-error a bigint is not JSON
-    await sqlane.enqueue(connection, job, { id: 1n });
+    await sqlane.enqueue({ connection, lane: job, payload: { id: 1n } });
     // @ts-expect-error a Date in an array is not JSON
-    await sqlane.enqueue(connection, job, { dates: [new Date()] });
-    await sqlane.enqueueMany(connection, job, [{ payload: { a: 1 } }, { payload: { a: 2 }, options: { dedupeKey: 'a2' } }]);
+    await sqlane.enqueue({ connection, lane: job, payload: { dates: [new Date()] } });
+    await sqlane.enqueueMany({ connection, lane: job, jobs: [{ payload: { a: 1 } }, { payload: { a: 2 }, dedupeKey: 'a2' }] });
     // @ts-expect-error a Date is not JSON, in enqueueMany too
-    await sqlane.enqueueMany(connection, job, [{ payload: { at: new Date() } }]);
+    await sqlane.enqueueMany({ connection, lane: job, jobs: [{ payload: { at: new Date() } }] });
 
     // enqueue: the options
-    await sqlane.enqueue(connection, job, {}, {
+    await sqlane.enqueue({
+        connection,
+        lane: job,
+        payload: {},
         dedupeKey: 'r1',
         delay: '10s',
         maxAttempts: 5,
         globalConcurrencyLimits: [heavy, heavy.key('a'), heavy.key(1)],
     });
     // @ts-expect-error a global limit is a limit or its key, not a string
-    await sqlane.enqueue(connection, job, {}, { globalConcurrencyLimits: ['heavy:a'] });
-    await sqlane.enqueue(connection, job, {}, { runAt: new Date() });
+    await sqlane.enqueue({ connection, lane: job, payload: {}, globalConcurrencyLimits: ['heavy:a'] });
+    await sqlane.enqueue({ connection, lane: job, payload: {}, runAt: new Date() });
     // @ts-expect-error delay or runAt, not both
-    await sqlane.enqueue(connection, job, {}, { delay: '1s', runAt: new Date() });
+    await sqlane.enqueue({ connection, lane: job, payload: {}, delay: '1s', runAt: new Date() });
     // @ts-expect-error dedupeKey is a string
-    await sqlane.enqueue(connection, job, {}, { dedupeKey: 42 });
+    await sqlane.enqueue({ connection, lane: job, payload: {}, dedupeKey: 42 });
     // @ts-expect-error no failureLane at enqueue: the definition of the process that fails the job decides
-    await sqlane.enqueue(connection, job, {}, { failureLane: 'build_failed' });
+    await sqlane.enqueue({ connection, lane: job, payload: {}, failureLane: 'build_failed' });
 
     // Handlers: the local limits and the weight are in the handler, per process
-    runner.mount([defineHandler(job, () => {}, { fairShareWeight: 2, localConcurrencyLimits: [heavy] })]);
+    runner.mount([
+        defineHandler({ lane: job, handler: () => {}, fairShareWeight: 2, localConcurrencyLimits: [heavy] }),
+    ]);
     // @ts-expect-error a local limit is an object from defineConcurrencyLimit()
-    defineHandler(job, () => {}, { localConcurrencyLimits: ['heavy'] });
+    defineHandler({ lane: job, handler: () => {}, localConcurrencyLimits: ['heavy'] });
     // @ts-expect-error the local settings are not in the definition of the lane
     defineLane({ name: 'a', localConcurrencyLimits: [heavy] });
     // @ts-expect-error the lanes are not options of the sqlane
@@ -266,23 +269,25 @@ export async function publicApiTypes() {
     // @ts-expect-error localMaxConcurrency is an option of the runner
     createSqlane({ adapter: mysql2Adapter(mysqlPool, { dialect: 'mysql' }), localMaxConcurrency: 2 });
     // @ts-expect-error maxConcurrency is not an option: localMaxConcurrency
-    createRunner(sqlane, { maxConcurrency: 2 });
+    createRunner({ sqlane, maxConcurrency: 2 });
     expectTypeOf(heavy.max).toBeNumber();
 
     /** @type {import('@sqlane/core').Sqlane<import('@sqlane/core/adapter-mysql2').Mysql2Connection>} */
     const typedSqlane = sqlane;
 
-    // @ts-expect-error lanes.add() is now runner.mount([defineHandler(…)])
-    void typedSqlane.lanes.add;
+    void typedSqlane;
 
     // The handler context
-    defineHandler(job, ({ payload: jobPayload, job: info, signal }) => {
-        expectTypeOf(jobPayload).toBeAny();
-        expectTypeOf(info.attempt).toBeNumber();
-        expectTypeOf(info.enqueuedAt).toEqualTypeOf(new Date());
-        expectTypeOf(info.globalConcurrencyLimits)
-            .toEqualTypeOf(/** @type {readonly { key: string, max: number }[]} */ ([]));
-        expectTypeOf(signal).toEqualTypeOf(new AbortController().signal);
+    defineHandler({
+        lane: job,
+        handler: ({ payload: jobPayload, job: info, signal }) => {
+            expectTypeOf(jobPayload).toBeAny();
+            expectTypeOf(info.attempt).toBeNumber();
+            expectTypeOf(info.enqueuedAt).toEqualTypeOf(new Date());
+            expectTypeOf(info.globalConcurrencyLimits)
+                .toEqualTypeOf(/** @type {readonly import('@sqlane/core').JobConcurrencyLimit[]} */ ([]));
+            expectTypeOf(signal).toEqualTypeOf(new AbortController().signal);
+        },
     });
 
     // A declared payload: defineLane<P>(…) in TypeScript; in JSDoc, the type of the definition
@@ -297,20 +302,27 @@ export async function publicApiTypes() {
         timeout: '1m',
     });
 
-    await sqlane.enqueue(connection, syncOrder, { orderId: 1 });
-    await sqlane.enqueue(connection, syncOrder, { orderId: 1, note: 'n' }, { dedupeKey: 'o1' });
+    await sqlane.enqueue({ connection, lane: syncOrder, payload: { orderId: 1 } });
+    await sqlane.enqueue({ connection, lane: syncOrder, payload: { orderId: 1, note: 'n' }, dedupeKey: 'o1' });
     // @ts-expect-error orderId is a number
-    await sqlane.enqueue(connection, syncOrder, { orderId: '1' });
+    await sqlane.enqueue({ connection, lane: syncOrder, payload: { orderId: '1' } });
     // @ts-expect-error orderId is required
-    await sqlane.enqueue(connection, syncOrder, {});
+    await sqlane.enqueue({ connection, lane: syncOrder, payload: {} });
     // @ts-expect-error not a field of the payload
-    await sqlane.enqueue(connection, syncOrder, { orderId: 1, other: 1 });
-    await sqlane.enqueueMany(connection, syncOrder, [{ payload: { orderId: 1 } }, { payload: { orderId: 2 } }]);
+    await sqlane.enqueue({ connection, lane: syncOrder, payload: { orderId: 1, other: 1 } });
+    await sqlane.enqueueMany({
+        connection,
+        lane: syncOrder,
+        jobs: [{ payload: { orderId: 1 } }, { payload: { orderId: 2 } }],
+    });
     // @ts-expect-error orderId is a number, in enqueueMany too
-    await sqlane.enqueueMany(connection, syncOrder, [{ payload: { orderId: '1' } }]);
-    defineHandler(syncOrder, ({ payload: order }) => {
-        expectTypeOf(order.orderId).toBeNumber();
-        expectTypeOf(order.note).toEqualTypeOf(/** @type {string | undefined} */ (undefined));
+    await sqlane.enqueueMany({ connection, lane: syncOrder, jobs: [{ payload: { orderId: '1' } }] });
+    defineHandler({
+        lane: syncOrder,
+        handler: ({ payload: order }) => {
+            expectTypeOf(order.orderId).toBeNumber();
+            expectTypeOf(order.note).toEqualTypeOf(/** @type {string | undefined} */ (undefined));
+        },
     });
 
     // A declared payload must be JSON
@@ -318,7 +330,7 @@ export async function publicApiTypes() {
     const dated = defineLane({ name: 'dated' });
 
     // @ts-expect-error a Date is not JSON: the handler would get a string
-    await sqlane.enqueue(connection, dated, { at: new Date() });
+    await sqlane.enqueue({ connection, lane: dated, payload: { at: new Date() } });
 
     // A declared payload with defineLane<P>: a type argument, also in JSDoc
     const typed = defineLane(/** @type {import('@sqlane/core').LaneOptions<{ id: string }>} */ ({ name: 'typed' }));
@@ -331,9 +343,9 @@ export async function publicApiTypes() {
 
     expectTypeOf(typed).toEqualTypeOf(typedDefinition);
     expectTypeOf(typed).toMatchTypeOf(readonlyOptions);
-    await sqlane.enqueue(connection, typed, { id: 'a' });
+    await sqlane.enqueue({ connection, lane: typed, payload: { id: 'a' } });
     // @ts-expect-error id is a string
-    await sqlane.enqueue(connection, typed, { id: 1 });
+    await sqlane.enqueue({ connection, lane: typed, payload: { id: 1 } });
 
     // defineLane
     // @ts-expect-error the name is required
@@ -399,9 +411,9 @@ export async function publicApiTypes() {
     defineLane({ name: 'a', globalRateLimits: () => [heavy] });
     // @ts-expect-error a cost is a number
     github.key('t1', { cost: '1' });
-    await sqlane.enqueue(connection, job, {}, { globalRateLimits: [github.key('t1'), sms] });
+    await sqlane.enqueue({ connection, lane: job, payload: {}, globalRateLimits: [github.key('t1'), sms] });
     // @ts-expect-error a global rate limit is a rate limit or its key
-    await sqlane.enqueue(connection, job, {}, { globalRateLimits: ['@github:t1'] });
+    await sqlane.enqueue({ connection, lane: job, payload: {}, globalRateLimits: ['@github:t1'] });
     expectTypeOf(new RateLimitedError({ limit: github.key('t1'), retryAfter: '30s' }).retryAfter)
         .toEqualTypeOf(/** @type {import('@sqlane/core').Duration} */ ('30s'));
     void new RateLimitedError({ retryAfter: 30_000, cause: new Error('429') });
@@ -453,69 +465,72 @@ export async function publicApiTypes() {
     void sqlane.wake;
 
     // defineSchedule: a key and a timing (a cron in a zone, or an interval); labels, catchUp, overlap, jitter
-    defineSchedule(job, {
+    defineSchedule({
+        lane: job,
         key: 'nightly',
         timing: { cron: '0 3 * * *', timeZone: 'Europe/Berlin' },
         labels: { team: 'billing' },
         catchUp: 'none',
         overlap: 'prevent',
         jitter: '5m',
+        payload: {},
     });
-    defineSchedule(job, { key: 'tenant-42', timing: { every: '15m' }, payload: { tenantId: 42 }, jitter: '1m' });
+    defineSchedule({ lane: job, key: 'tenant-42', timing: { every: '15m' }, payload: { tenantId: 42 }, jitter: '1m' });
     // @ts-expect-error cron or every, not both
-    defineSchedule(job, { key: 'a', timing: { cron: '* * * * *', every: '1m' } });
+    defineSchedule({ lane: job, key: 'a', timing: { cron: '* * * * *', every: '1m' }, payload: {} });
     // @ts-expect-error a time zone is only for cron
-    defineSchedule(job, { key: 'a', timing: { every: '1m', timeZone: 'UTC' } });
+    defineSchedule({ lane: job, key: 'a', timing: { every: '1m', timeZone: 'UTC' }, payload: {} });
     // @ts-expect-error a timing is required
-    defineSchedule(job, { key: 'a' });
-    // @ts-expect-error the options of 10.x are gone: timing
-    defineSchedule(job, { key: 'a', every: '1m' });
+    defineSchedule({ lane: job, key: 'a', payload: {} });
+    // @ts-expect-error an unknown option: every goes in timing
+    defineSchedule({ lane: job, key: 'a', every: '1m', payload: {} });
     // @ts-expect-error an unknown catchUp value
-    defineSchedule(job, { key: 'a', timing: { every: '1m' }, catchUp: 'all' });
-    // @ts-expect-error overlap: 'skip' of 10.x is now 'prevent'
-    defineSchedule(job, { key: 'a', timing: { every: '1m' }, overlap: 'skip' });
+    defineSchedule({ lane: job, key: 'a', timing: { every: '1m' }, catchUp: 'all', payload: {} });
+    // @ts-expect-error an unknown overlap value
+    defineSchedule({ lane: job, key: 'a', timing: { every: '1m' }, overlap: 'skip', payload: {} });
     // @ts-expect-error a payload is JSON
-    defineSchedule(job, { key: 'a', timing: { every: '1m' }, payload: { at: new Date() } });
-    defineSchedule(syncOrder, { key: 'a', timing: { every: '1h' }, payload: { orderId: 1 } });
+    defineSchedule({ lane: job, key: 'a', timing: { every: '1m' }, payload: { at: new Date() } });
+    defineSchedule({ lane: syncOrder, key: 'a', timing: { every: '1h' }, payload: { orderId: 1 } });
     // @ts-expect-error a declared payload is required
-    defineSchedule(syncOrder, { key: 'a', timing: { every: '1m' } });
+    defineSchedule({ lane: syncOrder, key: 'a', timing: { every: '1m' } });
     // @ts-expect-error a declared payload is checked
-    defineSchedule(syncOrder, { key: 'a', timing: { every: '1m' }, payload: { orderId: '1' } });
+    defineSchedule({ lane: syncOrder, key: 'a', timing: { every: '1m' }, payload: { orderId: '1' } });
     // The scheduled times of a timing, without a database
     expectTypeOf(nextScheduledTimes({ timing: { cron: '0 3 * * *' }, count: 3 })).toEqualTypeOf([new Date()]);
-    // @ts-expect-error schedule() is now runner.mount([defineSchedule(…)])
-    void sqlane.schedule;
 
-    // Options built apart, in a variable of the exported type
+    // Options built apart, in a variable of the exported type: the whole input, or the options without the lane
     /** @type {import('@sqlane/core').ScheduleOptions<typeof syncOrder, { orderId: number, note?: string }>} */
-    const perOrder = { timing: { every: '1h' }, key: 'order-1', payload: { orderId: 1 } };
+    const perOrder = { lane: syncOrder, timing: { every: '1h' }, key: 'order-1', payload: { orderId: 1 } };
 
-    defineSchedule(syncOrder, perOrder);
-    /** @type {import('@sqlane/core').ScheduleOptions<import('@sqlane/core').LaneDefinition, any>} */
+    defineSchedule(perOrder);
+    /** @type {Omit<import('@sqlane/core').ScheduleOptions<import('@sqlane/core').LaneDefinition, any>, 'lane'>} */
     const untyped = { key: 'nightly', timing: { cron: '0 3 * * *' }, payload: { any: 'json' } };
 
-    defineSchedule(defineLane({ name: 'untyped' }), untyped);
+    defineSchedule({ lane: defineLane({ name: 'untyped' }), ...untyped });
     /** @type {import('@sqlane/core').ScheduleOptions<typeof syncOrder, { orderId: number }>} */
     // @ts-expect-error with a payload type, the payload is required
-    const withoutPayload = { key: 'a', timing: { every: '1h' } };
+    const withoutPayload = { lane: syncOrder, key: 'a', timing: { every: '1h' } };
+    /** @type {import('@sqlane/core').ScheduleOptions} */
+    // @ts-expect-error without a payload type too
+    const untypedWithoutPayload = { lane: job, key: 'a', timing: { every: '1h' } };
 
-    void withoutPayload;
-    /** @type {import('@sqlane/core').ScheduleOptions<import('@sqlane/core').LaneDefinition<{ orderId: string }>,
-     *     { orderId: string }>} */
+    void [withoutPayload, untypedWithoutPayload];
+    /** @type {Omit<import('@sqlane/core').ScheduleOptions<import('@sqlane/core').LaneDefinition<{ orderId: string }>,
+     *     { orderId: string }>, 'lane'>} */
     const otherPayload = { key: 'other', timing: { every: '1h' }, payload: { orderId: '1' } };
 
     // @ts-expect-error the payload type of the options is not the one of the definition
-    defineSchedule(syncOrder, otherPayload);
+    defineSchedule({ lane: syncOrder, ...otherPayload });
 
     /** @type {import('@sqlane/core').SqlaneSchedules} */
     const schedules = sqlane.schedules;
     const { schedules: [schedule], nextCursor } = await schedules.list({
         filter: { lane: [job, 'other'], definedIn: 'code' },
-        limit: 10,
+        pageSize: 10,
         includePayload: true,
     });
 
-    /** @type {import('@sqlane/core').ListSchedulesOptions} */
+    /** @type {import('@sqlane/core').ScheduleListParams} */
     const laterFilters = {
         // The final types: these filters and the order are refused at run time until they ship
         filter: { labels: { team: 'billing' }, paused: true, minFailedJobsInARow: 1, minOverdue: '5m', firingProblem: 'no_runner' },
@@ -525,8 +540,6 @@ export async function publicApiTypes() {
     void laterFilters;
     // @ts-expect-error not an order of the schedules
     await schedules.list({ orderBy: 'createdAt' });
-    // @ts-expect-error getSchedules() is now schedules.list()
-    void sqlane.getSchedules;
 
     expectTypeOf(nextCursor).toEqualTypeOf(/** @type {string | null} */ (null));
     expectTypeOf(schedule.nextScheduledAt).toEqualTypeOf(/** @type {Date | null} */ (null));
@@ -534,8 +547,6 @@ export async function publicApiTypes() {
     expectTypeOf(schedule.definedIn).toEqualTypeOf(/** @type {'code' | 'database'} */ ('code'));
     expectTypeOf(schedule.timing.everyFrom).toEqualTypeOf(/** @type {Date | null} */ (null));
     expectTypeOf(schedule.paused).toBeBoolean();
-    // @ts-expect-error the fields of 10.x are gone
-    void schedule.lastJobId;
 
     // The writes of database-defined schedules: one params object, `connection` required (a connection of the adapter)
     const created = await schedules.create({
@@ -585,9 +596,9 @@ export async function publicApiTypes() {
     expectTypeOf(new ScheduleDefinedInCodeError('', { schedules: refs }).schedules).toEqualTypeOf(refs);
     expectTypeOf(new InvalidScheduleError('', { invalidFields: [] }).invalidFields)
         .toEqualTypeOf(/** @type {readonly import('@sqlane/core').InvalidScheduleField[]} */ ([]));
-    // defineScheduleFiring: a part of a mount
-    runner.mount([defineScheduleFiring(job)]);
-    expectTypeOf(runner.getStatus(job).firesDatabaseSchedules).toBeBoolean();
+    // defineDatabaseScheduleFiring: a part of a mount
+    runner.mount([defineDatabaseScheduleFiring({ lane: job })]);
+    expectTypeOf(runner.getLaneStatus({ lane: job }).firesDatabaseSchedules).toBeBoolean();
 
     // get: by lane and key, or by definition; the payload type of a lane definition
     const one = await schedules.get({ schedule: { lane: syncOrder, key: 'a' } });
@@ -597,7 +608,7 @@ export async function publicApiTypes() {
         .toEqualTypeOf(/** @type {import('@sqlane/core').ScheduleRecord<any> | null} */ (null));
 
     // sqlane.jobs: without a declared type the payload is any; the types are exported
-    const read = await sqlane.jobs.get('build_report:r1');
+    const read = await sqlane.jobs.get({ jobId: 'build_report:r1' });
 
     expectTypeOf(read).toEqualTypeOf(/** @type {import('@sqlane/core').JobRecord<any> | null} */ (null));
     /** @typedef {import('@sqlane/core').JobRecord['blockedOn']} BlockedOn */
@@ -611,10 +622,10 @@ export async function publicApiTypes() {
 
     /** @type {import('@sqlane/core').JobFilter} */
     const filter = { lane: job, status: ['pending', 'blocked'] };
-    /** @type {import('@sqlane/core').ListJobsOptions} */
-    const listOptions = { limit: 10, cursor: null, includePayload: undefined };
+    /** @type {import('@sqlane/core').JobListParams} */
+    const listParams = { filter, pageSize: 10, cursor: null, includePayload: undefined };
     /** @type {import('@sqlane/core').JobPage} */
-    const page = await sqlane.jobs.list(filter, listOptions);
+    const page = await sqlane.jobs.list(listParams);
     /** @type {import('@sqlane/core').JobStatus[]} */
     const statuses = page.jobs.map(item => item.status);
     /** @type {import('@sqlane/core').SqlaneJobs} */
@@ -626,11 +637,11 @@ export async function publicApiTypes() {
     expectTypeOf(page.jobs[0].lastError).toEqualTypeOf(/** @type {import('@sqlane/core').JobError | null} */ (null));
     expectTypeOf(/** @type {import('@sqlane/core').FailedJobPayload['error']} */ ({ name: '', message: '' }))
         .toEqualTypeOf(/** @type {import('@sqlane/core').JobError} */ ({ name: '', message: '' }));
-    await sqlane.jobs.list({ lane: 'build_report', status: undefined }, { cursor: undefined });
+    await sqlane.jobs.list({ filter: { lane: 'build_report', status: undefined }, cursor: undefined });
     // @ts-expect-error not a status
-    await sqlane.jobs.list({ lane: 'build_report', status: 'done' });
+    await sqlane.jobs.list({ filter: { lane: 'build_report', status: 'done' } });
     // @ts-expect-error a list has the jobs of one name
-    await sqlane.jobs.list({ status: 'failed' });
+    await sqlane.jobs.list({ filter: { status: 'failed' } });
 
     // The bulk methods: one object; a connection of the instance's adapter, required unless mode 'batches'; ids or
     // matching, not both
@@ -650,17 +661,19 @@ export async function publicApiTypes() {
     expectTypeOf(rerun).toEqualTypeOf(/** @type {import('@sqlane/core').BulkResult} */ (retried));
     await sqlane.jobs.cancel({ mode: 'batches', matching: { lane: job, status: 'blocked' } });
     await sqlane.jobs.remove({ connection: mysqlPool, mode: 'atomic', matching: { lane: 'build_report' } });
-    await sqlane.jobs.cancel({ connection: mysqlPool, jobIds: ['a'], strict: true });
+    await sqlane.jobs.cancel({ connection: mysqlPool, jobIds: ['a'], ifIgnored: 'throw' });
 
-    // keyStats: a page of keys, by type
-    const keyPage = await sqlane.jobs.keyStats({ limit: 10, type: 'concurrency', orderBy: 'held' });
+    // keyStats: the keys, by type; top of them
+    const keyPage = await sqlane.jobs.keyStats({ top: 10, type: 'concurrency', orderBy: 'held' });
 
     expectTypeOf(keyPage.truncated).toBeBoolean();
 
     for (const key of keyPage.keys) {
         switch (key.type) {
             case 'concurrency':
-                expectTypeOf(key.key).toBeString();
+                // The limit's name and the key value: null for the limit without a key
+                expectTypeOf({ limit: key.limit, key: key.key })
+                    .toEqualTypeOf(/** @type {{ limit: string, key: string | null }} */ ({ limit: '', key: null }));
                 expectTypeOf(key.max).toEqualTypeOf(/** @type {number | null} */ (null));
                 expectTypeOf(key.oldestHeldAgeMs).toEqualTypeOf(/** @type {number | null} */ (null));
                 break;
@@ -678,26 +691,38 @@ export async function publicApiTypes() {
     await sqlane.jobs.keyStats({ type: 'mutex' });
     // @ts-expect-error not an order
     await sqlane.jobs.keyStats({ orderBy: 'age' });
-    /** @type {import('@sqlane/core').KeyStatsOptions} */
-    const keyStatsOptions = { limit: 5 };
+    /** @type {import('@sqlane/core').JobKeyStatsParams} */
+    const keyStatsParams = { limit: heavy, top: 5 };
+    /** @type {import('@sqlane/core').JobKeyStatsResult} */
+    const keyResult = await sqlane.jobs.keyStats(keyStatsParams);
 
-    void keyStatsOptions;
+    void keyResult;
+    // The limit filter: a definition of either type, or a name
+    await sqlane.jobs.keyStats({ limit: github, type: 'rate' });
+    await sqlane.jobs.keyStats({ limit: 'heavy', orderBy: 'held' });
+    // @ts-expect-error a number limit: the page size is top
+    await sqlane.jobs.keyStats({ limit: 5, top: 5 });
+    // @ts-expect-error a key is not a limit
+    await sqlane.jobs.keyStats({ limit: heavy.key('a'), top: 10 });
+    // @ts-expect-error a key of a rate limit is not a limit
+    await sqlane.jobs.keyStats({ limit: sms.cost(1), top: 10 });
 
     // KeyStats is the union of the contract, exactly
     expectTypeOf(/** @type {import('@sqlane/core').KeyStats} */ (/** @type {any} */ (null))).toEqualTypeOf(
         /** @type {{
-         *     type: 'concurrency', key: string, max: number | null, held: number, lingering: number, blocked: number,
-         *     blockedTruncated: boolean, oldestBlockedAgeMs: number | null, oldestHeldAgeMs: number | null,
+         *     type: 'concurrency', limit: string, key: string | null, max: number | null, held: number,
+         *     lingering: number, blocked: number, blockedTruncated: boolean, oldestBlockedAgeMs: number | null,
+         *     oldestHeldAgeMs: number | null,
          * } | {
          *     type: 'rate', limit: string, key: string | null, blocked: number, blockedTruncated: boolean,
          *     oldestBlockedAgeMs: number, nextStartInMs: number,
          * }} */ (/** @type {any} */ (null)),
     );
 
-    // lanes.stats: blocked apart from pending, and completed; an entry is a lane: its `name`
-    const [stats] = await sqlane.lanes.stats();
+    // lanes.stats: { lanes }; blocked apart from pending, and completed; an entry refers to a lane: its `lane`
+    const { lanes: [stats] } = await sqlane.lanes.stats();
 
-    expectTypeOf(stats.name).toBeString();
+    expectTypeOf(stats.lane).toBeString();
 
     expectTypeOf(stats.blocked).toBeNumber();
     expectTypeOf(stats.completed).toBeNumber();
@@ -742,12 +767,13 @@ export async function publicApiTypes() {
     await sqlane.schedules.remove({ connection, matching: { lane: job }, ifNotFound: 'report' });
     // @ts-expect-error matching needs lane or labels
     await sqlane.schedules.remove({ connection, matching: { definedIn: 'code' } });
-    // @ts-expect-error the (schedule, options) form of 10.x is gone
+    // @ts-expect-error a positional (schedule, options) call
     await sqlane.schedules.remove({ lane: 'build_report', key: 'daily' }, { connection });
 
     // runNow: a lane definition; moveToLane: to a definition
-    expectTypeOf(await sqlane.schedules.runNow({ connection, schedule: { lane: job, key: 'daily' } }))
-        .toEqualTypeOf(/** @type {{ jobId: string }} */ ({ jobId: '' }));
+    const runNowResult = await sqlane.schedules.runNow({ connection, schedule: { lane: job, key: 'daily' } });
+
+    expectTypeOf(runNowResult).toEqualTypeOf(/** @type {import('@sqlane/core').EnqueueResult} */ ({ id: '', created: true }));
     // @ts-expect-error runNow needs the lane definition: the job takes its options
     await sqlane.schedules.runNow({ connection, schedule: { lane: 'build_report', key: 'daily' } });
     expectTypeOf(await sqlane.schedules.moveToLane({ mode: 'batches', from: 'old_reports', to: job })).toEqualTypeOf(
@@ -759,7 +785,7 @@ export async function publicApiTypes() {
     await sqlane.lanes.pauseGlobally({ connection, lane: 7 });
     // @ts-expect-error the connection is required
     await sqlane.lanes.pauseGlobally({ lane: 'build_report' });
-    // @ts-expect-error the (lane, options) form of 10.x is gone
+    // @ts-expect-error a positional (lane, options) call
     await sqlane.lanes.resumeGlobally('build_report', { connection });
     // fairGroup: from the declared payload; a string, null or undefined
     const typedConvert = defineLane(/** @type {import('@sqlane/core').LaneOptions<{ queue: string }>} */ ({
@@ -770,15 +796,19 @@ export async function publicApiTypes() {
     // @ts-expect-error a fair group is a string, null or undefined
     defineLane({ name: 'convert', fairGroup: () => 42 });
 
-    // groupStats: a page of the groups of a lane
-    const groupPage = await sqlane.lanes.groupStats(typedConvert, { limit: 10, orderBy: 'pending' });
+    // fairGroupStats: the fair groups of a lane, top of them
+    const groupPage = await sqlane.lanes.fairGroupStats({ lane: typedConvert, top: 10, orderBy: 'pending' });
 
     expectTypeOf(groupPage.truncated).toBeBoolean();
-    expectTypeOf(groupPage.groups[0].fairGroup).toEqualTypeOf(/** @type {string | null} */ (null));
-    expectTypeOf(groupPage.groups[0].oldestDueAgeMs).toEqualTypeOf(/** @type {number | null} */ (null));
+    expectTypeOf(groupPage.fairGroups[0].fairGroup).toEqualTypeOf(/** @type {string | null} */ (null));
+    expectTypeOf(groupPage.fairGroups[0].oldestDueAgeMs).toEqualTypeOf(/** @type {number | null} */ (null));
     // @ts-expect-error not an order of the groups
-    await sqlane.lanes.groupStats('convert', { orderBy: 'running' });
-    expectTypeOf(runner.getStatus(typedConvert).fairGroups).toBeBoolean();
+    await sqlane.lanes.fairGroupStats({ lane: 'convert', orderBy: 'running' });
+    // @ts-expect-error the lane is a named param
+    await sqlane.lanes.fairGroupStats('convert');
+    // @ts-expect-error limit is top
+    await sqlane.lanes.fairGroupStats({ lane: 'convert', limit: 10 });
+    expectTypeOf(runner.getLaneStatus({ lane: typedConvert }).claimsByFairGroup).toBeBoolean();
 
     // @ts-expect-error pauseGlobally() takes no duration
     await sqlane.lanes.pauseGlobally({ connection, lane: 'build_report', duration: '1h' });
@@ -802,7 +832,12 @@ export async function publicApiTypes() {
         keyStats: anyMethod,
     };
     /** @type {import('@sqlane/core').SqlaneLanes} */
-    const lanesMock = { stats: anyMethod, pauseGlobally: anyMethod, resumeGlobally: anyMethod, groupStats: anyMethod };
+    const lanesMock = {
+        stats: anyMethod,
+        pauseGlobally: anyMethod,
+        resumeGlobally: anyMethod,
+        fairGroupStats: anyMethod,
+    };
 
     void mockWithoutKeyStats;
     void mock;
@@ -818,16 +853,16 @@ export async function publicApiTypes() {
 
     void bulkParams;
     void retryParams;
-    // strict: false is accepted everywhere, as at run time; true only with ids
-    await sqlane.jobs.cancel({ ...targets, strict: false });
-    await sqlane.jobs.cancel({ connection, matching: scope, strict: false });
+    // ifIgnored: with ids only ('report', the default, or 'throw')
+    await sqlane.jobs.cancel({ ...targets });
+    await sqlane.jobs.cancel({ connection, matching: scope });
     // @ts-expect-error a pg client is not a connection of the mysql2 adapter
     await sqlane.jobs.cancel({ connection: pgPool, jobIds: ['a'] });
     // @ts-expect-error the connection is required
     await sqlane.jobs.cancel({ jobIds: ['a'] });
     // @ts-expect-error the connection is required, also for matching
     await sqlane.jobs.remove({ matching: { lane: 'build_report' } });
-    // @ts-expect-error the (selector, options) form of 10.x is gone
+    // @ts-expect-error a positional (selector, options) call
     await sqlane.jobs.cancel({ jobIds: ['a'] }, { connection });
     // @ts-expect-error ids or matching, not both
     await sqlane.jobs.cancel({ connection, jobIds: ['a'], matching: { lane: 'build_report' } });
@@ -841,17 +876,17 @@ export async function publicApiTypes() {
     await sqlane.jobs.cancel({ connection, mode: 'batches', matching: { lane: 'build_report' } });
     // @ts-expect-error mode 'batches' takes matching, not ids
     await sqlane.jobs.cancel({ mode: 'batches', jobIds: ['a'] });
-    // @ts-expect-error strict is for ids
-    await sqlane.jobs.cancel({ connection, matching: { lane: 'build_report' }, strict: true });
+    // @ts-expect-error ifIgnored is for ids
+    await sqlane.jobs.cancel({ connection, matching: { lane: 'build_report' }, ifIgnored: 'throw' });
     // @ts-expect-error budget is for retry
     await sqlane.jobs.cancel({ connection, jobIds: ['a'], budget: 'reset' });
     // @ts-expect-error budget is for retry: a rerun resets the attempts
     await sqlane.jobs.rerun({ connection, jobIds: ['a'], budget: 'reset' });
     // @ts-expect-error not a mode
     await sqlane.jobs.cancel({ connection, jobIds: ['a'], mode: 'fast' });
-    expectTypeOf(new JobCancelledError().code).toEqualTypeOf(/** @type {string} */ (''));
-    expectTypeOf(new JobRemovedError().code).toEqualTypeOf(/** @type {string} */ (''));
-    expectTypeOf(new InvalidResultError('m', { cause: new Error('a') }).code).toEqualTypeOf(/** @type {string} */ (''));
+    expectTypeOf(new JobCancelledError().code).toEqualTypeOf(/** @type {'JOB_CANCELLED'} */ ('JOB_CANCELLED'));
+    expectTypeOf(new JobRemovedError().code).toEqualTypeOf(/** @type {'JOB_REMOVED'} */ ('JOB_REMOVED'));
+    expectTypeOf(new InvalidResultError('m', { cause: new Error('a') }).code).toEqualTypeOf(/** @type {'INVALID_RESULT'} */ ('INVALID_RESULT'));
     // The details of a FatalJobError: as given; JSON in a JobError
     expectTypeOf(new FatalJobError('invalid', { details: { fields: ['a'] } }).details).toBeUnknown();
     void new FatalJobError('invalid', { details: 1n, cause: new Error('a') });
@@ -862,10 +897,13 @@ export async function publicApiTypes() {
     );
 
     // The schedule of a job
-    defineHandler(job, ({ job: info }) => {
-        expectTypeOf(info.schedule).toEqualTypeOf(/** @type {import('@sqlane/core').JobSchedule | null} */ (null));
-        expectTypeOf(info.schedule?.addedBy)
-            .toEqualTypeOf(/** @type {'scheduled_time' | 'run_now' | undefined} */ (undefined));
+    defineHandler({
+        lane: job,
+        handler: ({ job: info }) => {
+            expectTypeOf(info.schedule).toEqualTypeOf(/** @type {import('@sqlane/core').JobSchedule | null} */ (null));
+            expectTypeOf(info.schedule?.addedBy)
+                .toEqualTypeOf(/** @type {'scheduled_time' | 'run_now' | undefined} */ (undefined));
+        },
     });
     /** @type {import('@sqlane/core').JobInfo} */
     // @ts-expect-error schedule is required in a context built by hand
@@ -913,24 +951,23 @@ export async function publicApiTypes() {
     void claimedWithoutEnqueuedAt;
     void claimedWithoutStartedAt;
     void claimedEvent;
-    defineHandler(job, ({ job: info }) => {
-        expectTypeOf(info.runAt).toEqualTypeOf(new Date());
-        expectTypeOf(info.startedAt).toEqualTypeOf(new Date());
+    defineHandler({
+        lane: job,
+        handler: ({ job: info }) => {
+            expectTypeOf(info.runAt).toEqualTypeOf(new Date());
+            expectTypeOf(info.startedAt).toEqualTypeOf(new Date());
+        },
     });
 
-    // @ts-expect-error the slot option of 9.x is gone
-    await sqlane.enqueue(connection, job, {}, { slot: { at: new Date(), key: 'tenant-42' } });
-    // @ts-expect-error runSlot() of 10.x is gone
-    void sqlane.schedules.runSlot;
     // jobs.list: the jobs of one schedule, by its key, with the lane
-    expectTypeOf((await sqlane.jobs.list({ lane: job, scheduleKey: 'daily' })).jobs[0].schedule)
+    expectTypeOf((await sqlane.jobs.list({ filter: { lane: job, scheduleKey: 'daily' } })).jobs[0].schedule)
         .toEqualTypeOf(/** @type {import('@sqlane/core').JobSchedule | null} */ (null));
     /** @type {import('@sqlane/core').JobFilter} */
     const bySchedule = { lane: 'build_report', scheduleKey: 'daily' };
 
     void bySchedule;
     // @ts-expect-error scheduleKey needs the lane
-    await sqlane.jobs.list({ replyLane: 'done', scheduleKey: 'daily' });
+    await sqlane.jobs.list({ filter: { replyLane: 'done', scheduleKey: 'daily' } });
 
     // The event of a slot
     createSqlane({

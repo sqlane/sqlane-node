@@ -2,13 +2,13 @@ import { describe, expect, test, vi } from 'vitest';
 import { createSqlane } from './create_sqlane.js';
 import { defineLane } from './define_lane.js';
 import { defineSchedule } from './define_schedule.js';
-import { ConfigError, InvalidOptionsError } from './errors.js';
+import { InvalidParamsError, SchemaNotReadyError } from './errors.js';
 import { createGlobalPauses, scheduleOf } from './global_pauses.js';
 
 const report = defineLane({ name: 'report' });
 /** A pool given as the connection: the fake adapter commits on it at once */
 const pool = { pool: true };
-const daily = defineSchedule(report, { key: 'daily:eu', timing: { cron: '0 6 * * *', timeZone: 'Europe/Berlin' } });
+const daily = defineSchedule({ lane: report, key: 'daily:eu', timing: { cron: '0 6 * * *', timeZone: 'Europe/Berlin' }, payload: {} });
 
 /**
  * A store in memory: the calls of its pause methods, and the stats and the paused lanes that it reads.
@@ -45,6 +45,7 @@ function fakeStore({ stats = [], paused = [], blockedKeys = [], wasPaused = true
             blockedKeysOfLane: record('blockedKeysOfLane', blockedKeys),
             unblockRates: record('unblockRates', { lanes: [], waits: [] }),
             getStats: async () => stats,
+            fairGroupStats: record('fairGroupStats', { fairGroups: [], truncated: false }),
         },
     };
 }
@@ -89,7 +90,7 @@ function pausesOf(params = {}) {
  */
 function statsOf(lane) {
     return {
-        name: lane, pending: 1, blocked: 0, due: 1, running: 0, stuck: 0, failed: 0, completed: 0, oldestDueAgeMs: 5,
+        lane, pending: 1, blocked: 0, due: 1, running: 0, stuck: 0, failed: 0, completed: 0, oldestDueAgeMs: 5,
     };
 }
 
@@ -108,11 +109,11 @@ describe('the params of a pause', () => {
         ['a name with a colon', 'report:daily'],
         ['an empty name', ''],
         ['no lane', undefined],
-    ])('%s: an InvalidOptionsError, and no statement', async (_, lane) => {
+    ])('%s: an InvalidParamsError, and no statement', async (_, lane) => {
         const { lanes, calls } = pausesOf();
 
         await expect(lanes.pauseGlobally({ connection: pool, lane: /** @type {any} */ (lane) }))
-            .rejects.toThrow(InvalidOptionsError);
+            .rejects.toThrow(InvalidParamsError);
         await expect(lanes.resumeGlobally({ connection: pool, lane: /** @type {any} */ (lane) })).rejects.toThrow(
             'lanes.resumeGlobally(): "lane" must be a lane definition or a name matching',
         );
@@ -122,7 +123,7 @@ describe('the params of a pause', () => {
     const required = 'lanes.pauseGlobally(): "connection" is required: a client in your transaction, or a pool';
 
     test.each([
-        ['the form of 10.x', [report, { connection: pool }],
+        ['a positional call (lane, options)', [report, { connection: pool }],
             'lanes.pauseGlobally(): takes one object, { connection, lane }, not (lane, options)'],
         ['a lane name only', ['report'],
             'lanes.pauseGlobally(): takes one object, { connection, lane }, not (lane, options)'],
@@ -134,13 +135,13 @@ describe('the params of a pause', () => {
         ['no connection', [{ lane: report }], required],
         ['a connection of undefined', [{ lane: report, connection: undefined }], required],
         ['a connection of null', [{ lane: report, connection: null }], required],
-    ])('%s: an InvalidOptionsError, and no statement', async (_, args, message) => {
+    ])('%s: an InvalidParamsError, and no statement', async (_, args, message) => {
         const { lanes, calls } = pausesOf();
         const pause = /** @type {(...params: unknown[]) => Promise<void>} */ (lanes.pauseGlobally);
         const resume = /** @type {(...params: unknown[]) => Promise<void>} */ (lanes.resumeGlobally);
 
-        await expect(pause(...args)).rejects.toThrow(new InvalidOptionsError(message));
-        await expect(resume(...args)).rejects.toThrow(InvalidOptionsError);
+        await expect(pause(...args)).rejects.toThrow(new InvalidParamsError(message));
+        await expect(resume(...args)).rejects.toThrow(InvalidParamsError);
         expect(calls).toStrictEqual([]);
     });
 });
@@ -158,33 +159,86 @@ describe('the schedule of a read', () => {
     });
 
     test.each([
-        ['an uppercase lane', { lane: 'Report', key: 'daily' }, 'the lane must be'],
+        ['an uppercase lane', { lane: 'Report', key: 'daily' }, 'schedules.get: "lane" must be'],
         ['an empty key', { lane: 'report', key: '' }, '"key" must have 1 to 64'],
         ['a key with a space at its end', { lane: 'report', key: 'daily ' }, '"key"'],
         ['a key of 65 characters', { lane: 'report', key: 'k'.repeat(65) }, '"key"'],
         ['no key', { lane: 'report' }, '"key"'],
         ['an unknown field', { lane: 'report', key: 'a', id: 'x' }, ': id'],
-        ['an id string of 10.x', 'report:daily', 'must be an object'],
-        ['a number', 7, 'must be an object'],
-    ])('%s: an InvalidOptionsError', (_, schedule, message) => {
-        expect(() => scheduleOf(schedule, 'schedules.get')).toThrow(InvalidOptionsError);
+        ['an id string', 'report:daily', '"schedule" must be a schedule definition or { lane, key }'],
+        ['a number', 7, '"schedule" must be a schedule definition or { lane, key }'],
+        ['a lane definition', report, '"schedule" must be a schedule definition or { lane, key }'],
+    ])('%s: an InvalidParamsError', (_, schedule, message) => {
+        expect(() => scheduleOf(schedule, 'schedules.get')).toThrow(InvalidParamsError);
         expect(() => scheduleOf(schedule, 'schedules.get')).toThrow(message);
     });
 });
 
 describe('lanes.stats()', () => {
-    test('pausedGlobally on each lane; a paused lane without jobs too, in the order of the names', async () => {
-        const { store } = fakeStore({ stats: [statsOf('b'), statsOf('d')], paused: ['a', 'd'] });
-        const { lanes } = pausesOf({ store });
+    test('{ lanes }: pausedGlobally on each lane; a paused lane without jobs too, in the order of the lanes',
+        async () => {
+            const { store } = fakeStore({ stats: [statsOf('d'), statsOf('b')], paused: ['a', 'd', 'c'] });
+            const { lanes } = pausesOf({ store });
 
-        await expect(lanes.stats()).resolves.toStrictEqual([
-            {
-                name: 'a', pending: 0, blocked: 0, due: 0, running: 0, stuck: 0, failed: 0, completed: 0,
-                oldestDueAgeMs: null, pausedGlobally: true,
-            },
-            { ...statsOf('b'), pausedGlobally: false },
-            { ...statsOf('d'), pausedGlobally: true },
+            await expect(lanes.stats()).resolves.toStrictEqual({ lanes: [
+                {
+                    lane: 'a', pending: 0, blocked: 0, due: 0, running: 0, stuck: 0, failed: 0, completed: 0,
+                    oldestDueAgeMs: null, pausedGlobally: true,
+                },
+                { ...statsOf('b'), pausedGlobally: false },
+                {
+                    lane: 'c', pending: 0, blocked: 0, due: 0, running: 0, stuck: 0, failed: 0, completed: 0,
+                    oldestDueAgeMs: null, pausedGlobally: true,
+                },
+                { ...statsOf('d'), pausedGlobally: true },
+            ] });
+        });
+});
+
+describe('lanes.fairGroupStats()', () => {
+    test('one object: the lane (a definition or a name), top and orderBy, with their defaults', async () => {
+        const { lanes, calls } = pausesOf();
+
+        await expect(lanes.fairGroupStats({ lane: report }))
+            .resolves.toStrictEqual({ fairGroups: [], truncated: false });
+        await lanes.fairGroupStats({ lane: 'report', top: 5, orderBy: 'pending' });
+        await lanes.fairGroupStats({ lane: report, top: undefined, orderBy: undefined });
+        expect(calls).toStrictEqual([
+            ['fairGroupStats', { lane: 'report', top: 100, orderBy: 'oldestDue' }],
+            ['fairGroupStats', { lane: 'report', top: 5, orderBy: 'pending' }],
+            ['fairGroupStats', { lane: 'report', top: 100, orderBy: 'oldestDue' }],
         ]);
+    });
+
+    const form = 'lanes.fairGroupStats(): takes one object: lanes.fairGroupStats({ lane, top, orderBy })';
+
+    test.each([
+        ['a lane passed bare', [report], form],
+        ['a name, positional', ['report'], form],
+        ['a positional call (lane, options)', [report, { limit: 10 }], form],
+        ['an argument after the params', [{ lane: report }, {}], form],
+        ['an undefined argument after the params', [{ lane: report }, undefined], form],
+        ['no argument', [], form],
+        ['null', [null], form],
+        ['limit, a page size', [{ lane: report, limit: 10 }],
+            'lanes.fairGroupStats(): the count is "top": lanes.fairGroupStats({ lane, top })'],
+        ['an unknown key', [{ lane: report, type: 'x' }], 'lanes.fairGroupStats(): unknown params: type'],
+        ['no lane', [{ top: 5 }], 'lanes.fairGroupStats(): "lane" must be a lane definition or a name matching'],
+        ['a bad lane name', [{ lane: 'Report' }], 'lanes.fairGroupStats(): "lane" must be a lane definition'],
+        ['top 0', [{ lane: report, top: 0 }], 'lanes.fairGroupStats(): "top" must be an integer from 1 to 1000, got 0'],
+        ['top 1001', [{ lane: report, top: 1001 }], '"top" must be an integer from 1 to 1000, got 1001'],
+        ['a fractional top', [{ lane: report, top: 1.5 }], '"top" must be an integer from 1 to 1000, got 1.5'],
+        ['a string top', [{ lane: report, top: '5' }], '"top" must be an integer from 1 to 1000, got \'5\''],
+        ['an unknown order', [{ lane: report, orderBy: 'running' }],
+            'lanes.fairGroupStats(): "orderBy" must be \'oldestDue\' or \'pending\', got \'running\''],
+    ])('%s: an InvalidParamsError, no read', async (_, args, message) => {
+        const { lanes, calls } = pausesOf();
+        const call = /** @type {(...args: unknown[]) => Promise<unknown>} */ (lanes.fairGroupStats);
+        const rejection = call(...args);
+
+        await expect(rejection).rejects.toBeInstanceOf(InvalidParamsError);
+        await expect(rejection).rejects.toThrow(message);
+        expect(calls).toStrictEqual([]);
     });
 });
 
@@ -192,7 +246,7 @@ describe('a schema without 0010_pause', () => {
     test.each([
         ['a missing table', { code: '42P01' }],
         ['a missing column', { code: 'ER_BAD_FIELD_ERROR', errno: 1054 }],
-    ])('%s: a ConfigError that asks for schema.migrate()', async (_, cause) => {
+    ])('%s: a SchemaNotReadyError that asks for schema.migrate()', async (_, cause) => {
         const failing = async () => {
             throw Object.assign(new Error('missing'), cause);
         };
@@ -205,12 +259,13 @@ describe('a schema without 0010_pause', () => {
             },
         });
         const message = 'the schema is not migrated: run schema.migrate()';
+        const reason = 'missing_migrations';
 
         await expect(lanes.pauseGlobally({
             connection: pool,
             lane: report,
-        })).rejects.toThrow(new ConfigError(`lanes.pauseGlobally(): ${message}`));
-        await expect(lanes.stats()).rejects.toThrow(new ConfigError(`lanes.stats(): ${message}`));
+        })).rejects.toThrow(new SchemaNotReadyError(`lanes.pauseGlobally(): ${message}`, { reason }));
+        await expect(lanes.stats()).rejects.toThrow(new SchemaNotReadyError(`lanes.stats(): ${message}`, { reason }));
     });
 
     test('another error: as it is', async () => {
@@ -387,7 +442,7 @@ test('sqlane.lanes has the methods of the pauses, sqlane.schedules its own; froz
 
     expect(Object.isFrozen(sqlane.lanes)).toBe(true);
     expect(Object.keys(sqlane.lanes).toSorted())
-        .toStrictEqual(['groupStats', 'pauseGlobally', 'resumeGlobally', 'stats']);
+        .toStrictEqual(['fairGroupStats', 'pauseGlobally', 'resumeGlobally', 'stats']);
     expect(Object.keys(sqlane.schedules).toSorted())
         .toStrictEqual(['create', 'createMany', 'get', 'list', 'moveToLane', 'pause', 'remove', 'resume', 'runNow',
             'update', 'updateMany', 'upsert', 'upsertMany']);

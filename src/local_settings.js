@@ -20,7 +20,7 @@ export function isLaneDefinition(value) {
  * Checks `fairShareWeight`, `localConcurrencyLimits` and `localRateLimits`.
  * @param {Record<string, unknown>} options
  * @param {string} where
- * @returns {import('./types.js').HandlerOptions} The settings that are set, with frozen copies of the limits.
+ * @returns {import('./types.js').HandlerSettings} The settings that are set, with frozen copies of the limits.
  */
 export function checkLocalSettings(options, where) {
     const weight = options.fairShareWeight;

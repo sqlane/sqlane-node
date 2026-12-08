@@ -1,6 +1,6 @@
 import { parseDuration } from './duration.js';
-import { InvalidOptionsError } from './errors.js';
-import { checkBackoffRule, checkInteger, checkObject } from './validate.js';
+import { InvalidParamsError } from './errors.js';
+import { checkBackoffRule, checkInteger, checkNoExtraArguments, checkObject } from './validate.js';
 
 /**
  * The delay before the next attempt.
@@ -36,15 +36,20 @@ export function getBackoffMs(backoff, attempt, random = Math.random) {
  * curve for some errors.
  * @param {import('./types.js').BackoffDelayParams} params
  * @returns {number} Milliseconds.
- * @throws {InvalidOptionsError} The params are not an object, have a missing or unknown key, a bad rule (a function
+ * @throws {InvalidParamsError} The params are not an object, have a missing or unknown key, a bad rule (a function
  *     too) or an attempt that is not an integer of at least 1.
  */
 export function backoffDelay(params) {
-    const scope = { where: 'backoffDelay', ErrorClass: InvalidOptionsError };
+    const scope = { where: 'backoffDelay', ErrorClass: InvalidParamsError };
+
+    // Not a rest parameter: it would show in the declared signature
+    checkNoExtraArguments(arguments.length - 1, 'backoffDelay(): takes one object: backoffDelay({ rule, attempt })',
+        InvalidParamsError);
+
     const { rule, attempt } = checkObject(params, ['rule', 'attempt'], 'params', scope);
 
     if (typeof rule === 'function') {
-        throw new InvalidOptionsError('backoffDelay: "rule" must be a backoff rule (\'exponential\', \'fixed\' or '
+        throw new InvalidParamsError('backoffDelay: "rule" must be a backoff rule (\'exponential\', \'fixed\' or '
             + '\'list\'), not a function');
     }
 

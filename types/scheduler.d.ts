@@ -122,7 +122,7 @@ export type SchedulerParams = {
      * After the commit of a fire: once per lane that got a job.
      */
     onCreated: (lane: string) => void;
-    emit: (event: import('./types.js').EmittedEvent) => void;
+    emit: (event: import('./internal_types.js').EmittedEvent) => void;
     logger: import('./types.js').Logger | undefined;
     /**
      * For tests.
@@ -218,7 +218,7 @@ export type FireOutcome = {
  * @property {number} maxPayloadBytes
  * @property {string | null} notifyChannel
  * @property {(lane: string) => void} onCreated After the commit of a fire: once per lane that got a job.
- * @property {(event: import('./types.js').EmittedEvent) => void} emit
+ * @property {(event: import('./internal_types.js').EmittedEvent) => void} emit
  * @property {import('./types.js').Logger | undefined} logger
  * @property {Partial<SchedulerTimings>} [timings] For tests.
  */

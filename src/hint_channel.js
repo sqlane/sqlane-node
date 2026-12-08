@@ -18,7 +18,7 @@ export const ANY_LANE = '*';
  * @param {object} params
  * @param {import('./types.js').Hint | null} params.hint
  * @param {string} params.channel
- * @param {(operation: string, error: unknown) => void} params.reportError
+ * @param {(operation: import('./types.js').ErrorOperation, error: unknown) => void} params.reportError
  * @returns {HintChannel}
  */
 export function createHintChannel({ hint, channel, reportError }) {

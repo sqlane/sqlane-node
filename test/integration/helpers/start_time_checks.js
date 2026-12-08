@@ -25,7 +25,7 @@ export async function checkStartTimes(sqlane, connection, { p, database, events 
     const runs = [];
 
     runnerOf(sqlane).mount([handle(sync, async ({ job }) => {
-        const record = await sqlane.jobs.get(job.id);
+        const record = await sqlane.jobs.get({ jobId: job.id });
         const rows = await database.query(
             `SELECT ${epochMs('created_at')} AS ms FROM ${p}concurrency_slots WHERE job_id = ${
                 database.family === 'postgres' ? '$1' : '?'}`,
@@ -36,7 +36,7 @@ export async function checkStartTimes(sqlane, connection, { p, database, events 
     })]);
     await runnerOf(sqlane).start();
 
-    const { id } = await sqlane.enqueue(connection, sync, {});
+    const { id } = await sqlane.enqueue({ connection, lane: sync, payload: {} });
     const deadline = Date.now() + 5000;
 
     // oxlint-disable-next-line no-await-in-loop -- polls

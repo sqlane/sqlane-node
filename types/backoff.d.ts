@@ -11,7 +11,7 @@ export declare function getBackoffMs(backoff: import('./types.js').BackoffRule, 
  * curve for some errors.
  * @param {import('./types.js').BackoffDelayParams} params
  * @returns {number} Milliseconds.
- * @throws {InvalidOptionsError} The params are not an object, have a missing or unknown key, a bad rule (a function
+ * @throws {InvalidParamsError} The params are not an object, have a missing or unknown key, a bad rule (a function
  *     too) or an attempt that is not an integer of at least 1.
  */
 export declare function backoffDelay(params: import('./types.js').BackoffDelayParams): number;

@@ -3,7 +3,7 @@
 // the parts it began with, and the jobs that run keep their handler.
 import { isLaneHandler } from './define_handler.js';
 import { isScheduleDefinition, scheduleEntryOf } from './define_schedule.js';
-import { isScheduleFiring } from './define_schedule_firing.js';
+import { isDatabaseScheduleFiring } from './define_schedule_firing.js';
 import { ConfigError } from './errors.js';
 
 /** @typedef {import('./types.js').LaneDefinition} LaneDefinition */
@@ -32,7 +32,7 @@ import { ConfigError } from './errors.js';
  * @param {import('./registry.js').Registry} params.registry
  * @param {import('./scheduler.js').Scheduler} params.scheduler
  * @param {MountTarget} params.runner
- * @param {Pick<import('./schedule_firing.js').ScheduleFiring, 'add' | 'remove'>} params.firing The fire of the
+ * @param {Pick<import('./schedule_firing.js').DatabaseFirings, 'add' | 'remove'>} params.firing The fire of the
  *     database-defined schedules: of the lanes of the handlers and of the firing parts.
  * @returns {Mounts}
  */
@@ -96,7 +96,7 @@ export function createMounts({ registry, scheduler, runner, firing }) {
         const handlers = [];
         /** @type {import('./types.js').ScheduleDefinition[]} */
         const schedules = [];
-        /** @type {import('./types.js').ScheduleFiring[]} */
+        /** @type {import('./types.js').DatabaseScheduleFiring[]} */
         const firings = [];
 
         for (const part of parts) {
@@ -104,11 +104,11 @@ export function createMounts({ registry, scheduler, runner, firing }) {
                 handlers.push(part);
             } else if (isScheduleDefinition(part)) {
                 schedules.push(part);
-            } else if (isScheduleFiring(part)) {
+            } else if (isDatabaseScheduleFiring(part)) {
                 firings.push(part);
             } else {
                 throw new ConfigError(`${where}: a part must be a handler from defineHandler(), a schedule from `
-                    + 'defineSchedule() or a firing from defineScheduleFiring()');
+                    + 'defineSchedule() or a firing from defineDatabaseScheduleFiring()');
             }
         }
 

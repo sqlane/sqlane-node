@@ -16,7 +16,7 @@ export const SQLANE_STATEMENTS_SQL = 'SELECT count(*)::int AS statements FROM pg
 export async function preparedAfterAJob(sqlane, connection, query) {
     await sqlane.schema.migrate();
     runnerOf(sqlane).mount([handle('ping', () => {})]);
-    await sqlane.enqueue(connection, testLane('ping'), {});
+    await sqlane.enqueue({ connection, lane: testLane('ping'), payload: {} });
 
     const { completed } = await runnerOf(sqlane).drain();
 

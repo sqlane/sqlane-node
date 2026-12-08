@@ -4,16 +4,16 @@
 // PostgreSQL NOTIFY at the commit, or a hint. The SQL is in store/<dialect>_schedule_writes.js. See docs/design.md ›
 // Schedules.
 import {
-    InvalidOptionsError,
+    InvalidParamsError,
     ScheduleAlreadyExistsError,
     ScheduleDefinedInCodeError,
     ScheduleNotFoundError,
 } from './errors.js';
-import { withSchemaError } from './global_pauses.js';
+import { withSchemaError } from './schema_error.js';
 import { shown } from './jobs_api.js';
 import { checkItems, checkItemShape, checkItemsShape, invalidScheduleError } from './schedule_fields.js';
 import { inScheduleTransaction } from './schedule_transaction.js';
-import { checkConnection, checkObject } from './validate.js';
+import { checkConnection, checkNoExtraArguments, checkObject } from './validate.js';
 
 /** Tries of a write in a transaction of sqlane's own, on a deadlock or a serialization failure */
 
@@ -38,7 +38,7 @@ import { checkConnection, checkObject } from './validate.js';
  * @property {string | null} notifyChannel
  * @property {import('./hint_channel.js').HintChannel} hintChannel
  * @property {() => import('./sqlane_internals.js').AttachedRunner | null} attached
- * @property {(operation: string, error: unknown) => void} reportError
+ * @property {(operation: import('./types.js').ErrorOperation, error: unknown) => void} reportError
  */
 
 /** @type {Record<string, WriteSpec>} */
@@ -74,7 +74,7 @@ function choiceOf(value, name, allowed, where) {
     }
 
     if (typeof value !== 'string' || !allowed.includes(value)) {
-        throw new InvalidOptionsError(`${where}: "${name}" must be ${allowed.map(item => `'${item}'`).join(' or ')}, got ${
+        throw new InvalidParamsError(`${where}: "${name}" must be ${allowed.map(item => `'${item}'`).join(' or ')}, got ${
             shown(value)}`);
     }
 
@@ -270,11 +270,15 @@ export function createScheduleWrites({
     /**
      * @param {WriteSpec} spec
      * @param {unknown} params
+     * @param {number} extra The count of the arguments after the params.
      * @returns {Promise<ScheduleWriteResult[]>}
      */
-    async function write(spec, params) {
+    async function write(spec, params, extra) {
         const { where, mode, many } = spec;
-        const scope = { where, ErrorClass: InvalidOptionsError };
+        const scope = { where, ErrorClass: InvalidParamsError };
+
+        checkNoExtraArguments(extra, `${where}(): takes one object: ${where}({ ${spec.names.join(', ')} })`,
+            InvalidParamsError);
         const given = checkObject(params, spec.names, 'params', scope);
 
         checkConnection(given.connection, scope);
@@ -343,11 +347,11 @@ export function createScheduleWrites({
     }
 
     return {
-        create: async params => (await write(SPECS.create, params))[0],
-        createMany: params => write(SPECS.createMany, params),
-        upsert: async params => (await write(SPECS.upsert, params))[0],
-        upsertMany: params => write(SPECS.upsertMany, params),
-        update: async params => (await write(SPECS.update, params))[0],
-        updateMany: params => write(SPECS.updateMany, params),
+        create: async (params, ...extra) => (await write(SPECS.create, params, extra.length))[0],
+        createMany: (params, ...extra) => write(SPECS.createMany, params, extra.length),
+        upsert: async (params, ...extra) => (await write(SPECS.upsert, params, extra.length))[0],
+        upsertMany: (params, ...extra) => write(SPECS.upsertMany, params, extra.length),
+        update: async (params, ...extra) => (await write(SPECS.update, params, extra.length))[0],
+        updateMany: (params, ...extra) => write(SPECS.updateMany, params, extra.length),
     };
 }

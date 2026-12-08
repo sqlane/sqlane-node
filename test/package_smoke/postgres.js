@@ -14,7 +14,7 @@ import {
     defineConcurrencyLimit,
     defineHandler,
     defineLane,
-    defineScheduleFiring,
+    defineDatabaseScheduleFiring,
     nextScheduledTimes,
     ScheduleNotFoundError,
 } from '@sqlane/core';
@@ -51,21 +51,31 @@ let committedAt = 0;
 const timeline = [];
 const startedAt = performance.now();
 
-const runner = createRunner(sqlane);
+const runner = createRunner({ sqlane });
 
 runner.mount([
-    defineHandler(sendReceipt, ({ payload }) => {
-        console.log(`   send_receipt of order ${payload.orderId} ran ${ms(performance.now() - committedAt)} after the commit`);
+    defineHandler({
+        lane: sendReceipt,
+        handler: ({ payload }) => {
+            console.log(`   send_receipt of order ${payload.orderId} ran ${ms(performance.now() - committedAt)} after the commit`);
+        },
     }),
-    defineHandler(syncOrder, async ({ payload, signal }) => {
-        timeline.push({ order: payload.orderId, event: 'start', at: performance.now() - startedAt });
-        await sleep(200, undefined, { signal }); // the work: stops when sqlane aborts the signal
-        timeline.push({ order: payload.orderId, event: 'end', at: performance.now() - startedAt });
+    defineHandler({
+        lane: syncOrder,
+        handler: async ({ payload, signal }) => {
+            timeline.push({ order: payload.orderId, event: 'start', at: performance.now() - startedAt });
+            await sleep(200, undefined, { signal }); // the work: stops when sqlane aborts the signal
+            timeline.push({ order: payload.orderId, event: 'end', at: performance.now() - startedAt });
+        },
     }),
-    defineHandler(sendDigest, ({ payload, job }) => {
-        console.log(`   send_digest of user ${payload.userId} ran for ${job.schedule?.key}`);
+    defineHandler({
+        lane: sendDigest,
+        handler: ({ payload, job }) => {
+            console.log(`   send_digest of user ${payload.userId} ran for ${job.schedule?.key}`);
+        },
     }),
-    defineScheduleFiring(sendDigest), // the handler fires them too; a service without the handler needs this
+    // The handler fires them too; a service without the handler needs this
+    defineDatabaseScheduleFiring({ lane: sendDigest }),
 ]);
 await runner.start();
 
@@ -74,7 +84,7 @@ let done = completions(1);
 
 await transaction(async (client) => {
     await client.query('INSERT INTO orders (id) VALUES ($1)', [1]);
-    await sqlane.enqueue(client, sendReceipt, { orderId: 1 });
+    await sqlane.enqueue({ connection: client, lane: sendReceipt, payload: { orderId: 1 } });
 });
 committedAt = performance.now();
 await done;
@@ -82,7 +92,7 @@ await done;
 console.log('2. Rollback: order 2 and its job');
 await transaction(async (client) => {
     await client.query('INSERT INTO orders (id) VALUES ($1)', [2]);
-    await sqlane.enqueue(client, sendReceipt, { orderId: 2 }, { dedupeKey: 'order-2' });
+    await sqlane.enqueue({ connection: client, lane: sendReceipt, payload: { orderId: 2 }, dedupeKey: 'order-2' });
     throw new Error('payment declined');
 }).catch(error => console.log(`   rolled back: ${error.message}`));
 
@@ -93,7 +103,11 @@ console.log(`   order 2: ${orders.n} rows in orders, ${jobs.n} jobs`);
 
 console.log('3. A global limit of 1 per order: 3 syncs of order 1, 1 sync of order 3');
 done = completions(4);
-await sqlane.enqueueMany(appPool, syncOrder, [1, 1, 1, 3].map(orderId => ({ payload: { orderId } })));
+await sqlane.enqueueMany({
+    connection: appPool,
+    lane: syncOrder,
+    jobs: [1, 1, 1, 3].map(orderId => ({ payload: { orderId } })),
+});
 await done;
 printTimeline();
 

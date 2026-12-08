@@ -2,9 +2,9 @@
 // normalized and stored forms, and its scheduled times. Pure: no database. See docs/design.md › Schedules.
 import { latestCronTime, nextCronTime, parseCron } from './cron.js';
 import { parseDuration } from './duration.js';
-import { InvalidOptionsError, InvalidScheduleError } from './errors.js';
+import { InvalidParamsError, InvalidScheduleError } from './errors.js';
 import { isTimeZone, normalizeTimeZoneCase } from './time_zone.js';
-import { checkObject, isPlainObject } from './validate.js';
+import { checkNoExtraArguments, checkObject, isPlainObject } from './validate.js';
 
 const SECOND_MS = 1000;
 const DAY_MS = 86_400_000;
@@ -46,7 +46,8 @@ function shownValue(value) {
 }
 
 /**
- * Checks and normalizes an input timing: `{ cron, timeZone? }` or `{ every }`. An `undefined` field counts as absent.
+ * Checks and normalizes an input timing: `{ cron, timeZone? }` or `{ every }`. A known field set to `undefined` counts
+ * as absent; an unknown field is a problem even when it is `undefined`.
  * @param {unknown} given
  * @param {number} everyFromMs Where an interval counts from: 0 (1970) for code-defined, the write for database-defined.
  * @returns {{ timing: Timing, problem?: undefined } | { problem: TimingProblem, timing?: undefined }}
@@ -56,10 +57,10 @@ export function parseTiming(given, everyFromMs) {
         return { problem: { field: 'timing', message: 'must be { cron, timeZone? } or { every }' } };
     }
 
-    const unknown = Object.keys(given).filter(name => !TIMING_FIELDS.has(name) && given[name] !== undefined);
+    const unknown = Object.keys(given).filter(name => !TIMING_FIELDS.has(name));
 
     if (unknown.length) {
-        return { problem: { field: 'timing', message: `unknown field ${unknown.join(', ')}: { cron, timeZone? } or { every }` } };
+        return { problem: { field: 'timing', message: `has unknown fields: ${unknown.join(', ')}` } };
     }
 
     const { cron, timeZone, every } = given;
@@ -192,7 +193,7 @@ export function latestTime(timing, atMs) {
  * @returns {InvalidScheduleError}
  */
 function invalidTiming(field, message) {
-    return new InvalidScheduleError(`nextScheduledTimes: ${field} ${message}`, {
+    return new InvalidScheduleError(`nextScheduledTimes: "${field}" ${message}`, {
         invalidFields: [{ itemIndex: 0, key: null, field, message }],
     });
 }
@@ -247,26 +248,30 @@ function timingForTimes(given, afterMs) {
 
 /**
  * The next scheduled times of a timing, soonest first, strictly after `after`. No database; no pause, no jitter.
- * @param {{ timing: import('./types.js').ScheduleTiming | import('./types.js').StoredScheduleTiming,
- *     count?: number | undefined, after?: Date | undefined }} options `count`: 1 to 100, default 1. `after`: default
- *     now, by the clock of this process. An input `{ every }` counts from `after`, as a write at that moment would.
+ * @param {import('./types.js').NextScheduledTimesParams} options `count`: 1 to 100, default 1. `after`: default now,
+ *     by the clock of this process. An input `{ every }` counts from `after`, as a write at that moment would.
  * @returns {Date[]} Fewer than `count` only when the timing has no more within the runtime horizon.
  */
 export function nextScheduledTimes(options) {
     const where = 'nextScheduledTimes';
-    const { timing, count = 1, after = new Date() } = checkObject(options, ['timing', 'count', 'after'], 'options', {
+    const form = 'nextScheduledTimes(): takes one object: nextScheduledTimes({ timing, count, after })';
+
+    // Not a rest parameter: it would show in the declared signature
+    checkNoExtraArguments(arguments.length - 1, form, InvalidParamsError);
+
+    const { timing, count = 1, after = new Date() } = checkObject(options, ['timing', 'count', 'after'], 'params', {
         where,
-        ErrorClass: InvalidOptionsError,
+        ErrorClass: InvalidParamsError,
     });
 
     if (!Number.isSafeInteger(count) || /** @type {number} */ (count) < 1
         || /** @type {number} */ (count) > MAX_COUNT) {
-        throw new InvalidOptionsError(`${where}: "count" must be an integer from 1 to ${MAX_COUNT}, got ${
+        throw new InvalidParamsError(`${where}: "count" must be an integer from 1 to ${MAX_COUNT}, got ${
             shownValue(count)}`);
     }
 
     if (!(after instanceof Date) || Number.isNaN(after.getTime())) {
-        throw new InvalidOptionsError(`${where}: "after" must be a valid Date`);
+        throw new InvalidParamsError(`${where}: "after" must be a valid Date`);
     }
 
     const afterMs = after.getTime();

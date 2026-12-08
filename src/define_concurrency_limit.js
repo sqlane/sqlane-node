@@ -1,5 +1,5 @@
 import { ConfigError, InvalidConcurrencyLimitError } from './errors.js';
-import { checkObject, NAME_REGEXP } from './validate.js';
+import { checkNoExtraArguments, checkObject, NAME_REGEXP } from './validate.js';
 
 export const MAX_LIMIT = 1000;
 
@@ -11,6 +11,10 @@ export const MAX_LIMIT = 1000;
  * @returns {import('./types.js').ConcurrencyLimit} Frozen.
  */
 export function defineConcurrencyLimit(options) {
+    // Not a rest parameter: it would show in the declared signature
+    checkNoExtraArguments(arguments.length - 1,
+        'defineConcurrencyLimit(): takes one object: defineConcurrencyLimit({ name, max })', ConfigError);
+
     const name = typeof options?.name === 'string' ? options.name : '';
     const where = `defineConcurrencyLimit(${JSON.stringify(name)})`;
 

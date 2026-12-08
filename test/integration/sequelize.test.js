@@ -12,7 +12,7 @@ import { checkJobsBulk } from './helpers/jobs_bulk_checks.js';
 import { checkScheduleWrites } from './helpers/schedule_write_checks.js';
 import { checkJobsRead } from './helpers/jobs_read_checks.js';
 import { checkForwardAndProgress, checkReplyEnd, checkReplyEnqueue } from './helpers/reply_checks.js';
-import { checkSchemaChanges, SCHEMA_CHANGES } from './helpers/schema_checks.js';
+import { checkSchemaChanges, checkSchemaNotReady, SCHEMA_CHANGES, SCHEMA_NOT_READY } from './helpers/schema_checks.js';
 import { checkStartTimes } from './helpers/start_time_checks.js';
 import { handle, testLane, runnerOf } from '../support/runners.js';
 
@@ -146,6 +146,17 @@ describe.each(SEQUELIZE_DIALECTS)('sequelize, dialect %s', (sequelizeDialect) =>
         await expect(checkSchemaChanges(sqlane, p)).resolves.toStrictEqual(SCHEMA_CHANGES);
     });
 
+    test('without the tables: enqueue, in a transaction too, and jobs.get reject with a SchemaNotReadyError, the error '
+        + 'of the driver as its cause', async () => {
+        const { sqlane } = await freshSqlane();
+
+        await expect(checkSchemaNotReady(
+            sqlane,
+            sequelize,
+            func => sequelize.transaction(t => func(t)),
+        )).resolves.toStrictEqual(SCHEMA_NOT_READY);
+    });
+
     test('the start time of a run: the event, JobInfo, JobRecord and its slots agree', async () => {
         const { sqlane, p, events } = await freshSqlane();
 
@@ -221,26 +232,26 @@ describe.each(SEQUELIZE_DIALECTS)('sequelize, dialect %s', (sequelizeDialect) =>
         const app = sequelize;
 
         await sequelize.transaction(async (t) => {
-            await expect(sqlane.enqueue(/** @type {any} */ (t), testLane('ping'), { n: 1 }, { dedupeKey: 'a' }))
+            await expect(sqlane.enqueue({ connection: /** @type {any} */ (t), lane: testLane('ping'), payload: { n: 1 }, dedupeKey: 'a' }))
                 .resolves.toStrictEqual({ id: 'ping:a', created: true });
             await expect(statuses(p)).resolves.toStrictEqual([]);
         });
         await expect(sequelize.transaction(async (t) => {
-            await sqlane.enqueue(/** @type {any} */ (t), testLane('ping'), { n: 2 }, { dedupeKey: 'b' });
+            await sqlane.enqueue({ connection: /** @type {any} */ (t), lane: testLane('ping'), payload: { n: 2 }, dedupeKey: 'b' });
             throw new Error('rollback');
         })).rejects.toThrow('rollback');
 
         await expect(statuses(p)).resolves.toStrictEqual(['pending']);
-        await expect(sqlane.enqueue(app, testLane('ping'), { n: 3 }, { dedupeKey: 'a' })).resolves.toMatchObject({ created: false });
+        await expect(sqlane.enqueue({ connection: app, lane: testLane('ping'), payload: { n: 3 }, dedupeKey: 'a' })).resolves.toMatchObject({ created: false });
     });
 
     test('an unmanaged transaction, and an instance (a transaction of its own)', async () => {
         const { sqlane, p } = await freshSqlane();
         const t = await sequelize.transaction();
 
-        await sqlane.enqueue(/** @type {any} */ (t), testLane('ping'), {}, { dedupeKey: 'unmanaged' });
+        await sqlane.enqueue({ connection: /** @type {any} */ (t), lane: testLane('ping'), payload: {}, dedupeKey: 'unmanaged' });
         await t.commit();
-        await sqlane.enqueueMany(/** @type {any} */ (sequelize), testLane('ping'), [{ payload: { n: 1 } }, { payload: { n: 2 } }]);
+        await sqlane.enqueueMany({ connection: /** @type {any} */ (sequelize), lane: testLane('ping'), jobs: [{ payload: { n: 1 } }, { payload: { n: 2 } }] });
 
         await expect(statuses(p)).resolves.toHaveLength(3);
     });
@@ -252,7 +263,7 @@ describe.each(SEQUELIZE_DIALECTS)('sequelize, dialect %s', (sequelizeDialect) =>
         await runnerOf(sqlane).start();
         await sleep(100);
         await sequelize.transaction(async (t) => {
-            await sqlane.enqueue(/** @type {any} */ (t), testLane('ping'), {});
+            await sqlane.enqueue({ connection: /** @type {any} */ (t), lane: testLane('ping'), payload: {} });
             // The re-probes after the enqueue: 20, 50, 100, 200, then 500 ms
             await sleep(300);
         });
@@ -270,13 +281,13 @@ describe.each(SEQUELIZE_DIALECTS)('sequelize, dialect %s', (sequelizeDialect) =>
         await runnerOf(sqlane).start();
         await expect(sequelize.transaction(async (outer) => {
             await sequelize.transaction({ transaction: outer }, async (inner) => {
-                await sqlane.enqueue(/** @type {any} */ (inner), testLane('ping'), {}, { dedupeKey: 'rolled_back' });
+                await sqlane.enqueue({ connection: /** @type {any} */ (inner), lane: testLane('ping'), payload: {}, dedupeKey: 'rolled_back' });
             });
             throw new Error('outer rollback');
         })).rejects.toThrow('outer rollback');
         await sequelize.transaction(async (outer) => {
             await sequelize.transaction({ transaction: outer }, async (inner) => {
-                await sqlane.enqueue(/** @type {any} */ (inner), testLane('ping'), {}, { dedupeKey: 'committed' });
+                await sqlane.enqueue({ connection: /** @type {any} */ (inner), lane: testLane('ping'), payload: {}, dedupeKey: 'committed' });
             });
         });
 
@@ -311,17 +322,21 @@ describe.each(SEQUELIZE_DIALECTS)('sequelize, dialect %s', (sequelizeDialect) =>
         runnerOf(sqlane).mount([handle(reportFailed, ({ payload }) => {
             failures.push(payload.job.lane);
         })]);
-        await sqlane.enqueueMany(app, report, [{ payload: { id: 1 } }, { payload: { id: 1 } }]);
-        await sqlane.enqueue(app, failing, {});
+        await sqlane.enqueueMany({
+            connection: app,
+            lane: report,
+            jobs: [{ payload: { id: 1 } }, { payload: { id: 1 } }],
+        });
+        await sqlane.enqueue({ connection: app, lane: failing, payload: {} });
 
         await expect(runnerOf(sqlane).drain({ includeDelayed: true }))
             .resolves.toStrictEqual({ completed: 3, retried: 1, failed: 1 });
         expect(failures).toStrictEqual(['failing']);
-        await expect(sqlane.lanes.stats()).resolves.toMatchObject([
-            { name: 'failing', pending: 0, failed: 1, completed: 0 },
-            { name: 'report', pending: 0, completed: 2 },
-            { name: 'report_failed', pending: 0, completed: 1 },
-        ]);
+        await expect(sqlane.lanes.stats()).resolves.toMatchObject({ lanes: [
+            { lane: 'failing', pending: 0, failed: 1, completed: 0 },
+            { lane: 'report', pending: 0, completed: 2 },
+            { lane: 'report_failed', pending: 0, completed: 1 },
+        ] });
         expect((await statuses(p)).toSorted()).toStrictEqual(['completed', 'completed', 'completed', 'failed']);
     });
 
@@ -352,7 +367,7 @@ describe.each(SEQUELIZE_DIALECTS)('sequelize, dialect %s', (sequelizeDialect) =>
             const queueStatements = await preparedAfterAJob(sqlane, /** @type {any} */ (queueOne), query);
             // The caller's transaction: on the app's connection
             const appStatements = await appOne.transaction(async (t) => {
-                await sqlane.enqueue(/** @type {any} */ (t), testLane('ping'), {});
+                await sqlane.enqueue({ connection: /** @type {any} */ (t), lane: testLane('ping'), payload: {} });
 
                 const [row] = await appOne.query(SQLANE_STATEMENTS_SQL, { type: QueryTypes.SELECT, transaction: t });
 

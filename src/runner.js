@@ -6,7 +6,7 @@ import { withJobSchedule } from './schedule_ids.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createDispatcher } from './dispatcher.js';
 import { parseDuration } from './duration.js';
-import { ClosedError, ConfigError, DrainTimeoutError, InvalidOptionsError, ShutdownError } from './errors.js';
+import { ClosedError, DrainTimeoutError, InvalidParamsError, InvalidStateError, ShutdownError } from './errors.js';
 import { createFailureLanes } from './failure_lanes.js';
 import { ANY_LANE } from './hint_channel.js';
 import { createJobRuns, waitAtMost } from './job_runs.js';
@@ -19,6 +19,7 @@ import { DEFAULT_MAX_PAYLOAD_BYTES, DEFAULT_MAX_PROGRESS_BYTES } from './payload
 import { createProgressWriter } from './progress.js';
 import { createReprobes } from './reprobes.js';
 import { isTransientDbError } from './transient_error.js';
+import { isPlainObject } from './validate.js';
 
 /** @typedef {import('./store/store.js').ClaimedJob} ClaimedJob */
 /** @typedef {import('./registry.js').HandlerEntry} HandlerEntry */
@@ -80,8 +81,8 @@ const RELEASE_EXTRA_DELAY_MS = 2000;
  * @property {(options?: { serverCheck?: (() => Promise<void>) | null }) => Promise<void>} start `serverCheck`: the
  *     check of the server that did not run (the database was down): the dispatcher runs it before its first turn,
  *     and the recovery and the cleanup start once it passes.
- * @property {(options?: import('./types.js').DrainOptions) => Promise<import('./types.js').DrainResult>} drain
- * @property {(options?: import('./types.js').CloseOptions) => Promise<void>} close
+ * @property {(options?: import('./types.js').RunnerDrainParams) => Promise<import('./types.js').DrainResult>} drain
+ * @property {(options?: import('./types.js').CloseParams) => Promise<void>} close
  * @property {(lanes: string[]) => void} wakeLanes Jobs of the lanes are due: an unblock.
  * @property {(lanes: string[]) => void} onEnqueued An enqueue: its commit is to come.
  * @property {(lanes: string[]) => void} onCommitted An enqueue committed: wakes at once, then re-probes.
@@ -90,7 +91,7 @@ const RELEASE_EXTRA_DELAY_MS = 2000;
  * @property {() => boolean} isIdle Neither started, draining nor closed.
  * @property {() => boolean} isDraining
  * @property {() => boolean} isBusy Started, draining or closing: its queries run.
- * @property {(event: import('./types.js').EmittedEvent) => void} emit Calls `onEvent`; logs what it throws.
+ * @property {(event: import('./internal_types.js').EmittedEvent) => void} emit Calls `onEvent`; logs what it throws.
  * @property {(keys: string[]) => Promise<void>} unblockKeys Makes due the jobs blocked on keys with room, wakes and
  *     hints them. Never rejects: a failure is an `error` event (operation `unblock`).
  * @property {(key: string, delayMs: number) => void} armRateWake The timer of a rate key: an unblock of its jobs in
@@ -105,7 +106,7 @@ const RELEASE_EXTRA_DELAY_MS = 2000;
  * @property {(lane: string) => void} resumeLocally Claims the lane again, at once.
  * @property {(lane: string) => boolean} isPausedLocally
  * @property {(lane: string) => boolean} claimsByGroup The lane is claimed by fair group now
- *     (`LaneRunStatus.fairGroups`).
+ *     (`RunnerLaneStatus.claimsByFairGroup`).
  */
 
 /**
@@ -145,7 +146,7 @@ export function createRunner({
 
     // ---- events, logs, timers ----
 
-    /** @param {import('./types.js').EmittedEvent} event */
+    /** @param {import('./internal_types.js').EmittedEvent} event */
     function emit(event) {
         try {
             onEvent?.(withJobSchedule(event));
@@ -155,7 +156,7 @@ export function createRunner({
     }
 
     /**
-     * @param {string} operation
+     * @param {import('./types.js').ErrorOperation} operation
      * @param {unknown} error
      */
     function reportError(operation, error) {
@@ -507,7 +508,7 @@ export function createRunner({
     }
 
     /**
-     * @param {import('./types.js').DrainOptions} [options]
+     * @param {import('./types.js').RunnerDrainParams} [options]
      * @returns {Promise<import('./types.js').DrainResult>}
      */
     async function drain(options = {}) {
@@ -516,13 +517,13 @@ export function createRunner({
         }
 
         if (state !== 'idle') {
-            throw new ConfigError('drain() runs without start(), and one at a time');
+            throw new InvalidStateError('drain() runs without start(), and one at a time');
         }
 
         const timeoutMs = parseDuration(options.timeout ?? '10s');
 
         if (timeoutMs === null) {
-            throw new InvalidOptionsError('drain(): "timeout" must be a duration');
+            throw new InvalidParamsError('drain(): "timeout" must be a duration');
         }
 
         dispatcher.prepare();
@@ -599,7 +600,7 @@ export function createRunner({
     }
 
     /**
-     * @param {import('./types.js').CloseOptions} [options]
+     * @param {import('./types.js').CloseParams} [options]
      * @returns {Promise<void>}
      */
     function close(options = {}) {
@@ -618,8 +619,9 @@ export function createRunner({
 
     /**
      * The options of close(). close() never rejects because of its options, so a shutdown always releases its jobs:
-     * an invalid option logs a warning, and its default is used.
-     * @param {import('./types.js').CloseOptions} options
+     * an invalid option logs a warning, and its default is used. The runner warns of unknown keys and of params that
+     * are not an object (`warnCloseParams`), on each call.
+     * @param {import('./types.js').CloseParams} options
      * @returns {CloseSettings}
      */
     function parseCloseOptions(options) {
@@ -628,12 +630,7 @@ export function createRunner({
          * @returns {void}
          */
         const warn = message => logger?.warn({ options }, `sqlane: close() got ${message}: the default is used`);
-        const given = /** @type {Record<string, unknown>} */ (options ?? {});
-        const unknownKeys = Object.keys(given).filter(key => !['deadline', 'mode', 'exitsBy'].includes(key));
-
-        if (unknownKeys.length) {
-            warn(`unknown options (${unknownKeys.join(', ')})`);
-        }
+        const given = /** @type {Record<string, unknown>} */ (isPlainObject(options) ? options : {});
 
         let deadlineMs = parseDuration(given.deadline ?? '30s');
 

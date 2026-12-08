@@ -1,5 +1,5 @@
 // The reply address of an enqueue: `replyTo`, checked.
-import { InvalidOptionsError } from './errors.js';
+import { InvalidParamsError } from './errors.js';
 import { isLaneDefinition } from './local_settings.js';
 import { serializePayload } from './payload.js';
 import { checkObject } from './validate.js';
@@ -28,20 +28,20 @@ export function checkReplyTo(replyTo, jobLane, where) {
 
     const { lane, correlation = null } = checkObject(replyTo, ['lane', 'correlation'], '"replyTo" options', {
         where,
-        ErrorClass: InvalidOptionsError,
+        ErrorClass: InvalidParamsError,
     });
 
     if (!isLaneDefinition(lane)) {
-        throw new InvalidOptionsError(`${where}: "replyTo.lane" must be a lane definition, from defineLane()`);
+        throw new InvalidParamsError(`${where}: "replyTo.lane" must be a lane definition, from defineLane()`);
     }
 
     if (lane.name === jobLane) {
-        throw new InvalidOptionsError(`${where}: "replyTo.lane" must not be the job's own lane`);
+        throw new InvalidParamsError(`${where}: "replyTo.lane" must not be the job's own lane`);
     }
 
     // A reply job is added by the end of another job: it has no limit key to compute, and no group
     if (lane.globalConcurrencyLimits || lane.globalRateLimits || lane.fairGroup) {
-        throw new InvalidOptionsError(`${where}: "replyTo.lane" ${JSON.stringify(lane.name)}: a reply lane may not `
+        throw new InvalidParamsError(`${where}: "replyTo.lane" ${JSON.stringify(lane.name)}: a reply lane may not `
             + 'have global limits or a fair group');
     }
 
@@ -49,7 +49,7 @@ export function checkReplyTo(replyTo, jobLane, where) {
     const bytes = Buffer.byteLength(correlationJson);
 
     if (bytes > MAX_CORRELATION_BYTES) {
-        throw new InvalidOptionsError(`${where}: "replyTo.correlation" has ${bytes} bytes of JSON, at most `
+        throw new InvalidParamsError(`${where}: "replyTo.correlation" has ${bytes} bytes of JSON, at most `
             + `${MAX_CORRELATION_BYTES}`);
     }
 

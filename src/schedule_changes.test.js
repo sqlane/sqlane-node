@@ -124,7 +124,7 @@ describe('rowChange: the given fields against the stored ones (N1)', () => {
         expect(new Date(/** @type {number} */ (berlin.values?.nextMs)).toISOString()).toBe('2026-03-10T17:30:00.000Z');
     });
 
-    test('Q3: at 12:00 a daily 18:00 changed to 11:00: no time today, the next tomorrow 11:00', () => {
+    test('at 12:00 a daily 18:00 changed to 11:00: no time today, the next tomorrow 11:00', () => {
         const stored = storedOf(daily);
         const change = rowChange(itemOf({ timing: { cron: '0 11 * * *', timeZone: 'Asia/Kolkata' } }, false), stored,
             WRITE_MS);

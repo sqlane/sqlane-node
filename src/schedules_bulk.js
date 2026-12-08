@@ -4,8 +4,8 @@
 // check them again (a `matching` row must still match), decide (a refusal throws before any write), write. After the
 // commit: the wakes, and the events of the cancelled jobs. The SQL is in store/schedule_bulk.js. See docs/design.md ›
 // Schedules.
-import { InvalidOptionsError, ScheduleDefinedInCodeError, ScheduleNotFoundError } from './errors.js';
-import { withSchemaError } from './global_pauses.js';
+import { InvalidParamsError, ScheduleDefinedInCodeError, ScheduleNotFoundError } from './errors.js';
+import { withSchemaError } from './schema_error.js';
 import { buildNewJob } from './new_job.js';
 import { nextAndDue } from './schedule_decision.js';
 import { checkMove, checkRunNow, checkTargets } from './schedule_targets.js';
@@ -495,7 +495,7 @@ export function createScheduleBulk({
                     }
 
                     if (read.payloadJson === null) {
-                        throw new InvalidOptionsError(`${where}: ${call.id} has no stored payload yet: a runner of `
+                        throw new InvalidParamsError(`${where}: ${call.id} has no stored payload yet: a runner of `
                             + 'this version stores it at its start');
                     }
 
@@ -528,7 +528,8 @@ export function createScheduleBulk({
                 onCreated(call.connection, call.lane);
             }
 
-            return { jobId };
+            // A new ULID in the id: always added
+            return { id: jobId, created: true };
         },
     };
 }

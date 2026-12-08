@@ -6,9 +6,10 @@ import {
     DrainTimeoutError,
     FatalJobError,
     InvalidConcurrencyLimitError,
-    InvalidOptionsError,
+    InvalidParamsError,
     InvalidRateLimitError,
     InvalidResultError,
+    InvalidStateError,
     JobCancelledError,
     JobRemovedError,
     JobTimeoutError,
@@ -21,9 +22,11 @@ import {
     ScheduleAlreadyExistsError,
     ScheduleDefinedInCodeError,
     ScheduleNotFoundError,
+    SchemaNotReadyError,
     ShutdownError,
     SqlaneError,
 } from './errors.js';
+import * as root from './index.js';
 
 /** @type {[new (message: string, options?: ErrorOptions) => SqlaneError, string][]} */
 const ERRORS = [
@@ -32,9 +35,10 @@ const ERRORS = [
     [DrainTimeoutError, 'DRAIN_TIMEOUT'],
     [FatalJobError, 'FATAL_JOB'],
     [InvalidConcurrencyLimitError, 'INVALID_CONCURRENCY_LIMIT'],
-    [InvalidOptionsError, 'INVALID_OPTIONS'],
+    [InvalidParamsError, 'INVALID_PARAMS'],
     [InvalidRateLimitError, 'INVALID_RATE_LIMIT'],
     [InvalidResultError, 'INVALID_RESULT'],
+    [InvalidStateError, 'INVALID_STATE'],
     [JobCancelledError, 'JOB_CANCELLED'],
     [JobRemovedError, 'JOB_REMOVED'],
     [JobTimeoutError, 'JOB_TIMEOUT'],
@@ -52,6 +56,53 @@ test.each(ERRORS)('%o has its name and code, and extends SqlaneError', (ErrorCla
     expect(error).toBeInstanceOf(SqlaneError);
     expect({ name: error.name, code: error.code, message: error.message, cause: error.cause })
         .toStrictEqual({ name: ErrorClass.name, code, message: 'message', cause });
+});
+
+test('ClosedError is an InvalidStateError: the closed state is a lifecycle state', () => {
+    const error = new ClosedError('closed');
+
+    expect(error).toBeInstanceOf(InvalidStateError);
+    expect(error).toBeInstanceOf(SqlaneError);
+    expect({ name: error.name, code: error.code }).toStrictEqual({ name: 'ClosedError', code: 'CLOSED' });
+    expect(new InvalidStateError('x')).not.toBeInstanceOf(ClosedError);
+});
+
+test.each(/** @type {const} */ (['missing_migrations', 'unknown_migrations']))(
+    'SchemaNotReadyError keeps its reason %s and its cause',
+    (reason) => {
+        const cause = new Error('42P01');
+        const error = new SchemaNotReadyError('not migrated', { reason, cause });
+
+        expect(error).toBeInstanceOf(SqlaneError);
+        expect({ name: error.name, code: error.code, message: error.message, reason: error.reason, cause: error.cause })
+            .toStrictEqual({ name: 'SchemaNotReadyError', code: 'SCHEMA_NOT_READY', message: 'not migrated', reason,
+                cause });
+        expect('cause' in new SchemaNotReadyError('x', { reason })).toBe(false);
+    },
+);
+
+test('SchemaNotReadyError requires a reason (a type error without it)', () => {
+    // @ts-expect-error the options and their reason are required
+    expect(() => new SchemaNotReadyError('x')).toThrow(TypeError);
+    // @ts-expect-error the reason is required
+    expect(new SchemaNotReadyError('x', {}).reason).toBeUndefined();
+    // @ts-expect-error not a reason
+    expect(new SchemaNotReadyError('x', { reason: 'missing_tables' }).reason).toBe('missing_tables');
+});
+
+// The error classes of the root: SqlaneError and its subclasses
+const ROOT_ERRORS = Object.entries(root).filter(([, value]) => value === SqlaneError
+    || (typeof value === 'function' && value.prototype instanceof SqlaneError)).map(([name]) => name);
+
+test('the root exports the 26 error classes', () => {
+    expect(ROOT_ERRORS.toSorted()).toStrictEqual([
+        'ClosedError', 'ConfigError', 'DrainTimeoutError', 'FatalJobError', 'IgnoredJobsError',
+        'InvalidConcurrencyLimitError', 'InvalidParamsError', 'InvalidRateLimitError', 'InvalidResultError',
+        'InvalidScheduleError', 'InvalidStateError', 'JobCancelledError', 'JobRemovedError', 'JobTimeoutError',
+        'LeaseLostError', 'MigrationLockTimeoutError', 'MissingPayloadError', 'PayloadTooLargeError', 'RateLimitedError',
+        'RetryJobError', 'ScheduleAlreadyExistsError', 'ScheduleDefinedInCodeError', 'ScheduleNotFoundError',
+        'SchemaNotReadyError', 'ShutdownError', 'SqlaneError',
+    ]);
 });
 
 test.each([
@@ -104,6 +155,25 @@ test('RateLimitedError keeps its limit and retryAfter; the message names the key
         });
 });
 
+test('RateLimitedError(message, options) keeps the message; (options) still generates it', () => {
+    const key = github.key('t1');
+    const cause = new Error('429');
+    const error = new RateLimitedError('ERP returned 429', { limit: key, retryAfter: '30s', cause });
+    const { name, code, message, limit, retryAfter } = error;
+
+    expect({ name, code, message, limit, retryAfter, cause: error.cause }).toStrictEqual({
+        name: 'RateLimitedError',
+        code: 'RATE_LIMITED',
+        message: 'ERP returned 429',
+        limit: key,
+        retryAfter: '30s',
+        cause,
+    });
+    expect('cause' in new RateLimitedError('ERP 429', { retryAfter: 1000 })).toBe(false);
+    expect(new RateLimitedError('', { retryAfter: 1000 }).message).toBe('');
+    expect(new RateLimitedError({ retryAfter: 1000 }).message).toBe('Rate limited: retry after 1000 ms');
+});
+
 test('RateLimitedError: the limit is optional; a limit, a cost of it, 0 and 7 d pass', () => {
     const error = new RateLimitedError({ retryAfter: 0 });
 
@@ -121,9 +191,30 @@ test.each([
     ['a stored key as the limit', { limit: '@github:t1', retryAfter: '1s' }, '"limit" must be a limit from defineRateLimit(), its key() or its cost()'],
     ['a copy of a key', { limit: { ...github.key('t1') }, retryAfter: '1s' }, '"limit" must be a limit from defineRateLimit()'],
     ['an unknown option', { retryAfter: '1s', delay: '1s' }, 'new RateLimitedError(): unknown options: delay'],
-])('RateLimitedError throws an InvalidRateLimitError for %s', (_, options, message) => {
+])('RateLimitedError throws an InvalidRateLimitError for %s, with or without a message', (_, options, message) => {
     expect(() => new RateLimitedError(/** @type {any} */ (options))).toThrow(InvalidRateLimitError);
     expect(() => new RateLimitedError(/** @type {any} */ (options))).toThrow(message);
+    expect(() => new RateLimitedError('ERP 429', /** @type {any} */ (options))).toThrow(InvalidRateLimitError);
+    expect(() => new RateLimitedError('ERP 429', /** @type {any} */ (options))).toThrow(message);
+});
+
+test.each([
+    ['undefined', undefined, 'undefined'],
+    ['null', null, 'object'],
+    ['the options', { retryAfter: '1s' }, 'object'],
+    ['a String object', new Object('ERP 429'), 'object'],
+])('RateLimitedError with two arguments: a message of %s throws an InvalidRateLimitError', (_, message, type) => {
+    const create = () => new RateLimitedError(/** @type {any} */ (message), { retryAfter: '1s' });
+
+    expect(create).toThrow(InvalidRateLimitError);
+    expect(create).toThrow(`new RateLimitedError(): "message" must be a string, got ${type}`);
+});
+
+test('code and reason are own enumerable properties (readonly in the types only)', () => {
+    expect(Object.getOwnPropertyDescriptor(new ClosedError('m'), 'code'))
+        .toStrictEqual({ value: 'CLOSED', writable: true, enumerable: true, configurable: true });
+    expect(Object.keys(new SchemaNotReadyError('m', { reason: 'missing_migrations' })).toSorted())
+        .toStrictEqual(['code', 'name', 'reason']);
 });
 
 test.each([

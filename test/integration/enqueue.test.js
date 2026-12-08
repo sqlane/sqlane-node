@@ -4,7 +4,7 @@ import {
     defineConcurrencyLimit,
     defineLane,
     defineRateLimit,
-    InvalidOptionsError,
+    InvalidParamsError,
 } from '../../src/index.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
@@ -102,7 +102,10 @@ async function inTransaction(func, commit = true) {
 }
 
 test('adds the job in the caller\'s transaction, with the values frozen at enqueue', async () => {
-    const result = await inTransaction(connection => sqlane.enqueue(connection, buildReport, { reportId: 'r1' }, {
+    const result = await inTransaction(connection => sqlane.enqueue({
+        connection,
+        lane: buildReport,
+        payload: { reportId: 'r1' },
         dedupeKey: 'r1',
         delay: '1m',
     }));
@@ -139,11 +142,15 @@ test('the global rate limits: a JSON array sorted by key, with their settings in
         globalRateLimits: ({ payload }) => [api.key(payload.tenant, { cost: 2 }), api],
         globalConcurrencyLimits: () => [reports],
     });
-    const { id } = await inTransaction(connection => sqlane.enqueue(connection, limited, { tenant: 't1' }));
-    const [many, cleared] = await sqlane.enqueueMany(testAdapter.pool, limited, [
-        { payload: { tenant: 't2' }, options: { globalRateLimits: [api.cost(5)] } },
-        { payload: { tenant: 't3' }, options: { globalRateLimits: [] } },
-    ]);
+    const { id } = await inTransaction(connection => sqlane.enqueue({ connection, lane: limited, payload: { tenant: 't1' } }));
+    const [many, cleared] = await sqlane.enqueueMany({
+        connection: testAdapter.pool,
+        lane: limited,
+        jobs: [
+            { payload: { tenant: 't2' }, globalRateLimits: [api.cost(5)] },
+            { payload: { tenant: 't3' }, globalRateLimits: [] },
+        ],
+    });
     const settings = { max: 100, per_us: 60_000_000, burst: 5 };
 
     await expect(readJob(id)).resolves.toMatchObject({
@@ -155,14 +162,17 @@ test('the global rate limits: a JSON array sorted by key, with their settings in
 });
 
 test('a rollback adds no job', async () => {
-    await inTransaction(connection => sqlane.enqueue(connection, buildReport, { reportId: 'r2' }, { dedupeKey: 'r2' }), false);
+    await inTransaction(connection => sqlane.enqueue({ connection, lane: buildReport, payload: { reportId: 'r2' }, dedupeKey: 'r2' }), false);
 
     await expect(readJob('build_report:r2')).resolves.toBeUndefined();
 });
 
 test('a dedupeKey adds one job while its row exists: a duplicate changes nothing', async () => {
-    const first = await sqlane.enqueue(testAdapter.pool, buildReport, { reportId: 'r3' }, { dedupeKey: 'r3' });
-    const second = await sqlane.enqueue(testAdapter.pool, buildReport, { reportId: 'other' }, {
+    const first = await sqlane.enqueue({ connection: testAdapter.pool, lane: buildReport, payload: { reportId: 'r3' }, dedupeKey: 'r3' });
+    const second = await sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: buildReport,
+        payload: { reportId: 'other' },
         dedupeKey: 'r3',
         globalConcurrencyLimits: [report.key('other')],
     });
@@ -185,9 +195,9 @@ test('a duplicate in a concurrent transaction waits for it, then is not created'
     try {
         await first.begin();
         await second.begin();
-        await sqlane.enqueue(first.raw, buildReport, { reportId: 'first' }, { dedupeKey: 'r4' });
+        await sqlane.enqueue({ connection: first.raw, lane: buildReport, payload: { reportId: 'first' }, dedupeKey: 'r4' });
 
-        const secondEnqueue = sqlane.enqueue(second.raw, buildReport, { reportId: 'second' }, { dedupeKey: 'r4' });
+        const secondEnqueue = sqlane.enqueue({ connection: second.raw, lane: buildReport, payload: { reportId: 'second' }, dedupeKey: 'r4' });
 
         await first.commit();
 
@@ -203,7 +213,10 @@ test('a duplicate in a concurrent transaction waits for it, then is not created'
 
 test('a runAt is stored as that instant, whatever the session time zone', async () => {
     const runAt = new Date('2031-03-04T05:06:07.089Z');
-    const { id } = await inTransaction(connection => sqlane.enqueue(connection, buildReport, { reportId: 'r5' }, {
+    const { id } = await inTransaction(connection => sqlane.enqueue({
+        connection,
+        lane: buildReport,
+        payload: { reportId: 'r5' },
         runAt,
     }));
 
@@ -212,12 +225,16 @@ test('a runAt is stored as that instant, whatever the session time zone', async 
 
 test('enqueueMany: the results in the order of the items; a dedupeKey repeated in the call is added once', async () => {
     const items = [
-        { payload: { reportId: 'm1' }, options: { dedupeKey: 'm1' } },
-        { payload: { reportId: 'm2' }, options: { dedupeKey: 'm2' } },
-        { payload: { reportId: 'again' }, options: { dedupeKey: 'm1' } },
+        { payload: { reportId: 'm1' }, dedupeKey: 'm1' },
+        { payload: { reportId: 'm2' }, dedupeKey: 'm2' },
+        { payload: { reportId: 'again' }, dedupeKey: 'm1' },
         { payload: { reportId: 'none' } },
     ];
-    const results = await inTransaction(connection => sqlane.enqueueMany(connection, buildReport, items));
+    const results = await inTransaction(connection => sqlane.enqueueMany({
+        connection,
+        lane: buildReport,
+        jobs: items,
+    }));
 
     expect(results.map(result => result.created)).toStrictEqual([true, true, false, true]);
     expect(results.slice(0, 3).map(result => result.id))
@@ -228,7 +245,7 @@ test('enqueueMany: the results in the order of the items; a dedupeKey repeated i
 
 test('a JSON scalar payload is stored as it is: null, a number, a boolean, a string', async () => {
     const payloads = [null, 0, false, '', 'text', []];
-    const results = await sqlane.enqueueMany(testAdapter.pool, testLane('scalar_payload'), payloads.map(payload => ({ payload })));
+    const results = await sqlane.enqueueMany({ connection: testAdapter.pool, lane: testLane('scalar_payload'), jobs: payloads.map(payload => ({ payload })) });
 
     expect(results.map(result => result.created)).toStrictEqual(payloads.map(() => true));
 
@@ -238,8 +255,8 @@ test('a JSON scalar payload is stored as it is: null, a number, a boolean, a str
 });
 
 test('enqueueMany adds 1,200 jobs at once', async () => {
-    const items = Array.from({ length: 1200 }, (_, index) => ({ payload: { index }, options: { dedupeKey: `bulk-${index}` } }));
-    const results = await sqlane.enqueueMany(testAdapter.pool, testLane('send_email'), items);
+    const jobs = Array.from({ length: 1200 }, (_, index) => ({ payload: { index }, dedupeKey: `bulk-${index}` }));
+    const results = await sqlane.enqueueMany({ connection: testAdapter.pool, lane: testLane('send_email'), jobs });
 
     expect(results.filter(result => result.created)).toHaveLength(1200);
 
@@ -252,10 +269,11 @@ test('enqueueMany adds 1,200 jobs at once', async () => {
 
 test('a bad item adds no job of the call', async () => {
     const items = [
-        { payload: { reportId: 'b1' }, options: { dedupeKey: 'b1' } },
-        { payload: { reportId: 'b2' }, options: { dedupeKey: 'b2', delay: 'soon' } },
+        { payload: { reportId: 'b1' }, dedupeKey: 'b1' },
+        { payload: { reportId: 'b2' }, dedupeKey: 'b2', delay: 'soon' },
     ];
 
-    await expect(sqlane.enqueueMany(testAdapter.pool, buildReport, items)).rejects.toThrow(InvalidOptionsError);
+    await expect(sqlane.enqueueMany({ connection: testAdapter.pool, lane: buildReport, jobs: items }))
+        .rejects.toThrow(InvalidParamsError);
     await expect(readJob('build_report:b1')).resolves.toBeUndefined();
 });

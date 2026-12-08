@@ -12,7 +12,9 @@ import { ConfigError } from './errors.js';
  * @property {(key: string, delayMs: number) => void} armRateWake The timer of a rate key: an unblock of its jobs in
  *     `delayMs`, then the next ones while blocked jobs are left. Idle: at its next start() or drain().
  * @property {() => boolean} isBusy Started, starting, draining or closing: its queries run.
- * @property {(options?: import('./types.js').CloseOptions) => Promise<void>} close
+ * @property {(options?: import('./types.js').CloseParams, extra?: number) => Promise<void>} close `extra`: the count of
+ *     the arguments after the options. It warns of them and of unknown keys on each call (close() never rejects
+ *     because of its params).
  * @property {() => ReadonlyMap<string, import('./schedule.js').ScheduleEntry>} schedules Its schedules, by id.
  * @property {(lane: string, committed: boolean) => void} onScheduleWrite A write of the database-defined schedules of
  *     the lane: committed, or its commit is to come.
@@ -35,7 +37,8 @@ import { ConfigError } from './errors.js';
  * @property {import('./hint_channel.js').HintChannel} hintChannel
  * @property {string | null} notifyChannel
  * @property {(lane: string, committed: boolean) => void} wakeFor Wakes this process, sends the hint to the others.
- * @property {(operation: string, error: unknown) => void} reportError An error of an optimization: a warning.
+ * @property {(operation: import('./types.js').ErrorOperation, error: unknown) => void} reportError An error of an
+ *     optimization: a warning.
  * @property {(where: string) => Promise<void>} checkServerOnce
  * @property {() => boolean} isClosed
  * @property {(runner: AttachedRunner) => void} attach Throws a ConfigError when a runner is attached already.
@@ -53,6 +56,14 @@ export function setInternals(sqlane, internals) {
 }
 
 /**
+ * @param {unknown} value
+ * @returns {boolean} A sqlane of this copy of the package.
+ */
+export function isSqlane(value) {
+    return typeof value === 'object' && value !== null && internalsByInstance.has(value);
+}
+
+/**
  * @param {unknown} sqlane
  * @param {string} where For the error.
  * @returns {SqlaneInternals}
@@ -61,7 +72,7 @@ export function internalsOf(sqlane, where) {
     const internals = typeof sqlane === 'object' && sqlane !== null ? internalsByInstance.get(sqlane) : undefined;
 
     if (!internals) {
-        throw new ConfigError(`${where}: the sqlane must be an instance of createSqlane(), from this copy of `
+        throw new ConfigError(`${where}: "sqlane" must be an instance of createSqlane(), from this copy of `
             + '@sqlane/core (two copies of the package: one runs the runner, the other made the sqlane)');
     }
 

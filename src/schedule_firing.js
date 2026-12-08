@@ -1,7 +1,7 @@
 // The fire of the database-defined schedules of the lanes that a runner mounts (a handler of the lane, or
-// `defineScheduleFiring(lane)`). One read per poll: the soonest `fire_at` of each of its lanes that has rows (one
-// index descent per lane; a lane without rows costs nothing more). Then the coverage of those lanes (scope `''`), and
-// the fire of the lanes with due rows: their rows locked `SKIP LOCKED`, decided as the code-defined ones
+// `defineDatabaseScheduleFiring({ lane })`). One read per poll: the soonest `fire_at` of each of its lanes that has
+// rows (one index descent per lane; a lane without rows costs nothing more). Then the coverage of those lanes (scope
+// `''`), and the fire of the lanes with due rows: their rows locked `SKIP LOCKED`, decided as the code-defined ones
 // (fire_slots.js). Its timer wakes at each poll, at the soonest `fire_at` it read, and on a write of a lane (a hint
 // `s:<lane>`, or this process). Only after start(): drain() fires nothing. See docs/design.md › Schedules.
 import { DEFAULT_DECISION_LIMITS } from './schedule_decision.js';
@@ -53,13 +53,13 @@ export const DEFAULT_FIRING_TIMINGS = {
  * @property {string | null} notifyChannel
  * @property {number} pollIntervalMs
  * @property {(lane: string) => void} onCreated Jobs of the lane were added: wakes the runners.
- * @property {(event: import('./types.js').EmittedEvent) => void} emit
+ * @property {(event: import('./internal_types.js').EmittedEvent) => void} emit
  * @property {import('./types.js').Logger | undefined} logger
  * @property {Partial<FiringTimings>} [timings] For tests.
  */
 
 /**
- * @typedef {object} ScheduleFiring
+ * @typedef {object} DatabaseFirings
  * @property {(definition: import('./types.js').LaneDefinition) => void} add A mount fires the lane from now on.
  * @property {(definition: import('./types.js').LaneDefinition) => void} remove Its unmount.
  * @property {(lane: string) => boolean} firesLane
@@ -71,7 +71,7 @@ export const DEFAULT_FIRING_TIMINGS = {
 
 /**
  * @param {ScheduleFiringParams} params
- * @returns {ScheduleFiring}
+ * @returns {DatabaseFirings}
  */
 export function createScheduleFiring({
     store,
@@ -180,7 +180,7 @@ export function createScheduleFiring({
      * @returns {import('./new_job.js').NewJob}
      */
     function buildJob(definition, candidate, late) {
-        /** @type {import('./types.js').EnqueueOptions} */
+        /** @type {import('./types.js').EnqueueSettings} */
         let options = late ? {} : { runAt: new Date(candidate.due) };
 
         // A late catch-up keeps its jitter: the schedules do not all run in the same second after an outage

@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, vi } from 'vitest';
-import { defineScheduleFiring } from '../../../src/define_schedule_firing.js';
+import { defineDatabaseScheduleFiring } from '../../../src/define_schedule_firing.js';
 import { ScheduleAlreadyExistsError, ScheduleNotFoundError } from '../../../src/errors.js';
 import { runnerOf, testLane } from '../../support/runners.js';
 
@@ -44,7 +44,7 @@ export async function checkScheduleWrites(sqlane, pool, inTransaction) {
     await expect(get('a')).resolves.toMatchObject({ payload: 'y', labels: { team: 'x' } });
 
     // pause, resume, remove, runNow, moveToLane: a refusal leaves the transaction usable, the rest commits with it
-    const runNowJobs = async () => (await sqlane.jobs.list({ lane, scheduleKey: 'a' })).jobs.length;
+    const runNowJobs = async () => (await sqlane.jobs.list({ filter: { lane, scheduleKey: 'a' } })).jobs.length;
     const moved = testLane('schedule_moved');
 
     await inTransaction(async (transaction) => {
@@ -56,7 +56,7 @@ export async function checkScheduleWrites(sqlane, pool, inTransaction) {
             matching: { lane, labels: { team: 'x' } } })).resolves.toStrictEqual({ matchedCount: 1, affectedCount: 1,
             notFound: [] });
         await expect(sqlane.schedules.runNow({ connection: transaction, schedule: { lane, key: 'a' } })).resolves
-            .toMatchObject({ jobId: expect.stringMatching(/^schedule_check:schedule:a:run_now:[0-9A-Z]{26}$/) });
+            .toMatchObject({ id: expect.stringMatching(/^schedule_check:schedule:a:run_now:[0-9A-Z]{26}$/) });
         await expect(sqlane.schedules.remove({ connection: transaction, schedule: { lane, key: 'b' } })).resolves
             .toMatchObject({ matchedCount: 1, affectedCount: 1 });
     });
@@ -79,7 +79,7 @@ export async function checkScheduleWrites(sqlane, pool, inTransaction) {
     // Fired once committed; a rolled-back write fires nothing
     const runner = runnerOf(sqlane);
 
-    runner.mount([defineScheduleFiring(lane)]);
+    runner.mount([defineDatabaseScheduleFiring({ lane })]);
     await runner.start();
     await expect(inTransaction(async (transaction) => {
         await sqlane.schedules.create({ connection: transaction, schedule: item('gone', { timing: { every: '1s' } }) });
@@ -89,9 +89,9 @@ export async function checkScheduleWrites(sqlane, pool, inTransaction) {
         await sqlane.schedules.create({ connection: transaction, schedule: item('tick', { timing: { every: '1s' } }) });
     });
     await vi.waitFor(async () => {
-        expect((await sqlane.jobs.list({ lane, scheduleKey: 'tick' })).jobs.length).toBeGreaterThan(0);
+        expect((await sqlane.jobs.list({ filter: { lane, scheduleKey: 'tick' } })).jobs.length).toBeGreaterThan(0);
     }, { timeout: 6000, interval: 50 });
     await sleep(1200);
     await expect(get('gone')).resolves.toBeNull();
-    await expect(sqlane.jobs.list({ lane, scheduleKey: 'gone' })).resolves.toMatchObject({ jobs: [] });
+    await expect(sqlane.jobs.list({ filter: { lane, scheduleKey: 'gone' } })).resolves.toMatchObject({ jobs: [] });
 }

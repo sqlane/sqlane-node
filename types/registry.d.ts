@@ -44,7 +44,7 @@ export type EntrySpec = {
     /**
      * The settings of the handler.
      */
-    settings: Readonly<import('./types.js').HandlerOptions>;
+    settings: Readonly<import('./types.js').HandlerSettings>;
     /**
      * For the errors.
      */
@@ -115,7 +115,7 @@ export type Registry = {
  * @property {string} name
  * @property {LaneDefinition} definition
  * @property {import('./types.js').Handler} handler
- * @property {Readonly<import('./types.js').HandlerOptions>} settings The settings of the handler.
+ * @property {Readonly<import('./types.js').HandlerSettings>} settings The settings of the handler.
  * @property {string} where For the errors.
  */
 /**

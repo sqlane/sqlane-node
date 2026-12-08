@@ -18,7 +18,7 @@ import { createRegistry } from './registry.js';
  * @param {import('./registry.js').Registry} registry
  * @param {import('./types.js').LaneDefinition | string} lane A definition, or a name: a definition without options.
  * @param {import('./types.js').Handler} handler
- * @param {import('./types.js').HandlerOptions} [settings] Its local settings.
+ * @param {import('./types.js').HandlerSettings} [settings] Its local settings.
  * @returns {import('./registry.js').HandlerEntry}
  */
 function addLane(registry, lane, handler, settings = {}) {

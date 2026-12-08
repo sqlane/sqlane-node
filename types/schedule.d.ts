@@ -156,12 +156,11 @@ export type CheckedSchedule = {
  * @property {number | null} jitterMs
  */
 /**
- * Checks the options of `defineSchedule()`.
- * @param {unknown} lane
- * @param {unknown} options
+ * Checks the options of `defineSchedule()`: an object (the caller rejects a bare lane).
+ * @param {Record<string, unknown>} options
  * @returns {CheckedSchedule}
  */
-export declare function checkSchedule(lane: unknown, options: unknown): CheckedSchedule;
+export declare function checkSchedule(options: Record<string, unknown>): CheckedSchedule;
 /**
  * A new entry of the scheduler for a checked schedule: each mount gets its own.
  * @param {CheckedSchedule} checked

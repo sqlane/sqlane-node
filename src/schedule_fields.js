@@ -1,7 +1,7 @@
 // The items of the writes of `sqlane.schedules` (create, upsert, update and their …Many): the checks of the call's
-// shape (`InvalidOptionsError`) and of each field (`InvalidScheduleField`), all in JS before the first statement. Pure.
+// shape (`InvalidParamsError`) and of each field (`InvalidScheduleField`), all in JS before the first statement. Pure.
 // See docs/design.md › Schedules.
-import { InvalidOptionsError, InvalidScheduleError } from './errors.js';
+import { InvalidParamsError, InvalidScheduleError } from './errors.js';
 import { isLaneDefinition } from './local_settings.js';
 import { buildNewJob } from './new_job.js';
 import { serializePayload } from './payload.js';
@@ -11,7 +11,7 @@ import { isPlainObject, NAME_REGEXP } from './validate.js';
 
 /** The most items of one call */
 const MAX_ITEMS = 1000;
-const ITEM_FIELDS = ['lane', 'key', 'timing', 'payload', 'labels', 'catchUp', 'overlap', 'jitter'];
+const ITEM_FIELDS = new Set(['lane', 'key', 'timing', 'payload', 'labels', 'catchUp', 'overlap', 'jitter']);
 
 /** @typedef {import('./types.js').InvalidScheduleField} InvalidScheduleField */
 /** @typedef {import('./schedule_timing.js').Timing} Timing */
@@ -75,11 +75,11 @@ function laneNameOf(lane) {
  */
 export function checkItemsShape(given, where, label) {
     if (!Array.isArray(given)) {
-        throw new InvalidOptionsError(`${where}: "${label}" must be an array of schedules`);
+        throw new InvalidParamsError(`${where}: "${label}" must be an array of schedules`);
     }
 
     if (given.length < 1 || given.length > MAX_ITEMS) {
-        throw new InvalidOptionsError(`${where}: "${label}" takes 1 to ${MAX_ITEMS} schedules, got ${given.length}: write them in `
+        throw new InvalidParamsError(`${where}: "${label}" takes 1 to ${MAX_ITEMS} schedules, got ${given.length}: write them in `
             + `chunks of ${MAX_ITEMS}`);
     }
 
@@ -87,20 +87,21 @@ export function checkItemsShape(given, where, label) {
 }
 
 /**
+ * Checks that an item is an object without unknown fields: an unknown field is rejected even when it is `undefined`
+ * too; a known field set to `undefined` counts as absent.
  * @param {unknown} item
  * @param {string} where
  * @returns {Record<string, unknown>}
  */
 export function checkItemShape(item, where) {
     if (!isPlainObject(item)) {
-        throw new InvalidOptionsError(`${where}: a schedule must be an object: { lane, key, timing, payload, … }`);
+        throw new InvalidParamsError(`${where}: a schedule must be an object: { lane, key, timing, payload, … }`);
     }
 
-    const unknown = Object.keys(item).filter(name => !ITEM_FIELDS.includes(name) && item[name] !== undefined);
+    const unknown = Object.keys(item).filter(name => !ITEM_FIELDS.has(name));
 
     if (unknown.length) {
-        throw new InvalidOptionsError(`${where}: unknown field ${unknown.join(', ')} of a schedule: ${
-            ITEM_FIELDS.join(', ')}`);
+        throw new InvalidParamsError(`${where}: unknown fields of a schedule: ${unknown.join(', ')}`);
     }
 
     return item;
@@ -108,7 +109,7 @@ export function checkItemShape(item, where) {
 
 /**
  * Checks the fields of the items of a call. A field problem is an `InvalidScheduleField`; the shape of the call
- * (`checkItemsShape`), two lanes or a repeated key an `InvalidOptionsError`.
+ * (`checkItemsShape`), two lanes or a repeated key an `InvalidParamsError`.
  * @param {Record<string, unknown>[]} given
  * @param {ItemRules} rules
  * @returns {CheckedItems}
@@ -117,7 +118,7 @@ export function checkItems(given, rules) {
     const lanes = [...new Set(given.map(item => laneNameOf(item.lane)).filter(name => name !== null))];
 
     if (lanes.length > 1) {
-        throw new InvalidOptionsError(`${rules.where}: the schedules of one call must be of one lane, got ${
+        throw new InvalidParamsError(`${rules.where}: the schedules of one call must be of one lane, got ${
             lanes.slice(0, 2).map(name => JSON.stringify(name)).join(' and ')}`);
     }
 
@@ -126,7 +127,7 @@ export function checkItems(given, rules) {
 
     for (const { key } of given) {
         if (typeof key === 'string' && keys.has(key)) {
-            throw new InvalidOptionsError(`${rules.where}: the key ${JSON.stringify(key)} is given twice: give each `
+            throw new InvalidParamsError(`${rules.where}: the key ${JSON.stringify(key)} is given twice: give each `
                 + 'key once');
         }
 

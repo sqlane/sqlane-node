@@ -223,9 +223,9 @@ describe('probe', () => {
     test('gives the pending names and the delay of their oldest job', async () => {
         const { sqlane, store } = await freshTables();
 
-        await sqlane.enqueue(testAdapter.pool, testLane('due_now'), {}, { runAt: ago(10) });
-        await sqlane.enqueue(testAdapter.pool, testLane('due_now'), {}, { delay: '1h' });
-        await sqlane.enqueue(testAdapter.pool, testLane('later'), {}, { delay: '1h' });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('due_now'), payload: {}, runAt: ago(10) });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('due_now'), payload: {}, delay: '1h' });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('later'), payload: {}, delay: '1h' });
 
         const rows = (await store.probe(null)).toSorted(byName);
 
@@ -237,9 +237,9 @@ describe('probe', () => {
     test('of given names: only those with pending jobs', async () => {
         const { sqlane, store } = await freshTables();
 
-        await sqlane.enqueue(testAdapter.pool, testLane('due_now'), {}, { runAt: ago(10) });
-        await sqlane.enqueue(testAdapter.pool, testLane('later'), {}, { delay: '1h' });
-        await sqlane.enqueue(testAdapter.pool, testLane('other'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('due_now'), payload: {}, runAt: ago(10) });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('later'), payload: {}, delay: '1h' });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('other'), payload: {} });
 
         const rows = (await store.probe(['due_now', 'later', 'none'])).toSorted(byName);
 
@@ -253,9 +253,13 @@ describe('probe', () => {
         const { p, sqlane, store } = await freshTables();
         const idle = Array.from({ length: 1000 }, (_, index) => `idle_${index}`);
 
-        await Promise.all(idle.map(name => sqlane.enqueue(testAdapter.pool, testLane(name), {})));
+        await Promise.all(idle.map(name => sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: testLane(name),
+            payload: {},
+        })));
         await setAllStatus(p, 'completed');
-        await sqlane.enqueueMany(testAdapter.pool, testLane('busy'), [{ payload: {} }, { payload: {} }]);
+        await sqlane.enqueueMany({ connection: testAdapter.pool, lane: testLane('busy'), jobs: [{ payload: {} }, { payload: {} }] });
 
         await expect(store.probe(null)).resolves.toMatchObject([{ name: 'busy' }]);
     });
@@ -263,12 +267,13 @@ describe('probe', () => {
     test.runIf(inject('databaseDialect') !== 'postgres')('mysql, mariadb: a loose index scan, with a paused lane too',
         async () => {
             const { p, sqlane, store } = await freshTables();
-            const items = Array.from({ length: 2000 }, (_, index) => ({
-                payload: {},
-                options: { dedupeKey: `j${index}` },
-            }));
+            const items = Array.from({ length: 2000 }, (_, index) => ({ payload: {}, dedupeKey: `j${index}` }));
 
-            await Promise.all(Array.from({ length: 20 }, (_, index) => sqlane.enqueueMany(testAdapter.pool, testLane(`n${index}`), items)));
+            await Promise.all(Array.from({ length: 20 }, (_, index) => sqlane.enqueueMany({
+                connection: testAdapter.pool,
+                lane: testLane(`n${index}`),
+                jobs: items,
+            })));
             // The paused lanes come in the same statement, without a filter in the scan
             await store.pauseLane('n3');
             await database.query(`ANALYZE TABLE ${p}jobs`);
@@ -284,13 +289,13 @@ describe('probe', () => {
 describe('findCandidates', () => {
     test('the oldest due jobs of each name, at most its limit', async () => {
         const { sqlane, store } = await freshTables();
-        const a1 = await sqlane.enqueue(testAdapter.pool, testLane('a'), {}, { runAt: ago(30) });
-        const b1 = await sqlane.enqueue(testAdapter.pool, testLane('b'), {}, { runAt: ago(20) });
-        const a2 = await sqlane.enqueue(testAdapter.pool, testLane('a'), {}, { runAt: ago(10) });
+        const a1 = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: {}, runAt: ago(30) });
+        const b1 = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('b'), payload: {}, runAt: ago(20) });
+        const a2 = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: {}, runAt: ago(10) });
 
-        await sqlane.enqueue(testAdapter.pool, testLane('a'), {}, { runAt: ago(5) });
-        await sqlane.enqueue(testAdapter.pool, testLane('a'), {}, { delay: '1h' });
-        await sqlane.enqueue(testAdapter.pool, testLane('c'), {}, { runAt: ago(40) });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: {}, runAt: ago(5) });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: {}, delay: '1h' });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('c'), payload: {}, runAt: ago(40) });
 
         const { startable, full } = await store.findCandidates(new Map([['a', 2], ['b', 5]]));
 
@@ -303,7 +308,7 @@ describe('claim', () => {
     test('locks the jobs, sets them running with a lease, reads their payloads', async () => {
         const { p, sqlane, store } = await freshTables();
         const job = defineLane({ name: 'build', maxAttempts: 4, failureLane: defineLane({ name: 'build_failed' }) });
-        const { id } = await sqlane.enqueue(testAdapter.pool, job, { reportId: 'r1' }, { runAt: ago(5) });
+        const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: job, payload: { reportId: 'r1' }, runAt: ago(5) });
         const [claimed] = await claimAll(store, [id], 'TOKEN1');
 
         expect(claimed).toMatchObject({
@@ -328,11 +333,11 @@ describe('claim', () => {
 
     test('concurrent claims never take the same job', async () => {
         const { sqlane, store } = await freshTables();
-        const results = await sqlane.enqueueMany(
-            testAdapter.pool,
-            testLane('busy'),
-            Array.from({ length: 40 }, () => ({ payload: {}, options: { runAt: ago(5) } })),
-        );
+        const results = await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: testLane('busy'),
+            jobs: Array.from({ length: 40 }, () => ({ payload: {}, runAt: ago(5) })),
+        });
         const ids = results.map(result => result.id);
         const claims = await Promise.all(['T1', 'T2', 'T3', 'T4'].map(token => claimAll(store, ids, token)));
         const claimedIds = claims.flatMap(jobs => jobs.map(job => job.id));
@@ -474,9 +479,9 @@ async function compareChoice(sqlane, store, random, round) {
     for (let index = 0; index < count; index++) {
         const name = `r${round}_${index}`;
         const due = int(5);
-        const items = Array.from({ length: due }, (_, k) => ({ payload: {}, options: { runAt: ago(100 - k) } }));
+        const jobs = Array.from({ length: due }, (_, k) => ({ payload: {}, runAt: ago(100 - k) }));
         // oxlint-disable-next-line no-await-in-loop -- the jobs of each name in order
-        const results = await sqlane.enqueueMany(testAdapter.pool, testLane(name), items);
+        const results = await sqlane.enqueueMany({ connection: testAdapter.pool, lane: testLane(name), jobs });
         const maxJobs = 1 + int(4);
 
         rows.push(...results.slice(0, maxJobs).map(result => ({ id: result.id, lane: name })));
@@ -509,13 +514,13 @@ describe('claimDue', () => {
     test('claims the oldest due jobs of each name, with their payloads, in one go', async () => {
         const { p, sqlane, store } = await freshTables();
         const job = defineLane({ name: 'a', maxAttempts: 4, failureLane: defineLane({ name: 'a_failed' }) });
-        const a1 = await sqlane.enqueue(testAdapter.pool, job, { n: 1 }, { runAt: ago(30) });
-        const b1 = await sqlane.enqueue(testAdapter.pool, testLane('b'), { n: 2 }, { runAt: ago(20) });
-        const a2 = await sqlane.enqueue(testAdapter.pool, job, { n: 3 }, { runAt: ago(10) });
+        const a1 = await sqlane.enqueue({ connection: testAdapter.pool, lane: job, payload: { n: 1 }, runAt: ago(30) });
+        const b1 = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('b'), payload: { n: 2 }, runAt: ago(20) });
+        const a2 = await sqlane.enqueue({ connection: testAdapter.pool, lane: job, payload: { n: 3 }, runAt: ago(10) });
 
-        await sqlane.enqueue(testAdapter.pool, job, {}, { runAt: ago(5) });
-        await sqlane.enqueue(testAdapter.pool, job, {}, { delay: '1h' });
-        await sqlane.enqueue(testAdapter.pool, testLane('c'), {}, { runAt: ago(40) });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: job, payload: {}, runAt: ago(5) });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: job, payload: {}, delay: '1h' });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('c'), payload: {}, runAt: ago(40) });
 
         const claimed = await claimDue(store, {
             requests: [request('a', 2, 0), request('b', 5, 1)],
@@ -544,11 +549,11 @@ describe('claimDue', () => {
     test('gives the next due time of the requested names, among the jobs that it did not take', async () => {
         const { sqlane, store } = await freshTables();
 
-        await sqlane.enqueue(testAdapter.pool, testLane('a'), {}, { runAt: ago(30) });
-        await sqlane.enqueue(testAdapter.pool, testLane('a'), {}, { runAt: ago(20) });
-        await sqlane.enqueue(testAdapter.pool, testLane('a'), {}, { delay: '1h' });
-        await sqlane.enqueue(testAdapter.pool, testLane('b'), {}, { runAt: ago(10) });
-        await sqlane.enqueue(testAdapter.pool, testLane('c'), {}, { runAt: ago(10) });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: {}, runAt: ago(30) });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: {}, runAt: ago(20) });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: {}, delay: '1h' });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('b'), payload: {}, runAt: ago(10) });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('c'), payload: {}, runAt: ago(10) });
 
         const first = await claimDueWithNext(store, {
             requests: [request('a', 1, 0), request('b', 1, 1)],
@@ -568,7 +573,7 @@ describe('claimDue', () => {
     test('a claim that fills the free process slots does not read the next due times', async () => {
         const { sqlane, store } = await freshTables();
 
-        await Promise.all(['a', 'b', 'c'].map(name => sqlane.enqueue(testAdapter.pool, testLane(name), {}, { runAt: ago(10) })));
+        await Promise.all(['a', 'b', 'c'].map(name => sqlane.enqueue({ connection: testAdapter.pool, lane: testLane(name), payload: {}, runAt: ago(10) })));
 
         const requests = ['a', 'b', 'c'].map((name, index) => request(name, 2, index));
         const full = await claimDueWithNext(store, { requests, free: 2 });
@@ -584,12 +589,12 @@ describe('claimDue', () => {
 
     test('the free slots of each local limit and of the instance, by share', async () => {
         const { sqlane, store } = await freshTables();
-        const a1 = await sqlane.enqueue(testAdapter.pool, testLane('a'), {}, { runAt: ago(50) });
-        const b1 = await sqlane.enqueue(testAdapter.pool, testLane('b'), {}, { runAt: ago(40) });
-        const c1 = await sqlane.enqueue(testAdapter.pool, testLane('c'), {}, { runAt: ago(35) });
+        const a1 = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: {}, runAt: ago(50) });
+        const b1 = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('b'), payload: {}, runAt: ago(40) });
+        const c1 = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('c'), payload: {}, runAt: ago(35) });
 
-        await sqlane.enqueue(testAdapter.pool, testLane('a'), {}, { runAt: ago(30) });
-        await sqlane.enqueue(testAdapter.pool, testLane('c'), {}, { runAt: ago(20) });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: {}, runAt: ago(30) });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('c'), payload: {}, runAt: ago(20) });
 
         // a and b share limit 0 (1 free slot); c has no limit; the instance has 2 free slots
         const claimed = await claimDue(store, {
@@ -613,7 +618,7 @@ describe('claimDue', () => {
 
         for (let round = 0; round < 25; round++) {
             // oxlint-disable-next-line no-await-in-loop -- one claim after the other
-            mismatches.push(...await compareChoice(sqlane, store, random, round));
+            mismatches.push(...(await compareChoice(sqlane, store, random, round)));
         }
 
         expect(mismatches).toStrictEqual([]);
@@ -621,11 +626,11 @@ describe('claimDue', () => {
 
     test('concurrent claims never take the same job', async () => {
         const { sqlane, store } = await freshTables();
-        const results = await sqlane.enqueueMany(
-            testAdapter.pool,
-            testLane('busy'),
-            Array.from({ length: 40 }, () => ({ payload: {}, options: { runAt: ago(5) } })),
-        );
+        const results = await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: testLane('busy'),
+            jobs: Array.from({ length: 40 }, () => ({ payload: {}, runAt: ago(5) })),
+        });
         const claims = await Promise.all(['T1', 'T2', 'T3', 'T4'].map(token => claimDue(store, {
             requests: [request('busy', 15, 0)],
             lockToken: token,
@@ -639,12 +644,12 @@ describe('claimDue', () => {
 
     test('a name requested twice: its jobs are claimed once', async () => {
         const { p, sqlane, store } = await freshTables();
-        const results = await sqlane.enqueueMany(
-            testAdapter.pool,
-            testLane('a'),
-            Array.from({ length: 3 }, () => ({ payload: {}, options: { runAt: ago(5) } })),
-        );
-        const b = await sqlane.enqueue(testAdapter.pool, testLane('b'), {}, { runAt: ago(5) });
+        const results = await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: testLane('a'),
+            jobs: Array.from({ length: 3 }, () => ({ payload: {}, runAt: ago(5) })),
+        });
+        const b = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('b'), payload: {}, runAt: ago(5) });
         const claimed = await claimDue(store, {
             requests: [request('a', 5, 0), request('b', 5, 1), request('a', 5, 2)],
             // MySQL and MariaDB: every locked row
@@ -661,7 +666,7 @@ describe('claimDue', () => {
 
     test('a job without its payload row: claimed, the payload not found', async () => {
         const { p, sqlane, store } = await freshTables();
-        const { id } = await sqlane.enqueue(testAdapter.pool, testLane('a'), { n: 1 }, { runAt: ago(5) });
+        const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: { n: 1 }, runAt: ago(5) });
 
         await database.query(`DELETE FROM ${p}payloads`);
 
@@ -695,7 +700,7 @@ describe('claimDue', () => {
     // commits right after.
     test.runIf(inject('databaseDialect') !== 'postgres')('mysql, mariadb: a payload that the claim statement did not see: read again', async () => {
         const { p, sqlane } = await freshTables();
-        const { id } = await sqlane.enqueue(testAdapter.pool, testLane('a'), { n: 1 }, { runAt: ago(5) });
+        const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: { n: 1 }, runAt: ago(5) });
         const { adapter } = testAdapter;
 
         await database.query(`DELETE FROM ${p}payloads`);
@@ -737,7 +742,11 @@ describe('claimDue', () => {
         const enqueuer = async () => {
             for (let n = 0; Date.now() < until; n++) {
                 // oxlint-disable-next-line no-await-in-loop -- one enqueue after the other
-                await sqlane.enqueue(testAdapter.pool, testLane(names[n % names.length]), { n });
+                await sqlane.enqueue({
+                    connection: testAdapter.pool,
+                    lane: testLane(names[n % names.length]),
+                    payload: { n },
+                });
             }
         };
         const claimer = async (/** @type {number} */ index) => {
@@ -798,12 +807,27 @@ describe('global concurrency limits', () => {
 
     test('a full key: the job is blocked on it, out of the due jobs; a key with room: it runs', async () => {
         const { p, sqlane, store } = await freshTables();
-        const first = await sqlane.enqueue(testAdapter.pool, syncOrder, { orderId: 1 }, { runAt: ago(30) });
+        const first = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: syncOrder,
+            payload: { orderId: 1 },
+            runAt: ago(30),
+        });
 
         await claimAll(store, [first.id], 'T1');
 
-        const waiting = await sqlane.enqueue(testAdapter.pool, syncOrder, { orderId: 1 }, { runAt: ago(20) });
-        const free = await sqlane.enqueue(testAdapter.pool, syncOrder, { orderId: 2 }, { runAt: ago(10) });
+        const waiting = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: syncOrder,
+            payload: { orderId: 1 },
+            runAt: ago(20),
+        });
+        const free = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: syncOrder,
+            payload: { orderId: 2 },
+            runAt: ago(10),
+        });
         const found = await store.findCandidates(new Map([['sync_order', 10]]));
 
         expect(found.startable.map(candidate => candidate.id)).toStrictEqual([free.id]);
@@ -830,10 +854,10 @@ describe('global concurrency limits', () => {
 
         for (const secondsAgo of [30, 20, 10]) {
             // oxlint-disable-next-line no-await-in-loop -- in the order of run_at
-            jobs.push(await sqlane.enqueue(testAdapter.pool, send, { clientId: 'c1' }, { runAt: ago(secondsAgo) }));
+            jobs.push(await sqlane.enqueue({ connection: testAdapter.pool, lane: send, payload: { clientId: 'c1' }, runAt: ago(secondsAgo) }));
         }
 
-        const other = await sqlane.enqueue(testAdapter.pool, send, { clientId: 'c2' }, { runAt: ago(5) });
+        const other = await sqlane.enqueue({ connection: testAdapter.pool, lane: send, payload: { clientId: 'c2' }, runAt: ago(5) });
         // One claim: the third has room by the held slots, but not with the first two
         const claimed = await claimAll(store, [...jobs, other].map(job => job.id), 'T1');
 
@@ -867,15 +891,15 @@ describe('global concurrency limits', () => {
 
     test('the jobs blocked on a key are unblocked in FIFO order, as many as its free slots', async () => {
         const { p, sqlane, store } = await freshTables();
-        const running = await sqlane.enqueue(testAdapter.pool, send, { clientId: 'c1' }, { runAt: ago(60) });
-        const second = await sqlane.enqueue(testAdapter.pool, send, { clientId: 'c1' }, { runAt: ago(50) });
+        const running = await sqlane.enqueue({ connection: testAdapter.pool, lane: send, payload: { clientId: 'c1' }, runAt: ago(60) });
+        const second = await sqlane.enqueue({ connection: testAdapter.pool, lane: send, payload: { clientId: 'c1' }, runAt: ago(50) });
         const [first, done] = await claimAll(store, [running.id, second.id], 'T1');
         /** @type {{ id: string }[]} */
         const blocked = [];
 
         for (const secondsAgo of [30, 20, 10]) {
             // oxlint-disable-next-line no-await-in-loop -- in the order of run_at
-            blocked.push(await sqlane.enqueue(testAdapter.pool, send, { clientId: 'c1' }, { runAt: ago(secondsAgo) }));
+            blocked.push(await sqlane.enqueue({ connection: testAdapter.pool, lane: send, payload: { clientId: 'c1' }, runAt: ago(secondsAgo) }));
         }
 
         await claimWithBlocks(store, [], 'T2', blocked.map(job => job.id));
@@ -897,11 +921,17 @@ describe('global concurrency limits', () => {
     test('concurrent claims of jobs that share one of their keys: one gets the key, no partial slots', async () => {
         const { p, sqlane, store } = await freshTables();
         const both = defineConcurrencyLimit({ name: 'both', max: 1 });
-        const a = await sqlane.enqueue(testAdapter.pool, testLane('two'), {}, {
+        const a = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: testLane('two'),
+            payload: {},
             globalConcurrencyLimits: [both.key('a'), both.key('b')],
             runAt: ago(20),
         });
-        const b = await sqlane.enqueue(testAdapter.pool, testLane('two'), {}, {
+        const b = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: testLane('two'),
+            payload: {},
             globalConcurrencyLimits: [both.key('b'), both.key('c')],
             runAt: ago(10),
         });
@@ -920,8 +950,18 @@ describe('global concurrency limits', () => {
         await database.query(LINGER_SQL[database.family](p), ['order:1', 3600]);
         await database.query(LINGER_SQL[database.family](p), ['order:2', -1]);
 
-        const lingering = await sqlane.enqueue(testAdapter.pool, syncOrder, { orderId: 1 }, { runAt: ago(20) });
-        const ended = await sqlane.enqueue(testAdapter.pool, syncOrder, { orderId: 2 }, { runAt: ago(10) });
+        const lingering = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: syncOrder,
+            payload: { orderId: 1 },
+            runAt: ago(20),
+        });
+        const ended = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: syncOrder,
+            payload: { orderId: 2 },
+            runAt: ago(10),
+        });
         const found = await store.findCandidates(new Map([['sync_order', 10]]));
 
         expect(found.startable.map(candidate => candidate.id)).toStrictEqual([ended.id]);
@@ -941,7 +981,12 @@ describe('global concurrency limits', () => {
                     const { p, sqlane } = await freshTables();
                     const many = defineConcurrencyLimit({ name: 'many', max: 10 });
                     const keyed = defineLane({ name: 'keyed', timeout: '1m', globalConcurrencyLimits: () => [many] });
-                    const { id } = await sqlane.enqueue(testAdapter.pool, keyed, {}, { runAt: ago(1) });
+                    const { id } = await sqlane.enqueue({
+                        connection: testAdapter.pool,
+                        lane: keyed,
+                        payload: {},
+                        runAt: ago(1),
+                    });
                     const pool = /** @type {import('mysql2/promise').Pool} */ (testAdapter.pool);
 
                     // Held slots of the key: another job's, and a stale one of the same job under another lock
@@ -996,7 +1041,12 @@ describe('global concurrency limits', () => {
                 const { p, sqlane } = await freshTables();
                 const api = defineRateLimit({ name: 'api', max: 100, per: '1s' });
                 const call = defineLane({ name: 'call', globalRateLimits: () => [api.key('t1')] });
-                const { id } = await sqlane.enqueue(testAdapter.pool, call, {}, { runAt: ago(1) });
+                const { id } = await sqlane.enqueue({
+                    connection: testAdapter.pool,
+                    lane: call,
+                    payload: {},
+                    runAt: ago(1),
+                });
                 const pool = /** @type {import('mysql2/promise').Pool} */ (testAdapter.pool);
 
                 await database.query(`INSERT INTO ${p}rate_limits (limit_key, tat) VALUES ('@api:t1', UTC_TIMESTAMP(6))`);
@@ -1049,8 +1099,13 @@ describe('global concurrency limits', () => {
                 const { p, sqlane } = await freshTables();
                 const one = defineConcurrencyLimit({ name: 'one', max: 1 });
                 const keyed = defineLane({ name: 'keyed', timeout: '1m', globalConcurrencyLimits: () => [one] });
-                const withKey = await sqlane.enqueue(testAdapter.pool, keyed, {}, { runAt: ago(2) });
-                const plain = await sqlane.enqueue(testAdapter.pool, testLane('plain'), {}, { runAt: ago(1) });
+                const withKey = await sqlane.enqueue({
+                    connection: testAdapter.pool,
+                    lane: keyed,
+                    payload: {},
+                    runAt: ago(2),
+                });
+                const plain = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('plain'), payload: {}, runAt: ago(1) });
                 const pool = /** @type {import('mysql2/promise').Pool} */ (testAdapter.pool);
                 const foreign = await pool.getConnection();
                 const claimer = await pool.getConnection();
@@ -1109,7 +1164,12 @@ describe('global concurrency limits', () => {
 
         test('a wait after the slots are taken: started_at is still their time, not that of the job update', async () => {
             const { p, sqlane } = await freshTables();
-            const { id } = await sqlane.enqueue(testAdapter.pool, onA, {}, { runAt: ago(1) });
+            const { id } = await sqlane.enqueue({
+                connection: testAdapter.pool,
+                lane: onA,
+                payload: {},
+                runAt: ago(1),
+            });
             const claimer = await /** @type {Pool} */ (testAdapter.pool).connect();
 
             try {
@@ -1156,7 +1216,7 @@ describe('global concurrency limits', () => {
             let releaseMs = 0;
 
             runnerOf(sqlane).mount([handle(onA, async ({ job }) => {
-                const record = await sqlane.jobs.get(job.id);
+                const record = await sqlane.jobs.get({ jobId: job.id });
                 const [slot] = await database.query(
                     `SELECT (EXTRACT(EPOCH FROM created_at) * 1000)::bigint AS ms FROM ${p}concurrency_slots
                       WHERE job_id = $1`,
@@ -1167,9 +1227,9 @@ describe('global concurrency limits', () => {
             })]);
             runnerOf(sqlane).mount([handle(onB, async () => {})]);
 
-            const x = await sqlane.enqueue(pool, onA, {}, { runAt: ago(2) });
+            const x = await sqlane.enqueue({ connection: pool, lane: onA, payload: {}, runAt: ago(2) });
 
-            await sqlane.enqueue(pool, onB, {}, { runAt: ago(2) });
+            await sqlane.enqueue({ connection: pool, lane: onB, payload: {}, runAt: ago(2) });
 
             const foreign = await pool.connect();
 
@@ -1215,7 +1275,12 @@ describe('global concurrency limits', () => {
 
         await database.query(LINGER_SQL[database.family](p), ['order:1', 3600]);
 
-        const waiting = await sqlane.enqueue(testAdapter.pool, syncOrder, { orderId: 1 }, { runAt: ago(20) });
+        const waiting = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: syncOrder,
+            payload: { orderId: 1 },
+            runAt: ago(20),
+        });
 
         await claimWithBlocks(store, [], 'T1', [waiting.id]);
         await expect(store.sweepSlots(100)).resolves.toStrictEqual({
@@ -1246,10 +1311,14 @@ describe('global concurrency limits', () => {
                 timeout: '1m',
             });
 
-            await sqlane.enqueueMany(testAdapter.pool, both, Array.from({ length: 200 }, (_, at) => ({
-                payload: { orderId: at % 12, clientId: at % 5 },
-                options: { runAt: ago(10) },
-            })));
+            await sqlane.enqueueMany({
+                connection: testAdapter.pool,
+                lane: both,
+                jobs: Array.from({ length: 200 }, (_, at) => ({
+                    payload: { orderId: at % 12, clientId: at % 5 },
+                    runAt: ago(10),
+                })),
+            });
 
             const until = Date.now() + 3000;
             /** @type {unknown[]} */
@@ -1296,15 +1365,15 @@ describe('global concurrency limits', () => {
     test('the claim of names without limits leaves the jobs with limits from their enqueue options', async () => {
         const { sqlane, store } = await freshTables();
 
-        await sqlane.enqueue(testAdapter.pool, testLane('plain'), {}, { globalConcurrencyLimits: [order.key(1)], runAt: ago(20) });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('plain'), payload: {}, globalConcurrencyLimits: [order.key(1)], runAt: ago(20) });
 
-        const plain = await sqlane.enqueue(testAdapter.pool, testLane('plain'), {}, { runAt: ago(10) });
+        const plain = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('plain'), payload: {}, runAt: ago(10) });
 
         await expect(claimDueWithNext(store, { requests: [request('plain', 5, 0)] })).resolves.toMatchObject({
             jobs: [{ id: plain.id }],
             limited: ['plain'],
         });
-        await sqlane.enqueue(testAdapter.pool, testLane('other'), {}, { globalConcurrencyLimits: [order], runAt: ago(5) });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('other'), payload: {}, globalConcurrencyLimits: [order], runAt: ago(5) });
         const both = await claimDueWithNext(store, { requests: [request('other', 5, 0), request('plain', 5, 1)] });
 
         expect(both.jobs).toStrictEqual([]);
@@ -1313,15 +1382,25 @@ describe('global concurrency limits', () => {
 
     test('lanes.stats counts the blocked jobs apart from the pending ones', async () => {
         const { sqlane, store } = await freshTables();
-        const first = await sqlane.enqueue(testAdapter.pool, syncOrder, { orderId: 1 }, { runAt: ago(20) });
-        const waiting = await sqlane.enqueue(testAdapter.pool, syncOrder, { orderId: 1 }, { runAt: ago(10) });
+        const first = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: syncOrder,
+            payload: { orderId: 1 },
+            runAt: ago(20),
+        });
+        const waiting = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: syncOrder,
+            payload: { orderId: 1 },
+            runAt: ago(10),
+        });
 
         await claimAll(store, [first.id], 'T1');
         await claimWithBlocks(store, [], 'T2', [waiting.id]);
 
-        await expect(sqlane.lanes.stats()).resolves.toMatchObject([
-            { name: 'sync_order', pending: 0, blocked: 1, due: 0, running: 1 },
-        ]);
+        await expect(sqlane.lanes.stats()).resolves.toMatchObject({ lanes: [
+            { lane: 'sync_order', pending: 0, blocked: 1, due: 0, running: 1 },
+        ] });
     });
 });
 
@@ -1375,7 +1454,10 @@ describe('global rate limits', () => {
 
         for (let at = 0; at < count; at++) {
             // oxlint-disable-next-line no-await-in-loop -- in the order of run_at
-            ids.push((await sqlane.enqueue(testAdapter.pool, callApi, /** @type {any} */ (payload), {
+            ids.push((await sqlane.enqueue({
+                connection: testAdapter.pool,
+                lane: callApi,
+                payload: /** @type {any} */ (payload),
                 runAt: ago(secondsAgo - at),
             })).id);
         }
@@ -1441,7 +1523,10 @@ describe('global rate limits', () => {
 
         for (const secondsAgo of [30, 20, 10]) {
             // oxlint-disable-next-line no-await-in-loop -- in the order of run_at
-            ids.push((await sqlane.enqueue(testAdapter.pool, testLane('tick'), {}, {
+            ids.push((await sqlane.enqueue({
+                connection: testAdapter.pool,
+                lane: testLane('tick'),
+                payload: {},
                 globalRateLimits: [smooth],
                 runAt: ago(secondsAgo),
             })).id);
@@ -1468,7 +1553,10 @@ describe('global rate limits', () => {
 
         for (const secondsAgo of [20, 10]) {
             // oxlint-disable-next-line no-await-in-loop -- in the order of run_at
-            ids.push((await sqlane.enqueue(testAdapter.pool, testLane('tick'), {}, {
+            ids.push((await sqlane.enqueue({
+                connection: testAdapter.pool,
+                lane: testLane('tick'),
+                payload: {},
                 globalRateLimits: [seventh],
                 runAt: ago(secondsAgo),
             })).id);
@@ -1505,8 +1593,8 @@ describe('global rate limits', () => {
         const { p, sqlane, store } = await freshTables();
         const a = defineRateLimit({ name: 'a', max: 1, per: '1h' });
         const b = defineRateLimit({ name: 'b', max: 1, per: '1h' });
-        const onB = await sqlane.enqueue(testAdapter.pool, testLane('two'), {}, { globalRateLimits: [b], runAt: ago(30) });
-        const both = await sqlane.enqueue(testAdapter.pool, testLane('two'), {}, { globalRateLimits: [a, b], runAt: ago(20) });
+        const onB = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('two'), payload: {}, globalRateLimits: [b], runAt: ago(30) });
+        const both = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('two'), payload: {}, globalRateLimits: [a, b], runAt: ago(20) });
 
         await expect(claimWithBlocks(store, [onB.id, both.id], 'T1')).resolves.toMatchObject({
             jobs: [{ id: onB.id }],
@@ -1514,7 +1602,7 @@ describe('global rate limits', () => {
         });
 
         // @a kept its quota: a job of @a alone starts
-        const onA = await sqlane.enqueue(testAdapter.pool, testLane('two'), {}, { globalRateLimits: [a], runAt: ago(10) });
+        const onA = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('two'), payload: {}, globalRateLimits: [a], runAt: ago(10) });
 
         await expect(claimAll(store, [onA.id], 'T2')).resolves.toMatchObject([{ id: onA.id }]);
         await expect(statuses(p)).resolves.toStrictEqual([
@@ -1567,10 +1655,10 @@ describe('global rate limits', () => {
         const lane = defineConcurrencyLimit({ name: 'lane', max: 1 });
         const once = defineRateLimit({ name: 'once', max: 1, per: '1h' });
         const options = { globalConcurrencyLimits: [lane], globalRateLimits: [once] };
-        const first = await sqlane.enqueue(testAdapter.pool, testLane('both'), {}, { ...options, runAt: ago(30) });
+        const first = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('both'), payload: {}, ...options, runAt: ago(30) });
         const [running] = await claimAll(store, [first.id], 'T1');
 
-        const second = await sqlane.enqueue(testAdapter.pool, testLane('both'), {}, { ...options, runAt: ago(20) });
+        const second = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('both'), payload: {}, ...options, runAt: ago(20) });
 
         await expect(claimWithBlocks(store, [], 'T2', [second.id]))
             .resolves.toMatchObject({ blockedKeys: ['lane'], rateWaits: [] });
@@ -1589,19 +1677,25 @@ describe('global rate limits', () => {
         const { p, sqlane, store } = await freshTables();
         const lane = defineConcurrencyLimit({ name: 'lane', max: 1 });
         const once = defineRateLimit({ name: 'once', max: 1, per: '1h' });
-        const holder = await sqlane.enqueue(testAdapter.pool, testLane('both'), {}, {
+        const holder = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: testLane('both'),
+            payload: {},
             globalConcurrencyLimits: [lane],
             runAt: ago(30),
         });
 
         await claimAll(store, [holder.id], 'T1');
 
-        const waiting = await sqlane.enqueue(testAdapter.pool, testLane('both'), {}, {
+        const waiting = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: testLane('both'),
+            payload: {},
             globalConcurrencyLimits: [lane],
             globalRateLimits: [once],
             runAt: ago(20),
         });
-        const rateOnly = await sqlane.enqueue(testAdapter.pool, testLane('both'), {}, { globalRateLimits: [once], runAt: ago(10) });
+        const rateOnly = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('both'), payload: {}, globalRateLimits: [once], runAt: ago(10) });
 
         await expect(claimWithBlocks(store, [waiting.id, rateOnly.id], 'T2')).resolves.toMatchObject({
             jobs: [{ id: rateOnly.id }],
@@ -1651,7 +1745,10 @@ describe('global rate limits', () => {
 
         for (const secondsAgo of [20, 10]) {
             // oxlint-disable-next-line no-await-in-loop -- in the order of run_at
-            ids.push((await sqlane.enqueue(testAdapter.pool, testLane('tick'), {}, {
+            ids.push((await sqlane.enqueue({
+                connection: testAdapter.pool,
+                lane: testLane('tick'),
+                payload: {},
                 globalRateLimits: [smooth],
                 runAt: ago(secondsAgo),
             })).id);
@@ -1677,7 +1774,10 @@ describe('global rate limits', () => {
 
         for (let at = 0; at < 7; at++) {
             // oxlint-disable-next-line no-await-in-loop -- in the order of run_at
-            ids.push((await sqlane.enqueue(testAdapter.pool, testLane('call'), {}, {
+            ids.push((await sqlane.enqueue({
+                connection: testAdapter.pool,
+                lane: testLane('call'),
+                payload: {},
                 globalRateLimits: [quota],
                 runAt: ago(70 - at),
             })).id);
@@ -1718,7 +1818,10 @@ describe('global rate limits', () => {
 
         for (const [at, cost] of [3, 2, 1, 1].entries()) {
             // oxlint-disable-next-line no-await-in-loop -- in the order of run_at
-            ids.push((await sqlane.enqueue(testAdapter.pool, testLane('call'), {}, {
+            ids.push((await sqlane.enqueue({
+                connection: testAdapter.pool,
+                lane: testLane('call'),
+                payload: {},
                 globalRateLimits: [quota.cost(cost)],
                 runAt: ago(70 - at),
             })).id);
@@ -1753,7 +1856,10 @@ describe('global rate limits', () => {
 
         for (const secondsAgo of [30, 20, 10]) {
             // oxlint-disable-next-line no-await-in-loop -- in the order of run_at
-            ids.push((await sqlane.enqueue(testAdapter.pool, testLane('tick'), {}, {
+            ids.push((await sqlane.enqueue({
+                connection: testAdapter.pool,
+                lane: testLane('tick'),
+                payload: {},
                 globalRateLimits: [once],
                 runAt: ago(secondsAgo),
             })).id);
@@ -1787,7 +1893,10 @@ describe('global rate limits', () => {
 
         for (const [at, cost] of [3, 2, 1].entries()) {
             // oxlint-disable-next-line no-await-in-loop -- in the order of run_at
-            ids.push((await sqlane.enqueue(testAdapter.pool, testLane('call'), {}, {
+            ids.push((await sqlane.enqueue({
+                connection: testAdapter.pool,
+                lane: testLane('call'),
+                payload: {},
                 globalRateLimits: [quota.cost(cost)],
                 runAt: ago(70 - at),
             })).id);
@@ -1822,8 +1931,8 @@ describe('global rate limits', () => {
         + 'meanwhile holds the newer ones (withRates: %s)', async (withRates) => {
         const { p, sqlane, store } = await freshTables();
         const once = defineRateLimit({ name: 'once', max: 1, per: '1h' });
-        const older = await sqlane.enqueue(testAdapter.pool, testLane('tick'), {}, { globalRateLimits: [once], runAt: ago(20) });
-        const newer = await sqlane.enqueue(testAdapter.pool, testLane('tick'), {}, { globalRateLimits: [once], runAt: ago(10) });
+        const older = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('tick'), payload: {}, globalRateLimits: [once], runAt: ago(20) });
+        const newer = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('tick'), payload: {}, globalRateLimits: [once], runAt: ago(10) });
 
         await database.query(SET_TAT_SQL[database.family](p), ['@once', 0]);
 
@@ -1867,7 +1976,7 @@ describe('global rate limits', () => {
 
         for (const limit of [once, brief]) {
             // oxlint-disable-next-line no-await-in-loop -- one after the other
-            ids.push((await sqlane.enqueue(testAdapter.pool, testLane('x'), {}, { globalRateLimits: [limit], runAt: ago(5) })).id);
+            ids.push((await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('x'), payload: {}, globalRateLimits: [limit], runAt: ago(5) })).id);
         }
 
         await claimAll(store, ids, 'T1');
@@ -1879,9 +1988,9 @@ describe('global rate limits', () => {
     test('the claim of names without limits leaves the jobs with rate limits', async () => {
         const { sqlane, store } = await freshTables();
 
-        await sqlane.enqueue(testAdapter.pool, testLane('plain'), {}, { globalRateLimits: [api.key('a1')], runAt: ago(20) });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('plain'), payload: {}, globalRateLimits: [api.key('a1')], runAt: ago(20) });
 
-        const plain = await sqlane.enqueue(testAdapter.pool, testLane('plain'), {}, { runAt: ago(10) });
+        const plain = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('plain'), payload: {}, runAt: ago(10) });
 
         await expect(claimDueWithNext(store, { requests: [request('plain', 5, 0)] })).resolves.toMatchObject({
             jobs: [{ id: plain.id }],
@@ -1898,7 +2007,7 @@ describe('global rate limits', () => {
         for (const [at, options] of [{}, {}, ...Array.from({ length: 3 }, () => ({ globalRateLimits: [once] }))]
             .entries()) {
             // oxlint-disable-next-line no-await-in-loop -- in the order of run_at
-            ids.push((await sqlane.enqueue(testAdapter.pool, testLane('mixed'), {}, { ...options, runAt: ago(50 - at) })).id);
+            ids.push((await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('mixed'), payload: {}, ...options, runAt: ago(50 - at) })).id);
         }
 
         const limits = new Map([['mixed', 2]]);
@@ -1919,9 +2028,9 @@ describe('global rate limits', () => {
         await enqueueCalls(sqlane, 6, { account: 'a1' });
         await claimCandidates(store, new Map([['call_api', 10]]), 'T1');
 
-        await expect(sqlane.lanes.stats()).resolves.toMatchObject([
-            { name: 'call_api', pending: 0, blocked: 2, due: 0, running: 4 },
-        ]);
+        await expect(sqlane.lanes.stats()).resolves.toMatchObject({ lanes: [
+            { lane: 'call_api', pending: 0, blocked: 2, due: 0, running: 4 },
+        ] });
     });
 });
 
@@ -1948,13 +2057,13 @@ describe('a job past its maxStalls: claimed without its limits, as its claim fai
     test('lanes with limits: on a full key and a rate key without quota, it is a candidate and is claimed; it takes '
         + 'no slot and no quota, and is never blocked', async () => {
         const { p, sqlane, store } = await freshTables();
-        const holder = await sqlane.enqueue(testAdapter.pool, both, {}, { runAt: ago(30) });
+        const holder = await sqlane.enqueue({ connection: testAdapter.pool, lane: both, payload: {}, runAt: ago(30) });
 
         await claimAll(store, [holder.id], 'T1');
 
         const before = await aheadMs(p);
-        const stalled = await sqlane.enqueue(testAdapter.pool, both, {}, { runAt: ago(20) });
-        const waiting = await sqlane.enqueue(testAdapter.pool, both, {}, { runAt: ago(10) });
+        const stalled = await sqlane.enqueue({ connection: testAdapter.pool, lane: both, payload: {}, runAt: ago(20) });
+        const waiting = await sqlane.enqueue({ connection: testAdapter.pool, lane: both, payload: {}, runAt: ago(10) });
 
         await stallOut(p, stalled.id);
 
@@ -1977,11 +2086,11 @@ describe('a job past its maxStalls: claimed without its limits, as its claim fai
 
     test('a search without the rate keys: a candidate, not full, and its rate keys do not count', async () => {
         const { p, sqlane, store } = await freshTables();
-        const holder = await sqlane.enqueue(testAdapter.pool, both, {}, { runAt: ago(30) });
+        const holder = await sqlane.enqueue({ connection: testAdapter.pool, lane: both, payload: {}, runAt: ago(30) });
 
         await claimAll(store, [holder.id], 'T1');
 
-        const stalled = await sqlane.enqueue(testAdapter.pool, both, {}, { runAt: ago(20) });
+        const stalled = await sqlane.enqueue({ connection: testAdapter.pool, lane: both, payload: {}, runAt: ago(20) });
         /** @type {Set<string>} */
         const ratedLanes = new Set();
 
@@ -1995,7 +2104,7 @@ describe('a job past its maxStalls: claimed without its limits, as its claim fai
 
     test('the claim that locks the rows of the rate keys with the jobs: none for it, not even a new key', async () => {
         const { p, sqlane, store } = await freshTables();
-        const stalled = await sqlane.enqueue(testAdapter.pool, both, {}, { runAt: ago(20) });
+        const stalled = await sqlane.enqueue({ connection: testAdapter.pool, lane: both, payload: {}, runAt: ago(20) });
 
         await stallOut(p, stalled.id);
         await expect(store.claim({
@@ -2017,8 +2126,8 @@ describe('a job past its maxStalls: claimed without its limits, as its claim fai
         + 'limits leave it', async ({ maxStalls, stalls }) => {
         const { p, sqlane, store } = await freshTables();
         const options = { maxStalls, runAt: ago(20) };
-        const first = await sqlane.enqueue(testAdapter.pool, both, {}, options);
-        const second = await sqlane.enqueue(testAdapter.pool, both, {}, options);
+        const first = await sqlane.enqueue({ connection: testAdapter.pool, lane: both, payload: {}, ...options });
+        const second = await sqlane.enqueue({ connection: testAdapter.pool, lane: both, payload: {}, ...options });
 
         await database.query(`UPDATE ${p}jobs SET stalls = ${stalls}`);
         await expect(store.findCandidates(new Map([['both', 10]]))).resolves.toMatchObject({
@@ -2032,7 +2141,7 @@ describe('a job past its maxStalls: claimed without its limits, as its claim fai
         await expect(slotsOf(p)).resolves.toMatchObject([{ limit_key: 'order', job_id: first.id }]);
         expect((await aheadMs(p))['@once']).toBeGreaterThan(3_000_000);
 
-        const plain = await sqlane.enqueue(testAdapter.pool, testLane('plain'), {}, { ...options, globalRateLimits: [once] });
+        const plain = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('plain'), payload: {}, ...options, globalRateLimits: [once] });
 
         await database.query(`UPDATE ${p}jobs SET stalls = ${stalls} WHERE id = '${plain.id}'`);
         await expect(claimDueWithNext(store, { requests: [request('plain', 5, 0)] })).resolves.toMatchObject({
@@ -2045,8 +2154,8 @@ describe('a job past its maxStalls: claimed without its limits, as its claim fai
         + 'several', async () => {
         const { p, sqlane, store } = await freshTables();
         const options = { globalConcurrencyLimits: [order], globalRateLimits: [once], runAt: ago(20) };
-        const one = await sqlane.enqueue(testAdapter.pool, testLane('plain'), {}, options);
-        const other = await sqlane.enqueue(testAdapter.pool, testLane('other'), {}, options);
+        const one = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('plain'), payload: {}, ...options });
+        const other = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('other'), payload: {}, ...options });
 
         await stallOut(p, one.id);
         await stallOut(p, other.id);
@@ -2055,7 +2164,7 @@ describe('a job past its maxStalls: claimed without its limits, as its claim fai
             limited: [],
         });
 
-        const third = await sqlane.enqueue(testAdapter.pool, testLane('plain'), {}, options);
+        const third = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('plain'), payload: {}, ...options });
 
         await stallOut(p, third.id);
 
@@ -2076,10 +2185,10 @@ describe('the reply lane of a claimed job: jobs.reply_lane, on every claim path'
 
     test('claimDue, one lane and two lanes: the lane of the address, or null', async () => {
         const { sqlane, store } = await freshTables();
-        const a1 = await sqlane.enqueue(testAdapter.pool, testLane('a'), {}, { runAt: ago(30), replyTo });
-        const a2 = await sqlane.enqueue(testAdapter.pool, testLane('a'), {}, { runAt: ago(20) });
-        const b1 = await sqlane.enqueue(testAdapter.pool, testLane('b'), {}, { runAt: ago(25), replyTo });
-        const c1 = await sqlane.enqueue(testAdapter.pool, testLane('c'), {}, { runAt: ago(15) });
+        const a1 = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: {}, runAt: ago(30), replyTo });
+        const a2 = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: {}, runAt: ago(20) });
+        const b1 = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('b'), payload: {}, runAt: ago(25), replyTo });
+        const c1 = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('c'), payload: {}, runAt: ago(15) });
         const one = await claimDue(store, { requests: [request('a', 5, 0)] });
 
         expect(one.map(job => [job.id, job.replyLane])).toStrictEqual([[a1.id, 'done'], [a2.id, null]]);
@@ -2091,20 +2200,37 @@ describe('the reply lane of a claimed job: jobs.reply_lane, on every claim path'
 
     test('claim, global limits: the lane of the address, or null', async () => {
         const { sqlane, store } = await freshTables();
-        const withAddress = await sqlane.enqueue(testAdapter.pool, keyed, {}, { runAt: ago(20), replyTo });
+        const withAddress = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: keyed,
+            payload: {},
+            runAt: ago(20),
+            replyTo,
+        });
         const [claimed] = await claimAll(store, [withAddress.id], 'T1');
 
         expect(claimed).toMatchObject({ id: withAddress.id, replyLane: 'done' });
 
         const other = await freshTables();
-        const without = await other.sqlane.enqueue(testAdapter.pool, keyed, {}, { runAt: ago(20) });
+        const without = await other.sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: keyed,
+            payload: {},
+            runAt: ago(20),
+        });
 
         await expect(claimAll(other.store, [without.id], 'T1')).resolves.toMatchObject([{ replyLane: null }]);
     });
 
     test('a job past its maxStalls, claimed without its limits: the lane of the address', async () => {
         const { p, sqlane, store } = await freshTables();
-        const stalled = await sqlane.enqueue(testAdapter.pool, keyed, {}, { runAt: ago(20), replyTo });
+        const stalled = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: keyed,
+            payload: {},
+            runAt: ago(20),
+            replyTo,
+        });
 
         await stallOut(p, stalled.id);
         await expect(claimWithBlocks(store, [stalled.id], 'T1')).resolves.toMatchObject({

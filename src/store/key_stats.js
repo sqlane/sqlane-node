@@ -1,7 +1,9 @@
 // sqlane.jobs.keyStats(): the keys with blocked jobs, or with held or lingering slots. One statement per family on the
 // queue's pool, with one database time; the max of a key and the next start of a rate key are computed in JS, from the
 // stored settings of the head job, as the unblock computes them. No index of its own: the loose scans read one entry
-// per blocked key, and the slots are a small table.
+// per blocked key, and the slots are a small table. The filter by type and limit name applies to the keys before they
+// are ordered and cut to `top`.
+import { splitConcurrencyKey } from '../concurrency_keys.js';
 import { waitMsOf, waitUs } from '../gcra.js';
 import { parseRateKey } from '../rate_limit_shape.js';
 
@@ -13,8 +15,10 @@ export const BLOCKED_CAP = 1000;
 
 /**
  * @typedef {object} KeyStatsParams
- * @property {number} limit
+ * @property {number} top The most keys returned.
  * @property {'concurrency' | 'rate' | null} type Null: every type.
+ * @property {string | null} limitName Only the keys of the limits of this name (of `type`, else of both types); null:
+ *     every limit.
  * @property {'blocked' | 'held'} orderBy
  */
 
@@ -32,7 +36,7 @@ export const BLOCKED_CAP = 1000;
  * @property {(sortT: string) => string} nullsLast `sortT` ascending, nulls last, then the key in byte order.
  * @property {string} firstChar The first character of `k`.
  * @property {string} debtUs The debt of the rate key `r.k`, in µs, at `now`: null without a row.
- * @property {string} limitParam The placeholder of the limit.
+ * @property {(n: number) => string} param The placeholder of the n-th parameter (from 1), in the order of the text.
  */
 
 /**
@@ -76,7 +80,7 @@ function postgresDialect(p) {
         firstChar: 'left(r.k, 1)',
         debtUs: `(SELECT GREATEST((EXTRACT(EPOCH FROM rl.tat - ${now}) * 1000000)::bigint, 0)
                     FROM ${p}rate_limits rl WHERE rl.limit_key = r.k)`,
-        limitParam: '$1',
+        param: n => `$${n}`,
     };
 }
 
@@ -118,7 +122,7 @@ function mysqlDialect(p) {
         firstChar: 'LEFT(r.k, 1)',
         debtUs: `(SELECT GREATEST(TIMESTAMPDIFF(MICROSECOND, ${now}, rl.tat), 0)
                     FROM ${p}rate_limits rl WHERE rl.limit_key = r.k)`,
-        limitParam: '?',
+        param: () => '?',
     };
 }
 
@@ -126,12 +130,39 @@ function mysqlDialect(p) {
  * @param {Dialect} d
  * @param {string} p
  * @param {KeyStatsParams} params
- * @returns {string} The statement: one row per key of the page, with its details, in the order of the page.
+ * @returns {{ sql: string, values: unknown[] }} The statement: one row per key of the page, with its details, in the
+ *     order of the page; and its parameters, in the order of the text.
  */
-function keyStatsSql(d, p, { type, orderBy }) {
+function keyStatsSql(d, p, { top, type, limitName, orderBy }) {
     const held = `(s.held_until IS NULL OR s.held_until >= ${d.now})`;
     const rate = `LEFT(k, 1) = '@'`;
-    const filter = type === null ? '' : `WHERE ${type === 'rate' ? rate : `NOT ${rate}`}`;
+    /** @type {unknown[]} */
+    const values = [];
+    /**
+     * @param {unknown} value
+     * @returns {string} The placeholder of the value, the next parameter.
+     */
+    const param = (value) => {
+        values.push(value);
+
+        return d.param(values.length);
+    };
+    /** @type {string[]} */
+    const conditions = type === null ? [] : [type === 'rate' ? rate : `NOT ${rate}`];
+
+    if (limitName !== null) {
+        // The stored keys of a limit: `<name>` (the limit without a key) and `<name>:<value>`; `@` first for a rate
+        // limit (parseRateKey). The exact key, or the prefix with its `:`. No LIKE: `_` is a wildcard there, and a name
+        // may hold it. Names have no `:` and start with a letter: one name matches the keys of its limits only
+        const stored = type === null ? [limitName, `@${limitName}`] : [type === 'rate' ? `@${limitName}` : limitName];
+
+        conditions.push(`(${stored.map(name => `k = ${param(name)} OR LEFT(k, ${param(name.length + 1)}) = ${
+            param(`${name}:`)}`).join(' OR ')})`);
+    }
+
+    // After the filter: `total`, so `truncated`, counts the matching keys only
+    const filter = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const topParam = param(top);
     // `held`: the concurrency keys with slots, by their oldest slot; then the other concurrency keys; then the rate
     // keys, by their oldest blocked job. `blocked`: by the oldest blocked job. The type of a key is its first
     // character (`@`: rate, else concurrency); a later type of key must be mapped here explicitly, to the last tier
@@ -159,7 +190,7 @@ function keyStatsSql(d, p, { type, orderBy }) {
         SELECT ${d.jsonText(`j.${column}`)} FROM ${p}jobs j WHERE j.id = ${holder}
     ) END`;
 
-    return `
+    const sql = `
         WITH${d.recursive ? ' RECURSIVE' : ''} ${d.heads},
         slot_keys AS (
             SELECT s.limit_key AS k,
@@ -196,9 +227,11 @@ function keyStatsSql(d, p, { type, orderBy }) {
                ${ofHolder('limit_maxes')} AS holdermaxes,
                CASE WHEN ${d.firstChar} = '@' THEN ${d.debtUs} END AS debtus
           FROM ranked r
-         WHERE r.n <= ${d.limitParam}
+         WHERE r.n <= ${topParam}
          ORDER BY r.n
     `;
+
+    return { sql, values };
 }
 
 /**
@@ -272,7 +305,7 @@ export function toKeyStats(row) {
 
     return {
         type: 'concurrency',
-        key,
+        ...splitConcurrencyKey(key),
         max,
         held: Number(row.held),
         lingering: Number(row.lingering),
@@ -289,14 +322,25 @@ export function toKeyStats(row) {
  * @param {'mysql' | 'postgres'} family
  * @param {string} p
  * @param {KeyStatsParams} params
- * @returns {Promise<import('../types.js').KeyStatsPage>}
+ * @returns {Promise<import('../types.js').JobKeyStatsResult>}
  */
 export async function keyStats(executor, family, p, params) {
-    const dialect = family === 'postgres' ? postgresDialect(p) : mysqlDialect(p);
-    const rows = await executor.query(keyStatsSql(dialect, p, params), [params.limit]);
+    const { sql, values } = keyStatsSqlOf(family, p, params);
+    const rows = await executor.query(sql, values);
 
     return {
         keys: rows.map(toKeyStats),
-        truncated: rows.length > 0 && Number(rows[0].total) > params.limit,
+        truncated: rows.length > 0 && Number(rows[0].total) > params.top,
     };
+}
+
+/**
+ * The statement of `keyStats` and its parameters (exported for the tests of its text).
+ * @param {'mysql' | 'postgres'} family
+ * @param {string} p
+ * @param {KeyStatsParams} params
+ * @returns {{ sql: string, values: unknown[] }}
+ */
+export function keyStatsSqlOf(family, p, params) {
+    return keyStatsSql(family === 'postgres' ? postgresDialect(p) : mysqlDialect(p), p, params);
 }

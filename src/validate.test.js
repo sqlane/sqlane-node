@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'vitest';
-import { InvalidOptionsError } from './errors.js';
+import { InvalidParamsError } from './errors.js';
 import { checkWriteMode } from './validate.js';
 
-const scope = { where: 'w', ErrorClass: InvalidOptionsError };
+const scope = { where: 'w', ErrorClass: InvalidParamsError };
 const pool = { pool: true };
 
 describe('checkWriteMode', () => {
@@ -27,7 +27,7 @@ describe('checkWriteMode', () => {
             'w: "mode" must be \'atomic\' or \'batches\', got \'fast\''],
         ['batches where not allowed', { connection: undefined, mode: 'batches' }, { batches: false },
             'w: "mode" must be \'atomic\', got \'batches\''],
-    ])('%s: an InvalidOptionsError', (_, params, options, message) => {
-        expect(() => checkWriteMode(params, scope, options)).toThrow(new InvalidOptionsError(message));
+    ])('%s: an InvalidParamsError', (_, params, options, message) => {
+        expect(() => checkWriteMode(params, scope, options)).toThrow(new InvalidParamsError(message));
     });
 });

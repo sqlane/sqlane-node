@@ -41,7 +41,7 @@ describe.each([
     ['MySQL', insertJobsMysql, 'e4499029c7a35506b7c354175c46476ca7907c3354f92f10b683269746b5edc0'],
     ['MariaDB', insertJobsMariadb, '5c805ecbeea05cb2e100a24b3e8a1616893d95c65417273f7f042acbee61e298'],
 ])('%s', (_, insertJobs, hash) => {
-    test('the statements without addresses are pinned: those of 10.x', async () => {
+    test('the statements without addresses are pinned', async () => {
         const sent = await capture(insertJobs, [JOB, { ...JOB, id: 'b' }], ['a']);
 
         // Changed on purpose? Measure with `pnpm bench:regression`, then pin the new hash.
@@ -49,7 +49,7 @@ describe.each([
         expect(createHash('sha256').update(sent.map(({ sql }) => sql).join('\n;\n')).digest('hex')).toBe(hash);
     });
 
-    test('a job without the reply key (undefined): no address, the statements of 10.x', async () => {
+    test('a job without the reply key (undefined): no address, the statements without addresses', async () => {
         const { reply: _reply, ...withoutReply } = JOB;
         const noReplyKey = /** @type {import('../new_job.js').NewJob} */ (/** @type {unknown} */ (withoutReply));
         const sent = await capture(insertJobs, [noReplyKey, { ...JOB, id: 'b' }], ['a']);

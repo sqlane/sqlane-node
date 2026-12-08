@@ -2,7 +2,7 @@
 // (`schedule`, `schedules` or `matching`), the mode, `ifNotFound`, the reason. Pure: no database. See
 // schedules_bulk.js.
 import { isScheduleDefinition } from './define_schedule.js';
-import { InvalidOptionsError } from './errors.js';
+import { InvalidParamsError } from './errors.js';
 import { scheduleOf } from './global_pauses.js';
 import { shown } from './jobs_api.js';
 import { checkedLaneName } from './lane_names.js';
@@ -33,10 +33,10 @@ const REASON_REGEXP = /^[\x21-\x7E](?:[\x20-\x7E]{0,62}[\x21-\x7E])?$/;
 
 /**
  * @param {string} where
- * @returns {InvalidOptionsError} For the `(schedule, options)` form of 10.x.
+ * @returns {InvalidParamsError} For a positional `(schedule, options)` call.
  */
 function positionalError(where) {
-    return new InvalidOptionsError(`${where}: takes one object, { connection, schedule: { lane, key } } (or `
+    return new InvalidParamsError(`${where}: takes one object, { connection, schedule: { lane, key } } (or `
         + '"schedules", or "matching"), not (schedule, options)');
 }
 
@@ -52,7 +52,7 @@ function booleanOf(value, name, where) {
     }
 
     if (typeof value !== 'boolean') {
-        throw new InvalidOptionsError(`${where}: "${name}" must be a boolean, got ${shown(value)}`);
+        throw new InvalidParamsError(`${where}: "${name}" must be a boolean, got ${shown(value)}`);
     }
 
     return value;
@@ -66,7 +66,7 @@ function booleanOf(value, name, where) {
  */
 function refOf(schedule, where, label) {
     if (isPlainObject(schedule) && !isScheduleDefinition(schedule) && schedule.key === undefined) {
-        throw new InvalidOptionsError(`${where}: ${label} needs "lane" and "key"; to select every schedule of a lane, `
+        throw new InvalidParamsError(`${where}: ${label} needs "lane" and "key"; to select every schedule of a lane, `
             + 'use "matching": { lane }');
     }
 
@@ -79,16 +79,20 @@ function refOf(schedule, where, label) {
  * @returns {import('./store/schedule_bulk.js').Scope}
  */
 function scopeOf(matching, where) {
-    const { lane, labels, definedIn } = checkObject(matching, ['lane', 'labels', 'definedIn'], '"matching"', {
+    if (!isPlainObject(matching)) {
+        throw new InvalidParamsError(`${where}: "matching" must be an object`);
+    }
+
+    const { lane, labels, definedIn } = checkObject(matching, ['lane', 'labels', 'definedIn'], 'fields of "matching"', {
         where,
-        ErrorClass: InvalidOptionsError,
+        ErrorClass: InvalidParamsError,
     });
 
     if (labels !== undefined) {
         const problem = labelsProblem(labels);
 
         if (problem) {
-            throw new InvalidOptionsError(`${where}: "matching.${problem.field}" ${problem.message}`);
+            throw new InvalidParamsError(`${where}: "matching.${problem.field}" ${problem.message}`);
         }
     }
 
@@ -97,11 +101,11 @@ function scopeOf(matching, where) {
         : null;
 
     if (lane === undefined && !given) {
-        throw new InvalidOptionsError(`${where}: "matching" needs "lane" or non-empty "labels"`);
+        throw new InvalidParamsError(`${where}: "matching" needs "lane" or non-empty "labels"`);
     }
 
     if (definedIn !== undefined && definedIn !== 'code' && definedIn !== 'database') {
-        throw new InvalidOptionsError(`${where}: "matching.definedIn" must be 'code' or 'database', got ${
+        throw new InvalidParamsError(`${where}: "matching.definedIn" must be 'code' or 'database', got ${
             shown(definedIn)}`);
     }
 
@@ -117,13 +121,13 @@ function scopeOf(matching, where) {
  * @param {unknown} params
  * @param {number} extra The count of the arguments after the params.
  * @returns {TargetCall}
- * @throws {InvalidOptionsError}
+ * @throws {InvalidParamsError}
  */
 export function checkTargets(method, params, extra) {
     const where = `schedules.${method}`;
-    const scope = { where, ErrorClass: InvalidOptionsError };
+    const scope = { where, ErrorClass: InvalidParamsError };
 
-    // The form of 10.x: (schedule, options), a definition or its lane and key first
+    // A positional (schedule, options) call: a definition or its lane and key first
     if (extra > 0 || isScheduleDefinition(params)
         || (isPlainObject(params) && params.key !== undefined && params.schedule === undefined)) {
         throw positionalError(where);
@@ -135,32 +139,32 @@ export function checkTargets(method, params, extra) {
     const selectors = ['schedule', 'schedules', 'matching'].filter(name => given[name] !== undefined);
 
     if (selectors.length !== 1) {
-        throw new InvalidOptionsError(`${where}: takes exactly one of "schedule", "schedules" or "matching"${
+        throw new InvalidParamsError(`${where}: takes exactly one of "schedule", "schedules" or "matching"${
             selectors.length ? `, got ${selectors.map(name => `"${name}"`).join(' and ')}` : ''}`);
     }
 
     if (given.mode === 'batches' && given.matching === undefined) {
-        throw new InvalidOptionsError(`${where}: mode 'batches' takes "matching", not "schedule" or "schedules"`);
+        throw new InvalidParamsError(`${where}: mode 'batches' takes "matching", not "schedule" or "schedules"`);
     }
 
     const mode = checkWriteMode({ connection: given.connection, mode: given.mode }, scope);
 
     if (given.matching !== undefined && given.ifNotFound !== undefined) {
-        throw new InvalidOptionsError(`${where}: "ifNotFound" is for "schedule" and "schedules": "matching" finds no `
+        throw new InvalidParamsError(`${where}: "ifNotFound" is for "schedule" and "schedules": "matching" finds no `
             + 'missing schedule');
     }
 
     const ifNotFound = given.ifNotFound ?? 'throw';
 
     if (ifNotFound !== 'throw' && ifNotFound !== 'report') {
-        throw new InvalidOptionsError(`${where}: "ifNotFound" must be 'throw' or 'report', got ${shown(ifNotFound)}`);
+        throw new InvalidParamsError(`${where}: "ifNotFound" must be 'throw' or 'report', got ${shown(ifNotFound)}`);
     }
 
     let reason = '';
 
     if (method !== 'remove') {
         if (typeof given.reason !== 'string' || !REASON_REGEXP.test(given.reason)) {
-            throw new InvalidOptionsError(`${where}: "reason" must be a string of 1 to 64 printable ASCII characters, `
+            throw new InvalidParamsError(`${where}: "reason" must be a string of 1 to 64 printable ASCII characters, `
                 + `no space at either end, got ${shown(given.reason)}`);
         }
 
@@ -174,7 +178,7 @@ export function checkTargets(method, params, extra) {
         named = [refOf(given.schedule, where, '"schedule"')];
     } else if (given.schedules !== undefined) {
         if (!Array.isArray(given.schedules) || !given.schedules.length || given.schedules.length > MAX_NAMED) {
-            throw new InvalidOptionsError(`${where}: "schedules" must be an array of 1 to ${MAX_NAMED} schedules`);
+            throw new InvalidParamsError(`${where}: "schedules" must be an array of 1 to ${MAX_NAMED} schedules`);
         }
 
         const byId = new Map(given.schedules.map((schedule, index) => {
@@ -206,10 +210,10 @@ export function checkTargets(method, params, extra) {
  */
 export function checkMove(params, extra) {
     const where = 'schedules.moveToLane';
-    const scope = { where, ErrorClass: InvalidOptionsError };
+    const scope = { where, ErrorClass: InvalidParamsError };
 
     if (extra > 0) {
-        throw new InvalidOptionsError(`${where}: takes one object, { connection, from, to }`);
+        throw new InvalidParamsError(`${where}: takes one object, { connection, from, to }`);
     }
 
     const given = checkObject(params, ['connection', 'mode', 'from', 'to'], 'params', scope);
@@ -217,14 +221,14 @@ export function checkMove(params, extra) {
     const from = checkedLaneName(given.from, where, '"from"');
 
     if (!isLaneDefinition(given.to)) {
-        throw new InvalidOptionsError(`${where}: "to" must be a lane definition, from defineLane(): its jobs are checked `
+        throw new InvalidParamsError(`${where}: "to" must be a lane definition, from defineLane(): its jobs are checked `
             + 'and run by it');
     }
 
     const to = checkedLaneName(given.to, where, '"to"');
 
     if (from === to) {
-        throw new InvalidOptionsError(`${where}: "from" and "to" are the same lane, ${JSON.stringify(from)}`);
+        throw new InvalidParamsError(`${where}: "from" and "to" are the same lane, ${JSON.stringify(from)}`);
     }
 
     return { connection: given.connection, mode, from, to };
@@ -238,10 +242,10 @@ export function checkMove(params, extra) {
  */
 export function checkRunNow(params, extra) {
     const where = 'schedules.runNow';
-    const scope = { where, ErrorClass: InvalidOptionsError };
+    const scope = { where, ErrorClass: InvalidParamsError };
 
     if (extra > 0 || isScheduleDefinition(params)) {
-        throw new InvalidOptionsError(`${where}: takes one object, { connection, schedule: { lane, key } }`);
+        throw new InvalidParamsError(`${where}: takes one object, { connection, schedule: { lane, key } }`);
     }
 
     const given = checkObject(params, ['connection', 'schedule'], 'params', scope);
@@ -251,7 +255,7 @@ export function checkRunNow(params, extra) {
     const lane = isPlainObject(given.schedule) ? given.schedule.lane : undefined;
 
     if (!isLaneDefinition(lane)) {
-        throw new InvalidOptionsError(`${where}: "schedule.lane" must be a lane definition, from defineLane(): the job `
+        throw new InvalidParamsError(`${where}: "schedule.lane" must be a lane definition, from defineLane(): the job `
             + 'takes its options');
     }
 

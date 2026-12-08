@@ -117,11 +117,11 @@ describe.each(SEQUELIZE_DIALECTS)('sequelize, dialect %s', (sequelizeDialect) =>
         const { sqlane, p } = await freshSqlane();
 
         await expect(sequelize.transaction(async () => {
-            await sqlane.enqueue(sequelize, testLane('ping'), {}, { dedupeKey: 'rolled_back' });
+            await sqlane.enqueue({ connection: sequelize, lane: testLane('ping'), payload: {}, dedupeKey: 'rolled_back' });
             throw new Error('rollback');
         })).rejects.toThrow('rollback');
         await sequelize.transaction(async () => {
-            await sqlane.enqueue(sequelize, testLane('ping'), {}, { dedupeKey: 'committed' });
+            await sqlane.enqueue({ connection: sequelize, lane: testLane('ping'), payload: {}, dedupeKey: 'committed' });
             // Not visible before the commit of the CLS transaction
             await expect(statuses(p)).resolves.toStrictEqual([]);
         });
@@ -136,7 +136,7 @@ describe.each(SEQUELIZE_DIALECTS)('sequelize, dialect %s', (sequelizeDialect) =>
         await runnerOf(sqlane).start();
         await sleep(100);
         await sequelize.transaction(async () => {
-            await sqlane.enqueue(sequelize, testLane('ping'), {});
+            await sqlane.enqueue({ connection: sequelize, lane: testLane('ping'), payload: {} });
             // The re-probes after the enqueue: 20, 50, 100, 200, then 500 ms
             await sleep(300);
         });
@@ -158,7 +158,7 @@ describe.each(SEQUELIZE_DIALECTS)('sequelize, dialect %s', (sequelizeDialect) =>
         await runnerOf(sqlane).start();
         await sleep(100);
         await sequelize.transaction(async () => {
-            await sqlane.enqueue(sequelize, testLane('ping'), {});
+            await sqlane.enqueue({ connection: sequelize, lane: testLane('ping'), payload: {} });
             // After the re-probes of the enqueue: the commit wakes the worker
             await sleep(300);
         });
@@ -169,23 +169,23 @@ describe.each(SEQUELIZE_DIALECTS)('sequelize, dialect %s', (sequelizeDialect) =>
 
     test('the bulk methods on the instance join the CLS transaction: they roll back with it', async () => {
         const { sqlane } = await freshSqlane();
-        const { id } = await sqlane.enqueue(sequelize, testLane('ping'), {}, { delay: '1h' });
+        const { id } = await sqlane.enqueue({ connection: sequelize, lane: testLane('ping'), payload: {}, delay: '1h' });
 
         await expect(sequelize.transaction(async () => {
             await expect(sqlane.jobs.cancel({ connection: sequelize, jobIds: [id] })).resolves
                 .toMatchObject({ affectedCount: 1 });
             throw new Error('rollback');
         })).rejects.toThrow('rollback');
-        await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'pending' });
+        await expect(sqlane.jobs.get({ jobId: id })).resolves.toMatchObject({ status: 'pending' });
         await expect(sqlane.jobs.cancel({ connection: sequelize, jobIds: [id] })).resolves
             .toMatchObject({ affectedCount: 1 });
-        await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ status: 'failed' });
+        await expect(sqlane.jobs.get({ jobId: id })).resolves.toMatchObject({ status: 'failed' });
     });
 
     test('outside a CLS transaction: a transaction of its own', async () => {
         const { sqlane, p } = await freshSqlane();
 
-        await sqlane.enqueue(sequelize, testLane('ping'), {});
+        await sqlane.enqueue({ connection: sequelize, lane: testLane('ping'), payload: {} });
         await expect(statuses(p)).resolves.toStrictEqual(['pending']);
     });
 });

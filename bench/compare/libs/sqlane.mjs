@@ -88,7 +88,7 @@ export const adapter = {
             notes.push('test-only option: lease 3 s (default and minimum public: 4 min)');
         }
 
-        const runner = createRunner(sqlane, { localMaxConcurrency: concurrency });
+        const runner = createRunner({ sqlane, localMaxConcurrency: concurrency });
 
         await sqlane.schema.migrate();
 
@@ -113,16 +113,20 @@ export const adapter = {
             });
 
             definitions.set(name, definition);
-            runner.mount([defineHandler(definition, ({ job, payload, signal }) => (
-                handler(job.lane, payload, signal, job.schedule?.scheduledAt.getTime())
-            ))]);
+            runner.mount([defineHandler({
+                lane: definition,
+                handler: ({ job, payload, signal }) => (
+                    handler(job.lane, payload, signal, job.schedule?.scheduledAt.getTime())
+                ),
+            })]);
         }
 
         // Schedules in code, in each worker: no jitter, `catchUp: 'latest'` (the defaults), UTC
         if (schedules && role !== 'setup') {
             const [definition] = definitions.values();
 
-            runner.mount(scheduleKeys(schedules.count).map(key => defineSchedule(definition, {
+            runner.mount(scheduleKeys(schedules.count).map(key => defineSchedule({
+                lane: definition,
                 timing: { cron: schedules.cron },
                 key,
                 payload: { s: key },
@@ -142,13 +146,20 @@ export const adapter = {
                     throw new Error(`no definition ${name}`);
                 }
 
-                await sqlane.enqueue(client ?? pool, definition, payload, delayMs ? { delay: delayMs } : {});
+                await sqlane.enqueue({
+                    connection: client ?? pool,
+                    lane: definition,
+                    payload,
+                    ...(delayMs ? { delay: delayMs } : {}),
+                });
             },
             // One INSERT of all the jobs
             enqueueMany: async (name, payloads) => {
-                await sqlane.enqueueMany(pool, /** @type {import('../../../src/types.js').LaneDefinition} */ (
-                    definitions.get(name)
-                ), payloads.map(payload => ({ payload })));
+                await sqlane.enqueueMany({
+                    connection: pool,
+                    lane: /** @type {import('../../../src/types.js').LaneDefinition} */ (definitions.get(name)),
+                    jobs: payloads.map(payload => ({ payload })),
+                });
             },
             start: () => runner.start(),
             stop: async () => {

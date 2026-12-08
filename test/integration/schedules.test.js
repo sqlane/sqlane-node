@@ -2,13 +2,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Client } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, inject, test } from 'vitest';
 import {
-    ConfigError,
     createSqlane,
     defineConcurrencyLimit,
     defineLane,
     defineRateLimit,
     defineSchedule,
     nextScheduledTimes,
+    SchemaNotReadyError,
 } from '../../src/index.js';
 import { pgAdapter } from '../../src/adapters/pg.js';
 import { resolveDefaults } from '../../src/defaults.js';
@@ -259,7 +259,7 @@ async function waitFor(condition, timeoutMs = 10_000) {
     const deadline = Date.now() + timeoutMs;
 
     // oxlint-disable-next-line no-await-in-loop -- polls
-    while (!await condition()) {
+    while (!(await condition())) {
         if (Date.now() > deadline) {
             throw new Error('waitFor: timed out');
         }
@@ -305,9 +305,11 @@ async function awayFromSlot() {
  * @returns {import('../../src/schedule.js').ScheduleEntry}
  */
 function entryOf(lane, options = {}) {
-    return scheduleEntryOf(defineSchedule(defineLane({ name: lane }), /** @type {any} */ ({
+    return scheduleEntryOf(defineSchedule(/** @type {any} */ ({
+        lane: defineLane({ name: lane }),
         key: 'k',
         timing: { every: '1h' },
+        payload: {},
         ...options,
     })));
 }
@@ -341,7 +343,7 @@ function slotJob(candidate, late = false) {
 function fire(p, slots, params = {}, store = createStore(testAdapter.adapter, p)) {
     const candidates = slots.map(({ lane, slot, options, insertMissing }) => ({
         ...candidateOf(entryOf(lane, options), slot),
-        ...insertMissing ? { insertMissing } : {},
+        ...(insertMissing ? { insertMissing } : {}),
     })).toSorted((a, b) => (a.id < b.id ? -1 : 1));
 
     return store.fireSlots({
@@ -619,15 +621,17 @@ function nightlyCall(at, attempt) {
 }
 
 describe('start()', () => {
-    test('without the migration: a ConfigError that says to run schema.migrate(), and no timer', async () => {
+    test('without the migration: a SchemaNotReadyError that says to run schema.migrate(), and no timer', async () => {
         const p = nextPrefix();
         const { sqlane } = instanceOn(p);
 
         runnerOf(sqlane).mount([schedule('tick', { every: '1s' })]);
 
-        await expect(runnerOf(sqlane).start()).rejects.toThrow(ConfigError);
-        await expect(runnerOf(sqlane).start())
-            .rejects.toThrow(`start(): the table ${p}migrations is missing: run schema.migrate()`);
+        await expect(runnerOf(sqlane).start()).rejects.toThrow(SchemaNotReadyError);
+        await expect(runnerOf(sqlane).start()).rejects.toThrow(new SchemaNotReadyError(
+            `start(): the table ${p}migrations is missing: run schema.migrate()`,
+            { reason: 'missing_migrations' },
+        ));
     });
 
     test('a database that is down: start() resolves, reports the error, and registers when it is back', async () => {
@@ -1012,7 +1016,7 @@ describe('a coverage row of a past firing: the time passed with no runner, befor
 
     test('a mount just after start(), within the stamp interval: catchUp none adds no job', async () => {
         const { p } = await freshSqlane();
-        const latest = Math.floor(await awayFromSlot() / HOUR_MS) * HOUR_MS;
+        const latest = Math.floor((await awayFromSlot()) / HOUR_MS) * HOUR_MS;
         const first = instanceOn(p);
 
         runnerOf(first.sqlane).mount([schedule('gone', { every: '1h', catchUp: 'none' })]);
@@ -1064,7 +1068,7 @@ describe('a coverage row of a past firing: the time passed with no runner, befor
     test('2 processes after an outage: the stamp of one holds the coverage row, the fire of the other decides no '
         + 'runner', async () => {
         const { p } = await freshSqlane();
-        const latest = Math.floor(await dbNow() / HOUR_MS) * HOUR_MS;
+        const latest = Math.floor((await dbNow()) / HOUR_MS) * HOUR_MS;
         const held = Promise.withResolvers();
         const release = Promise.withResolvers();
 
@@ -1122,9 +1126,9 @@ describe('overlap: prevent', () => {
     test('the row of an unfinished job: a rerun of the completed job puts it back; a stall past maxStalls fails the '
         + 'job and deletes it', async () => {
         const lane = defineLane({ name: 'report' });
-        const report = defineSchedule(lane, { key: 'k', timing: { every: '1m' }, overlap: 'prevent' });
+        const report = defineSchedule({ lane, key: 'k', timing: { every: '1m' }, overlap: 'prevent', payload: {} });
         const { sqlane, p } = await freshSqlane();
-        const slot = Math.floor(await dbNow() / MINUTE_MS) * MINUTE_MS;
+        const slot = Math.floor((await dbNow()) / MINUTE_MS) * MINUTE_MS;
         const unfinished = async () => (await query(`SELECT job_id FROM ${p}schedule_unfinished_jobs`))
             .map(row => row.job_id);
 
@@ -1152,7 +1156,7 @@ describe('overlap: prevent', () => {
     test('a remove of a completed job of a schedule, in an open transaction, does not block the fires of others',
         async () => {
             const { sqlane, p } = await freshSqlane();
-            const slot = Math.floor(await dbNow() / MINUTE_MS) * MINUTE_MS;
+            const slot = Math.floor((await dbNow()) / MINUTE_MS) * MINUTE_MS;
             const done = schedule('done', { every: '1m' });
 
             await registerSchedules(sqlane, [done]);
@@ -1187,7 +1191,7 @@ describe('overlap: prevent', () => {
 
     test('the rows of unfinished jobs follow a cancel, a completion, a failure, a retry and a remove', async () => {
         const lane = defineLane({ name: 'report', maxAttempts: 1 });
-        const report = defineSchedule(lane, { key: 'k', timing: { every: '1m' }, overlap: 'prevent' });
+        const report = defineSchedule({ lane, key: 'k', timing: { every: '1m' }, overlap: 'prevent', payload: {} });
         const { sqlane, p } = await freshSqlane();
         const now = await dbNow();
         const base = (Math.floor(now / MINUTE_MS) * MINUTE_MS) - (50 * MINUTE_MS);
@@ -1213,10 +1217,10 @@ describe('overlap: prevent', () => {
 
         runnerOf(worker.sqlane).mount([handle(lane, failingOn(jobIdAt(3)))]);
         await runnerOf(worker.sqlane).start();
-        await waitFor(async () => await statusAt(2) === 'completed');
+        await waitFor(async () => (await statusAt(2)) === 'completed');
         await expect(unfinished()).resolves.toStrictEqual([]);
         await expect(fireAt(3)).resolves.toMatchObject({ outcome: 'add' });
-        await waitFor(async () => await statusAt(3) === 'failed');
+        await waitFor(async () => (await statusAt(3)) === 'failed');
         await expect(unfinished()).resolves.toStrictEqual([]);
         await worker.sqlane.close({ deadline: 0 });
 
@@ -1230,7 +1234,7 @@ describe('overlap: prevent', () => {
 
     test('a job in the backoff of its retry is unfinished: the next time is dropped', async () => {
         const lane = defineLane({ name: 'flaky', maxAttempts: 2, backoff: { type: 'fixed', delay: '1h', jitter: 0 } });
-        const flaky = defineSchedule(lane, { key: 'k', timing: { every: '1m' }, overlap: 'prevent' });
+        const flaky = defineSchedule({ lane, key: 'k', timing: { every: '1m' }, overlap: 'prevent', payload: {} });
         const { sqlane, p } = await freshSqlane();
         const now = await dbNow();
         const base = (Math.floor(now / MINUTE_MS) * MINUTE_MS) - (10 * MINUTE_MS);
@@ -1388,7 +1392,7 @@ describe('schedules end to end', () => {
 
     test('a registration whose read a fire overtook: the copy is written, the next time of the fire stays', async () => {
         const { p } = await freshSqlane();
-        const latest = Math.floor(await dbNow() / HOUR_MS) * HOUR_MS;
+        const latest = Math.floor((await dbNow()) / HOUR_MS) * HOUR_MS;
         const changed = entryOf('tick', { timing: { every: '1h' }, payload: { v: 2 } });
 
         await register(p, ['tick'], latest - HOUR_MS, { timing: { every: '1h' }, payload: { v: 1 } });
@@ -1488,7 +1492,7 @@ describe('schedules end to end', () => {
 
         expect(payload).toStrictEqual({});
         expect(ofJob).toStrictEqual(ofTime);
-        await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ schedule: ofTime });
+        await expect(sqlane.jobs.get({ jobId: id })).resolves.toMatchObject({ schedule: ofTime });
         expect(events.find(event => event.type === 'completed')).toMatchObject({ jobId: id, schedule: ofTime });
     });
 
@@ -1595,7 +1599,7 @@ describe('schedules end to end', () => {
 
         runnerOf(sqlane).mount([handle('tick', () => {})]);
         await runnerOf(sqlane).start();
-        await sqlane.enqueue(testAdapter.pool, testLane('tick'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('tick'), payload: {} });
         await sleep(500);
         await sqlane.close({ deadline: 0 });
 
@@ -1647,10 +1651,10 @@ describe('the reads', () => {
             expect(tick).not.toHaveProperty('payload');
             expect(Number(tick.nextScheduledAt) - Number(tick.lastScheduledAt)).toBeGreaterThanOrEqual(1000);
 
-            const first = await sqlane.schedules.list({ limit: 1 });
+            const first = await sqlane.schedules.list({ pageSize: 1 });
 
             expect(first.schedules.map(({ lane }) => lane)).toStrictEqual(['other']);
-            await expect(sqlane.schedules.list({ limit: 1, cursor: first.nextCursor })).resolves.toMatchObject({
+            await expect(sqlane.schedules.list({ pageSize: 1, cursor: first.nextCursor })).resolves.toMatchObject({
                 schedules: [{ lane: 'tick' }],
                 nextCursor: null,
             });
@@ -1673,14 +1677,14 @@ describe('the reads', () => {
         await addScheduledJob(sqlane, a, { at });
         await addScheduledJob(sqlane, a, { at: new Date(at.getTime() + HOUR_MS) });
         await addScheduledJob(sqlane, b, { at });
-        await sqlane.enqueue(testAdapter.pool, testLane('report'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('report'), payload: {} });
 
-        const page = await sqlane.jobs.list({ lane: 'report', scheduleKey: 'a' }, { limit: 1 });
+        const page = await sqlane.jobs.list({ filter: { lane: 'report', scheduleKey: 'a' }, pageSize: 1 });
 
         expect(page.jobs.map(({ schedule: s }) => s)).toStrictEqual([
             { key: 'a', scheduledAt: new Date(at.getTime() + HOUR_MS), addedBy: 'scheduled_time' },
         ]);
-        await expect(sqlane.jobs.list({ lane: 'report', scheduleKey: 'a' }, { cursor: page.nextCursor }))
+        await expect(sqlane.jobs.list({ filter: { lane: 'report', scheduleKey: 'a' }, cursor: page.nextCursor }))
             .resolves.toMatchObject({ jobs: [{ id: `report:schedule:a:${at.toISOString()}` }], nextCursor: null });
     });
 });

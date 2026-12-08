@@ -5,7 +5,7 @@ import { defineConcurrencyLimit } from './define_concurrency_limit.js';
 import { defineHandler } from './define_handler.js';
 import { defineLane } from './define_lane.js';
 import { defineSchedule } from './define_schedule.js';
-import { defineScheduleFiring } from './define_schedule_firing.js';
+import { defineDatabaseScheduleFiring } from './define_schedule_firing.js';
 import { ConfigError } from './errors.js';
 import { createHintChannel } from './hint_channel.js';
 import { createMounts } from './mounts.js';
@@ -24,7 +24,7 @@ const NO_RECOVERY_WORK = {
 
 /**
  * @typedef {object} Harness
- * @property {import('./runner.js').Runner} runner
+ * @property {import('./runner.js').Runner} worker The internal runner: its methods take a lane name
  * @property {import('./registry.js').Registry} registry
  * @property {import('./scheduler.js').Scheduler} scheduler
  * @property {import('./mounts.js').Mounts} mounts
@@ -45,7 +45,7 @@ const NO_RECOVERY_WORK = {
 let harnesses = [];
 
 afterEach(async () => {
-    await Promise.all(harnesses.flatMap(({ runner, scheduler }) => [runner.close({ deadline: 0 }), scheduler.stop()]));
+    await Promise.all(harnesses.flatMap(({ worker, scheduler }) => [worker.close({ deadline: 0 }), scheduler.stop()]));
     harnesses = [];
 });
 
@@ -165,7 +165,7 @@ function harness({ localMaxConcurrency = 10, random = () => 0 } = {}) {
             };
         },
     }));
-    const runner = createRunner({
+    const worker = createRunner({
         store,
         registry,
         localMaxConcurrency,
@@ -192,7 +192,7 @@ function harness({ localMaxConcurrency = 10, random = () => 0 } = {}) {
     const mounts = createMounts({
         registry,
         scheduler,
-        runner,
+        runner: worker,
         firing: {
             add: ({ name }) => firing.set(name, (firing.get(name) ?? 0) + 1),
             remove: ({ name }) => firing.set(name, (firing.get(name) ?? 0) - 1),
@@ -201,7 +201,7 @@ function harness({ localMaxConcurrency = 10, random = () => 0 } = {}) {
     /** @type {Harness} */
     const made = {
         firing,
-        runner,
+        worker,
         registry,
         scheduler,
         mounts,
@@ -282,8 +282,11 @@ describe('mount and unmount', () => {
     test('a handler and a firing part fire the lane\'s database-defined schedules, until their unmount', () => {
         const { mounts, firing, registry } = harness();
         const reports = defineLane({ name: 'reports' });
-        const handled = mounts.mount([defineHandler(ping, async () => {})]);
-        const fired = mounts.mount([defineScheduleFiring(reports), defineScheduleFiring(ping)]);
+        const handled = mounts.mount([defineHandler({ lane: ping, handler: async () => {} })]);
+        const fired = mounts.mount([
+            defineDatabaseScheduleFiring({ lane: reports }),
+            defineDatabaseScheduleFiring({ lane: ping }),
+        ]);
 
         expect(Object.fromEntries(firing)).toStrictEqual({ ping: 2, reports: 1 });
         // A firing part runs no job
@@ -294,19 +297,19 @@ describe('mount and unmount', () => {
     });
 
     test('a mount after start() claims its due jobs at once, before the next poll', async () => {
-        const { runner, mounts, addJob } = harness();
+        const { worker, mounts, addJob } = harness();
         const { handler, calls, release } = heldHandler();
 
-        await runner.start();
+        await worker.start();
         addJob('ping');
-        mounts.mount([defineHandler(ping, handler)]);
+        mounts.mount([defineHandler({ lane: ping, handler })]);
         await waitFor(() => calls.length === 1);
         expect(calls).toStrictEqual(['job-1']);
         release();
     });
 
     test('an unmount during the plain claim: the claimed job runs with the handler of the claim', async () => {
-        const { runner, mounts, addJob, holds, registry } = harness();
+        const { worker, mounts, addJob, holds, registry } = harness();
         const first = heldHandler();
         const second = heldHandler();
         const claimDue = Promise.withResolvers();
@@ -314,13 +317,13 @@ describe('mount and unmount', () => {
         holds.claimDue = claimDue.promise;
         addJob('ping');
 
-        const mount = mounts.mount([defineHandler(ping, first.handler)]);
+        const mount = mounts.mount([defineHandler({ lane: ping, handler: first.handler })]);
 
-        await runner.start();
+        await worker.start();
         await sleep(20);
         expect(registry.span()).toBe(1);
         mount.unmount();
-        mounts.mount([defineHandler(ping, second.handler)]);
+        mounts.mount([defineHandler({ lane: ping, handler: second.handler })]);
         claimDue.resolve(undefined);
         await waitFor(() => first.calls.length === 1);
         expect(second.calls).toStrictEqual([]);
@@ -331,16 +334,16 @@ describe('mount and unmount', () => {
     test('an unmount between the awaits of the keyed claim: the claimed job runs with the handler of the claim',
         async () => {
             const keyed = defineLane({ name: 'keyed', timeout: '1m', globalConcurrencyLimits: () => [] });
-            const { runner, mounts, addJob, holds } = harness();
+            const { worker, mounts, addJob, holds } = harness();
             const first = heldHandler();
             const findCandidates = Promise.withResolvers();
 
             holds.findCandidates = findCandidates.promise;
             addJob('keyed', { limits: [{ key: 'k:1', max: 1 }] });
 
-            const mount = mounts.mount([defineHandler(keyed, first.handler)]);
+            const mount = mounts.mount([defineHandler({ lane: keyed, handler: first.handler })]);
 
-            await runner.start();
+            await worker.start();
             await sleep(20);
             mount.unmount();
             findCandidates.resolve(undefined);
@@ -351,27 +354,29 @@ describe('mount and unmount', () => {
 
     test('a remount while old jobs run: they count toward the new handler, its limits and its share', async () => {
         const heavy = defineConcurrencyLimit({ name: 'heavy', max: 2 });
-        const { runner, mounts, addJob, registry, claims } = harness();
+        const { worker, mounts, addJob, registry, claims } = harness();
         const first = heldHandler();
         const second = heldHandler();
 
         addJob('ping');
 
-        const mount = mounts.mount([defineHandler(ping, first.handler, { localConcurrencyLimits: [heavy] })]);
+        const mount = mounts.mount([
+            defineHandler({ lane: ping, handler: first.handler, localConcurrencyLimits: [heavy] }),
+        ]);
 
-        await runner.start();
+        await worker.start();
         await waitFor(() => first.calls.length === 1);
         mount.unmount();
         expect(registry.runningOf('ping')).toBe(1);
 
         mounts.mount([
-            defineHandler(ping, second.handler, { localConcurrencyLimits: [heavy] }),
-            defineHandler(pong, second.handler),
+            defineHandler({ lane: ping, handler: second.handler, localConcurrencyLimits: [heavy] }),
+            defineHandler({ lane: pong, handler: second.handler }),
         ]);
         addJob('ping');
         addJob('ping');
         addJob('pong');
-        runner.added([]);
+        worker.added([]);
 
         const entry = /** @type {import('./registry.js').HandlerEntry} */ (registry.getEntry('ping'));
 
@@ -402,7 +407,7 @@ describe('mount and unmount', () => {
 
     test('a schedule mounted without the handler of its lane fires; its unmount stops it', async () => {
         const { scheduler, mounts, fires, registry } = harness();
-        const tick = defineSchedule(ping, { key: 'tick', timing: { every: '1s' } });
+        const tick = defineSchedule({ lane: ping, key: 'tick', timing: { every: '1s' }, payload: {} });
 
         scheduler.start(null);
 
@@ -417,12 +422,12 @@ describe('mount and unmount', () => {
 
     test('unmount() is idempotent; the lane can be mounted again at once, with another handler', () => {
         const { mounts, registry } = harness();
-        const mount = mounts.mount([defineHandler(ping, () => {})]);
+        const mount = mounts.mount([defineHandler({ lane: ping, handler: () => {} })]);
 
         mount.unmount();
         mount.unmount();
         expect(registry.getEntry('ping')).toBeUndefined();
-        expect(() => mounts.mount([defineHandler(ping, () => {})])).not.toThrow();
+        expect(() => mounts.mount([defineHandler({ lane: ping, handler: () => {} })])).not.toThrow();
     });
 });
 
@@ -433,35 +438,35 @@ describe('the checks of a mount: a ConfigError, and nothing is mounted', () => {
     const heavy2 = defineConcurrencyLimit({ name: 'heavy', max: 2 });
     const heavy3 = defineConcurrencyLimit({ name: 'heavy', max: 3 });
 
-    const notParts = /** @type {any} */ (defineHandler(ping, () => {}));
+    const notParts = /** @type {any} */ (defineHandler({ lane: ping, handler: () => {} }));
     const notPart = /** @type {any} */ (ping);
 
     test.each([
         ['parts that are not an array', () => [notParts], 'the parts must be an array'],
         ['a part that is a lane', () => [[notPart]], 'a part must be a handler from defineHandler()'],
-        ['a lane handled here already', () => [[defineHandler(ping, () => {})], [defineHandler(ping, () => {})]],
+        ['a lane handled here already', () => [[defineHandler({ lane: ping, handler: () => {} })], [defineHandler({ lane: ping, handler: () => {} })]],
             'the lane "ping" is handled here already'],
-        ['a lane twice in one mount', () => [[defineHandler(ping, () => {}), defineHandler(ping, () => {})]],
+        ['a lane twice in one mount', () => [[defineHandler({ lane: ping, handler: () => {} }), defineHandler({ lane: ping, handler: () => {} })]],
             'the lane "ping" is handled here already'],
         ['a schedule mounted here already', () => [
-            [defineSchedule(ping, { key: 'a', timing: { every: '1m' } })],
-            [defineSchedule(ping, { key: 'a', timing: { every: '1h' } })],
+            [defineSchedule({ lane: ping, key: 'a', timing: { every: '1m' }, payload: {} })],
+            [defineSchedule({ lane: ping, key: 'a', timing: { every: '1h' }, payload: {} })],
         ], 'the schedule "a" of lane "ping" is mounted here already'],
         ['two definitions of one lane, in a schedule and a handler', () => [
-            [defineSchedule(ping, { key: 'a', timing: { every: '1m' } })],
-            [defineHandler(otherPing, () => {})],
+            [defineSchedule({ lane: ping, key: 'a', timing: { every: '1m' }, payload: {} })],
+            [defineHandler({ lane: otherPing, handler: () => {} })],
         ], 'two different definitions of the lane "ping"'],
         ['two definitions of one lane, as a failure lane', () => [
-            [defineHandler(failed, () => {})],
-            [defineHandler(defineLane({ name: 'pang', failureLane: defineLane({ name: 'failed' }) }), () => {})],
+            [defineHandler({ lane: failed, handler: () => {} })],
+            [defineHandler({ lane: defineLane({ name: 'pang', failureLane: defineLane({ name: 'failed' }) }), handler: () => {} })],
         ], 'two different definitions of the lane "failed"'],
         ['two maxes of one local limit', () => [
-            [defineHandler(ping, () => {}, { localConcurrencyLimits: [heavy2] })],
-            [defineHandler(pong, () => {}, { localConcurrencyLimits: [heavy3] })],
+            [defineHandler({ lane: ping, handler: () => {}, localConcurrencyLimits: [heavy2] })],
+            [defineHandler({ lane: pong, handler: () => {}, localConcurrencyLimits: [heavy3] })],
         ], 'the concurrency limit "heavy" has the max 3 here and 2 in another handler'],
-        ['global limits without a timeout', () => [[defineHandler(keyed, () => {})]], 'needs a timeout'],
+        ['global limits without a timeout', () => [[defineHandler({ lane: keyed, handler: () => {} })]], 'needs a timeout'],
         ['a schedule whose job is too large', () => [[
-            defineSchedule(ping, { key: 'big', timing: { every: '1m' }, payload: { text: 'x'.repeat(2000) } }),
+            defineSchedule({ lane: ping, key: 'big', timing: { every: '1m' }, payload: { text: 'x'.repeat(2000) } }),
         ]], 'the schedule "big" of lane "ping"'],
     ])('%s', (_, partsOf, message) => {
         const { mounts, registry, scheduler } = harness();
@@ -479,33 +484,36 @@ describe('the checks of a mount: a ConfigError, and nothing is mounted', () => {
 
     test('the same definition in several mounts is fine; a definition is free again after its last unmount', () => {
         const { mounts } = harness();
-        const first = mounts.mount([defineHandler(ping, () => {})]);
-        const second = mounts.mount([defineSchedule(ping, { key: 'a', timing: { every: '1m' } })]);
+        const first = mounts.mount([defineHandler({ lane: ping, handler: () => {} })]);
+        const second = mounts.mount([defineSchedule({ lane: ping, key: 'a', timing: { every: '1m' }, payload: {} })]);
 
-        expect(() => mounts.mount([defineSchedule(otherPing, { key: 'b', timing: { every: '1m' } })])).toThrow(ConfigError);
+        expect(() => mounts.mount([defineSchedule({ lane: otherPing, key: 'b', timing: { every: '1m' }, payload: {} })])).toThrow(ConfigError);
         first.unmount();
-        expect(() => mounts.mount([defineSchedule(otherPing, { key: 'b', timing: { every: '1m' } })])).toThrow(ConfigError);
+        expect(() => mounts.mount([defineSchedule({ lane: otherPing, key: 'b', timing: { every: '1m' }, payload: {} })])).toThrow(ConfigError);
         second.unmount();
-        expect(() => mounts.mount([defineSchedule(otherPing, { key: 'b', timing: { every: '1m' } })])).not.toThrow();
+        expect(() => mounts.mount([defineSchedule({ lane: otherPing, key: 'b', timing: { every: '1m' }, payload: {} })])).not.toThrow();
     });
 });
 
 describe('no busy loop', () => {
     test('a lane whose due time comes while no slot is free waits for a free slot, not in a loop', async () => {
-        const { runner, mounts, addJob } = harness({ localMaxConcurrency: 1 });
+        const { worker, mounts, addJob } = harness({ localMaxConcurrency: 1 });
         const { handler, calls, release } = heldHandler();
         /** @type {string[]} */
         const later = [];
 
         mounts.mount([
-            defineHandler(ping, handler),
-            defineHandler(pong, ({ job }) => {
-                later.push(job.id);
+            defineHandler({ lane: ping, handler }),
+            defineHandler({
+                lane: pong,
+                handler: ({ job }) => {
+                    later.push(job.id);
+                },
             }),
         ]);
         addJob('ping');
         addJob('pong', { delayMs: 30 });
-        await runner.start();
+        await worker.start();
         await waitFor(() => calls.length === 1);
         await sleep(50);
 
@@ -525,10 +533,10 @@ describe('no busy loop', () => {
     });
 
     test('a runner started before its first mount sleeps until the poll; a mount wakes it', async () => {
-        const { runner, mounts, addJob, turns } = harness();
+        const { worker, mounts, addJob, turns } = harness();
         const { handler, calls, release } = heldHandler();
 
-        await runner.start();
+        await worker.start();
         await sleep(20);
 
         const before = turns();
@@ -536,17 +544,17 @@ describe('no busy loop', () => {
         await sleep(100);
         expect(turns() - before).toBe(0);
         addJob('ping');
-        mounts.mount([defineHandler(ping, handler)]);
+        mounts.mount([defineHandler({ lane: ping, handler })]);
         await waitFor(() => calls.length === 1);
         release();
     });
 
     test('a runner whose only lane is paused here sleeps until the poll', async () => {
-        const { runner, mounts, turns, probes } = harness();
+        const { worker, mounts, turns, probes } = harness();
 
-        runner.pauseLocally('ping');
-        mounts.mount([defineHandler(ping, () => {})]);
-        await runner.start();
+        worker.pauseLocally('ping');
+        mounts.mount([defineHandler({ lane: ping, handler: () => {} })]);
+        await worker.start();
         await sleep(20);
 
         const before = turns();
@@ -560,67 +568,71 @@ describe('no busy loop', () => {
 
 describe('local pause', () => {
     test('before the mount, and across an unmount and a mount: no probe or claim of the lane', async () => {
-        const { runner, mounts, addJob, claims, probes } = harness();
+        const { worker, mounts, addJob, claims, probes } = harness();
         const { handler, calls, release } = heldHandler();
 
-        runner.pauseLocally('ping');
+        worker.pauseLocally('ping');
         addJob('ping');
 
-        const mount = mounts.mount([defineHandler(ping, handler)]);
+        const mount = mounts.mount([defineHandler({ lane: ping, handler })]);
 
-        await runner.start();
+        await worker.start();
         await sleep(50);
         mount.unmount();
-        mounts.mount([defineHandler(ping, handler)]);
+        mounts.mount([defineHandler({ lane: ping, handler })]);
         // The wakes of the lane: an enqueue that committed, an unblock
-        runner.onCommitted(['ping']);
-        runner.wakeLanes(['ping']);
+        worker.onCommitted(['ping']);
+        worker.wakeLanes(['ping']);
         await sleep(50);
         expect(calls).toStrictEqual([]);
         expect(claims.flat().filter(({ name }) => name === 'ping')).toStrictEqual([]);
         expect(probes).toStrictEqual([]);
-        expect(runner.isPausedLocally('ping')).toBe(true);
-        expect(runner.canStartNow('ping')).toBe(false);
+        expect(worker.isPausedLocally('ping')).toBe(true);
+        expect(worker.canStartNow('ping')).toBe(false);
 
-        runner.resumeLocally('ping');
+        worker.resumeLocally('ping');
         await waitFor(() => calls.length === 1);
         release();
     });
 
     test('a wake of the lane by a job that frees a local limit that it shares: no probe of the paused lane', async () => {
         const one = defineConcurrencyLimit({ name: 'one', max: 1 });
-        const { runner, mounts, addJob, probes } = harness();
+        const { worker, mounts, addJob, probes } = harness();
         let done = 0;
 
-        runner.pauseLocally('ping');
+        worker.pauseLocally('ping');
         mounts.mount([
-            defineHandler(ping, () => {}, { localConcurrencyLimits: [one] }),
-            defineHandler(pong, () => {
-                done++;
-            }, { localConcurrencyLimits: [one] }),
+            defineHandler({ lane: ping, handler: () => {}, localConcurrencyLimits: [one] }),
+            defineHandler({
+                lane: pong,
+                handler: () => {
+                    done++;
+                },
+                localConcurrencyLimits: [one],
+            }),
         ]);
         addJob('ping');
         addJob('pong');
-        await runner.start();
+        await worker.start();
         await waitFor(() => done === 1);
         await sleep(50);
         expect(probes.flat().filter(lane => lane === 'ping')).toStrictEqual([]);
     });
 
     test('an enqueue of a paused lane wakes nothing in this process', async () => {
-        const { runner, mounts } = harness();
+        const { worker, mounts } = harness();
 
-        mounts.mount([defineHandler(ping, () => {})]);
-        await runner.start();
+        mounts.mount([defineHandler({ lane: ping, handler: () => {} })]);
+        await worker.start();
         await sleep(50);
-        runner.pauseLocally('ping');
+        worker.pauseLocally('ping');
 
         // Each turn of the dispatcher reads the clock: an enqueue of a paused lane makes none
         const clock = vi.spyOn(Date, 'now');
 
         try {
             for (let index = 0; index < 5; index++) {
-                runner.onCommitted(['ping']);
+                worker.onCommitted(['ping']);
                 // oxlint-disable-next-line no-await-in-loop -- one enqueue after the other
                 await sleep(5);
             }
@@ -632,15 +644,18 @@ describe('local pause', () => {
     });
 
     test('a pause during the probe of a turn: the claim of the turn leaves the lane out', async () => {
-        const { runner, mounts, addJob, claims, holds, hooks } = harness();
+        const { worker, mounts, addJob, claims, holds, hooks } = harness();
         const probe = Promise.withResolvers();
 
-        mounts.mount([defineHandler(ping, () => {}), defineHandler(pong, () => {})]);
+        mounts.mount([
+            defineHandler({ lane: ping, handler: () => {} }),
+            defineHandler({ lane: pong, handler: () => {} }),
+        ]);
         addJob('ping');
         addJob('pong');
         holds.probe = probe.promise;
-        hooks.onProbe = () => runner.pauseLocally('ping');
-        await runner.start();
+        hooks.onProbe = () => worker.pauseLocally('ping');
+        await worker.start();
         await sleep(20);
         probe.resolve(undefined);
         await waitFor(() => claims.length > 0);
@@ -648,36 +663,45 @@ describe('local pause', () => {
     });
 
     test('drain(): a pause between the probe and the claim of a round leaves the lane out of the claim', async () => {
-        const { runner, mounts, addJob, claims, hooks } = harness();
+        const { worker, mounts, addJob, claims, hooks } = harness();
 
-        mounts.mount([defineHandler(ping, () => {}), defineHandler(pong, () => {})]);
+        mounts.mount([
+            defineHandler({ lane: ping, handler: () => {} }),
+            defineHandler({ lane: pong, handler: () => {} }),
+        ]);
         addJob('ping');
         addJob('pong');
-        hooks.onProbe = () => runner.pauseLocally('ping');
-        await expect(runner.drain({ timeout: '2s' })).resolves.toMatchObject({ completed: 1 });
+        hooks.onProbe = () => worker.pauseLocally('ping');
+        await expect(worker.drain({ timeout: '2s' })).resolves.toMatchObject({ completed: 1 });
         expect(claims.flat().map(({ name }) => name)).toStrictEqual(['pong']);
     });
 
     test('drain(): a paused lane is left out; a pause during drain() holds from its next round', async () => {
-        const { runner, mounts, addJob } = harness();
+        const { worker, mounts, addJob } = harness();
         /** @type {string[]} */
         const ran = [];
 
         mounts.mount([
-            defineHandler(ping, ({ job }) => {
-                ran.push(job.id);
-                runner.pauseLocally('pong');
-                addJob('pong');
+            defineHandler({
+                lane: ping,
+                handler: ({ job }) => {
+                    ran.push(job.id);
+                    worker.pauseLocally('pong');
+                    addJob('pong');
+                },
             }),
-            defineHandler(pong, ({ job }) => {
-                ran.push(job.id);
+            defineHandler({
+                lane: pong,
+                handler: ({ job }) => {
+                    ran.push(job.id);
+                },
             }),
         ]);
         addJob('ping');
-        await expect(runner.drain({ timeout: '2s' })).resolves.toMatchObject({ completed: 1 });
+        await expect(worker.drain({ timeout: '2s' })).resolves.toMatchObject({ completed: 1 });
         expect(ran).toStrictEqual(['job-1']);
-        runner.resumeLocally('pong');
-        await expect(runner.drain({ timeout: '2s' })).resolves.toMatchObject({ completed: 1 });
+        worker.resumeLocally('pong');
+        await expect(worker.drain({ timeout: '2s' })).resolves.toMatchObject({ completed: 1 });
         expect(ran).toStrictEqual(['job-1', 'job-2']);
     });
 });

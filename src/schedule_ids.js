@@ -41,7 +41,7 @@ export function runNowDedupeKeyOf(key, ulid) {
 
 /**
  * @param {string} jobId Any job id.
- * @returns {ScheduleJobRef | null} Null: not the job of a schedule, or a keyless one of 9.x.
+ * @returns {ScheduleJobRef | null} Null: not the job of a schedule, or a keyless one (no ':' in the id).
  */
 export function parseScheduleJobId(jobId) {
     // A guard before the regexes: the other jobs pay one `includes`
@@ -96,7 +96,7 @@ export function scheduleJobsOf(jobIds) {
 
 /**
  * An event as `onEvent` gets it: a job event with the job's `schedule`, from its id.
- * @param {import('./types.js').EmittedEvent} event
+ * @param {import('./internal_types.js').EmittedEvent} event
  * @returns {import('./types.js').SqlaneEvent}
  */
 export function withJobSchedule(event) {

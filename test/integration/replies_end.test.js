@@ -151,7 +151,7 @@ async function waitFor(condition, timeoutMs = 5000) {
     const deadline = Date.now() + timeoutMs;
 
     // oxlint-disable-next-line no-await-in-loop -- polls
-    while (!await condition()) {
+    while (!(await condition())) {
         if (Date.now() > deadline) {
             throw new Error('waitFor: timed out');
         }
@@ -171,7 +171,10 @@ async function waitFor(condition, timeoutMs = 5000) {
  */
 async function failOnce(handler, { before, lane = build, replyLane = done } = {}) {
     const { sqlane, p, events } = await freshSqlane();
-    const { id } = await sqlane.enqueue(testAdapter.pool, lane, { n: 1 }, {
+    const { id } = await sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane,
+        payload: { n: 1 },
         dedupeKey: 'r1',
         replyTo: { lane: replyLane, correlation: { orderId: 'o1' } },
     });
@@ -381,7 +384,12 @@ describe('a job that fails for good replies with its error, in the transaction o
         ]);
         await runnerOf(sqlane).start();
 
-        const { id } = await sqlane.enqueue(testAdapter.pool, build, {}, { replyTo: { lane: done } });
+        const { id } = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: build,
+            payload: {},
+            replyTo: { lane: done },
+        });
 
         await waitFor(() => payloads.length === 1);
         expect(payloads).toStrictEqual([{
@@ -398,13 +406,13 @@ describe('a job that fails for good replies with its error, in the transaction o
 
 /**
  * @param {number} count
- * @returns {{ payload: { i: number }, options: Record<string, unknown> }[]} Items of enqueueMany: the even ones with
- *     an address to `done`, their correlation `{ i }`.
+ * @returns {{ payload: { i: number }, replyTo?: { lane: typeof done, correlation: { i: number } } }[]} Jobs of
+ *     enqueueMany: the even ones with an address to `done`, their correlation `{ i }`.
  */
 function halfWithAddress(count) {
     return Array.from({ length: count }, (_, i) => ({
         payload: { i },
-        options: i % 2 === 0 ? { replyTo: { lane: done, correlation: { i } } } : {},
+        ...(i % 2 === 0 && { replyTo: { lane: done, correlation: { i } } }),
     }));
 }
 
@@ -418,7 +426,10 @@ function halfWithAddress(count) {
  */
 async function completeOnce(handler, { replyLane = done, before, ...options } = {}) {
     const { sqlane, p, events, warnings } = await freshSqlane(options);
-    const { id } = await sqlane.enqueue(testAdapter.pool, build, { n: 1 }, {
+    const { id } = await sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: build,
+        payload: { n: 1 },
         replyTo: { lane: replyLane, correlation: { orderId: 'o1' } },
     });
 
@@ -549,7 +560,7 @@ describe('a job that completes replies with its result, in the transaction of th
         const items = halfWithAddress(100);
 
         runnerOf(sqlane).mount([handle(build, ({ payload }) => ({ doubled: payload.i * 2 }))]);
-        await sqlane.enqueueMany(testAdapter.pool, build, items);
+        await sqlane.enqueueMany({ connection: testAdapter.pool, lane: build, jobs: items });
         await runnerOf(sqlane).start();
         await waitFor(() => events.filter(event => event.type === 'completed').length === 100, 15_000);
 
@@ -577,7 +588,12 @@ describe('a job that completes replies with its result, in the transaction of th
         ]);
         await runnerOf(sqlane).start();
 
-        const { id } = await sqlane.enqueue(testAdapter.pool, build, {}, { replyTo: { lane: done } });
+        const { id } = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: build,
+            payload: {},
+            replyTo: { lane: done },
+        });
 
         await waitFor(() => payloads.length === 1);
         expect(payloads).toStrictEqual([{
@@ -602,8 +618,18 @@ describe('a job that completes replies with its result, in the transaction of th
 
             runnerOf(sqlane).mount([handle(build, ({ payload }) => runs.get(payload.n)?.())]);
 
-            const a = await sqlane.enqueue(testAdapter.pool, build, { n: 1 }, { replyTo: { lane: done } });
-            const b = await sqlane.enqueue(testAdapter.pool, build, { n: 2 }, { replyTo: { lane: done } });
+            const a = await sqlane.enqueue({
+                connection: testAdapter.pool,
+                lane: build,
+                payload: { n: 1 },
+                replyTo: { lane: done },
+            });
+            const b = await sqlane.enqueue({
+                connection: testAdapter.pool,
+                lane: build,
+                payload: { n: 2 },
+                replyTo: { lane: done },
+            });
 
             await runnerOf(sqlane).start();
             await waitFor(() => events.filter(event => ['completed', 'failed'].includes(event.type)).length === 2);
@@ -703,7 +729,10 @@ async function freshTables(sent = []) {
  * @returns {Promise<ClaimedJob>}
  */
 async function claimedJob({ sqlane, store }, options = {}) {
-    const { id } = await sqlane.enqueue(testAdapter.pool, limited, {}, {
+    const { id } = await sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: limited,
+        payload: {},
         runAt: new Date(Date.now() - 1000),
         ...options,
     });
@@ -769,7 +798,7 @@ describe('store.failJob', () => {
         await expect(readLane(tables.p, 'build_done')).resolves.toStrictEqual([]);
     });
 
-    test('a job without an address: the statements of 10.x, none of the replies; with one: the address read and '
+    test('a job without an address: the statements without addresses, none of the replies; with one: the address read and '
         + 'locked, then the reply after the failure job', async () => {
         /** @type {string[]} */
         const sent = [];
@@ -804,15 +833,16 @@ const REFUSED_CLEANUP = { postgres: /ROLLBACK TO SAVEPOINT sqlane_reply/, mysql:
 /**
  * Enqueues due jobs of `wide` and claims them, with one lock token.
  * @param {{ sqlane: Sqlane, store: import('../../src/store/store.js').Store }} tables
- * @param {{ payload: unknown, options: Record<string, unknown> }[]} items
+ * @param {{ payload: unknown, replyTo?: unknown }[]} items Jobs of `enqueueMany`.
  * @returns {Promise<ClaimedJob[]>} By id.
  */
 async function claimedJobs({ sqlane, store }, items) {
     const runAt = new Date(Date.now() - 1000);
-    const enqueued = await sqlane.enqueueMany(testAdapter.pool, wide, items.map(item => /** @type {any} */ ({
-        payload: item.payload,
-        options: { ...item.options, runAt },
-    })));
+    const enqueued = await sqlane.enqueueMany({
+        connection: testAdapter.pool,
+        lane: wide,
+        jobs: items.map(item => /** @type {any} */ ({ ...item, runAt })),
+    });
     const { jobs } = await store.claim({
         candidateIds: enqueued.map(job => job.id),
         fullIds: [],
@@ -918,9 +948,9 @@ describe('store.completeJobs', () => {
         const sent = [];
         const tables = await freshTables(sent);
         const jobs = await claimedJobs(tables, [
-            { payload: { i: 0 }, options: { replyTo: { lane: done } } },
-            { payload: { i: 1 }, options: { replyTo: { lane: refusedDone } } },
-            { payload: { i: 2 }, options: { replyTo: { lane: done } } },
+            { payload: { i: 0 }, replyTo: { lane: done } },
+            { payload: { i: 1 }, replyTo: { lane: refusedDone } },
+            { payload: { i: 2 }, replyTo: { lane: done } },
         ]);
         const refused = jobs.find(job => job.replyLane === 'refused_done');
 
@@ -956,7 +986,7 @@ describe('store.completeJobs', () => {
         expect(sent.some(sql => REFUSED_CLEANUP[database.family].test(sql))).toBe(true);
     });
 
-    test('jobs without a reply: the statements of 10.x; with one: the address locked first, the completion, then the '
+    test('jobs without a reply: the statements without addresses; with one: the address locked first, the completion, then the '
         + 'reply last', async () => {
         /** @type {string[]} */
         const sent = [];

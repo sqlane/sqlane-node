@@ -2,7 +2,7 @@
 // due times, and the coverage stamps of its schedules. No leader: every started process with a schedule tries its
 // times, and the row of the schedule lets one of them decide each. See docs/design.md › Schedules.
 import { toErrorJson } from './error_json.js';
-import { ConfigError, InvalidConcurrencyLimitError, InvalidOptionsError, PayloadTooLargeError } from './errors.js';
+import { ConfigError, InvalidConcurrencyLimitError, InvalidParamsError, PayloadTooLargeError } from './errors.js';
 import { buildNewJob } from './new_job.js';
 import { dueOf, latestDueTime, nextAndDue } from './schedule_decision.js';
 import { nextTime } from './schedule_timing.js';
@@ -129,7 +129,7 @@ export function candidateOf(entry, slot) {
  * @property {number} maxPayloadBytes
  * @property {string | null} notifyChannel
  * @property {(lane: string) => void} onCreated After the commit of a fire: once per lane that got a job.
- * @property {(event: import('./types.js').EmittedEvent) => void} emit
+ * @property {(event: import('./internal_types.js').EmittedEvent) => void} emit
  * @property {import('./types.js').Logger | undefined} logger
  * @property {Partial<SchedulerTimings>} [timings] For tests.
  */
@@ -312,7 +312,7 @@ export function createScheduler({
      * @returns {import('./new_job.js').NewJob}
      */
     function buildJob(entry, candidate, late) {
-        /** @type {import('./types.js').EnqueueOptions} */
+        /** @type {import('./types.js').EnqueueSettings} */
         let options = late ? {} : { runAt: new Date(candidate.due) };
 
         // A late catch-up keeps its jitter: the schedules do not all run in the same second after an outage
@@ -1002,7 +1002,7 @@ export function createScheduler({
         try {
             buildJob(entry, { slot: 0, due: 0 }, true);
         } catch (error) {
-            if (error instanceof InvalidOptionsError || error instanceof PayloadTooLargeError
+            if (error instanceof InvalidParamsError || error instanceof PayloadTooLargeError
                 || error instanceof InvalidConcurrencyLimitError) {
                 throw new ConfigError(`${where}: ${error.message}`, { cause: error });
             }

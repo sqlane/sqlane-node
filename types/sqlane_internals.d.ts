@@ -24,7 +24,12 @@ export type AttachedRunner = {
      * Started, starting, draining or closing: its queries run.
      */
     isBusy: () => boolean;
-    close: (options?: import('./types.js').CloseOptions) => Promise<void>;
+    /**
+     * `extra`: the count of
+     * the arguments after the options. It warns of them and of unknown keys on each call (close() never rejects
+     * because of its params).
+     */
+    close: (options?: import('./types.js').CloseParams, extra?: number) => Promise<void>;
     /**
      * Its schedules, by id.
      */
@@ -64,9 +69,10 @@ export type SqlaneInternals = {
      */
     wakeFor: (lane: string, committed: boolean) => void;
     /**
-     * An error of an optimization: a warning.
+     * An error of an
+     * optimization: a warning.
      */
-    reportError: (operation: string, error: unknown) => void;
+    reportError: (operation: import('./types.js').ErrorOperation, error: unknown) => void;
     checkServerOnce: (where: string) => Promise<void>;
     isClosed: () => boolean;
     /**
@@ -79,6 +85,11 @@ export type SqlaneInternals = {
  * @param {SqlaneInternals} internals
  */
 export declare function setInternals(sqlane: object, internals: SqlaneInternals): void;
+/**
+ * @param {unknown} value
+ * @returns {boolean} A sqlane of this copy of the package.
+ */
+export declare function isSqlane(value: unknown): boolean;
 /**
  * @param {unknown} sqlane
  * @param {string} where For the error.

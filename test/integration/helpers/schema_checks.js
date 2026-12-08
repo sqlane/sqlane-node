@@ -1,3 +1,7 @@
+import { defineLane, SchemaNotReadyError, SqlaneError } from '../../../src/index.js';
+
+const notReadyLane = defineLane({ name: 'schema_check' });
+
 /**
  * The schema through an adapter, on an instance of a prefix of its own: `rollback()` to 6.0.0, `migrate()` again, both
  * reads, then `drop()`.
@@ -33,4 +37,57 @@ export const SCHEMA_CHANGES = {
         'schedule_job_ends',
         'concurrency_slots', 'rate_limits', 'paused_lanes', 'replies', 'progress', 'migrations',
     ],
+};
+
+/**
+ * @param {Promise<unknown>} call
+ * @returns {Promise<object>} What it rejected with: the class, the reason, and whether its cause is the error of the
+ *     driver (defined, not an error of sqlane).
+ */
+async function rejectionOf(call) {
+    try {
+        await call;
+    } catch (error) {
+        const { cause } = /** @type {{ cause?: unknown }} */ (error);
+
+        return {
+            notReady: error instanceof SchemaNotReadyError,
+            reason: /** @type {any} */ (error).reason,
+            driverCause: cause !== undefined && !(cause instanceof SqlaneError),
+        };
+    }
+
+    return { resolved: true };
+}
+
+/**
+ * The calls of the API on a prefix without the tables of sqlane, through an adapter: `enqueue` on the connection and in
+ * a transaction of the caller, and `jobs.get`, reject with a `SchemaNotReadyError` (`missing_migrations`) whose cause
+ * is the error of the driver. Drops the tables first.
+ * @param {import('../../../src/types.js').Sqlane<any>} sqlane Not started; its tables are dropped.
+ * @param {unknown} connection A connection that `enqueue` of this adapter takes, outside a transaction.
+ * @param {(func: (tx: unknown) => Promise<unknown>) => Promise<unknown>} transaction Runs func in a transaction of
+ *     the caller.
+ * @returns {Promise<Record<string, object>>} What each call rejected with.
+ */
+export async function checkSchemaNotReady(sqlane, connection, transaction) {
+    await sqlane.schema.drop();
+
+    return {
+        enqueue: await rejectionOf(sqlane.enqueue({ connection, lane: notReadyLane, payload: {} })),
+        // The transaction is aborted on PostgreSQL: the call ends it, it is not used again
+        enqueueInTransaction: await rejectionOf(transaction(tx => sqlane.enqueue({
+            connection: tx,
+            lane: notReadyLane,
+            payload: {},
+        }))),
+        jobsGet: await rejectionOf(sqlane.jobs.get({ jobId: '01J00000000000000000000000' })),
+    };
+}
+
+/** What `checkSchemaNotReady` gives */
+export const SCHEMA_NOT_READY = {
+    enqueue: { notReady: true, reason: 'missing_migrations', driverCause: true },
+    enqueueInTransaction: { notReady: true, reason: 'missing_migrations', driverCause: true },
+    jobsGet: { notReady: true, reason: 'missing_migrations', driverCause: true },
 };

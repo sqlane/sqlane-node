@@ -71,7 +71,10 @@ function inQueue(func) {
  * @returns {Promise<{ id: string, lockToken: string }>}
  */
 async function addressedJob({ correlation = { userId: 7 }, status = 'running' } = {}) {
-    const { id } = await sqlane.enqueue(testAdapter.pool, convert, { n: 1 }, {
+    const { id } = await sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: convert,
+        payload: { n: 1 },
         replyTo: { lane: convertDone, correlation },
     });
     const lockToken = newId();
@@ -191,7 +194,7 @@ describe('lockAddresses', () => {
     test('reads the address of each job that holds one, in the order of the ids; a job without one is left out', async () => {
         const first = await addressedJob({ correlation: { userId: 7, tags: ['a'] } });
         const second = await addressedJob({ correlation: null });
-        const { id: plain } = await sqlane.enqueue(testAdapter.pool, convert, { n: 2 });
+        const { id: plain } = await sqlane.enqueue({ connection: testAdapter.pool, lane: convert, payload: { n: 2 } });
 
         const addresses = await lockAddresses([second.id, plain, first.id, 'missing']);
 
@@ -281,9 +284,9 @@ describe('lockAddresses', () => {
     test('ids across chunks of 500', async () => {
         const items = Array.from({ length: 600 }, (_, n) => ({
             payload: { n },
-            options: { replyTo: { lane: convertDone, correlation: n } },
+            replyTo: { lane: convertDone, correlation: n },
         }));
-        const results = await sqlane.enqueueMany(testAdapter.pool, convert, items);
+        const results = await sqlane.enqueueMany({ connection: testAdapter.pool, lane: convert, jobs: items });
         const ids = results.map(result => result.id);
 
         const addresses = await lockAddresses(ids.toReversed());
@@ -452,9 +455,10 @@ describe('insertReplyJobs', () => {
     test('600 replies across chunks of 500', async () => {
         const items = Array.from({ length: 600 }, (_, n) => ({
             payload: { n },
-            options: { replyTo: { lane: convertDone, correlation: n } },
+            replyTo: { lane: convertDone, correlation: n },
         }));
-        const ids = (await sqlane.enqueueMany(testAdapter.pool, convert, items)).map(item => item.id);
+        const ids = (await sqlane.enqueueMany({ connection: testAdapter.pool, lane: convert, jobs: items }))
+            .map(item => item.id);
 
         const result = await inQueue(async (executor) => {
             const addresses = await replies.lockAddresses(executor, p, { ids });

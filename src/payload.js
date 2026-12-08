@@ -1,4 +1,4 @@
-import { InvalidOptionsError, PayloadTooLargeError } from './errors.js';
+import { InvalidParamsError, PayloadTooLargeError } from './errors.js';
 
 export const DEFAULT_MAX_PAYLOAD_BYTES = 256 * 1024;
 
@@ -32,20 +32,20 @@ export function serializePayload(payload, maxBytes, where, label = 'the payload'
             return value;
         });
     } catch (error) {
-        throw new InvalidOptionsError(`${where}: ${label} is not JSON`, { cause: error });
+        throw new InvalidParamsError(`${where}: ${label} is not JSON`, { cause: error });
     }
 
     if (json === undefined) {
-        throw new InvalidOptionsError(`${where}: ${label} is not JSON`);
+        throw new InvalidParamsError(`${where}: ${label} is not JSON`);
     }
 
     if (!wellFormed) {
-        throw new InvalidOptionsError(`${where}: ${label} has a string that is not well-formed UTF-16`);
+        throw new InvalidParamsError(`${where}: ${label} has a string that is not well-formed UTF-16`);
     }
 
     if (hasNul) {
         // PostgreSQL jsonb refuses it: refused on both databases, for the same behavior
-        throw new InvalidOptionsError(`${where}: ${label} has a NUL character (\\u0000)`);
+        throw new InvalidParamsError(`${where}: ${label} has a NUL character (\\u0000)`);
     }
 
     const bytes = Buffer.byteLength(json);

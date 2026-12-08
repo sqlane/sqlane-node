@@ -1,15 +1,13 @@
 import { freezeBackoff } from './backoff.js';
 import { ConfigError } from './errors.js';
 import { isLaneDefinition } from './local_settings.js';
-import { checkOptionFields, checkObject, NAME_REGEXP } from './validate.js';
+import { checkNoExtraArguments, checkOptionFields, checkObject, NAME_REGEXP } from './validate.js';
 
 const LANE_OPTION_NAMES = [
     'name', 'maxAttempts', 'maxStalls', 'backoff', 'retention', 'timeout', 'failureLane', 'globalConcurrencyLimits',
     'globalRateLimits', 'fairGroup',
 ];
 
-// Returns the alias of index.js, not of types.js: the declaration of an exported definition then names '@sqlane/core'
-// (scripts/check_declaration_emit.js)
 /**
  * Defines a lane and its options: what a job is. Producers and workers import the definition.
  * `defineLane<{ reportId: string }>(…)` declares the payload: `enqueue`, `defineHandler`, `defineSchedule`,
@@ -18,9 +16,12 @@ const LANE_OPTION_NAMES = [
  * @template [P=any]
  * @template [R=unknown]
  * @param {import('./types.js').LaneOptions<P>} options
- * @returns {import('./index.js').LaneDefinition<P, R>} Frozen.
+ * @returns {import('./types.js').LaneDefinition<P, R>} Frozen.
  */
 export function defineLane(options) {
+    // Not a rest parameter: it would show in the declared signature
+    checkNoExtraArguments(arguments.length - 1, 'defineLane(): takes one object: defineLane({ name, … })', ConfigError);
+
     const name = typeof options?.name === 'string' ? options.name : '';
     const where = `defineLane(${JSON.stringify(name)})`;
 
@@ -47,7 +48,7 @@ export function defineLane(options) {
             throw new ConfigError(`${where}: "fairGroup" must be a function of the context, ({ payload })`);
         }
 
-        // Not in 10.1: a key shared by groups would claim its jobs in the order of the key, not by group
+        // Not supported: a key shared by groups would claim its jobs in the order of the key, not by group
         if (options.globalConcurrencyLimits !== undefined || options.globalRateLimits !== undefined) {
             throw new ConfigError(`${where}: "fairGroup" does not combine with "globalConcurrencyLimits" or `
                 + '"globalRateLimits"');

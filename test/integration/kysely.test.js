@@ -14,7 +14,7 @@ import { checkJobsBulk } from './helpers/jobs_bulk_checks.js';
 import { checkScheduleWrites } from './helpers/schedule_write_checks.js';
 import { checkJobsRead } from './helpers/jobs_read_checks.js';
 import { checkForwardAndProgress, checkReplyEnd, checkReplyEnqueue } from './helpers/reply_checks.js';
-import { checkSchemaChanges, SCHEMA_CHANGES } from './helpers/schema_checks.js';
+import { checkSchemaChanges, checkSchemaNotReady, SCHEMA_CHANGES, SCHEMA_NOT_READY } from './helpers/schema_checks.js';
 import { checkStartTimes } from './helpers/start_time_checks.js';
 import { handle, testLane, runnerOf } from '../support/runners.js';
 
@@ -101,7 +101,7 @@ describe.each([
     { version: '0.29', k: kysely029, postgresJs: false },
     { version: '0.28', k: /** @type {KyselyModule} */ (/** @type {unknown} */ (kysely028)), postgresJs: false },
     // kysely-postgres-js: PostgreSQL only, Kysely 0.29+
-    ...inject('databaseDialect') === 'postgres' ? [{ version: '0.29, postgres.js', k: kysely029, postgresJs: true }] : [],
+    ...(inject('databaseDialect') === 'postgres' ? [{ version: '0.29, postgres.js', k: kysely029, postgresJs: true }] : []),
 ])('kysely $version', ({ k, postgresJs }) => {
     /** @type {import('kysely').Kysely<any>} The app's Kysely */
     let db;
@@ -147,6 +147,17 @@ describe.each([
         const { sqlane, p } = await freshSqlane();
 
         await expect(checkSchemaChanges(sqlane, p)).resolves.toStrictEqual(SCHEMA_CHANGES);
+    });
+
+    test('without the tables: enqueue, in a transaction too, and jobs.get reject with a SchemaNotReadyError, the error '
+        + 'of the driver as its cause', async () => {
+        const { sqlane } = await freshSqlane();
+
+        await expect(checkSchemaNotReady(
+            sqlane,
+            db,
+            func => db.transaction().execute(trx => func(trx)),
+        )).resolves.toStrictEqual(SCHEMA_NOT_READY);
     });
 
     test('the start time of a run: the event, JobInfo, JobRecord and its slots agree', async () => {
@@ -222,26 +233,26 @@ describe.each([
         const { sqlane, p } = await freshSqlane();
 
         await db.transaction().execute(async (trx) => {
-            await expect(sqlane.enqueue(trx, testLane('ping'), { n: 1 }, { dedupeKey: 'a' }))
+            await expect(sqlane.enqueue({ connection: trx, lane: testLane('ping'), payload: { n: 1 }, dedupeKey: 'a' }))
                 .resolves.toStrictEqual({ id: 'ping:a', created: true });
             await expect(statuses(p)).resolves.toStrictEqual([]);
         });
         await expect(db.transaction().execute(async (trx) => {
-            await sqlane.enqueue(trx, testLane('ping'), { n: 2 }, { dedupeKey: 'b' });
+            await sqlane.enqueue({ connection: trx, lane: testLane('ping'), payload: { n: 2 }, dedupeKey: 'b' });
             throw new Error('rollback');
         })).rejects.toThrow('rollback');
 
         await expect(statuses(p)).resolves.toStrictEqual(['pending']);
-        await expect(sqlane.enqueue(db, testLane('ping'), { n: 3 }, { dedupeKey: 'a' })).resolves.toMatchObject({ created: false });
+        await expect(sqlane.enqueue({ connection: db, lane: testLane('ping'), payload: { n: 3 }, dedupeKey: 'a' })).resolves.toMatchObject({ created: false });
     });
 
     test('a controlled transaction, and a Kysely instance (a transaction of its own)', async () => {
         const { sqlane, p } = await freshSqlane();
         const trx = await db.startTransaction().execute();
 
-        await sqlane.enqueue(trx, testLane('ping'), {}, { dedupeKey: 'controlled' });
+        await sqlane.enqueue({ connection: trx, lane: testLane('ping'), payload: {}, dedupeKey: 'controlled' });
         await trx.commit().execute();
-        await sqlane.enqueueMany(db, testLane('ping'), [{ payload: { n: 1 } }, { payload: { n: 2 } }]);
+        await sqlane.enqueueMany({ connection: db, lane: testLane('ping'), jobs: [{ payload: { n: 1 } }, { payload: { n: 2 } }] });
 
         await expect(statuses(p)).resolves.toHaveLength(3);
     });
@@ -252,7 +263,7 @@ describe.each([
         runnerOf(sqlane).mount([handle('ping', () => {})]);
         await runnerOf(sqlane).start();
         await db.transaction().execute(async (trx) => {
-            await sqlane.enqueue(trx, testLane('ping'), {});
+            await sqlane.enqueue({ connection: trx, lane: testLane('ping'), payload: {} });
         });
 
         await waitFor(() => events.some(event => event.type === 'completed'));
@@ -284,17 +295,21 @@ describe.each([
         runnerOf(sqlane).mount([handle(reportFailed, ({ payload }) => {
             failures.push(payload.job.lane);
         })]);
-        await sqlane.enqueueMany(db, report, [{ payload: { id: 1 } }, { payload: { id: 1 } }]);
-        await sqlane.enqueue(db, failing, {});
+        await sqlane.enqueueMany({
+            connection: db,
+            lane: report,
+            jobs: [{ payload: { id: 1 } }, { payload: { id: 1 } }],
+        });
+        await sqlane.enqueue({ connection: db, lane: failing, payload: {} });
 
         await expect(runnerOf(sqlane).drain({ includeDelayed: true }))
             .resolves.toStrictEqual({ completed: 3, retried: 1, failed: 1 });
         expect(failures).toStrictEqual(['failing']);
-        await expect(sqlane.lanes.stats()).resolves.toMatchObject([
-            { name: 'failing', pending: 0, failed: 1, completed: 0 },
-            { name: 'report', pending: 0, completed: 2 },
-            { name: 'report_failed', pending: 0, completed: 1 },
-        ]);
+        await expect(sqlane.lanes.stats()).resolves.toMatchObject({ lanes: [
+            { lane: 'failing', pending: 0, failed: 1, completed: 0 },
+            { lane: 'report', pending: 0, completed: 2 },
+            { lane: 'report_failed', pending: 0, completed: 1 },
+        ] });
         expect((await statuses(p)).toSorted()).toStrictEqual(['completed', 'completed', 'completed', 'failed']);
     });
 });

@@ -2,7 +2,7 @@
 // the runner waits for the forward before it writes the run's end. Through a runner, on every dialect.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
-import { createSqlane, defineLane, FatalJobError, InvalidOptionsError, LeaseLostError } from '../../src/index.js';
+import { createSqlane, defineLane, FatalJobError, InvalidParamsError, LeaseLostError } from '../../src/index.js';
 import { JobTimeoutError } from '../../src/errors.js';
 import { forwardDedupeKey } from '../../src/forward_reply.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
@@ -114,9 +114,12 @@ async function freshSqlane(timings = {}) {
  * @returns {Promise<string>} The id of the job.
  */
 async function startPipeline(sqlane, handlers, { before, replyTo = true } = {}) {
-    const { id } = await sqlane.enqueue(testAdapter.pool, first, { n: 1 }, replyTo
-        ? { replyTo: { lane: done, correlation: { orderId: 'o1' } } }
-        : {});
+    const { id } = await sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: first,
+        payload: { n: 1 },
+        ...(replyTo ? { replyTo: { lane: done, correlation: { orderId: 'o1' } } } : {}),
+    });
 
     await before?.(id);
     runnerOf(sqlane).mount(Object.entries(handlers).map(([name, handler]) => handle(
@@ -197,7 +200,7 @@ function byAttempt(firstRun, later = () => null) {
  * @returns {Promise<string>} The id of the next job of a forward of the job: its derived dedupe key.
  */
 async function nextJobIdOf(sqlane, id) {
-    const record = await sqlane.jobs.get(id);
+    const record = await sqlane.jobs.get({ jobId: id });
 
     return `fwd_second:${forwardDedupeKey(id, record?.enqueuedAt.getTime() ?? 0)}`;
 }
@@ -249,7 +252,7 @@ async function waitFor(condition, timeoutMs = 5000) {
     const deadline = Date.now() + timeoutMs;
 
     // oxlint-disable-next-line no-await-in-loop -- polls
-    while (!await condition()) {
+    while (!(await condition())) {
         if (Date.now() > deadline) {
             throw new Error('waitFor: timed out');
         }
@@ -277,13 +280,14 @@ const errorsOf = (events, operation) => events.filter(event => event.type === 'e
 
 describe('a pipeline', () => {
     test('two steps: the last one replies once, with the requestJob of the first and the replyNumber continued; '
-        + 'the first completes without a reply; jobs.list({ replyLane }) sees both; forwardedToJobId', async () => {
+        + 'the first completes without a reply; jobs.list({ filter: { replyLane } }) sees both; '
+        + 'forwardedToJobId', async () => {
         const { sqlane, p, events, warnings } = await freshSqlane();
         /** @type {unknown[]} */
         const forwarded = [];
         const id = await startPipeline(sqlane, {
             fwd_first: async ({ forwardReply }) => {
-                const result = await forwardReply(second, { rows: 2 }, { maxAttempts: 4 });
+                const result = await forwardReply({ lane: second, payload: { rows: 2 }, maxAttempts: 4 });
 
                 forwarded.push(result);
 
@@ -344,10 +348,10 @@ describe('a pipeline', () => {
         expect(hasEvent(events, 'reply_not_added')).toBe(false);
         expect(warnings).toStrictEqual([]);
 
-        const { jobs } = await sqlane.jobs.list({ replyLane: done });
+        const { jobs } = await sqlane.jobs.list({ filter: { replyLane: done } });
 
         expect(jobs.map(job => job.id).toSorted()).toStrictEqual([id, next.id].toSorted());
-        await expect(sqlane.jobs.get(id)).resolves.toMatchObject({
+        await expect(sqlane.jobs.get({ jobId: id })).resolves.toMatchObject({
             replyTo: {
                 type: 'lane',
                 lane: 'fwd_done',
@@ -357,7 +361,7 @@ describe('a pipeline', () => {
                 lastReplyJobId: null,
             },
         });
-        await expect(sqlane.jobs.get(next.id)).resolves.toMatchObject({
+        await expect(sqlane.jobs.get({ jobId: next.id })).resolves.toMatchObject({
             maxAttempts: 4,
             replyTo: { requestJob: { id, lane: 'fwd_first' }, forwardedToJobId: null, lastReplyJobId: replies[0].id },
         });
@@ -370,11 +374,14 @@ describe('a pipeline', () => {
         const forwarded = [];
         const id = await startPipeline(sqlane, {
             fwd_first: byAttempt(async ({ job, forwardReply }) => {
-                forwarded.push({ attempt: job.attempt, result: await forwardReply(second, { rows: 1 }) });
+                forwarded.push({
+                    attempt: job.attempt,
+                    result: await forwardReply({ lane: second, payload: { rows: 1 } }),
+                });
 
                 throw new Error('after the forward');
             }, async ({ job, forwardReply }) => {
-                const result = await forwardReply(second, { rows: 1 });
+                const result = await forwardReply({ lane: second, payload: { rows: 1 } });
 
                 forwarded.push({ attempt: job.attempt, result });
 
@@ -408,7 +415,7 @@ describe('a pipeline', () => {
         const forwarded = [];
         const id = await startPipeline(sqlane, {
             fwd_first: async ({ forwardReply }) => {
-                forwarded.push(await forwardReply(second, { rows: 1 }));
+                forwarded.push(await forwardReply({ lane: second, payload: { rows: 1 } }));
 
                 return 'any value';
             },
@@ -430,7 +437,7 @@ describe('a pipeline', () => {
         + 'the job completes without an InvalidResultError', async () => {
         const { sqlane, p, events, warnings } = await freshSqlane();
         const id = await startPipeline(sqlane, {
-            fwd_first: ({ forwardReply }) => forwardReply(second, { rows: 1 }),
+            fwd_first: ({ forwardReply }) => forwardReply({ lane: second, payload: { rows: 1 } }),
         }, {
             before: async (jobId) => {
                 await query(`DELETE FROM ${p}replies WHERE id = {1}`, [jobId]);
@@ -462,23 +469,23 @@ describe('a pipeline', () => {
 });
 
 describe('the errors of forwardReply()', () => {
-    test('a second call: InvalidOptionsError, pending or resolved; the next lane is the reply lane: '
-        + 'InvalidOptionsError', async () => {
+    test('a second call: InvalidParamsError, pending or resolved; the next lane is the reply lane: '
+        + 'InvalidParamsError', async () => {
         const { sqlane, events } = await freshSqlane();
         /** @type {unknown[]} */
         const errors = [];
         const id = await startPipeline(sqlane, {
             fwd_first: async ({ forwardReply }) => {
                 try {
-                    await forwardReply(done, {});
+                    await forwardReply({ lane: done, payload: {} });
                 } catch (error) {
                     errors.push(error);
                 }
 
-                const call = forwardReply(second, {});
+                const call = forwardReply({ lane: second, payload: {} });
                 const again = () => {
                     try {
-                        forwardReply(second, {});
+                        forwardReply({ lane: second, payload: {} });
                     } catch (error) {
                         errors.push(error);
                     }
@@ -495,7 +502,7 @@ describe('the errors of forwardReply()', () => {
 
         await waitFor(() => hasEvent(events, 'completed', id));
         expect(errors).toHaveLength(3);
-        expect(errors.every(error => error instanceof InvalidOptionsError)).toBe(true);
+        expect(errors.every(error => error instanceof InvalidParamsError)).toBe(true);
         expect(errors[0]).toHaveProperty('message', expect.stringContaining('is the reply lane of this job'));
         expect(errors[1]).toHaveProperty('message', expect.stringContaining('pending or has resolved'));
     });
@@ -509,14 +516,14 @@ describe('the errors of forwardReply()', () => {
             const { sqlane, p, events } = await freshSqlane();
             const id = await startPipeline(sqlane, {
                 fwd_first: byAttempt(({ forwardReply }) => {
-                    forwardReply(second, {});
-                    forwardReply(second, {});
+                    forwardReply({ lane: second, payload: {} });
+                    forwardReply({ lane: second, payload: {} });
                 }),
             });
 
             await waitFor(() => hasEvent(events, 'completed', id));
             expect(events.find(event => event.type === 'retried')).toMatchObject({
-                jobId: id, error: expect.any(InvalidOptionsError),
+                jobId: id, error: expect.any(InvalidParamsError),
             });
             // The first call committed: the second attempt holds no address, so it does not reply
             await expect(readLane(p, 'fwd_second')).resolves.toHaveLength(1);
@@ -539,7 +546,7 @@ describe('the errors of forwardReply()', () => {
                 fwd_first: byAttempt(async ({ job, forwardReply }) => {
                     const token = await swapLockToken(p, job.id, 'other');
 
-                    forwardReply(second, {});
+                    forwardReply({ lane: second, payload: {} });
                     await sleep(300);
                     // The lease back, so that the attempt's end is written
                     await swapLockToken(p, job.id, token);
@@ -573,7 +580,7 @@ describe('the errors of forwardReply()', () => {
                 const token = await swapLockToken(p, job.id, 'other');
 
                 try {
-                    await forwardReply(second, {});
+                    await forwardReply({ lane: second, payload: {} });
                 } catch (error) {
                     errors.push(error);
                 }
@@ -596,7 +603,12 @@ describe('the errors of forwardReply()', () => {
         const { sqlane, p, events } = await freshSqlane();
         /** @type {unknown[]} */
         const errors = [];
-        const { id } = await sqlane.enqueue(testAdapter.pool, timed, {}, { replyTo: { lane: done } });
+        const { id } = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: timed,
+            payload: {},
+            replyTo: { lane: done },
+        });
 
         runnerOf(sqlane).mount([handle(timed, async ({ signal, forwardReply }) => {
             await new Promise((resolve) => {
@@ -604,7 +616,7 @@ describe('the errors of forwardReply()', () => {
             });
 
             try {
-                await forwardReply(second, {});
+                await forwardReply({ lane: second, payload: {} });
             } catch (error) {
                 errors.push(error);
             }
@@ -624,7 +636,7 @@ describe('the end of a run waits for its forward', () => {
         const { sqlane, p, events } = await freshSqlane();
         const id = await startPipeline(sqlane, {
             fwd_first: ({ forwardReply }) => {
-                forwardReply(second, {});
+                forwardReply({ lane: second, payload: {} });
 
                 throw new FatalJobError('after the call');
             },
@@ -655,7 +667,7 @@ describe('the end of a run waits for its forward', () => {
                     await holdRow(other, p, job.id);
 
                     // Not awaited: the handler ends while the forward waits
-                    forwardReply(second, {});
+                    forwardReply({ lane: second, payload: {} });
 
                     return null;
                 },

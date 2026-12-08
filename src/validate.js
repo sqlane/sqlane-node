@@ -48,6 +48,57 @@ export function checkObject(value, allowedKeys, label, { where, ErrorClass }) {
 }
 
 /**
+ * A call takes one object of params, or none: an argument after them throws.
+ * @param {number} extra The count of the arguments after the params; of a call without params, of all its arguments.
+ * @param {string} message E.g. `schedules.get(): takes one object: schedules.get({ schedule })`.
+ * @param {new (message: string) => Error} ErrorClass `InvalidParamsError`; `ConfigError` in a setup call.
+ */
+export function checkNoExtraArguments(extra, message, ErrorClass) {
+    if (extra > 0) {
+        throw new ErrorClass(message);
+    }
+}
+
+/** The keys of `CloseParams`. */
+const CLOSE_NAMES = new Set(['deadline', 'mode', 'exitsBy']);
+
+/**
+ * The params of `close()`, which never rejects because of them, so a shutdown always releases its jobs: an
+ * argument after the params, params that are not an object, and unknown keys (`undefined` too) log a warning and are
+ * ignored. On each call.
+ * @param {import('./types.js').Logger | undefined} logger
+ * @param {unknown} params
+ * @param {number} extra The count of the arguments after the params.
+ */
+export function warnCloseParams(logger, params, extra) {
+    /**
+     * @param {string} message
+     * @returns {void}
+     */
+    const warn = message => logger?.warn({ options: params }, `sqlane: close()${message}`);
+
+    if (extra > 0) {
+        warn(' takes one object: close({ deadline, mode, exitsBy }): the arguments after it are ignored');
+    }
+
+    if (params === undefined) {
+        return;
+    }
+
+    if (!isPlainObject(params)) {
+        warn(': params must be an object: the defaults are used');
+
+        return;
+    }
+
+    const unknownKeys = Object.keys(params).filter(key => !CLOSE_NAMES.has(key));
+
+    if (unknownKeys.length) {
+        warn(`: unknown params: ${unknownKeys.join(', ')}`);
+    }
+}
+
+/**
  * Throws if a write has no connection: sqlane does not fall back to its own pool.
  * @param {unknown} connection
  * @param {Scope} scope

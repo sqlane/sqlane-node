@@ -982,7 +982,7 @@ export async function getStats(executor, p) {
     `, []);
 
     return rows.map(row => ({
-        name: String(row.lane),
+        lane: String(row.lane),
         pending: Number(row.pending),
         blocked: Number(row.blocked),
         due: Number(row.due),

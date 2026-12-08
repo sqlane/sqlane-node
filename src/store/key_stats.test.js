@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { toKeyStats } from './key_stats.js';
+import { keyStatsSqlOf, toKeyStats } from './key_stats.js';
 
 /**
  * A row of the keyStats statement, as the drivers give it: numbers may be strings or BigInts, JSON is text.
@@ -50,7 +50,8 @@ describe('a concurrency key', () => {
             holdermaxes: '[5]',
         }))).toStrictEqual({
             type: 'concurrency',
-            key: 'order:1',
+            limit: 'order',
+            key: '1',
             max: 2,
             held: 1,
             lingering: 1,
@@ -59,6 +60,11 @@ describe('a concurrency key', () => {
             oldestBlockedAgeMs: 1500,
             oldestHeldAgeMs: 300,
         });
+    });
+
+    test('the stored key split at its first ":": the limit name, the key value; a keyless limit: key null', () => {
+        expect(toKeyStats(row({ k: 'tenant:a:b' }))).toMatchObject({ type: 'concurrency', limit: 'tenant', key: 'a:b' });
+        expect(toKeyStats(row({ k: 'global' }))).toMatchObject({ type: 'concurrency', limit: 'global', key: null });
     });
 
     test('nothing blocked: the max of the newest slot\'s job; none, or without the key: null', () => {
@@ -129,5 +135,63 @@ describe('a rate key', () => {
     test('the wait is rounded up to the ms', () => {
         expect(toKeyStats(row({ k: '@api:t1', blocked: 1, blockedage: 5, headrates: RATES, debtus: 1_000_001 })))
             .toMatchObject({ nextStartInMs: 1001 });
+    });
+});
+
+/**
+ * @param {Partial<import('./key_stats.js').KeyStatsParams>} params
+ * @returns {import('./key_stats.js').KeyStatsParams}
+ */
+const paramsOf = params => ({ top: 10, type: null, limitName: null, orderBy: 'blocked', ...params });
+
+/**
+ * @param {string} sql
+ * @returns {string} The CTE `sorted`, on one line.
+ */
+const sortedOf = sql => /sorted AS \(([\s\S]*?)\),\s*ranked AS/.exec(sql)?.[1].replaceAll(/\s+/g, ' ').trim() ?? '';
+
+describe('the statement', () => {
+    test.each(/** @type {const} */ (['postgres', 'mysql']))('%s: no LIKE (a "_" of a name is no wildcard)', (family) => {
+        for (const type of /** @type {const} */ ([null, 'concurrency', 'rate'])) {
+            const { sql } = keyStatsSqlOf(family, 'sqlane_', paramsOf({ type, limitName: 'erp_tenant' }));
+
+            expect(sql).not.toMatch(/\bLIKE\b/i);
+        }
+    });
+
+    test('no filter: top is the one parameter', () => {
+        expect(keyStatsSqlOf('postgres', 'p_', paramsOf({})).values).toStrictEqual([10]);
+        expect(keyStatsSqlOf('mysql', 'p_', paramsOf({})).values).toStrictEqual([10]);
+        expect(sortedOf(keyStatsSqlOf('mysql', 'p_', paramsOf({})).sql)).toMatch(/FROM ks$/);
+    });
+
+    test('by name, both types: the exact key and the prefix with ":", plain and with "@"; then top', () => {
+        const { sql, values } = keyStatsSqlOf('postgres', 'p_', paramsOf({ limitName: 'erp' }));
+
+        expect(sortedOf(sql))
+            .toMatch(/FROM ks WHERE \(k = \$1 OR LEFT\(k, \$2\) = \$3 OR k = \$4 OR LEFT\(k, \$5\) = \$6\)$/);
+        expect(sql).toMatch(/WHERE r\.n <= \$7/);
+        expect(values).toStrictEqual(['erp', 4, 'erp:', '@erp', 5, '@erp:', 10]);
+    });
+
+    test('by name and type: the kind filter and the keys of that kind only', () => {
+        const concurrency = keyStatsSqlOf('postgres', 'p_', paramsOf({ type: 'concurrency', limitName: 'erp_tenant' }));
+        const rates = keyStatsSqlOf('postgres', 'p_', paramsOf({ type: 'rate', limitName: 'erp' }));
+
+        expect(sortedOf(concurrency.sql))
+            .toMatch(/WHERE NOT LEFT\(k, 1\) = '@' AND \(k = \$1 OR LEFT\(k, \$2\) = \$3\)$/);
+        expect(concurrency.values).toStrictEqual(['erp_tenant', 11, 'erp_tenant:', 10]);
+        expect(sortedOf(rates.sql)).toMatch(/WHERE LEFT\(k, 1\) = '@' AND \(k = \$1 OR LEFT\(k, \$2\) = \$3\)$/);
+        expect(rates.values).toStrictEqual(['@erp', 5, '@erp:', 10]);
+    });
+
+    test('mysql: "?" in the order of the text, the filter of sorted before top', () => {
+        const { sql, values } = keyStatsSqlOf('mysql', 'p_', paramsOf({ top: 3, type: 'rate', limitName: 'erp' }));
+
+        expect(sortedOf(sql)).toMatch(/WHERE LEFT\(k, 1\) = '@' AND \(k = \? OR LEFT\(k, \?\) = \?\)$/);
+        expect(sql).toMatch(/WHERE r\.n <= \?/);
+        expect(sql.match(/\?/g)).toHaveLength(4);
+        expect(sql.indexOf('LEFT(k, ?)')).toBeLessThan(sql.indexOf('r.n <= ?'));
+        expect(values).toStrictEqual(['@erp', 5, '@erp:', 3]);
     });
 });

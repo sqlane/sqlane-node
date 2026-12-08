@@ -66,11 +66,11 @@ export type MigrationLock = {
  * @template C
  * @param {import('./types.js').Adapter<C>} adapter
  * @param {string} tablePrefix Checked.
- * @param {import('./types.js').MigrateOptions} [options]
+ * @param {import('./types.js').SchemaMigrateParams} [options]
  * @param {SchemaContext} [context] The version of package.json is read only with a `targetVersion`.
  * @returns {Promise<string[]>} The ids of the applied migrations.
  */
-export declare function runMigrations<C>(adapter: import('./types.js').Adapter<C>, tablePrefix: string, options?: import('./types.js').MigrateOptions, context?: SchemaContext): Promise<string[]>;
+export declare function runMigrations<C>(adapter: import('./types.js').Adapter<C>, tablePrefix: string, options?: import('./types.js').SchemaMigrateParams, context?: SchemaContext): Promise<string[]>;
 /**
  * @param {Set<string>} recorded
  * @param {Migration[]} known
@@ -83,11 +83,11 @@ export declare function unknownIds(recorded: Set<string>, known: Migration[]): s
  * @template C
  * @param {import('./types.js').Adapter<C>} adapter
  * @param {string} tablePrefix Checked.
- * @param {import('./types.js').RollbackOptions} options
+ * @param {import('./types.js').SchemaRollbackParams} options
  * @param {SchemaContext} [context]
  * @returns {Promise<string[]>} The ids of the reverted migrations, in the order of their revert.
  */
-export declare function rollbackMigrations<C>(adapter: import('./types.js').Adapter<C>, tablePrefix: string, options: import('./types.js').RollbackOptions, context?: SchemaContext): Promise<string[]>;
+export declare function rollbackMigrations<C>(adapter: import('./types.js').Adapter<C>, tablePrefix: string, options: import('./types.js').SchemaRollbackParams, context?: SchemaContext): Promise<string[]>;
 /**
  * Drops every table that sqlane created under the prefix, in any version, under the lock of `runMigrations`. Only
  * the tables of sqlane: `<p>jobs` has `enqueue_token` and `lock_token` (every version), or `<p>migrations` records
@@ -95,8 +95,8 @@ export declare function rollbackMigrations<C>(adapter: import('./types.js').Adap
  * @template C
  * @param {import('./types.js').Adapter<C>} adapter
  * @param {string} tablePrefix Checked.
- * @param {import('./types.js').DropOptions} [options]
+ * @param {import('./types.js').SchemaDropParams} [options]
  * @param {SchemaContext} [context]
  * @returns {Promise<string[]>} The tables that existed, in the order of the drop: `<p>migrations` last.
  */
-export declare function dropTables<C>(adapter: import('./types.js').Adapter<C>, tablePrefix: string, options?: import('./types.js').DropOptions, context?: SchemaContext): Promise<string[]>;
+export declare function dropTables<C>(adapter: import('./types.js').Adapter<C>, tablePrefix: string, options?: import('./types.js').SchemaDropParams, context?: SchemaContext): Promise<string[]>;

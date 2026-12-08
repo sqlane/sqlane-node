@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { defineConcurrencyLimit } from './define_concurrency_limit.js';
 import { defineLane } from './define_lane.js';
 import { defineRateLimit } from './define_rate_limit.js';
-import { InvalidOptionsError } from './errors.js';
+import { InvalidParamsError } from './errors.js';
 import { checkReplyTo } from './reply_to.js';
 
 const WHERE = 'enqueue("build_report")';
@@ -69,6 +69,6 @@ test.each([
         '"replyTo.correlation" has 4097 bytes of JSON, at most 4096'],
     ['a correlation above 4 KiB in UTF-8 bytes', { lane: reportDone, correlation: 'é'.repeat(2048) },
         '"replyTo.correlation" has 4098 bytes of JSON, at most 4096'],
-])('rejects %s: an InvalidOptionsError', (_, replyTo, message) => {
-    expect(() => check(replyTo)).toThrow(new InvalidOptionsError(`${WHERE}: ${message}`));
+])('rejects %s: an InvalidParamsError', (_, replyTo, message) => {
+    expect(() => check(replyTo)).toThrow(new InvalidParamsError(`${WHERE}: ${message}`));
 });

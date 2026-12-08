@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
 import { resolveDefaults } from './defaults.js';
 import { defineLane } from './define_lane.js';
-import { InvalidOptionsError, LeaseLostError, PayloadTooLargeError } from './errors.js';
+import { InvalidParamsError, LeaseLostError, PayloadTooLargeError } from './errors.js';
 import { createForwardReply, forwardDedupeKey } from './forward_reply.js';
 import { isForwardedReply } from './forwarded_reply.js';
 
@@ -105,7 +105,7 @@ test('the next job: built as an enqueue of its lane, with the derived dedupe key
     + 'ForwardedReply', async () => {
     const job = runningJob();
     const { forwardReply, calls, committed } = forwardOf(job);
-    const forwarded = await forwardReply(next, { rows: 2 }, { delay: '1s' });
+    const forwarded = await forwardReply({ lane: next, payload: { rows: 2 }, delay: '1s' });
 
     expect(calls).toHaveLength(1);
     expect(calls[0].nextJob).toMatchObject({
@@ -128,7 +128,7 @@ test('not moved (no address held): the run keeps replyLane as it was; created: f
     const job = runningJob(null);
     const { forwardReply } = forwardOf(job, async () => ({ owned: true, created: false, moved: false, refused: null }));
 
-    await expect(forwardReply(next, {})).resolves.toMatchObject({ nextJob: { created: false } });
+    await expect(forwardReply({ lane: next, payload: {} })).resolves.toMatchObject({ nextJob: { created: false } });
     expect(job.replyLane).toBeNull();
 });
 
@@ -139,7 +139,7 @@ test('an address row missing: moved, and reported as refused', async () => {
         owned: true, created: true, moved: true, refused: { replyLane: 'done', error },
     }));
 
-    await forwardReply(next, {});
+    await forwardReply({ lane: next, payload: {} });
     expect(job.replyLane).toBeNull();
     expect(refused).toStrictEqual([{ replyLane: 'done', error }]);
 });
@@ -148,24 +148,24 @@ test('the run no longer owns its job: LeaseLostError; nothing committed', async 
     const job = runningJob();
     const { forwardReply, committed } = forwardOf(job, async () => ({ owned: false }));
 
-    await expect(forwardReply(next, {})).rejects.toThrow(LeaseLostError);
+    await expect(forwardReply({ lane: next, payload: {} })).rejects.toThrow(LeaseLostError);
     expect(job.replyLane).toBe('done');
     expect(committed).toStrictEqual([]);
     expect(job.forward?.state).toBe('rejected');
 });
 
-test('a second call while one is pending, or after one resolved: InvalidOptionsError, thrown at once', async () => {
+test('a second call while one is pending, or after one resolved: InvalidParamsError, thrown at once', async () => {
     const job = runningJob();
     /** @type {PromiseWithResolvers<ForwardResult>} */
     const written = Promise.withResolvers();
     const { forwardReply, calls } = forwardOf(job, () => written.promise);
-    const first = forwardReply(next, {});
+    const first = forwardReply({ lane: next, payload: {} });
 
-    expect(() => forwardReply(next, {})).toThrow(InvalidOptionsError);
-    expect(() => forwardReply(next, {})).toThrow('another call of this run is pending or has resolved');
+    expect(() => forwardReply({ lane: next, payload: {} })).toThrow(InvalidParamsError);
+    expect(() => forwardReply({ lane: next, payload: {} })).toThrow('another call of this run is pending or has resolved');
     written.resolve({ owned: true, created: true, moved: true, refused: null });
     await first;
-    expect(() => forwardReply(next, {})).toThrow(InvalidOptionsError);
+    expect(() => forwardReply({ lane: next, payload: {} })).toThrow(InvalidParamsError);
     expect(calls).toHaveLength(1);
 });
 
@@ -178,23 +178,40 @@ test('a call after one rejected: allowed', async () => {
     ];
     const { forwardReply, calls } = forwardOf(job, () => writes[calls.length - 1]());
 
-    await expect(forwardReply(next, {})).rejects.toThrow('deadlock');
-    await expect(forwardReply(next, {})).resolves.toMatchObject({ nextJob: { created: true } });
+    await expect(forwardReply({ lane: next, payload: {} })).rejects.toThrow('deadlock');
+    await expect(forwardReply({ lane: next, payload: {} })).resolves.toMatchObject({ nextJob: { created: true } });
     expect(calls).toHaveLength(2);
 });
 
 test.each([
-    ['a lane that is not a definition', () => ['next', {}], 'the lane must be a lane definition'],
-    ['options that are not an object', () => [next, {}, 'x'], 'options must be an object'],
-    ['replyTo', () => [next, {}, { replyTo: { lane: next } }], 'unknown options: replyTo'],
-    ['dedupeKey', () => [next, {}, { dedupeKey: 'k' }], 'unknown options: dedupeKey'],
-    ['an unknown option', () => [next, {}, { connection: {} }], 'unknown options: connection'],
-    ['the reply lane of the address', () => [defineLane({ name: 'done' }), {}], 'is the reply lane of this job'],
-])('%s: InvalidOptionsError, thrown at once; no write', (_, args, message) => {
+    ['a positional call (lane, payload)', () => [next, {}],
+        'forwardReply(): takes one object: forwardReply({ lane, payload, ...settings })'],
+    ['a positional call (lane, payload, options)', () => [next, {}, { delay: '1s' }],
+        'forwardReply(): takes one object: forwardReply({ lane, payload, ...settings })'],
+    ['no argument', () => [], 'forwardReply(): takes one object'],
+    ['a lane passed bare', () => [next],
+        'forwardReply(): takes one object: forwardReply({ lane, payload, ...settings })'],
+    ['a lane that is not a definition', () => [{ lane: 'next', payload: {} }],
+        'forwardReply(): "lane" must be a lane definition, from defineLane()'],
+    ['no payload', () => [{ lane: next }], 'forwardReply(): "payload" is required: pass {} for none'],
+    ['a payload of undefined', () => [{ lane: next, payload: undefined }], '"payload" is required: pass {} for none'],
+    ['replyTo', () => [{ lane: next, payload: {}, replyTo: { lane: next } }], 'forwardReply(): unknown params: replyTo'],
+    ['dedupeKey', () => [{ lane: next, payload: {}, dedupeKey: 'k' }], 'forwardReply(): unknown params: dedupeKey'],
+    ['connection', () => [{ connection: {}, lane: next, payload: {} }], 'forwardReply(): unknown params: connection'],
+    ['dedupeKey and replyTo set to undefined', () => [{ lane: next, payload: {}, dedupeKey: undefined, replyTo: undefined }],
+        'forwardReply(): unknown params: dedupeKey, replyTo'],
+    ['connection and dedupeKey: one message', () => [{ connection: {}, lane: next, payload: {}, dedupeKey: 'k' }],
+        'forwardReply(): unknown params: connection, dedupeKey'],
+    ['the key options', () => [{ lane: next, payload: {}, options: { delay: '1s' } }], 'unknown params: options'],
+    ['a reserved key', () => [{ lane: next, payload: {}, mode: 'atomic' }], 'unknown params: mode'],
+    ['a bad setting', () => [{ lane: next, payload: {}, delay: 'soon' }], '"delay" must be a duration'],
+    ['the reply lane of the address', () => [{ lane: defineLane({ name: 'done' }), payload: {} }],
+        'is the reply lane of this job'],
+])('%s: InvalidParamsError, thrown at once; no write', (_, args, message) => {
     const job = runningJob();
     const { forwardReply, calls } = forwardOf(job);
 
-    expect(() => forwardReply(...args())).toThrow(InvalidOptionsError);
+    expect(() => forwardReply(...args())).toThrow(InvalidParamsError);
     expect(() => forwardReply(...args())).toThrow(message);
     expect(calls).toStrictEqual([]);
     expect(job.forward).toBeNull();
@@ -203,13 +220,13 @@ test.each([
 test('the reply lane, by a run that no longer holds an address: allowed', async () => {
     const { forwardReply } = forwardOf(runningJob(null));
 
-    await expect(forwardReply(defineLane({ name: 'done' }), {})).resolves.toMatchObject({ nextJob: {} });
+    await expect(forwardReply({ lane: defineLane({ name: 'done' }), payload: {} })).resolves.toMatchObject({ nextJob: {} });
 });
 
 test('a payload too large: the error of enqueue(), thrown at once', () => {
     const { forwardReply, calls } = forwardOf(runningJob());
 
-    expect(() => forwardReply(next, { text: 'x'.repeat(200) })).toThrow(PayloadTooLargeError);
+    expect(() => forwardReply({ lane: next, payload: { text: 'x'.repeat(200) } })).toThrow(PayloadTooLargeError);
     expect(calls).toStrictEqual([]);
 });
 
@@ -219,7 +236,7 @@ test('an aborted signal: rejects with its reason, writes nothing', async () => {
     const { forwardReply, calls } = forwardOf(job);
 
     job.controller.abort(reason);
-    await expect(forwardReply(next, {})).rejects.toBe(reason);
+    await expect(forwardReply({ lane: next, payload: {} })).rejects.toBe(reason);
     expect(calls).toStrictEqual([]);
 });
 
@@ -233,7 +250,7 @@ test('aborted during the write: beforeCommit throws its reason (the transaction 
         return { owned: true, created: true, moved: true, refused: null };
     });
 
-    await expect(forwardReply(next, {})).rejects.toBe(reason);
+    await expect(forwardReply({ lane: next, payload: {} })).rejects.toBe(reason);
     expect(job.replyLane).toBe('done');
 });
 
@@ -246,7 +263,7 @@ test('a rejection that the handler never awaits: handled by the run (no unhandle
     try {
         const { forwardReply } = forwardOf(job, async () => ({ owned: false }));
 
-        forwardReply(next, {});
+        forwardReply({ lane: next, payload: {} });
         await job.forward?.settled;
         // A turn for the unhandled-rejection check
         await sleep(10);
@@ -257,13 +274,13 @@ test('a rejection that the handler never awaits: handled by the run (no unhandle
     }
 });
 
-test('a call after the run ended: InvalidOptionsError, thrown at once; nothing written', () => {
+test('a call after the run ended: InvalidParamsError, thrown at once; nothing written', () => {
     const job = runningJob();
     const { forwardReply, calls } = forwardOf(job);
 
     job.settled = true;
-    expect(() => forwardReply(next, {})).toThrow(InvalidOptionsError);
-    expect(() => forwardReply(next, {})).toThrow('forwardReply(): the run has ended');
+    expect(() => forwardReply({ lane: next, payload: {} })).toThrow(InvalidParamsError);
+    expect(() => forwardReply({ lane: next, payload: {} })).toThrow('forwardReply(): the run has ended');
     expect(calls).toHaveLength(0);
     expect(job.forward).toBeNull();
 });
@@ -282,7 +299,7 @@ test('a transient error of the transaction (a deadlock): retried with a backoff;
     ];
     const { forwardReply, calls, committed } = forwardOf(job, () => writes[calls.length - 1]());
 
-    await expect(forwardReply(next, {})).resolves.toMatchObject({ nextJob: { created: true } });
+    await expect(forwardReply({ lane: next, payload: {} })).resolves.toMatchObject({ nextJob: { created: true } });
     expect(calls).toHaveLength(2);
     expect(calls[1].nextJob.id).toBe(calls[0].nextJob.id);
     expect(committed).toStrictEqual(['next']);
@@ -294,7 +311,7 @@ test('a transient error past maxFinalizingMs from the call: rejects with it', as
     const { forwardReply, calls } = forwardOf(job, () => Promise.reject(deadlock()), 250);
     const started = Date.now();
 
-    await expect(forwardReply(next, {})).rejects.toMatchObject({ code: '40P01' });
+    await expect(forwardReply({ lane: next, payload: {} })).rejects.toMatchObject({ code: '40P01' });
     // Tries at about 0, 100, 300 ms: the last one past the budget
     expect(calls).toHaveLength(3);
     expect(Date.now() - started).toBeLessThan(1000);
@@ -308,6 +325,6 @@ test('a transient error, then the run aborted: rejects with the error, no retry'
         throw deadlock();
     });
 
-    await expect(forwardReply(next, {})).rejects.toMatchObject({ code: '40P01' });
+    await expect(forwardReply({ lane: next, payload: {} })).rejects.toMatchObject({ code: '40P01' });
     expect(calls).toHaveLength(1);
 });

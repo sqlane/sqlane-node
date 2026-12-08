@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import knexLib from 'knex';
 import { afterAll, afterEach, beforeAll, describe, expect, inject, test } from 'vitest';
-import { createSqlane, defineConcurrencyLimit, defineLane } from '../../src/index.js';
+import { createSqlane, defineConcurrencyLimit, defineLane, SchemaNotReadyError } from '../../src/index.js';
 import { connectTestDatabase } from '../support/test_database.js';
 import { checkSchedules } from './helpers/schedule_checks.js';
 import { dialectOptions } from './helpers/test_adapter.js';
@@ -12,7 +12,7 @@ import { checkJobsBulk } from './helpers/jobs_bulk_checks.js';
 import { checkScheduleWrites } from './helpers/schedule_write_checks.js';
 import { checkJobsRead } from './helpers/jobs_read_checks.js';
 import { checkForwardAndProgress, checkReplyEnd, checkReplyEnqueue } from './helpers/reply_checks.js';
-import { checkSchemaChanges, SCHEMA_CHANGES } from './helpers/schema_checks.js';
+import { checkSchemaChanges, checkSchemaNotReady, SCHEMA_CHANGES, SCHEMA_NOT_READY } from './helpers/schema_checks.js';
 import { checkStartTimes } from './helpers/start_time_checks.js';
 import { handle, testLane, runnerOf } from '../support/runners.js';
 
@@ -28,7 +28,7 @@ async function waitFor(condition) {
     const deadline = Date.now() + 5000;
 
     // oxlint-disable-next-line no-await-in-loop -- polls
-    while (!await condition()) {
+    while (!(await condition())) {
         if (Date.now() > deadline) {
             throw new Error('waitFor: timed out');
         }
@@ -133,6 +133,37 @@ describe.each(CLIENTS)('knex, client %s', (client) => {
         await expect(checkSchemaChanges(sqlane, p)).resolves.toStrictEqual(SCHEMA_CHANGES);
     });
 
+    test('without the tables: enqueue, in a transaction too, and jobs.get reject with a SchemaNotReadyError, the error '
+        + 'of the driver as its cause', async () => {
+        const { sqlane } = await freshSqlane();
+
+        await expect(checkSchemaNotReady(
+            sqlane,
+            knex,
+            func => knex.transaction(trx => func(trx)),
+        )).resolves.toStrictEqual(SCHEMA_NOT_READY);
+    });
+
+    test.runIf(inject('databaseDialect') === 'postgres')('a transaction that a missing table of the app aborted: '
+        + 'enqueue rejects with the error of the driver (25P02), not a SchemaNotReadyError', async () => {
+        const { sqlane } = await freshSqlane();
+        /** @type {unknown} */
+        let rejection;
+
+        // PostgreSQL ends an aborted transaction with a rollback at its commit
+        await knex.transaction(async (trx) => {
+            await trx.raw('SELECT * FROM a_table_of_the_app_that_does_not_exist').catch(() => {});
+
+            try {
+                await sqlane.enqueue({ connection: trx, lane: testLane('aborted'), payload: {} });
+            } catch (error) {
+                rejection = error;
+            }
+        });
+        expect(rejection).not.toBeInstanceOf(SchemaNotReadyError);
+        expect(rejection).toMatchObject({ code: '25P02' });
+    });
+
     test('the start time of a run: the event, JobInfo, JobRecord and its slots agree', async () => {
         const { sqlane, p, events } = await freshSqlane();
 
@@ -206,7 +237,7 @@ describe.each(CLIENTS)('knex, client %s', (client) => {
         const { sqlane, p } = await freshSqlane();
 
         await knex.transaction(async (trx) => {
-            await expect(sqlane.enqueue(trx, testLane('ping'), { n: 1 }, { dedupeKey: 'a' })).resolves.toStrictEqual({
+            await expect(sqlane.enqueue({ connection: trx, lane: testLane('ping'), payload: { n: 1 }, dedupeKey: 'a' })).resolves.toStrictEqual({
                 id: 'ping:a',
                 created: true,
             });
@@ -214,19 +245,19 @@ describe.each(CLIENTS)('knex, client %s', (client) => {
             await expect(statuses(p)).resolves.toStrictEqual([]);
         });
         await expect(knex.transaction(async (trx) => {
-            await sqlane.enqueue(trx, testLane('ping'), { n: 2 }, { dedupeKey: 'b' });
+            await sqlane.enqueue({ connection: trx, lane: testLane('ping'), payload: { n: 2 }, dedupeKey: 'b' });
             throw new Error('rollback');
         })).rejects.toThrow('rollback');
 
         await expect(statuses(p)).resolves.toStrictEqual(['pending']);
         // The dedupe sees the committed job
-        await expect(sqlane.enqueue(knex, testLane('ping'), { n: 3 }, { dedupeKey: 'a' })).resolves.toMatchObject({ created: false });
+        await expect(sqlane.enqueue({ connection: knex, lane: testLane('ping'), payload: { n: 3 }, dedupeKey: 'a' })).resolves.toMatchObject({ created: false });
     });
 
     test('enqueue on a knex instance: a transaction of its own', async () => {
         const { sqlane, p } = await freshSqlane();
 
-        await sqlane.enqueueMany(knex, testLane('ping'), [{ payload: { n: 1 } }, { payload: { n: 2 } }]);
+        await sqlane.enqueueMany({ connection: knex, lane: testLane('ping'), jobs: [{ payload: { n: 1 } }, { payload: { n: 2 } }] });
         await expect(statuses(p)).resolves.toStrictEqual(['pending', 'pending']);
     });
 
@@ -240,7 +271,7 @@ describe.each(CLIENTS)('knex, client %s', (client) => {
         let committedAt = 0;
 
         await knex.transaction(async (trx) => {
-            await sqlane.enqueue(trx, testLane('ping'), {});
+            await sqlane.enqueue({ connection: trx, lane: testLane('ping'), payload: {} });
             // The re-probes after the enqueue: 20, 50, 100, 200, then 500 ms
             await sleep(300);
         });
@@ -256,13 +287,13 @@ describe.each(CLIENTS)('knex, client %s', (client) => {
         await runnerOf(sqlane).start();
         await expect(knex.transaction(async (outer) => {
             await outer.transaction(async (inner) => {
-                await sqlane.enqueue(inner, testLane('ping'), {}, { dedupeKey: 'rolled_back' });
+                await sqlane.enqueue({ connection: inner, lane: testLane('ping'), payload: {}, dedupeKey: 'rolled_back' });
             });
             throw new Error('outer rollback');
         })).rejects.toThrow('outer rollback');
         await knex.transaction(async (outer) => {
             await outer.transaction(async (inner) => {
-                await sqlane.enqueue(inner, testLane('ping'), {}, { dedupeKey: 'committed' });
+                await sqlane.enqueue({ connection: inner, lane: testLane('ping'), payload: {}, dedupeKey: 'committed' });
             });
         });
 
@@ -295,17 +326,21 @@ describe.each(CLIENTS)('knex, client %s', (client) => {
         runnerOf(sqlane).mount([handle(reportFailed, ({ payload }) => {
             failures.push(payload.job.lane);
         })]);
-        await sqlane.enqueueMany(knex, report, [{ payload: { id: 1 } }, { payload: { id: 1 } }]);
-        await sqlane.enqueue(knex, failing, {});
+        await sqlane.enqueueMany({
+            connection: knex,
+            lane: report,
+            jobs: [{ payload: { id: 1 } }, { payload: { id: 1 } }],
+        });
+        await sqlane.enqueue({ connection: knex, lane: failing, payload: {} });
 
         await expect(runnerOf(sqlane).drain({ includeDelayed: true }))
             .resolves.toStrictEqual({ completed: 3, retried: 1, failed: 1 });
         expect(failures).toStrictEqual(['failing']);
-        await expect(sqlane.lanes.stats()).resolves.toMatchObject([
-            { name: 'failing', pending: 0, failed: 1, completed: 0 },
-            { name: 'report', pending: 0, completed: 2 },
-            { name: 'report_failed', pending: 0, completed: 1 },
-        ]);
+        await expect(sqlane.lanes.stats()).resolves.toMatchObject({ lanes: [
+            { lane: 'failing', pending: 0, failed: 1, completed: 0 },
+            { lane: 'report', pending: 0, completed: 2 },
+            { lane: 'report_failed', pending: 0, completed: 1 },
+        ] });
         expect((await statuses(p)).toSorted()).toStrictEqual(['completed', 'completed', 'completed', 'failed']);
     });
 
@@ -335,7 +370,7 @@ describe.each(CLIENTS)('knex, client %s', (client) => {
             const queueStatements = await preparedAfterAJob(sqlane, queueOne, query);
             // The caller's transaction: on the app's connection
             const appStatements = await appOne.transaction(async (trx) => {
-                await sqlane.enqueue(trx, testLane('ping'), {});
+                await sqlane.enqueue({ connection: trx, lane: testLane('ping'), payload: {} });
 
                 return (await trx.raw(SQLANE_STATEMENTS_SQL)).rows[0].statements;
             });

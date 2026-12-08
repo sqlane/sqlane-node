@@ -6,7 +6,7 @@ import { backoffDelay } from './backoff.js';
 import {
     ConfigError,
     FatalJobError,
-    InvalidOptionsError,
+    InvalidParamsError,
     JobTimeoutError,
     PayloadTooLargeError,
     RateLimitedError,
@@ -108,7 +108,7 @@ test('setProgress never throws: a value that is not JSON or too large is dropped
     expect(sink.drops.at(-1)).toStrictEqual(
         new PayloadTooLargeError('setProgress(): the progress has 11 bytes of JSON, at most 8'),
     );
-    expect(sink.drops[0]).toBeInstanceOf(InvalidOptionsError);
+    expect(sink.drops[0]).toBeInstanceOf(InvalidParamsError);
 });
 
 test('setProgress at maxBytes exactly is kept', () => {
@@ -161,6 +161,18 @@ test('the context: the job of the claim, the signal of the run', () => {
 
     expect(context.job).toMatchObject({ id: 'a', lane: 'ping', attempt: 1, maxAttempts: 3, fairGroup: null });
     expect(context.signal).toBe(job.controller.signal);
+});
+
+test('the context: the global concurrency limits of the job, by limit name and key value, in lock order', () => {
+    const job = runningJob();
+
+    job.claimed.limits = [{ key: 'global', max: 5 }, { key: 'order:42', max: 1 }, { key: 'tenant:a:b', max: 2 }];
+
+    expect(contextOf(job, progressSink(), noForward).job.globalConcurrencyLimits).toStrictEqual([
+        { limit: 'global', key: null, max: 5 },
+        { limit: 'order', key: '42', max: 1 },
+        { limit: 'tenant', key: 'a:b', max: 2 },
+    ]);
 });
 
 /**
@@ -223,7 +235,7 @@ function forwardingJob() {
     job.entry = /** @type {any} */ ({
         definition: defineLane({ name: 'ping' }),
         handler: (/** @type {import('./types.js').HandlerContext} */ { forwardReply }) => {
-            void forwardReply(next, {});
+            void forwardReply({ lane: next, payload: {} });
         },
         rates: [],
         timeoutMs: null,
@@ -453,7 +465,7 @@ test.each(/** @type {[string, any, Function][]} */ ([
     ['an object', () => ({ type: 'fixed', delay: '1s' }), ConfigError],
     ['a promise', () => Promise.resolve('1s'), ConfigError],
     ['a rejected promise', () => Promise.reject(new Error('async')), ConfigError],
-    ['a backoffDelay that throws', (/** @type {any} */ { job }) => backoffDelay({ rule: emptyList, attempt: job.attempt }), InvalidOptionsError],
+    ['a backoffDelay that throws', (/** @type {any} */ { job }) => backoffDelay({ rule: emptyList, attempt: job.attempt }), InvalidParamsError],
 ]))('a backoff function that returns %s: the default backoff, a warning, an error event', async (_, backoff, ErrorClass) => {
     const { retries, events, warnings } = await failOnce({ backoff, defaults: fallbackDefaults });
 

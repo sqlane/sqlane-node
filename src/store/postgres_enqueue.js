@@ -24,7 +24,7 @@ export function toJobInput(job) {
     };
 
     // Only a job with a group: a missing key of the recordset is null, and the rows of the lanes without groups stay
-    // as small as in 10.0
+    // as small as without the column
     if (job.fairGroup !== null) {
         input.fair_group = job.fairGroup;
     }
@@ -52,8 +52,8 @@ export function toJobInput(job) {
  * The column of the fair group in the insert, only when a job has a group: an insert without groups runs on a schema
  * without `0011_fair_groups`.
  * @param {import('../new_job.js').NewJob[]} jobs
- * @returns {string} `, fair_group`, for the column list of the INSERT and of its SELECT; or '': the statement of 10.0,
- *     unchanged (its prepared statement too).
+ * @returns {string} `, fair_group`, for the column list of the INSERT and of its SELECT; or '': the statement without
+ *     groups, unchanged (its prepared statement too).
  */
 export function fairGroupColumn(jobs) {
     return jobs.some(job => job.fairGroup !== null) ? ', fair_group' : '';
@@ -61,7 +61,7 @@ export function fairGroupColumn(jobs) {
 
 /**
  * The SQL of the reply addresses in the insert, only when a job has one: an insert without addresses is the statement
- * of 10.x, unchanged (its prepared statement too).
+ * without addresses/groups, unchanged (its prepared statement too).
  * @param {string} p The table prefix.
  * @param {import('../new_job.js').NewJob[]} jobs
  * @returns {{ columns: string, jobColumn: string, returning: string, cte: string }} `columns`: of the recordset;

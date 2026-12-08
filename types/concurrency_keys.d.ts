@@ -15,3 +15,14 @@ export type GlobalLimit = {
  * @returns {GlobalLimit[]} Without duplicates, sorted by key (the lock order).
  */
 export declare function normalizeGlobalLimits(entries: unknown, where: string): GlobalLimit[];
+/**
+ * A stored concurrency key as the outputs show it: the limit name, the text before the first `:`, and the key value,
+ * the rest. Lossless: a limit name has no `:`, a key value may; a stored value is never
+ * empty (`normalizeGlobalLimits`).
+ * @param {string} stored `<limit name>` or `<limit name>:<key value>`.
+ * @returns {{ limit: string, key: string | null }} `key` null: the limit itself (keyless).
+ */
+export declare function splitConcurrencyKey(stored: string): {
+    limit: string;
+    key: string | null;
+};

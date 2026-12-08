@@ -45,7 +45,7 @@ export type Mounts = {
  * @param {import('./registry.js').Registry} params.registry
  * @param {import('./scheduler.js').Scheduler} params.scheduler
  * @param {MountTarget} params.runner
- * @param {Pick<import('./schedule_firing.js').ScheduleFiring, 'add' | 'remove'>} params.firing The fire of the
+ * @param {Pick<import('./schedule_firing.js').DatabaseFirings, 'add' | 'remove'>} params.firing The fire of the
  *     database-defined schedules: of the lanes of the handlers and of the firing parts.
  * @returns {Mounts}
  */
@@ -53,5 +53,5 @@ export declare function createMounts({ registry, scheduler, runner, firing }: {
     registry: import('./registry.js').Registry;
     scheduler: import('./scheduler.js').Scheduler;
     runner: MountTarget;
-    firing: Pick<import('./schedule_firing.js').ScheduleFiring, 'add' | 'remove'>;
+    firing: Pick<import('./schedule_firing.js').DatabaseFirings, 'add' | 'remove'>;
 }): Mounts;

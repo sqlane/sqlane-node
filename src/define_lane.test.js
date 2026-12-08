@@ -127,3 +127,10 @@ test('fairGroup with a global limit: the message names both', () => {
         .toThrow(new ConfigError('defineLane("a"): "fairGroup" does not combine with "globalConcurrencyLimits" or '
             + '"globalRateLimits"'));
 });
+
+test('more arguments than the options: a ConfigError that names the one-object form', () => {
+    const call = /** @type {(...args: unknown[]) => unknown} */ (defineLane);
+
+    expect(() => call({ name: 'a' }, {})).toThrow(new ConfigError('defineLane(): takes one object: defineLane({ name, … })'));
+    expect(() => call({ name: 'a' }, undefined)).toThrow(ConfigError);
+});

@@ -31,7 +31,7 @@ const RATE_UNBLOCK_RETRY_MS = 1000;
  * @param {(timer: NodeJS.Timeout) => void} params.clearTimer
  * @param {(lanes: string[]) => void} params.wake A wake of the lanes of this process: their jobs are due.
  * @param {import('./hint_channel.js').HintChannel} params.hintChannel
- * @param {(operation: string, error: unknown) => void} params.reportError
+ * @param {(operation: import('./types.js').ErrorOperation, error: unknown) => void} params.reportError
  * @returns {KeyUnblocks}
  */
 export function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hintChannel, reportError }) {

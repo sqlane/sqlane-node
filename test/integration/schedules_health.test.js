@@ -3,7 +3,7 @@
 // time. See docs/design.md › Schedules.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, describe, expect, inject, test, vi } from 'vitest';
-import { createSqlane, defineLane, defineScheduleFiring, FatalJobError, InvalidOptionsError } from '../../src/index.js';
+import { createSqlane, defineLane, defineDatabaseScheduleFiring, FatalJobError, InvalidParamsError } from '../../src/index.js';
 import { createMaintenance } from '../../src/maintenance.js';
 import { createStore } from '../../src/store/store.js';
 import { recordingAdapter, rowsReadBy } from './helpers/statements.js';
@@ -162,7 +162,7 @@ function failingWhile(mode) {
  * @param {string} lane
  * @param {string} key
  * @param {Record<string, unknown>} [fields]
- * @returns {import('../../src/types.js').ScheduleItem<any>}
+ * @returns {import('../../src/types.js').ScheduleOptions<any>}
  */
 function item(lane, key, fields = {}) {
     return /** @type {any} */ ({ lane: testLane(lane), key, timing: { every: '1h' }, payload: { key }, ...fields });
@@ -208,7 +208,7 @@ async function storeEnds(p, ends) {
 
 /**
  * @param {Sqlane} sqlane
- * @param {import('../../src/types.js').ListSchedulesOptions} options
+ * @param {import('../../src/types.js').ScheduleListParams} options
  * @returns {Promise<string[][]>} The keys of each page, the pages read to the end.
  */
 async function pagesOf(sqlane, options) {
@@ -218,6 +218,7 @@ async function pagesOf(sqlane, options) {
     let cursor = null;
 
     do {
+        /** @type {import('../../src/types.js').SchedulePage} */
         // oxlint-disable-next-line no-await-in-loop -- one page after the other
         const page = await sqlane.schedules.list({ ...options, cursor });
 
@@ -249,7 +250,7 @@ describe('job ends', () => {
         const running = runnerOf(worker);
 
         await sqlane.schedules.create({ connection: testAdapter.pool, schedule: item('health', 'a') });
-        firing.mount([defineScheduleFiring(testLane('health'))]);
+        firing.mount([defineDatabaseScheduleFiring({ lane: testLane('health') })]);
         running.mount([handle('health', failingWhile(mode))]);
         await firing.start();
         await running.start();
@@ -270,7 +271,7 @@ describe('job ends', () => {
         });
 
         // A cancelled job: not counted; lastJob is failed with JobCancelledError
-        running.pauseLocally('health');
+        running.pauseLocally({ lane: 'health' });
         await dueSoon(p, 'health:a');
         await waitFor(async () => (await recordOf(sqlane, 'health', 'a')).lastJob?.status === 'pending');
 
@@ -302,7 +303,7 @@ describe('job ends', () => {
 
         // A completion resets it; after the cleanup of the job, its end stays
         mode.fail = false;
-        running.resumeLocally('health');
+        running.resumeLocally({ lane: 'health' });
         await dueSoon(p, 'health:a');
         await waitFor(async () => (await recordOf(sqlane, 'health', 'a')).lastJob?.status === 'completed');
 
@@ -316,7 +317,7 @@ describe('job ends', () => {
                 error: null },
         });
 
-        // Q12: a failed job deleted by retention: its status and error still show
+        // A failed job deleted by retention: its status and error still show
         mode.fail = true;
         await dueSoon(p, 'health:a');
         await waitFor(() => failed().length === 3);
@@ -347,10 +348,10 @@ describe('job ends', () => {
             const running = runnerOf(worker);
 
             await sqlane.schedules.create({ connection: testAdapter.pool, schedule: item('held', 'a') });
-            runner.mount([defineScheduleFiring(testLane('held'))]);
+            runner.mount([defineDatabaseScheduleFiring({ lane: testLane('held') })]);
             running.mount([handle('held', failingWhile(mode))]);
             await runner.start();
-            running.pauseLocally('held');
+            running.pauseLocally({ lane: 'held' });
             await running.start();
             await dueSoon(p, 'held:a');
             await waitFor(async () => (await recordOf(sqlane, 'held', 'a')).lastJob?.status === 'pending');
@@ -361,7 +362,7 @@ describe('job ends', () => {
             try {
                 await holder.begin();
                 await holder.execute(`SELECT id FROM ${p}schedules WHERE id = 'held:a' FOR UPDATE`);
-                running.resumeLocally('held');
+                running.resumeLocally({ lane: 'held' });
                 await waitFor(() => workerEvents.some(event => event.type === 'failed'));
                 // Its count replays the stored ends, with the row's
                 expect(workerEvents.find(event => event.type === 'failed')).toMatchObject({ failedJobsInARow: 1 });
@@ -377,7 +378,7 @@ describe('job ends', () => {
 
             // A completion, the row held: stored, folded; the streak ends
             mode.fail = false;
-            running.pauseLocally('held');
+            running.pauseLocally({ lane: 'held' });
             await dueSoon(p, 'held:a');
             await waitFor(async () => (await recordOf(sqlane, 'held', 'a')).lastJob?.status === 'pending');
 
@@ -386,7 +387,7 @@ describe('job ends', () => {
             try {
                 await again.begin();
                 await again.execute(`SELECT id FROM ${p}schedules WHERE id = 'held:a' FOR UPDATE`);
-                running.resumeLocally('held');
+                running.resumeLocally({ lane: 'held' });
                 await waitFor(() => workerEvents.some(event => event.type === 'completed'));
                 await expect(storedEnds(p)).resolves.toMatchObject([{ outcome: 'completed' }]);
             } finally {
@@ -486,7 +487,7 @@ describe('job ends', () => {
         await sqlane.schedules.createMany({ connection: testAdapter.pool, schedules: ['a', 'b', 'c', 'e']
             .map(key => item('orph', key)) });
         await sqlane.schedules.create({ connection: testAdapter.pool, schedule: item('orph2', 'd') });
-        firing.mount([defineScheduleFiring(testLane('orph')), defineScheduleFiring(testLane('orph2'))]);
+        firing.mount([defineDatabaseScheduleFiring({ lane: testLane('orph') }), defineDatabaseScheduleFiring({ lane: testLane('orph2') })]);
         await firing.start();
 
         for (const id of ids) {
@@ -560,14 +561,14 @@ describe('firing problems', () => {
 
         await waitFor(() => refused().length === 1);
         expect(refused()[0]).toMatchObject({ lane: 'refusing', scheduleKey: 'a', failedTriesInARow: 1,
-            error: { name: 'InvalidOptionsError' } });
+            error: { name: 'InvalidParamsError' } });
 
         const record = await recordOf(sqlane, 'refusing', 'a');
         const due = /** @type {Date} */ (record.nextScheduledAt);
 
         expect(record.firingProblem).toStrictEqual({
             reason: 'job_not_added', since: expect.any(Date), scheduledAt: due, failedTriesInARow: 1,
-            error: expect.objectContaining({ name: 'InvalidOptionsError' }),
+            error: expect.objectContaining({ name: 'InvalidParamsError' }),
         });
         await expect(sqlane.schedules.list({ filter: { firingProblem: 'job_not_added' } })).resolves.toMatchObject({
             schedules: [{ key: 'a' }],
@@ -668,7 +669,7 @@ describe('firing problems', () => {
         await runnerOf(sqlane).start();
         await waitFor(() => events.some(event => event.type === 'schedule_job_not_added'));
         expect(events.find(event => event.type === 'schedule_job_not_added')).toMatchObject({
-            lane: 'refusing3', scheduleKey: 'c', failedTriesInARow: 1, error: { name: 'InvalidOptionsError' },
+            lane: 'refusing3', scheduleKey: 'c', failedTriesInARow: 1, error: { name: 'InvalidParamsError' },
         });
         await expect(recordOf(sqlane, 'refusing3', 'c')).resolves.toMatchObject({
             definedIn: 'code', firingProblem: { reason: 'job_not_added', failedTriesInARow: 1 }, lastJob: null,
@@ -687,20 +688,20 @@ describe('firing problems', () => {
         await expect(recordOf(sqlane, 'nobody', 'a')).resolves.toMatchObject({ firingProblem: null });
 
         // Created 3 minutes ago, never fired
-        await query(`UPDATE ${p}schedules SET created_at = ?`, [sqlTime(await dbNow() - 180_000)]);
+        await query(`UPDATE ${p}schedules SET created_at = ?`, [sqlTime((await dbNow()) - 180_000)]);
         await expect(recordOf(sqlane, 'nobody', 'a')).resolves.toMatchObject({
             firingProblem: { reason: 'no_runner', lastRunnerSeenAt: null },
         });
 
         // A runner last stamped the lane 150 s ago
-        const seen = await dbNow() - 150_000;
+        const seen = (await dbNow()) - 150_000;
 
         await query(`INSERT INTO ${p}schedule_coverage (lane, scope, covered_since, last_fired_at) VALUES (?, '', ?, ?)`,
             ['nobody', sqlTime(seen - 1000), sqlTime(seen)]);
         await expect(recordOf(sqlane, 'nobody', 'a')).resolves.toMatchObject({
             firingProblem: { reason: 'no_runner', lastRunnerSeenAt: new Date(seen) },
         });
-        await expect(pagesOf(sqlane, { filter: { firingProblem: 'no_runner' }, limit: 1 }))
+        await expect(pagesOf(sqlane, { filter: { firingProblem: 'no_runner' }, pageSize: 1 }))
             .resolves.toStrictEqual([['a'], ['b'], ['c']]);
         await expect(pagesOf(sqlane, { filter: { firingProblem: 'no_runner', lane: 'nobody' } }))
             .resolves.toStrictEqual([['a', 'b']]);
@@ -730,7 +731,7 @@ describe('firing problems', () => {
         await waitFor(async () => (await query(`SELECT 1 FROM ${p}schedule_coverage WHERE scope = 'c2'`)).length > 0);
         await runner.close({ deadline: 0 });
 
-        const old = sqlTime(await dbNow() - 180_000);
+        const old = sqlTime((await dbNow()) - 180_000);
 
         // c1 and the lane's database-defined rows: no stamp for 3 minutes; c2: stamped now
         await query(`UPDATE ${p}schedules SET created_at = ?`, [old]);
@@ -744,7 +745,7 @@ describe('firing problems', () => {
             definedIn: 'code', firingProblem: { reason: 'no_runner' },
         });
         await expect(recordOf(reader, 'mixed', 'c2')).resolves.toMatchObject({ firingProblem: null });
-        await expect(pagesOf(reader, { filter: { firingProblem: 'no_runner' }, limit: 1 }))
+        await expect(pagesOf(reader, { filter: { firingProblem: 'no_runner' }, pageSize: 1 }))
             .resolves.toStrictEqual([['c1'], ['d1']]);
         await expect(pagesOf(reader, { filter: { firingProblem: 'no_runner', definedIn: 'code' } }))
             .resolves.toStrictEqual([['c1']]);
@@ -754,7 +755,7 @@ describe('firing problems', () => {
         // By the next time: the soonest first
         await setTimes(p, 'mixed:d1', { next_scheduled_at: HOUR, fire_at: HOUR });
         await setTimes(p, 'mixed:c1', { next_scheduled_at: 2 * HOUR, fire_at: 2 * HOUR });
-        await expect(pagesOf(reader, { filter: { firingProblem: 'no_runner' }, orderBy: 'nextScheduledAt', limit: 1 }))
+        await expect(pagesOf(reader, { filter: { firingProblem: 'no_runner' }, orderBy: 'nextScheduledAt', pageSize: 1 }))
             .resolves.toStrictEqual([['d1'], ['c1']]);
         await expect(pagesOf(reader, { filter: { firingProblem: 'no_runner', paused: true } }))
             .resolves.toStrictEqual([[]]);
@@ -785,12 +786,12 @@ describe('overdue and the filters', () => {
         expect(a.failedJobsInARow).toBe(3);
         await expect(recordOf(sqlane, 'late', 'c')).resolves.toMatchObject({ overdueMs: null });
 
-        await expect(pagesOf(sqlane, { filter: { minOverdue: '1h' }, limit: 1 })).resolves.toStrictEqual([['a'], ['d']]);
-        await expect(pagesOf(sqlane, { filter: { minOverdue: '5m' }, limit: 2 }))
+        await expect(pagesOf(sqlane, { filter: { minOverdue: '1h' }, pageSize: 1 })).resolves.toStrictEqual([['a'], ['d']]);
+        await expect(pagesOf(sqlane, { filter: { minOverdue: '5m' }, pageSize: 2 }))
             .resolves.toStrictEqual([['a', 'b'], ['d']]);
         await expect(pagesOf(sqlane, { filter: { minOverdue: 60_000, lane: 'late' } }))
             .resolves.toStrictEqual([['a', 'b']]);
-        await expect(pagesOf(sqlane, { filter: { minFailedJobsInARow: 1 }, limit: 2 }))
+        await expect(pagesOf(sqlane, { filter: { minFailedJobsInARow: 1 }, pageSize: 2 }))
             .resolves.toStrictEqual([['a', 'c'], ['e']]);
         await expect(pagesOf(sqlane, { filter: { minFailedJobsInARow: 2 } })).resolves.toStrictEqual([['a', 'e']]);
         await expect(pagesOf(sqlane, { filter: { minFailedJobsInARow: 2, lane: ['other'] } }))
@@ -818,18 +819,18 @@ describe('overdue and the filters', () => {
 
         for (const options of refused) {
             // oxlint-disable-next-line no-await-in-loop -- one after the other
-            await expect(sqlane.schedules.list(/** @type {any} */ (options))).rejects.toThrow(InvalidOptionsError);
+            await expect(sqlane.schedules.list(/** @type {any} */ (options))).rejects.toThrow(InvalidParamsError);
         }
 
         await sqlane.schedules.createMany({ connection: testAdapter.pool, schedules: [item('x', 'a'), item('x', 'b')] });
 
-        const byKey = await sqlane.schedules.list({ limit: 1 });
-        const byNext = await sqlane.schedules.list({ limit: 1, orderBy: 'nextScheduledAt' });
+        const byKey = await sqlane.schedules.list({ pageSize: 1 });
+        const byNext = await sqlane.schedules.list({ pageSize: 1, orderBy: 'nextScheduledAt' });
 
         // A cursor of one order is no cursor of the other
         await expect(sqlane.schedules.list({ cursor: byKey.nextCursor, orderBy: 'nextScheduledAt' }))
-            .rejects.toThrow(InvalidOptionsError);
-        await expect(sqlane.schedules.list({ cursor: byNext.nextCursor })).rejects.toThrow(InvalidOptionsError);
+            .rejects.toThrow(InvalidParamsError);
+        await expect(sqlane.schedules.list({ cursor: byNext.nextCursor })).rejects.toThrow(InvalidParamsError);
     });
 
     test('orderBy nextScheduledAt: the soonest first, then the paused by lane and key; pages across the phases while '
@@ -859,7 +860,7 @@ describe('overdue and the filters', () => {
         // Paged by 2, rows created and removed between the pages
         /** @type {string[][]} */
         const pages = [];
-        let page = await sqlane.schedules.list({ orderBy: 'nextScheduledAt', limit: 2 });
+        let page = await sqlane.schedules.list({ orderBy: 'nextScheduledAt', pageSize: 2 });
 
         pages.push(page.schedules.map(({ key }) => key));
         // Before the cursor: not seen; after it: seen. The removed one: gone
@@ -871,14 +872,14 @@ describe('overdue and the filters', () => {
 
         while (page.nextCursor) {
             // oxlint-disable-next-line no-await-in-loop -- one page after the other
-            page = await sqlane.schedules.list({ orderBy: 'nextScheduledAt', limit: 2, cursor: page.nextCursor });
+            page = await sqlane.schedules.list({ orderBy: 'nextScheduledAt', pageSize: 2, cursor: page.nextCursor });
             pages.push(page.schedules.map(({ key }) => key));
         }
 
         expect(pages).toStrictEqual([['b', 'e'], ['c', 'i'], ['a', 'f'], ['g']]);
-        await expect(pagesOf(sqlane, { orderBy: 'nextScheduledAt', filter: { lane: 'two' }, limit: 1 }))
+        await expect(pagesOf(sqlane, { orderBy: 'nextScheduledAt', filter: { lane: 'two' }, pageSize: 1 }))
             .resolves.toStrictEqual([['e'], ['f'], ['g']]);
-        await expect(pagesOf(sqlane, { orderBy: 'nextScheduledAt', filter: { paused: false }, limit: 10 }))
+        await expect(pagesOf(sqlane, { orderBy: 'nextScheduledAt', filter: { paused: false }, pageSize: 10 }))
             .resolves.toStrictEqual([['h', 'b', 'e', 'c', 'i', 'a']]);
     });
 });
@@ -924,7 +925,7 @@ describe('the cost of the reads', () => {
         const statements = [];
         const { sqlane: recorded } = instanceOn(p, { adapter: recordingAdapter(testAdapter.adapter, statements) });
         /**
-         * @param {import('../../src/types.js').ListSchedulesOptions} options
+         * @param {import('../../src/types.js').ScheduleListParams} options
          * @param {number} pages
          * @returns {Promise<{ sql: string, params: unknown[] }[]>} The statements of the pages.
          */
@@ -934,6 +935,7 @@ describe('the cost of the reads', () => {
             let cursor = null;
 
             for (let index = 0; index < pages; index++) {
+                /** @type {import('../../src/types.js').SchedulePage} */
                 // oxlint-disable-next-line no-await-in-loop -- one page after the other
                 const page = await recorded.schedules.list({ ...options, cursor });
 
@@ -943,15 +945,15 @@ describe('the cost of the reads', () => {
             return statements.filter(({ sql }) => sql.includes('ORDER BY'));
         };
         const cases = [
-            { options: { filter: { minOverdue: '1h' }, limit: 2 }, pages: 2 },
+            { options: { filter: { minOverdue: '1h' }, pageSize: 2 }, pages: 2 },
             { options: { filter: { minOverdue: '1h', lane: 'lane7' } }, pages: 1 },
-            { options: { filter: { minFailedJobsInARow: 1 }, limit: 2 }, pages: 2 },
+            { options: { filter: { minFailedJobsInARow: 1 }, pageSize: 2 }, pages: 2 },
             { options: { filter: { minFailedJobsInARow: 2, lane: ['lane3', 'lane4'] } }, pages: 1 },
-            { options: { filter: { firingProblem: 'job_not_added' }, limit: 2 }, pages: 2 },
-            { options: { orderBy: 'nextScheduledAt', limit: 10 }, pages: 2 },
-            { options: { orderBy: 'nextScheduledAt', filter: { lane: 'lane9' }, limit: 10 }, pages: 2 },
-            { options: { limit: 10 }, pages: 2 },
-            { options: { filter: { paused: true }, limit: 2 }, pages: 2 },
+            { options: { filter: { firingProblem: 'job_not_added' }, pageSize: 2 }, pages: 2 },
+            { options: { orderBy: 'nextScheduledAt', pageSize: 10 }, pages: 2 },
+            { options: { orderBy: 'nextScheduledAt', filter: { lane: 'lane9' }, pageSize: 10 }, pages: 2 },
+            { options: { pageSize: 10 }, pages: 2 },
+            { options: { filter: { paused: true }, pageSize: 2 }, pages: 2 },
         ];
 
         for (const { options, pages } of cases) {
@@ -965,9 +967,9 @@ describe('the cost of the reads', () => {
 
         // no_runner: none in a healthy table, from the coverage; then a lane stamped 3 minutes ago and one never
         // stamped: their rows, a page at a time
-        /** @type {import('../../src/types.js').ListSchedulesOptions} */
-        const healthy = { filter: { firingProblem: 'no_runner' }, limit: 10 };
-        /** @param {{ options: import('../../src/types.js').ListSchedulesOptions, pages: number }[]} reads */
+        /** @type {import('../../src/types.js').ScheduleListParams} */
+        const healthy = { filter: { firingProblem: 'no_runner' }, pageSize: 10 };
+        /** @param {{ options: import('../../src/types.js').ScheduleListParams, pages: number }[]} reads */
         const expectFewRowsRead = async (reads) => {
             for (const { options, pages } of reads) {
                 // oxlint-disable-next-line no-await-in-loop -- one after the other
@@ -1007,7 +1009,7 @@ describe('the cost of the reads', () => {
         ]);
 
         // Every row of the two lanes, once
-        const all = (await pagesOf(sqlane, { filter: { firingProblem: 'no_runner' }, limit: 1000 })).flat();
+        const all = (await pagesOf(sqlane, { filter: { firingProblem: 'no_runner' }, pageSize: 1000 })).flat();
 
         expect(all).toHaveLength(2200);
         // The keys k… of each lane, and x0 to x999 in both
@@ -1017,7 +1019,7 @@ describe('the cost of the reads', () => {
         await sqlane.schedules.pause({ mode: 'batches', matching: { lane: 'lane1' }, reason: 'ops' });
         await query(`${ANALYZE} ${p}schedules`);
 
-        const phase2 = await statementsOf({ orderBy: 'nextScheduledAt', filter: { paused: true }, limit: 10 }, 3);
+        const phase2 = await statementsOf({ orderBy: 'nextScheduledAt', filter: { paused: true }, pageSize: 10 }, 3);
 
         for (const statement of phase2) {
             // oxlint-disable-next-line no-await-in-loop -- one after the other

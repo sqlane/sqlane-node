@@ -23,8 +23,8 @@ const NO_FAILURE_JOB = {
 /**
  * @param {object} params
  * @param {import('./defaults.js').ResolvedDefaults} params.defaults
- * @param {(event: import('./types.js').EmittedEvent) => void} params.emit
- * @param {(operation: string, error: unknown) => void} params.reportError
+ * @param {(event: import('./internal_types.js').EmittedEvent) => void} params.emit
+ * @param {(operation: import('./types.js').ErrorOperation, error: unknown) => void} params.reportError
  * @param {(lane: string) => void} params.onAdded A failure job of the lane was added: its commit is to come.
  * @returns {FailureLanes}
  */

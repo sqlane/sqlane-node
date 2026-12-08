@@ -31,7 +31,7 @@ function entryOf(name, { every, cron, timeZone, ...rest }) {
     const timing = Object.fromEntries(Object.entries({ every, cron, timeZone })
         .filter(([, value]) => value !== undefined));
 
-    return scheduleEntryOf(checkSchedule(lane, { key: 'k', timing, ...rest }), lane);
+    return scheduleEntryOf(checkSchedule({ lane, key: 'k', timing, payload: {}, ...rest }), lane);
 }
 
 /**

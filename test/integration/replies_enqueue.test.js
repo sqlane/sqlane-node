@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
-import { createSqlane, defineLane, InvalidOptionsError } from '../../src/index.js';
+import { createSqlane, defineLane, InvalidParamsError } from '../../src/index.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
 
@@ -153,7 +153,10 @@ async function inTransaction(func, commit = true) {
 }
 
 test('the address row: the inputs, the reply job\'s settings, the job\'s created_at; the job holds its lane', async () => {
-    const result = await inTransaction(connection => sqlane.enqueue(connection, convert, { key: 'k1' }, {
+    const result = await inTransaction(connection => sqlane.enqueue({
+        connection,
+        lane: convert,
+        payload: { key: 'k1' },
         dedupeKey: 'k1',
         replyTo: { lane: convertDone, correlation: { orderId: 'o1', tags: ['a'] } },
     }));
@@ -179,7 +182,12 @@ test('the address row: the inputs, the reply job\'s settings, the job\'s created
 });
 
 test('no correlation: JSON null; a job without a dedupe key: its ULID as the request', async () => {
-    const { id } = await sqlane.enqueue(testAdapter.pool, convert, {}, { replyTo: { lane: convertDone } });
+    const { id } = await sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: convert,
+        payload: {},
+        replyTo: { lane: convertDone },
+    });
 
     await expect(readAddress(id)).resolves.toMatchObject({
         id,
@@ -189,9 +197,13 @@ test('no correlation: JSON null; a job without a dedupe key: its ULID as the req
     });
 });
 
-test('without replyTo (absent or null): no address, and the statements of 10.x', async () => {
-    const { id } = await sqlane.enqueue(testAdapter.pool, convert, {});
-    const many = await sqlane.enqueueMany(testAdapter.pool, convert, [{ payload: {}, options: { replyTo: null } }]);
+test('without replyTo (absent or null): no address, and the statements without addresses', async () => {
+    const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: convert, payload: {} });
+    const many = await sqlane.enqueueMany({
+        connection: testAdapter.pool,
+        lane: convert,
+        jobs: [{ payload: {}, replyTo: null }],
+    });
 
     await expect(readAddress(id)).resolves.toMatchObject({ job_reply_lane: null, id: null });
     await expect(readAddress(many[0].id)).resolves.toMatchObject({ job_reply_lane: null, id: null });
@@ -200,18 +212,24 @@ test('without replyTo (absent or null): no address, and the statements of 10.x',
 });
 
 test('with replyTo: PostgreSQL the same one statement, MySQL and MariaDB one more INSERT', async () => {
-    await sqlane.enqueue(testAdapter.pool, convert, {}, { replyTo: { lane: convertDone } });
+    await sqlane.enqueue({ connection: testAdapter.pool, lane: convert, payload: {}, replyTo: { lane: convertDone } });
 
     expect(sent).toHaveLength(STATEMENTS[database.family].withReply);
 });
 
 test('a dedupe hit writes nothing: the existing job keeps its own address, or none', async () => {
-    await sqlane.enqueue(testAdapter.pool, convert, {}, {
+    await sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: convert,
+        payload: {},
         dedupeKey: 'k2',
         replyTo: { lane: convertDone, correlation: 'first' },
     });
 
-    const again = await sqlane.enqueue(testAdapter.pool, convert, {}, {
+    const again = await sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: convert,
+        payload: {},
         dedupeKey: 'k2',
         replyTo: { lane: otherDone, correlation: 'second' },
     });
@@ -220,19 +238,23 @@ test('a dedupe hit writes nothing: the existing job keeps its own address, or no
     await expect(readAddress('convert:k2')).resolves.toMatchObject({ job_reply_lane: 'convert_done',
         correlation: 'first' });
 
-    await sqlane.enqueue(testAdapter.pool, convert, {}, { dedupeKey: 'k3' });
-    await expect(sqlane.enqueue(testAdapter.pool, convert, {}, { dedupeKey: 'k3', replyTo: { lane: convertDone } }))
+    await sqlane.enqueue({ connection: testAdapter.pool, lane: convert, payload: {}, dedupeKey: 'k3' });
+    await expect(sqlane.enqueue({ connection: testAdapter.pool, lane: convert, payload: {}, dedupeKey: 'k3', replyTo: { lane: convertDone } }))
         .resolves.toStrictEqual({ id: 'convert:k3', created: false });
     await expect(readAddress('convert:k3')).resolves.toMatchObject({ job_reply_lane: null, id: null });
 });
 
 test('enqueueMany: a dedupe key repeated in the call writes one row, of its first item', async () => {
-    const results = await inTransaction(connection => sqlane.enqueueMany(connection, convert, [
-        { payload: {}, options: { dedupeKey: 'm1', replyTo: { lane: convertDone, correlation: 1 } } },
-        { payload: {}, options: { dedupeKey: 'm1', replyTo: { lane: convertDone, correlation: 2 } } },
-        { payload: {}, options: { dedupeKey: 'm2' } },
-        { payload: {}, options: { dedupeKey: 'm3', replyTo: { lane: convertDone, correlation: 3 } } },
-    ]));
+    const results = await inTransaction(connection => sqlane.enqueueMany({
+        connection,
+        lane: convert,
+        jobs: [
+            { payload: {}, dedupeKey: 'm1', replyTo: { lane: convertDone, correlation: 1 } },
+            { payload: {}, dedupeKey: 'm1', replyTo: { lane: convertDone, correlation: 2 } },
+            { payload: {}, dedupeKey: 'm2' },
+            { payload: {}, dedupeKey: 'm3', replyTo: { lane: convertDone, correlation: 3 } },
+        ],
+    }));
 
     expect(results.map(result => result.created)).toStrictEqual([true, false, true, true]);
     await expect(countAddresses('convert:m1')).resolves.toBe(1);
@@ -244,9 +266,10 @@ test('enqueueMany: a dedupe key repeated in the call writes one row, of its firs
 test('enqueueMany of 1,200 jobs with addresses: in chunks, each with its own created_at', async () => {
     const items = Array.from({ length: 1200 }, (_, index) => ({
         payload: { index },
-        options: { dedupeKey: `bulk-${index}`, replyTo: { lane: convertDone, correlation: index } },
+        dedupeKey: `bulk-${index}`,
+        replyTo: { lane: convertDone, correlation: index },
     }));
-    const results = await sqlane.enqueueMany(testAdapter.pool, convert, items);
+    const results = await sqlane.enqueueMany({ connection: testAdapter.pool, lane: convert, jobs: items });
 
     expect(results.filter(result => result.created)).toHaveLength(1200);
 
@@ -261,7 +284,10 @@ test('enqueueMany of 1,200 jobs with addresses: in chunks, each with its own cre
 });
 
 test('a rolled-back caller transaction: no job, no address', async () => {
-    await inTransaction(connection => sqlane.enqueue(connection, convert, {}, {
+    await inTransaction(connection => sqlane.enqueue({
+        connection,
+        lane: convert,
+        payload: {},
         dedupeKey: 'k4',
         replyTo: { lane: convertDone },
     }), false);
@@ -274,7 +300,10 @@ test('an address row left by a job deleted by hand belongs to the new job of its
     const p = database.tablePrefix;
     const placeholder = PLACEHOLDER[database.family];
 
-    await sqlane.enqueue(testAdapter.pool, convert, {}, {
+    await sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: convert,
+        payload: {},
         dedupeKey: 'k5',
         replyTo: { lane: oldDone, correlation: 'old' },
     });
@@ -282,7 +311,10 @@ test('an address row left by a job deleted by hand belongs to the new job of its
         + `WHERE id = ${placeholder}`, ['convert:k5']);
     await database.query(`DELETE FROM ${p}jobs WHERE id = ${placeholder}`, ['convert:k5']);
 
-    await expect(sqlane.enqueue(testAdapter.pool, convert, {}, {
+    await expect(sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: convert,
+        payload: {},
         dedupeKey: 'k5',
         replyTo: { lane: convertDone, correlation: 'new' },
     })).resolves.toStrictEqual({ id: 'convert:k5', created: true });
@@ -297,10 +329,16 @@ test('an address row left by a job deleted by hand belongs to the new job of its
 });
 
 test('a bad replyTo in enqueueMany adds no job of the call', async () => {
-    await expect(sqlane.enqueueMany(testAdapter.pool, convert, [
-        { payload: {}, options: { dedupeKey: 'b1', replyTo: { lane: convertDone } } },
-        { payload: {}, options: { dedupeKey: 'b2', replyTo: { lane: convert } } },
-    ])).rejects.toThrow(new InvalidOptionsError('enqueue("convert"): "replyTo.lane" must not be the job\'s own lane'));
+    await expect(sqlane.enqueueMany({
+        connection: testAdapter.pool,
+        lane: convert,
+        jobs: [
+            { payload: {}, dedupeKey: 'b1', replyTo: { lane: convertDone } },
+            { payload: {}, dedupeKey: 'b2', replyTo: { lane: convert } },
+        ],
+    })).rejects.toThrow(new InvalidParamsError(
+        'enqueueMany("convert"): jobs[1]: "replyTo.lane" must not be the job\'s own lane',
+    ));
     await expect(readAddress('convert:b1')).resolves.toBeUndefined();
     expect(sent).toStrictEqual([]);
 });

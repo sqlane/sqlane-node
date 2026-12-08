@@ -69,3 +69,18 @@ export function normalizeGlobalLimits(entries, where) {
 
     return [...maxByKey].toSorted(([a], [b]) => (a < b ? -1 : 1)).map(([key, max]) => ({ key, max }));
 }
+
+/**
+ * A stored concurrency key as the outputs show it: the limit name, the text before the first `:`, and the key value,
+ * the rest. Lossless: a limit name has no `:`, a key value may; a stored value is never
+ * empty (`normalizeGlobalLimits`).
+ * @param {string} stored `<limit name>` or `<limit name>:<key value>`.
+ * @returns {{ limit: string, key: string | null }} `key` null: the limit itself (keyless).
+ */
+export function splitConcurrencyKey(stored) {
+    const colon = stored.indexOf(':');
+
+    return colon === -1
+        ? { limit: stored, key: null }
+        : { limit: stored.slice(0, colon), key: stored.slice(colon + 1) };
+}

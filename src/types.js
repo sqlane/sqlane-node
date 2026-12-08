@@ -1,4 +1,8 @@
-// The public types of sqlane. See docs/design.md.
+// The public types of sqlane. See docs/design.md. index.js re-exports every typedef of this file (`export *`), so that
+// the signatures and the types that an app imports are the same aliases: TypeScript infers the type arguments of a
+// generic alias only from the same alias. A typedef that is not public goes in internal_types.js.
+
+/** @import { IsAny, JobEventFields, ScheduleDefinitionSettings } from './internal_types.js' */
 
 /**
  * A duration: non-negative safe integer milliseconds, or decimal quantities with lowercase units in descending
@@ -134,33 +138,21 @@ const laneResultType = Symbol('laneResultType');
  */
 
 /**
- * @template T
- * @typedef {0 extends (1 & T) ? true : false} IsAny
+ * The payload that a lane definition declares; `never` for a name or a definition without one, and for `any` (as in
+ * `ScheduleOptions<any>`: an untyped lane).
+ * @template J
+ * @typedef {IsAny<J> extends true ? never : J extends LaneDefinition<infer P> ? (IsAny<P> extends true ? never : P)
+ *     : never} DeclaredPayload
  */
 
 /**
- * The payload that a lane definition declares; `never` for a name or a definition without one.
- * @template J
- * @typedef {J extends LaneDefinition<infer P> ? (IsAny<P> extends true ? never : P) : never} DeclaredPayload
- */
-
-/**
- * The payload of an enqueue: the declared one (JSON), else any JSON (inferred as P).
- * @template J
- * @template P
- * @typedef {[DeclaredPayload<J>] extends [never] ? P & NoInfer<Jsonable<P>>
- *     : NoInfer<DeclaredPayload<J> & Jsonable<DeclaredPayload<J>>>} EnqueuePayload
- */
-
-/**
- * An item of `enqueueMany`: its payload and options as in `enqueue`. All items of one call share one reply lane type.
- * @template J
- * @template P
- * @template Correlation
- * @template V
- * @typedef {([DeclaredPayload<J>] extends [never] ? EnqueueItem<P> & NoInfer<EnqueueItem<Jsonable<P>>>
- *     : EnqueueItem<NoInfer<DeclaredPayload<J> & Jsonable<DeclaredPayload<J>>>>)
- *     & { options?: EnqueueOptions<HandlerResult<J>, Correlation, V> }} EnqueueManyItem
+ * The payload field of a job, required for every lane: a typed lane takes its declared payload, an untyped lane any
+ * JSON value (write `payload: {}` when there is nothing to send). On an untyped lane P is inferred from each item, so
+ * the items of one `*Many` call may have different shapes; each is checked as JSON.
+ * @template J The lane definition.
+ * @template [P=JsonValue] The payload of an untyped lane.
+ * @typedef {[DeclaredPayload<J>] extends [never] ? { payload: P } & NoInfer<{ payload: Jsonable<P> }>
+ *     : { payload: NoInfer<DeclaredPayload<J> & Jsonable<DeclaredPayload<J>>> }} PayloadField
  */
 
 /**
@@ -176,34 +168,81 @@ const laneResultType = Symbol('laneResultType');
  */
 
 /**
- * @typedef {object} EnqueueBaseOptions
- * @property {number} [maxAttempts] Overrides the definition's `maxAttempts` for this job. A `one_more` retry changes
- *     it.
- * @property {number} [maxStalls] Overrides the definition's `maxStalls` for this job. A `one_more` retry changes it.
- * @property {Retention} [retention] Overrides the definition's retention for this job, field by field.
- * @property {readonly (ConcurrencyLimit | ConcurrencyLimitKey)[]} [globalConcurrencyLimits] Replace the global limits
- *     of the definition; `[]` clears them.
- * @property {readonly (RateLimit | RateLimitKey)[]} [globalRateLimits] Replace the global rate limits of the
- *     definition; `[]` clears them.
+ * The settings of one job: its start time, `delay` or `runAt` (not both), and its overrides of the lane's settings. A
+ * fragment of the params of `enqueue`, of each job of `enqueueMany` and of `forwardReply`. A setting set to
+ * `undefined` counts as absent.
+ * @typedef {{
+ *     maxAttempts?: number | undefined,
+ *     maxStalls?: number | undefined,
+ *     retention?: Retention | undefined,
+ *     globalConcurrencyLimits?: readonly (ConcurrencyLimit | ConcurrencyLimitKey)[] | undefined,
+ *     globalRateLimits?: readonly (RateLimit | RateLimitKey)[] | undefined,
+ * } & ({ delay?: Duration | undefined, runAt?: undefined } | { runAt: Date, delay?: undefined })} JobSettings
+ *     `maxAttempts`, `maxStalls`: override the definition's for this job; a `one_more` retry changes them.
+ *     `retention`: overrides the definition's retention for this job, field by field. `globalConcurrencyLimits`,
+ *     `globalRateLimits`: replace the global limits of the definition; `[]` clears them. `delay`: counted from the
+ *     database clock at the insert. `runAt`: a `Date`, from the app's clock.
  */
 
 /**
- * The options of an enqueue without `replyTo`: `delay` or `runAt`, not both.
- * @typedef {EnqueueBaseOptions
- *     & { dedupeKey?: string }
- *     & ({ delay?: Duration, runAt?: never } | { runAt: Date, delay?: never })} EnqueueOptionsWithoutReply
- *     `dedupeKey`: 1–120 printable ASCII characters, not starting with `schedule:`. The job id is `<lane>:<dedupeKey>`:
- *     a job with this id is added once while its row exists.
- */
-
-/**
- * The options of an enqueue: `delay` or `runAt`, not both; `replyTo`, where the job's end is sent. The defaults are
- * `any`, so this bare type accepts any typed `replyTo`; the options given inline to `enqueue` are fully checked.
+ * The settings of an enqueued job: `JobSettings`, `dedupeKey` and `replyTo`. `dedupeKey`: 1–120 printable ASCII
+ * characters, not starting with `schedule:`; the job id is then `<lane>:<dedupeKey>`, and a job with this id is added
+ * once while its row exists. `replyTo`: where the job's end is sent; null or absent, no reply. The defaults are `any`,
+ * so this bare type accepts any typed `replyTo`; the params given inline to `enqueue` are fully checked.
  * @template [R=any] The result of the job's lane.
  * @template [Correlation=any] The correlation of the reply lane.
  * @template [V=Correlation] The given correlation, checked as JSON when `Correlation` is `any`.
- * @typedef {EnqueueOptionsWithoutReply & { replyTo?: ReplyTo<R, Correlation, V> | null }} EnqueueOptions `replyTo`:
- *     null or absent, no reply.
+ * @typedef {JobSettings & { dedupeKey?: string | undefined, replyTo?: ReplyTo<R, Correlation, V> | null | undefined }}
+ *     EnqueueSettings
+ */
+
+/**
+ * The params of `sqlane.enqueue()`: `connection`, `lane`, `payload` and the job's settings, side by side. `connection`,
+ * `lane`, `payload`, `jobs`, `mode` and every `if…` key are call-level keys, never job settings. `connection`: your
+ * transaction, or a connection in one, of the adapter's library; or a pool. Required: `undefined` or `null` is an
+ * `InvalidParamsError`.
+ * @template C The connections of the adapter.
+ * @template {LaneDefinition} J The lane definition.
+ * @template [P=JsonValue] The payload of an untyped lane.
+ * @template [Correlation=any] The correlation of the reply lane.
+ * @template [V=Correlation] The given correlation, checked as JSON when `Correlation` is `any`.
+ * @typedef {{ connection: C, lane: J } & PayloadField<J, P> & EnqueueSettings<HandlerResult<J>, Correlation, V>}
+ *     EnqueueParams
+ */
+
+/**
+ * A job of `enqueueMany`: the params of `enqueue` without `connection` and `lane`. It spreads into an `enqueue` call
+ * unchanged: `enqueue({ connection, lane, ...job })`.
+ * @template {LaneDefinition} J The lane definition.
+ * @template [P=JsonValue] The payload of an untyped lane.
+ * @template [Correlation=any] The correlation of the reply lane.
+ * @template [V=Correlation] The given correlation, checked as JSON when `Correlation` is `any`.
+ * @typedef {PayloadField<J, P> & EnqueueSettings<HandlerResult<J>, Correlation, V>} EnqueueManyJob
+ */
+
+/**
+ * The params of `sqlane.enqueueMany()`: one lane per call, and its jobs. All jobs of one call share one reply lane
+ * type: make one call per reply lane type.
+ *
+ * A job is an `EnqueueManyJob`, but on an untyped lane its payload is `P` or any JSON value (an object's fields may be
+ * `undefined`: JSON drops them). TypeScript infers one `P` for all jobs, and does not unite payloads of different kinds
+ * (`1` and `'x'`) nor the jobs of a prebuilt array (`[{ payload: { a: 1 } }, { payload: { b: 'x' } }]`, typed with
+ * `b?: undefined` and `a?: undefined`): the jobs that do not fit `P` are checked as JSON, as on an untyped lane.
+ * Written out, not as a union with `EnqueueManyJob`: a union would keep a wrapper generic over the lane (`jobs:
+ * readonly EnqueueManyJob<J>[]`) from inferring `P`; and only with exported names, so that a declaration can name it.
+ * @template C The connections of the adapter.
+ * @template {LaneDefinition} J The lane definition.
+ * @template [P=JsonValue] The payload of an untyped lane.
+ * @template [Correlation=any] The correlation of the reply lane.
+ * @template [V=Correlation] The given correlation, checked as JSON when `Correlation` is `any`.
+ * @typedef {{
+ *     connection: C,
+ *     lane: J,
+ *     jobs: readonly (([DeclaredPayload<J>] extends [never]
+ *         ? { payload: JsonValue | Partial<Record<string, JsonValue>> | (P & NoInfer<Jsonable<P>>) }
+ *         : { payload: NoInfer<DeclaredPayload<J> & Jsonable<DeclaredPayload<J>>> })
+ *         & EnqueueSettings<HandlerResult<J>, Correlation, V>)[],
+ * }} EnqueueManyParams
  */
 
 /**
@@ -243,16 +282,14 @@ const laneResultType = Symbol('laneResultType');
  */
 
 /**
+ * The result of `enqueue`, of each `enqueueMany` item, and of `schedules.runNow`. A dedupe hit: a job with this id
+ * exists, in any status, so nothing is added and `created` is false; the call's settings, payload and `replyTo` are
+ * ignored, the existing job keeps its own. The id is free again once the job is removed or cleaned up (retention).
  * @typedef {object} EnqueueResult
- * @property {string} id `<lane>:<dedupeKey>`, or a new ULID without a `dedupeKey`.
- * @property {boolean} created False: a job with this id exists already, nothing was added.
- */
-
-/**
- * @template P
- * @typedef {object} EnqueueItem
- * @property {P} payload The payload of this job, as in `enqueue`.
- * @property {EnqueueOptionsWithoutReply} [options] The options of this job, as in `enqueue`.
+ * @property {string} id The job id: `<lane>:<dedupeKey>`, a new ULID without a `dedupeKey`, or the id of a schedule's
+ *     job (`schedules.runNow`: `<lane>:schedule:<key>:run_now:<ULID>`).
+ * @property {boolean} created True only when this call added the job. In `enqueueMany`, the first item with a dedupe
+ *     key adds the job, later items with the same key get false. Always true for `runNow`: its id has a new ULID.
  */
 
 /**
@@ -262,7 +299,8 @@ const laneResultType = Symbol('laneResultType');
  * @property {number} attempt 1 for the first run.
  * @property {number} maxAttempts The most attempts of this job: set at enqueue; a `one_more` retry changes it.
  * @property {Date} enqueuedAt The time of the enqueue.
- * @property {readonly { key: string, max: number }[]} globalConcurrencyLimits Its keys, sorted, with their maxes.
+ * @property {readonly JobConcurrencyLimit[]} globalConcurrencyLimits Its global concurrency limits and keys, with their
+ *     maxes, in lock order (by the full key `<limit>:<key>`).
  * @property {JobSchedule | null} schedule The schedule that added the job, from its id. Null: not a job of a schedule.
  * @property {Date} runAt The job's due time, as stored: its place in line. A retry, a release, a stall,
  *     `drain({ includeDelayed })`, `jobs.retry()` and `jobs.rerun()` set it; a block on a key, its unblock and a
@@ -283,15 +321,12 @@ const laneResultType = Symbol('laneResultType');
  * @property {<V>(value: V & NoInfer<Jsonable<V>>) => void} setProgress Sets the latest progress of this run; the
  *     latest value wins. Synchronous; never throws. JSON, at most `maxProgressBytes`: another value is dropped, with an
  *     `error` event.
- * @property {<J extends LaneDefinition<any, R>, P>(
- *     lane: J,
- *     payload: EnqueuePayload<J, P>,
- *     options?: ForwardReplyOptions,
- * ) => Promise<ForwardedReply<R>>} forwardReply Enqueues the next step of a pipeline and moves this job's reply
+ * @property {<J extends LaneDefinition<any, R>, P = JsonValue>(params: ForwardReplyParams<J, P>)
+ *     => Promise<ForwardedReply<R>>} forwardReply Enqueues the next step of a pipeline and moves this job's reply
  *     address to it: the next step replies, this job does not. The next lane's R must be this lane's R; return its
  *     result from the handler. A job without a reply address just enqueues the next step. A short transaction of its
  *     own on the queue's pool; resolves once it has committed. A second call of the run throws an
- *     `InvalidOptionsError`; its other errors are ordinary handler errors.
+ *     `InvalidParamsError`; its other errors are ordinary handler errors.
  */
 
 /**
@@ -312,10 +347,12 @@ const laneResultType = Symbol('laneResultType');
  */
 
 /**
- * The options of `forwardReply()`: those of `enqueue()`, without `replyTo` and `dedupeKey`, and no connection: the
- * forward never joins your transaction. Its dedupe key is always `fwd:` and a hash of this job's id and enqueue time:
- * a retry after a committed forward, or a rerun while the next job is kept, finds that job (`created: false`).
- * @typedef {EnqueueOptionsWithoutReply & { dedupeKey?: never }} ForwardReplyOptions
+ * The params of `forwardReply()`: those of `enqueue()` without `connection`, `dedupeKey` and `replyTo`: the forward
+ * never joins your transaction. Its dedupe key is always `fwd:` and a hash of this job's id and enqueue time: a retry
+ * after a committed forward, or a rerun while the next job is kept, finds that job (`created: false`).
+ * @template {LaneDefinition} J The next lane: its R must be the R of this job's lane.
+ * @template [P=JsonValue] The payload of an untyped lane.
+ * @typedef {{ lane: J } & PayloadField<J, P> & JobSettings} ForwardReplyParams
  */
 
 // The brand of a ForwardedReply: in the type only, never set
@@ -330,20 +367,29 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * The settings of a lane in the process that runs it: the options of `defineHandler()`.
- * @typedef {object} HandlerOptions
- * @property {number} [fairShareWeight] 1–1000. The lane's share of the free slots of the runner. Default: 1.
- * @property {readonly ConcurrencyLimit[]} [localConcurrencyLimits] Limits that each runner counts for its own jobs. A
- *     job starts only while every one of them has room.
- * @property {readonly RateLimit[]} [localRateLimits] Rate limits that each runner counts for its own starts: keyless.
+ * The settings of a lane in the process that runs it: those of `defineHandler()` beside `lane` and `handler`.
+ * @typedef {object} HandlerSettings
+ * @property {number | undefined} [fairShareWeight] 1–1000. The lane's share of the free slots of the runner.
+ *     Default: 1.
+ * @property {readonly ConcurrencyLimit[] | undefined} [localConcurrencyLimits] Limits that each runner counts for
+ *     its own jobs. A job starts only while every one of them has room.
+ * @property {readonly RateLimit[] | undefined} [localRateLimits] Rate limits that each runner counts for its own
+ *     starts: keyless.
+ */
+
+/**
+ * The input of `defineHandler()`: the lane, its handler, and the lane's settings in this process. The handler's payload
+ * and result are typed by the lane, in any key order.
+ * @template {LaneDefinition} [J=LaneDefinition] The lane definition.
+ * @typedef {{ lane: J, handler: Handler<HandlerPayload<J>, HandlerResult<J>> } & HandlerSettings} HandlerOptions
  */
 
 // An intersection, not one Readonly<…>: TypeScript keeps the alias of an intersection, so a declaration names
 // LaneHandler, not its expansion (scripts/check_declaration_emit.js)
 /**
- * The result of `defineHandler()`: how a process runs the jobs of a lane. Frozen.
+ * The result of `defineHandler()`: how a process runs the jobs of a lane, with the fields of its input. Frozen.
  * @template [P=any] The payload of the lane.
- * @typedef {Readonly<{ lane: LaneDefinition<P>, handler: Handler<P> }> & Readonly<HandlerOptions>} LaneHandler
+ * @typedef {Readonly<{ lane: LaneDefinition<P>, handler: Handler<P> }> & Readonly<HandlerSettings>} LaneHandler
  */
 
 /**
@@ -375,10 +421,16 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
 /**
  * The result of `defineRateLimit()`. Frozen.
  * @typedef {Readonly<{ name: string, max: number, per: number, burst: number }> & {
- *     readonly key: (value: string | number, options?: { cost?: number }) => RateLimitKey,
+ *     readonly key: (value: string | number, options?: RateLimitKeyOptions) => RateLimitKey,
  *     readonly cost: (cost: number) => RateLimitKey,
  * }} RateLimit `per` in milliseconds. `key(value, { cost })`: a key of a global limit, each with its own count;
  *     `cost(n)`: the limit itself. A cost (1 to `burst`, default 1) is the starts that a job takes.
+ */
+
+/**
+ * The options of `limit.key(value, options)` of a rate limit.
+ * @typedef {object} RateLimitKeyOptions
+ * @property {number} [cost] The starts that a job takes: 1 to `burst`. Default: 1.
  */
 
 /**
@@ -407,6 +459,7 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
+ * A method of a `Logger`: the fields of the entry, then its message.
  * @typedef {(object: object, message?: string) => void} LogFn
  */
 
@@ -420,60 +473,37 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * @typedef {object} JobEventBase
- * @property {string} jobId The job id.
- * @property {string} lane The lane.
- * @property {number} attempt The attempt, from 1. After a stall, the attempt of the run that stalled.
- */
-
-/**
- * An event of the job lifecycle, by `type`, as sqlane builds it: `onEvent` gets it with `schedule`. The events of a
- * runner have the job's `fairGroup` (as `JobInfo`); not `cancelled`, from `jobs.cancel`.
- * @typedef {JobEventBase & (
- *     | { type: 'claimed', runAt: Date, enqueuedAt: Date, startedAt: Date, fairGroup: string | null }
- *     | { type: 'completed', durationMs: number, fairGroup: string | null }
- *     | { type: 'retried', durationMs: number, delayMs: number, error: unknown, fairGroup: string | null }
- *     | { type: 'failed', durationMs: number, error: unknown, fairGroup: string | null,
- *         failedJobsInARow: number | null }
- *     | { type: 'rate_limited', durationMs: number, limit: string, key: string | null, scope: 'global' | 'local',
- *         retryAt: Date, error: unknown, fairGroup: string | null }
- *     | { type: 'timed_out', durationMs: number, fairGroup: string | null }
- *     | { type: 'stalled', fairGroup: string | null }
- *     | { type: 'released', fairGroup: string | null }
- *     | { type: 'lease_lost', fairGroup: string | null }
- *     | { type: 'failure_job_not_added', failureLane: string, error: unknown, fairGroup: string | null }
- *     | { type: 'reply_not_added', replyLane: string, error: unknown, fairGroup: string | null }
- *     | { type: 'cancelled' }
- * )} JobEventFields
- */
-
-/**
  * The fields of every job event that come from its job's id.
  * @typedef {object} JobEventScheduleFields
  * @property {JobSchedule | null} schedule The schedule that added the job. Null: not a job of a schedule.
  */
 
 /**
- * An `error` event: an operation failed. Schedules: `schedule_fire` (a database error while firing; retried; a job
- * that sqlane refuses is a `schedule_job_not_added` event),
- * `schedule_defined_in_database` (a mounted code-defined schedule's lane and key belong to a database-defined one: not
- * fired). Jobs: `backoff` (a backoff function threw or returned no duration: the job retries
- * after the default backoff).
+ * An event of a job, by `type`, as `onEvent` gets it: with its `schedule`.
+ * @typedef {JobEventFields & JobEventScheduleFields} JobEvent
+ */
+
+/**
+ * The operation of an `error` event: what failed (docs/api.md › Events says when each happens). May grow in a minor:
+ * give a `switch` on it a `default` branch.
+ * @typedef {'after_commit' | 'backoff' | 'delete_expired_jobs' | 'dispatch' | 'drain' | 'error_details'
+ *     | 'failure_job' | 'fold_schedule_ends' | 'hint_listen' | 'hint_message' | 'hint_publish' | 'hint_unsubscribe'
+ *     | 'mark_timed_out' | 'progress_value' | 'progress_write' | 'read_payloads' | 'recover_stale_jobs' | 'release'
+ *     | 'renew_leases' | 'reply_job' | 'resume' | 'run_job' | 'schedule_defined_in_database' | 'schedule_fire'
+ *     | 'server_check' | 'start_job' | 'unblock' | 'write_result'} ErrorOperation
+ */
+
+/**
+ * An `error` event: an operation failed. sqlane logs it too; it never rejects a call of yours.
  * @typedef {object} ErrorEvent
  * @property {'error'} type The event type.
- * @property {string} operation What failed.
+ * @property {ErrorOperation} operation What failed.
  * @property {unknown} error The error.
  */
 
 /**
  * An event, by `type`: of a job, of a schedule, or an error.
- * @typedef {(JobEventFields & JobEventScheduleFields) | ScheduleFiredEvent | ScheduleJobNotAddedEvent | ErrorEvent}
- *     SqlaneEvent
- */
-
-/**
- * An event as sqlane builds it, before `onEvent`: a job event without its `schedule`.
- * @typedef {JobEventFields | ScheduleFiredEvent | ScheduleJobNotAddedEvent | ErrorEvent} EmittedEvent
+ * @typedef {JobEvent | ScheduleFiredEvent | ScheduleJobNotAddedEvent | ErrorEvent} SqlaneEvent
  */
 
 /**
@@ -532,12 +562,21 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
 
 /**
  * A timing as read back: flat and nullable. All of `cron` and `every` null: a form this version cannot read, or a
- * code-defined schedule that 10.x paused before any runner stored it, until a runner mounts it.
+ * code-defined schedule whose definition no runner has stored yet, until a runner mounts it.
  * @typedef {object} StoredScheduleTiming
  * @property {string | null} cron Normalized: `MON-FRI` is stored as `1-5`.
  * @property {string | null} timeZone With `cron`: the IANA case; an alias is kept as given.
  * @property {number | null} every Milliseconds.
  * @property {Date | null} everyFrom With `every`: the scheduled times are `everyFrom + n × every`.
+ */
+
+/**
+ * The params of `nextScheduledTimes()`.
+ * @typedef {object} NextScheduledTimesParams
+ * @property {ScheduleTiming | StoredScheduleTiming} timing A timing as written, or as read back.
+ * @property {number | undefined} [count] 1 to 100. Default: 1.
+ * @property {Date | undefined} [after] Default: now, by the clock of this process. An input `{ every }` counts from
+ *     `after`, as a write at that moment would.
  */
 
 /**
@@ -581,10 +620,15 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * The options of `defineSchedule()`: with a payload type, `payload` is required and checked.
- * @template J
- * @template P
- * @typedef {ScheduleSettings & { key: string, timing: ScheduleTiming } & SchedulePayload<J, P>} ScheduleOptions
+ * A schedule as code and the database take it: the input of `defineSchedule()`, and each schedule of
+ * `schedules.create`, `createMany`, `upsert` and `upsertMany`. The same literal fits both: moving a schedule between
+ * code and the database is a copy-paste.
+ * @template {LaneDefinition} [J=LaneDefinition] The lane definition: it types the payload.
+ * @template [P=JsonValue] The payload of an untyped lane.
+ * @typedef {{ lane: J, key: string, timing: ScheduleTiming } & ScheduleSettings & PayloadField<J, P>} ScheduleOptions
+ *     `key`: 1–64 printable ASCII characters, no space at either end. `payload`: required, `{}` for none; must survive
+ *     JSON (within `maxPayloadBytes` for a database-defined one, checked against the lane's `fairGroup` and limit
+ *     functions at the write).
  */
 
 /**
@@ -593,24 +637,6 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  * @template [P=any] The payload of each job.
  * @typedef {Readonly<{ lane: LaneDefinition<P>, key: string, timing: Readonly<ScheduleTiming>, payload: P }>
  *     & Readonly<ScheduleDefinitionSettings>} ScheduleDefinition
- */
-
-/**
- * The settings of a `ScheduleDefinition`, with their defaults.
- * @typedef {object} ScheduleDefinitionSettings
- * @property {Labels} labels Default: `{}`.
- * @property {CatchUp} catchUp Default: `'latest'`.
- * @property {Overlap} overlap Default: `'allow'`.
- * @property {Duration | null} jitter Null: none.
- */
-
-/**
- * The payload of a schedule, with `ScheduleOptions`: required and checked when the definition declares one, else any
- * JSON.
- * @template J
- * @template P
- * @typedef {[DeclaredPayload<J>] extends [never] ? { payload?: P & NoInfer<Jsonable<P>> }
- *     : { payload: NoInfer<DeclaredPayload<J> & Jsonable<DeclaredPayload<J>>> }} SchedulePayload
  */
 
 /**
@@ -623,19 +649,107 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * A full schedule stored as data: the input of `create`, `createMany`, `upsert` and `upsertMany`. The lane definition
- * types the payload.
- * @template {LaneDefinition} [J=LaneDefinition]
- * @typedef {ScheduleRef<J> & ScheduleSettings & { timing: ScheduleTiming, payload: HandlerPayload<J> }} ScheduleItem
- *     `payload`: must survive JSON, within `maxPayloadBytes`; checked against the lane's `fairGroup` and limit
- *     functions at the write.
- */
-
-/**
  * The input of `update` and `updateMany`: the lane and key, and the fields to change. An omitted field keeps its value.
  * @template {LaneDefinition | string} [J=LaneDefinition | string]
  * @typedef {ScheduleRef<J> & ScheduleSettings & { timing?: ScheduleTiming, payload?: HandlerPayload<J> }}
  *     ScheduleChange `timing` and `payload`: replaced whole, never merged.
+ */
+
+/**
+ * The params of `schedules.get()`.
+ * @template {LaneDefinition | string} [L=LaneDefinition | string]
+ * @typedef {{ readonly schedule: ScheduleRef<L> | ScheduleDefinition<any> }} ScheduleGetParams `schedule`: its lane
+ *     and key, or its definition.
+ */
+
+/**
+ * The params of `schedules.create()`.
+ * @template [C=any]
+ * @template {LaneDefinition} [J=LaneDefinition]
+ * @template [P=JsonValue]
+ * @typedef {{
+ *     readonly connection: C,
+ *     readonly schedule: ScheduleOptions<J, P>,
+ *     readonly ifExists?: 'throw' | 'keep',
+ * }} ScheduleCreateParams `ifExists`: when the lane has a schedule with the key, of either kind: `'throw'` (default,
+ *     `ScheduleAlreadyExistsError`) or `'keep'` (outcome `'kept_existing'`).
+ */
+
+/**
+ * The params of `schedules.createMany()`: 1 to 1000 schedules of one lane, with different keys. On an untyped lane a
+ * schedule that does not fit the inferred `P` may have any JSON payload (see `EnqueueManyParams`).
+ * @template [C=any]
+ * @template {LaneDefinition} [J=LaneDefinition]
+ * @template [P=JsonValue]
+ * @typedef {{
+ *     readonly connection: C,
+ *     readonly schedules: readonly (ScheduleOptions<J, P> | ([DeclaredPayload<J>] extends [never]
+ *         ? { lane: J, key: string, timing: ScheduleTiming, payload: JsonValue | Partial<Record<string, JsonValue>> }
+ *             & ScheduleSettings
+ *         : never))[],
+ *     readonly ifExists?: 'throw' | 'keep',
+ *     readonly ifInvalid?: 'throw' | 'report',
+ * }} ScheduleCreateManyParams `ifInvalid`: `'throw'` (default: one invalid item rejects the call, nothing written) or
+ *     `'report'` (outcome `'invalid'`, the others written).
+ */
+
+/**
+ * The params of `schedules.upsert()`.
+ * @template [C=any]
+ * @template {LaneDefinition} [J=LaneDefinition]
+ * @template [P=JsonValue]
+ * @typedef {{ readonly connection: C, readonly schedule: ScheduleOptions<J, P> }} ScheduleUpsertParams
+ */
+
+/**
+ * The params of `schedules.upsertMany()`: 1 to 1000 schedules of one lane, with different keys. On an untyped lane a
+ * schedule that does not fit the inferred `P` may have any JSON payload (see `EnqueueManyParams`).
+ * @template [C=any]
+ * @template {LaneDefinition} [J=LaneDefinition]
+ * @template [P=JsonValue]
+ * @typedef {{
+ *     readonly connection: C,
+ *     readonly schedules: readonly (ScheduleOptions<J, P> | ([DeclaredPayload<J>] extends [never]
+ *         ? { lane: J, key: string, timing: ScheduleTiming, payload: JsonValue | Partial<Record<string, JsonValue>> }
+ *             & ScheduleSettings
+ *         : never))[],
+ *     readonly ifInvalid?: 'throw' | 'report',
+ * }} ScheduleUpsertManyParams `ifInvalid`: `'throw'` (default) or `'report'` (outcome `'invalid'`, the others written).
+ */
+
+/**
+ * The params of `schedules.runNow()`.
+ * @template [C=any]
+ * @template {LaneDefinition} [J=LaneDefinition]
+ * @typedef {{
+ *     readonly connection: C,
+ *     readonly schedule: ScheduleRef<J> | ScheduleDefinition<HandlerPayload<J>>,
+ * }} ScheduleRunNowParams `schedule`: its lane definition and key, or its definition.
+ */
+
+/**
+ * The params of `schedules.update()`.
+ * @template [C=any]
+ * @template {LaneDefinition | string} [J=LaneDefinition | string]
+ * @typedef {{
+ *     readonly connection: C,
+ *     readonly schedule: ScheduleChange<J>,
+ *     readonly ifNotFound?: 'throw' | 'report',
+ * }} ScheduleUpdateParams `ifNotFound`: `'throw'` (default, `ScheduleNotFoundError`) or `'report'` (outcome
+ *     `'not_found'`).
+ */
+
+/**
+ * The params of `schedules.updateMany()`: 1 to 1000 schedules of one lane, with different keys.
+ * @template [C=any]
+ * @template {LaneDefinition | string} [J=LaneDefinition | string]
+ * @typedef {{
+ *     readonly connection: C,
+ *     readonly schedules: readonly ScheduleChange<J>[],
+ *     readonly ifNotFound?: 'throw' | 'report',
+ *     readonly ifInvalid?: 'throw' | 'report',
+ * }} ScheduleUpdateManyParams `ifInvalid`: `'throw'` (default: one invalid item rejects the call, nothing written) or
+ *     `'report'` (outcome `'invalid'`, the others written).
  */
 
 /**
@@ -666,10 +780,17 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * A mount part from `defineScheduleFiring()`: the runner fires the database-defined schedules of the lane without
- * running its jobs.
+ * The input of `defineDatabaseScheduleFiring()`.
+ * @template {LaneDefinition} [J=LaneDefinition]
+ * @typedef {object} DatabaseScheduleFiringOptions
+ * @property {J} lane The lane definition, from `defineLane()`: its jobs get its options.
+ */
+
+/**
+ * A mount part from `defineDatabaseScheduleFiring()`: the runner fires the database-defined schedules of the lane
+ * without running its jobs. Frozen.
  * @template [P=any]
- * @typedef {Readonly<{ lane: LaneDefinition<P> }>} ScheduleFiring
+ * @typedef {Readonly<{ lane: LaneDefinition<P> }>} DatabaseScheduleFiring
  */
 
 /**
@@ -740,6 +861,12 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
+ * The result of `schedules.remove()`.
+ * @typedef {ScheduleBulkResult & { cancelledJobCount: number }} ScheduleRemoveResult `cancelledJobCount`: the jobs
+ *     that `cancelWaitingJobs` cancelled.
+ */
+
+/**
  * The params of `schedules.moveToLane()`.
  * @template [C=any]
  * @typedef {(InTransaction<C> | InBatches) & { from: LaneDefinition | string, to: LaneDefinition }} MoveToLaneParams
@@ -756,7 +883,8 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
 /**
  * A pause of a schedule.
  * @typedef {object} SchedulePause
- * @property {string} reason Why: the reason of `schedules.pause()`; `'paused_globally'` for a pause of 10.x.
+ * @property {string} reason Why: the reason of `schedules.pause()`; `'paused_globally'` for a pause that a schema
+ *     migration converted.
  * @property {Date} pausedAt When.
  */
 
@@ -787,7 +915,7 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  * @property {string} key The key.
  * @property {DefinedIn} definedIn Where it is defined.
  * @property {StoredScheduleTiming} timing Code-defined: as the runner that fired it last has it.
- * @property {P} [payload] Absent from `list` without `includePayload`, and while no 11.0 runner stored the definition
+ * @property {P} [payload] Absent from `list` without `includePayload`, and while no runner has stored the definition
  *     of a code-defined schedule.
  * @property {Labels} labels Its labels.
  * @property {CatchUp} catchUp Its catch-up rule.
@@ -822,10 +950,12 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * The options of `sqlane.schedules.list()`.
- * @typedef {object} ListSchedulesOptions
- * @property {ScheduleFilter | undefined} [filter] Default: every schedule.
- * @property {number | undefined} [limit] 1 to 1000. Default: 100.
+ * The params of `sqlane.schedules.list()`. Page with `list({ ...params, cursor: page.nextCursor })`.
+ * @template {LaneDefinition | string} [L=LaneDefinition | string] The lane of `filter.lane`: it types the payloads.
+ * @typedef {object} ScheduleListParams
+ * @property {(Omit<ScheduleFilter, 'lane'> & { lane?: L | readonly (LaneDefinition | string)[] | undefined })
+ *     | undefined} [filter] Default: every schedule.
+ * @property {number | undefined} [pageSize] The most schedules of a page: an integer from 1 to 1000. Default: 100.
  * @property {string | null | undefined} [cursor] The `nextCursor` of the previous page.
  * @property {'laneAndKey' | 'nextScheduledAt' | undefined} [orderBy] Default `'laneAndKey'`: each schedule exactly
  *     once while you page. `'nextScheduledAt'`: the soonest first, then those without a next time (paused) by lane
@@ -847,7 +977,20 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * The connections that `enqueue` accepts (C), and the queue's own pool. Made by `mysql2Adapter()` or `pgAdapter()`.
+ * The options that every adapter factory takes: each `<Lib>AdapterOptions` is `AdapterSettings<D>` and its own.
+ * @template {Dialect} [D=Dialect] The dialects of the adapter.
+ * @typedef {object} AdapterSettings
+ * @property {D} dialect The database that the library talks to. The first `start()` or call of `schema.migrate()`,
+ *     `schema.rollback()` or `schema.drop()` checks it against the server.
+ * @property {boolean} [allowUnsupportedDbVersion] Runs on a server below the supported minimum, with a warning.
+ *     Default: false.
+ * @property {boolean} [allowUnsupportedDbConfiguration] MySQL and MariaDB: runs with a `sql_mode` that lacks a required
+ *     flag, or has `ALLOW_INVALID_DATES`, with a warning. Never with `NO_BACKSLASH_ESCAPES`. Default: false.
+ */
+
+/**
+ * Internal: may change in any release. The connections that `enqueue` accepts (C), and the queue's own pool. Made by
+ * an adapter factory (`pgAdapter()`, `knexAdapter()`, …).
  * @template C
  * @typedef {object} Adapter
  * @property {Dialect} dialect The database, as the app named it. The first `start()` or call of `schema.migrate()`,
@@ -884,7 +1027,7 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * Runs SQL. Used by sqlane, through an adapter.
+ * Internal: may change in any release. Runs SQL. Used by sqlane, through an adapter.
  * @typedef {object} Executor
  * @property {(sql: string, params: readonly unknown[]) => Promise<readonly Record<string, unknown>[]>} query Runs a
  *     SELECT: its rows.
@@ -915,32 +1058,53 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * The options of `createRunner()`.
+ * The input of `createRunner()`.
  * @typedef {object} RunnerOptions
+ * @property {Sqlane<any>} sqlane The sqlane, from `createSqlane()`: its database, hint and events.
  * @property {number} [localMaxConcurrency] The handlers that run at the same time in this runner. Default: 10.
  * @property {Logger} [logger] Default: the logger of the sqlane. The queries of the sqlane log to the sqlane's.
  */
 
 /**
- * A lane in this process: `runner.getStatus(lane)`.
- * @typedef {object} LaneRunStatus
+ * The params of `runner.pauseLocally()` and `resumeLocally()`.
+ * @typedef {object} RunnerPauseParams
+ * @property {LaneDefinition | string} lane A lane definition, or the name of a lane.
+ */
+
+/**
+ * The params of `runner.getLaneStatus()`.
+ * @typedef {object} RunnerGetLaneStatusParams
+ * @property {LaneDefinition | string} lane A lane definition, or the name of a lane. An unknown name: `mounted: false`.
+ */
+
+/**
+ * The params of `runner.getScheduleStatus()`.
+ * @typedef {object} RunnerGetScheduleStatusParams
+ * @property {ScheduleRef | ScheduleDefinition<any>} schedule Its lane and key, or its definition.
+ */
+
+/**
+ * A lane in this process: `runner.getLaneStatus()`.
+ * @typedef {object} RunnerLaneStatus
  * @property {boolean} mounted A handler of the lane is mounted in this runner.
  * @property {boolean} pausedLocally `runner.pauseLocally()` holds the lane in this runner.
  * @property {number} running Its jobs that run in this runner, by any of its handlers.
- * @property {boolean} fairGroups This runner claims the lane by fair group now: its handler's definition has
+ * @property {boolean} claimsByFairGroup This runner claims the lane by fair group now: its handler's definition has
  *     `fairGroup`, and no job of the lane brought global limits. False in each case where it claims the lane FIFO.
- * @property {boolean} firesDatabaseSchedules A handler of the lane or a `defineScheduleFiring(lane)` is mounted here:
- *     this runner fires the lane's database-defined schedules.
+ * @property {boolean} firesDatabaseSchedules A handler of the lane or a `defineDatabaseScheduleFiring({ lane })` is
+ *     mounted here: this runner fires the lane's database-defined schedules.
  */
 
 /**
- * A schedule in this process: `runner.getStatus(schedule)`.
- * @typedef {object} ScheduleRunStatus
- * @property {boolean} mounted The schedule is mounted in this runner: it fires here.
+ * A schedule in this process: `runner.getScheduleStatus()`.
+ * @typedef {object} RunnerScheduleStatus
+ * @property {boolean} mounted The schedule is mounted in this runner: it fires here. A database-defined schedule is
+ *     never mounted: `RunnerLaneStatus.firesDatabaseSchedules` shows its firing.
  */
 
 /**
- * @typedef {object} DrainOptions
+ * The params of `runner.drain()`.
+ * @typedef {object} RunnerDrainParams
  * @property {Duration} [timeout] Default: `'10s'`.
  * @property {boolean} [includeDelayed] Also runs the delayed jobs and the retries in backoff at once.
  */
@@ -953,25 +1117,40 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * @typedef {object} CloseOptions
+ * The params of `runner.close()` and `sqlane.close()`.
+ * @typedef {object} CloseParams
  * @property {Duration} [deadline] From the call. Default: `'30s'`.
  * @property {'release' | 'abandon'} [mode] Default: `'release'`.
- * @property {Duration} [exitsBy] From the call: the latest time the process exits. Default: the deadline plus one
- *     lease.
+ * @property {Duration} [exitsBy] From the call: the latest time the process exits, at least the deadline. Default: the
+ *     deadline plus 4 minutes (`'4m30s'` with the default deadline).
  */
 
 /**
- * @typedef {object} MigrateOptions
+ * The params of `schema.migrate()`.
+ * @typedef {object} SchemaMigrateParams
  * @property {string} [targetVersion] `'X.Y.Z'`: only the migrations tagged at or below it. From `'6.0.0'` up to the
  *     installed version. Default: every migration.
  * @property {Duration} [lockTimeout] Default: `'10m'`.
  */
 
 /**
- * @typedef {object} RollbackOptions
+ * The result of `schema.migrate()`.
+ * @typedef {object} SchemaMigrateResult
+ * @property {string[]} applied The ids of the migrations that it applied, in order. Empty: none was missing.
+ */
+
+/**
+ * The params of `schema.rollback()`.
+ * @typedef {object} SchemaRollbackParams
  * @property {string} targetVersion `'X.Y.Z'`: the migrations tagged above it are reverted. From `'6.0.0'` up to the
  *     installed version.
  * @property {Duration} [lockTimeout] For the migration lock, and for each lock of a table. Default: `'10m'`.
+ */
+
+/**
+ * The result of `schema.rollback()`.
+ * @typedef {object} SchemaRollbackResult
+ * @property {string[]} reverted The ids of the migrations that it reverted, newest first.
  */
 
 /**
@@ -1009,13 +1188,28 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * @typedef {object} DropOptions
+ * The params of `schema.drop()`.
+ * @typedef {object} SchemaDropParams
  * @property {Duration} [lockTimeout] For the migration lock, and for the locks of the tables. Default: `'10m'`.
  */
 
 /**
+ * The result of `schema.drop()`.
+ * @typedef {object} SchemaDropResult
+ * @property {string[]} dropped The tables that existed, in drop order: `<prefix>migrations` last.
+ */
+
+/**
+ * The result of `sqlane.lanes.stats()`.
+ * @typedef {object} LaneStatsResult
+ * @property {LaneStats[]} lanes One entry per lane with jobs in any status, and per globally paused lane, sorted by
+ *     `lane`.
+ */
+
+/**
+ * The counts of one lane, from `sqlane.lanes.stats()`.
  * @typedef {object} LaneStats
- * @property {string} name The name of the lane.
+ * @property {string} lane The name of the lane.
  * @property {number} pending The jobs that wait to run, due or not yet, and not blocked on a key.
  * @property {number} blocked The jobs blocked on a key of a global concurrency or rate limit.
  * @property {number} due The pending jobs that are due now.
@@ -1044,9 +1238,31 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * What a blocked job waits for: a concurrency key (the full key), or a rate limit and its key value. `type` may gain
- * members in a minor: a `switch` needs a `default`.
- * @typedef {{ type: 'concurrency', key: string } | { type: 'rate', limit: string, key: string | null }} BlockedOn
+ * A global concurrency limit of a job, as `JobRecord` and `JobInfo` show it.
+ * @typedef {object} JobConcurrencyLimit
+ * @property {string} limit The name of the limit.
+ * @property {string | null} key The key value, as `limit.key()` got it (`'42'` of `order.key(42)`). Null: the limit
+ *     itself, without a key.
+ * @property {number} max The max of the limit, frozen at enqueue.
+ */
+
+/**
+ * A global rate limit of a job, as `JobRecord` shows it.
+ * @typedef {object} JobRateLimit
+ * @property {string} limit The name of the limit.
+ * @property {string | null} key The key value. Null: the limit itself, without a key.
+ * @property {number} max The max of the limit, frozen at enqueue.
+ * @property {number} per Its period, in ms.
+ * @property {number} burst Its burst.
+ * @property {number} cost The cost of this job.
+ */
+
+/**
+ * What a blocked job waits for: a key of a global concurrency limit, or of a global rate limit; each by its limit's
+ * name and its key value (null: the limit itself, without a key). `type` may gain members in a minor: a `switch` needs
+ * a `default`.
+ * @typedef {{ type: 'concurrency', limit: string, key: string | null }
+ *     | { type: 'rate', limit: string, key: string | null }} BlockedOn
  */
 
 /**
@@ -1056,8 +1272,8 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  * @property {string} id The full job id.
  * @property {string} lane The lane.
  * @property {JobStatus} status The state when read. `pending` does not include `blocked`.
- * @property {number} attempts The finished attempts: a completion, a retry or a failure each add one. A `reset` retry
- *     and `jobs.rerun` set it to 0.
+ * @property {number} attemptsMade The finished attempts: a completion, a retry or a failure each add one. A `reset`
+ *     retry and `jobs.rerun` set it to 0.
  * @property {number} maxAttempts Set at enqueue; a `one_more` retry changes it.
  * @property {number} stalls The times its lease ended while it ran. A `reset` retry and `jobs.rerun` set it to 0.
  * @property {number} maxStalls The stalls it survives: set at enqueue; a `one_more` retry changes it.
@@ -1074,10 +1290,11 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  * @property {JobError | null} lastError The last error written to the job: of a failed attempt, a stall, a
  *     `RateLimitedError` on a global rate key of the job, or `jobs.cancel` (`JobCancelledError`). Kept when the job
  *     later completes.
- * @property {readonly { key: string, max: number }[]} globalConcurrencyLimits Its full keys, sorted, with their maxes.
- * @property {readonly { limit: string, key: string | null, max: number, per: number, burst: number, cost: number }[]}
- *     globalRateLimits Its rate limits: the limit name and the key value (null: the limit itself), `per` in ms; sorted
- *     by the full rate key.
+ * @property {readonly JobConcurrencyLimit[]} globalConcurrencyLimits Its global concurrency limits: the limit name and
+ *     the key value (null: the limit itself), with their maxes; sorted by the full key `<limit>:<key>` (the lock
+ *     order).
+ * @property {readonly JobRateLimit[]} globalRateLimits Its rate limits: the limit name and the key value (null: the
+ *     limit itself), `per` in ms; sorted by the full rate key.
  * @property {BlockedOn | null} blockedOn What a blocked job waits for. Null when it is not blocked. Its `type` may
  *     gain members in a minor.
  * @property {{
@@ -1117,8 +1334,17 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * @typedef {object} ListJobsOptions
- * @property {number | undefined} [limit] The most jobs of a page: an integer from 1 to 1000. Default: 100.
+ * The params of `sqlane.jobs.get()`.
+ * @typedef {object} JobGetParams
+ * @property {string} jobId The full id, as `enqueue` returns it: `<lane>:<dedupeKey>`, a schedule's job id, or a ULID.
+ */
+
+/**
+ * The params of `sqlane.jobs.list()`. Page with `list({ ...params, cursor: page.nextCursor })`.
+ * @template {LaneDefinition | string} [J=LaneDefinition | string]
+ * @typedef {object} JobListParams
+ * @property {JobFilter<J>} filter Which jobs: a lane, a reply lane, or both; their statuses.
+ * @property {number | undefined} [pageSize] The most jobs of a page: an integer from 1 to 1000. Default: 100.
  * @property {string | null | undefined} [cursor] The `nextCursor` of the previous page. Null or absent: the first page.
  * @property {boolean | undefined} [includePayload] Default: `false`.
  */
@@ -1170,13 +1396,14 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  * @typedef {(InTransaction<C> & {
  *     jobIds: readonly string[],
  *     matching?: undefined,
- *     strict?: boolean | undefined,
+ *     ifIgnored?: 'report' | 'throw' | undefined,
  * }) | ((InTransaction<C> | InBatches) & {
  *     matching: JobScope,
  *     jobIds?: undefined,
- *     strict?: false | undefined,
- * })} JobTargets `jobIds` or `matching`, one of them. `strict`: with `jobIds`, any id that would be ignored rejects
- *     the call with an `IgnoredJobsError`, and nothing changes; default `false`. `matching` reports no ignored id.
+ *     ifIgnored?: undefined,
+ * })} JobTargets `jobIds` or `matching`, one of them. `ifIgnored`, with `jobIds`: `'report'` (default): the result
+ *     lists the ignored ids; `'throw'`: any id that would be ignored rejects the call with an `IgnoredJobsError`, and
+ *     nothing changes. `matching` reports no ignored id.
  */
 
 /**
@@ -1222,20 +1449,24 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * The options of `sqlane.jobs.keyStats()`.
- * @typedef {object} KeyStatsOptions
- * @property {number | undefined} [limit] The most keys of the page: 1 to 1000. Default: 100.
+ * The params of `sqlane.jobs.keyStats()`.
+ * @typedef {object} JobKeyStatsParams
+ * @property {ConcurrencyLimit | RateLimit | string | undefined} [limit] Only the keys of this limit, its keyless row
+ *     too: a definition (of its type), or a limit name (of both types, unless `type` narrows it). A name that no key
+ *     uses returns no key. Default: every limit.
  * @property {'concurrency' | 'rate' | undefined} [type] Only the keys of this type. Default: all types.
+ * @property {number | undefined} [top] The most keys returned: 1 to 1000. Default: 100.
  * @property {'blocked' | 'held' | undefined} [orderBy] `blocked` (default): by the oldest blocked job. `held`: the
  *     concurrency keys with held or lingering slots by their oldest slot, then the other concurrency keys, then the
- *     rate keys, by their oldest blocked job. `held` rejects with `type: 'rate'`.
+ *     rate keys, by their oldest blocked job. `held` rejects with `type: 'rate'` or a rate limit.
  */
 
 /**
  * A key of `sqlane.jobs.keyStats()`, by `type`. `type` may gain members in a minor: a `switch` needs a `default`.
  * @typedef {{
  *     type: 'concurrency',
- *     key: string,
+ *     limit: string,
+ *     key: string | null,
  *     max: number | null,
  *     held: number,
  *     lingering: number,
@@ -1251,32 +1482,35 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  *     blockedTruncated: boolean,
  *     oldestBlockedAgeMs: number,
  *     nextStartInMs: number,
- * }} KeyStats A concurrency key: the full key; the max of its oldest blocked job, else of the job of its newest slot
- *     (null: neither, or that job no longer carries the key); its slots held by runs (orphans too, until the sweep) and
- *     its lingering slots; its blocked jobs, up to 1000 (`blockedTruncated`: more); the age of its oldest blocked job
- *     (`now − runAt`) and of its oldest held or lingering slot (from when it was taken: a run's `startedAt`). A rate
+ * }} KeyStats A concurrency key: its limit's name and the key value (null: the limit itself, without a key); the max
+ *     of its oldest blocked job, else of the job of its newest slot (null: neither, or that job no longer carries the
+ *     key); its slots held by runs (orphans too, until the sweep) and its lingering slots; its blocked jobs, up to 1000
+ *     (`blockedTruncated`: more); the age of its oldest blocked job (`now − runAt`) and of its oldest held or lingering
+ *     slot (from when it was taken: a run's `startedAt`). A rate
  *     key: its limit and key (null for the limit itself), its blocked jobs, the age of the oldest, and the ms until it
  *     may start, by its own settings (0: now).
  */
 
 /**
- * A page of `sqlane.jobs.keyStats()`.
- * @typedef {object} KeyStatsPage
- * @property {KeyStats[]} keys Worst first, by `orderBy`; ties by the stored key in byte order.
- * @property {boolean} truncated More keys matched than `limit`.
+ * The result of `sqlane.jobs.keyStats()`.
+ * @typedef {object} JobKeyStatsResult
+ * @property {KeyStats[]} keys The keys that match `limit` and `type`, worst first by `orderBy`, at most `top`; ties by
+ *     the stored key in byte order.
+ * @property {boolean} truncated More keys matched than `top`.
  */
 
 /**
- * The options of `sqlane.lanes.groupStats()`.
- * @typedef {object} GroupStatsOptions
- * @property {number | undefined} [limit] The most groups of the page: 1 to 1000. Default: 100.
+ * The params of `sqlane.lanes.fairGroupStats()`.
+ * @typedef {object} LaneFairGroupStatsParams
+ * @property {LaneDefinition | string} lane A lane definition, or the name of a lane.
+ * @property {number | undefined} [top] The most groups returned: 1 to 1000. Default: 100.
  * @property {'oldestDue' | 'pending' | undefined} [orderBy] `oldestDue` (default): by the oldest due job, the groups
  *     without a due job last. `pending`: by the pending jobs.
  */
 
 /**
- * A fair group of a lane, by `sqlane.lanes.groupStats()`.
- * @typedef {object} GroupStats
+ * A fair group of a lane, by `sqlane.lanes.fairGroupStats()`.
+ * @typedef {object} FairGroupStats
  * @property {string | null} fairGroup The group; null: the jobs without one.
  * @property {number} pending Its pending jobs, due or not, not blocked.
  * @property {number} due Its pending jobs that are due now.
@@ -1286,10 +1520,11 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * A page of `sqlane.lanes.groupStats()`.
- * @typedef {object} GroupStatsPage
- * @property {GroupStats[]} groups Worst first, by `orderBy`; ties by the group in byte order, the null group last.
- * @property {boolean} truncated More groups matched than `limit`.
+ * The result of `sqlane.lanes.fairGroupStats()`.
+ * @typedef {object} LaneFairGroupStatsResult
+ * @property {FairGroupStats[]} fairGroups Worst first, by `orderBy`, at most `top`; ties by the group in byte order,
+ *     the null group last.
+ * @property {boolean} truncated More groups matched than `top`.
  */
 
 /**

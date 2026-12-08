@@ -4,13 +4,15 @@ import {
     ConfigError,
     createSqlane,
     defineRateLimit,
-    InvalidOptionsError,
+    InvalidParamsError,
     MigrationLockTimeoutError,
+    SchemaNotReadyError,
 } from '../../src/index.js';
 import { migrationsOf } from '../../src/migrations.js';
 import { mysql2Adapter } from '../../src/adapters/mysql2.js';
 import { parseServerVersion, SERVER_VERSION_SQL } from '../../src/server_check.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
+import { checkSchemaNotReady, SCHEMA_NOT_READY } from './helpers/schema_checks.js';
 import { connectTestDatabase } from '../support/test_database.js';
 import { handle, testLane, runnerOf } from '../support/runners.js';
 
@@ -289,7 +291,7 @@ test('a database of 6.0: 0007 adds the rate keys in µs and the rate limits of t
     expect(Number((await database.query(read))[0].tat_us)).toBe(Date.UTC(2030, 0, 2, 3, 4, 5, 123) * 1000 + 456);
 
     // An enqueue after the migration writes the column
-    const { id } = await sqlane.enqueue(testAdapter.pool, testLane('sync'), {}, { globalRateLimits: [api.key(1)] });
+    const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('sync'), payload: {}, globalRateLimits: [api.key(1)] });
     const [enqueued] = await database.query(`SELECT rate_limits FROM ${tablePrefix}jobs WHERE id = '${id}'`);
 
     expect(parsedJson(enqueued.rate_limits))
@@ -303,9 +305,9 @@ test('a database of 7.x: 0008 adds the index of the lists; jobs.list pages throu
     await migrateAllBut(tablePrefix, SINCE_JOB_LIST.length, []);
     await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: SINCE_JOB_LIST });
 
-    const added = await sqlane.enqueueMany(testAdapter.pool, testLane('ping'), [{ payload: {} }, { payload: {} }, { payload: {} }]);
-    const page1 = await sqlane.jobs.list({ lane: 'ping' }, { limit: 2 });
-    const page2 = await sqlane.jobs.list({ lane: 'ping' }, { limit: 2, cursor: page1.nextCursor });
+    const added = await sqlane.enqueueMany({ connection: testAdapter.pool, lane: testLane('ping'), jobs: [{ payload: {} }, { payload: {} }, { payload: {} }] });
+    const page1 = await sqlane.jobs.list({ filter: { lane: 'ping' }, pageSize: 2 });
+    const page2 = await sqlane.jobs.list({ filter: { lane: 'ping' }, pageSize: 2, cursor: page1.nextCursor });
 
     expect([page1.jobs.length, page2.jobs.length, page2.nextCursor]).toStrictEqual([2, 1, null]);
     expect([...page1.jobs, ...page2.jobs].map(job => job.id).toSorted())
@@ -381,8 +383,8 @@ const NAMES_OF_9 = isMysqlFamily
  */
 async function laneRows(tablePrefix) {
     return [
-        ...await database.query(`SELECT id, lane, failure_lane FROM ${tablePrefix}jobs`),
-        ...await database.query(`SELECT id, lane FROM ${tablePrefix}schedules`),
+        ...(await database.query(`SELECT id, lane, failure_lane FROM ${tablePrefix}jobs`)),
+        ...(await database.query(`SELECT id, lane FROM ${tablePrefix}schedules`)),
     ];
 }
 
@@ -425,7 +427,7 @@ function schedulesProblems(p, required) {
             required,
         },
         // MySQL and MariaDB: the token of the writes of sqlane.schedules (store/mysql_schedule_writes.js)
-        ...[...SCHEDULE_COLUMNS_OF_14, ...isMysqlFamily ? ['write_token'] : [], ...SCHEDULE_COLUMNS_OF_14_S4,
+        ...[...SCHEDULE_COLUMNS_OF_14, ...(isMysqlFamily ? ['write_token'] : []), ...SCHEDULE_COLUMNS_OF_14_S4,
             ...SCHEDULE_COLUMNS_OF_14_S5]
             .map(column => ({ table: `${p}schedules`, column, issue: /** @type {const} */ ('missing_column'), required })),
         ...['lane_key', 'firing', 'failed', 'problem', 'next', 'lane_next'].map(index => ({
@@ -803,7 +805,7 @@ test('a database of 10.1 under 11.0: 0012 and 0013 are required; migrate() adds 
     const sqlane = sqlaneOf(tablePrefix, '11.0.0');
 
     await sqlane.schema.migrate({ targetVersion: '10.1.0' });
-    await sqlane.enqueue(testAdapter.pool, testLane('build'), {});
+    await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('build'), payload: {} });
     await expect(sqlane.schema.getMigrationStatus()).resolves.toStrictEqual({
         ok: false, missingRequired: REPLIES, missingOptional: [], unknownApplied: [],
     });
@@ -900,7 +902,7 @@ test('rollback to 9.0.0: the paused lanes and the pause of the schedules are dro
 
     await migrateAllBut(tablePrefix, SINCE_LANES.length, EIGHT_ROWS_SQL[database.family](tablePrefix));
     await sqlane.schema.migrate();
-    await runAll(tablePrefix, PAUSE_ROWS_SQL[database.family](tablePrefix));
+    await runAll(PAUSE_ROWS_SQL[database.family](tablePrefix));
 
     await expect(sqlane.schema.rollback({ targetVersion: '9.0.0' }))
         .resolves.toStrictEqual({ reverted: [...REPLIES_REVERTED, ...FAIR_GROUPS, ...PAUSE] });
@@ -924,7 +926,7 @@ test.runIf(isMysqlFamily)('0010 cut after its statements (no record): migrate() 
     const sqlane = sqlaneOf(tablePrefix, '10.0.0');
 
     await sqlane.schema.migrate({ targetVersion: '9.0.0' });
-    await runAll(tablePrefix, migrationOf(tablePrefix, '0010_pause').statements.map(stepSql));
+    await runAll(migrationOf(tablePrefix, '0010_pause').statements.map(stepSql));
 
     await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: [...PAUSE, ...FAIR_GROUPS, ...REPLIES] });
     await expect(pauseParts(tablePrefix)).resolves.toStrictEqual(PAUSE_COLUMNS);
@@ -936,7 +938,7 @@ test.runIf(isMysqlFamily)('a rollback of 0010 cut after its statements (record k
     const sqlane = sqlaneOf(tablePrefix, '10.0.0');
 
     await sqlane.schema.migrate();
-    await runAll(tablePrefix, /** @type {import('../../src/migrations.js').Step[]} */ (
+    await runAll(/** @type {import('../../src/migrations.js').Step[]} */ (
         migrationOf(tablePrefix, '0010_pause').down).map(stepSql));
 
     await expect(sqlane.schema.rollback({ targetVersion: '9.0.0' }))
@@ -945,30 +947,35 @@ test.runIf(isMysqlFamily)('a rollback of 0010 cut after its statements (record k
     await expect(recordedIds(tablePrefix)).resolves.not.toContain('0010_pause');
 });
 
-test('a runner without 0010 or 0012: start() and drain() reject with a ConfigError; after migrate(), they run',
-    async () => {
-        const tablePrefix = nextPrefix();
-        const sqlane = sqlaneOf(tablePrefix, '10.0.0');
-        const runner = runnerOf(sqlane);
-        const message = 'the migration 0010_pause is not applied: run schema.migrate()';
+test('a runner without 0010 or 0012: start() and drain() reject with a SchemaNotReadyError (missing_migrations); after '
+    + 'migrate(), they run',
+async () => {
+    const tablePrefix = nextPrefix();
+    const sqlane = sqlaneOf(tablePrefix, '10.0.0');
+    const runner = runnerOf(sqlane);
+    const message = 'the migration 0010_pause is not applied: run schema.migrate()';
+    const reason = 'missing_migrations';
 
-        runner.mount([handle('build', () => {})]);
-        await expect(runner.drain()).rejects.toThrow(new ConfigError(`drain(): the table ${tablePrefix}migrations is `
-            + 'missing: run schema.migrate()'));
-        await sqlane.schema.migrate({ targetVersion: '9.0.0' });
-        await expect(runner.drain()).rejects.toThrow(new ConfigError(`drain(): ${message}`));
-        await expect(runner.start()).rejects.toThrow(new ConfigError(`start(): ${message}`));
-        await sqlane.schema.migrate({ targetVersion: '10.1.0' });
-        await expect(runner.start()).rejects.toThrow(new ConfigError(
-            'start(): the migration 0012_replies is not applied: run schema.migrate()',
-        ));
+    runner.mount([handle('build', () => {})]);
+    await expect(runner.drain()).rejects.toThrow(new SchemaNotReadyError(
+        `drain(): the table ${tablePrefix}migrations is missing: run schema.migrate()`,
+        { reason },
+    ));
+    await sqlane.schema.migrate({ targetVersion: '9.0.0' });
+    await expect(runner.drain()).rejects.toThrow(new SchemaNotReadyError(`drain(): ${message}`, { reason }));
+    await expect(runner.start()).rejects.toThrow(new SchemaNotReadyError(`start(): ${message}`, { reason }));
+    await sqlane.schema.migrate({ targetVersion: '10.1.0' });
+    await expect(runner.start()).rejects.toThrow(new SchemaNotReadyError(
+        'start(): the migration 0012_replies is not applied: run schema.migrate()',
+        { reason },
+    ));
 
-        await sqlane.schema.migrate();
-        await sqlane.enqueue(testAdapter.pool, testLane('build'), {});
-        await expect(runner.drain()).resolves.toStrictEqual({ completed: 1, retried: 0, failed: 0 });
-        await runner.start();
-        await sqlane.close({ deadline: 0 });
-    });
+    await sqlane.schema.migrate();
+    await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('build'), payload: {} });
+    await expect(runner.drain()).resolves.toStrictEqual({ completed: 1, retried: 0, failed: 0 });
+    await runner.start();
+    await sqlane.close({ deadline: 0 });
+});
 
 test('concurrent migrations apply each version once', async () => {
     const tablePrefix = nextPrefix();
@@ -1044,14 +1051,14 @@ test.each([
     { targetVersion: 'v7.1.0', installed: '7.1.0' },
     { targetVersion: '7.1.0-rc.1', installed: '7.1.0' },
     { targetVersion: null, installed: '7.1.0' },
-])('targetVersion $targetVersion, $installed installed: an InvalidOptionsError, nothing applied', async ({
+])('targetVersion $targetVersion, $installed installed: an InvalidParamsError, nothing applied', async ({
     targetVersion, installed,
 }) => {
     const tablePrefix = nextPrefix();
     const sqlane = sqlaneOf(tablePrefix, installed);
 
     await expect(sqlane.schema.migrate({ targetVersion: /** @type {any} */ (targetVersion) }))
-        .rejects.toThrow(InvalidOptionsError);
+        .rejects.toThrow(InvalidParamsError);
     await expect(listTables(tablePrefix)).resolves.toStrictEqual([]);
 });
 
@@ -1072,6 +1079,74 @@ async function recordedIds(tablePrefix) {
 
     return rows.map(row => String(row.id));
 }
+
+test('a database that a newer version migrated (an unknown recorded migration): start(), drain() and enqueue run; '
+    + 'migrate() ignores it; getMigrationStatus() lists it, ok; rollback() and drop() reject before any change',
+async () => {
+    const tablePrefix = nextPrefix();
+    const sqlane = sqlaneOf(tablePrefix);
+    const runner = runnerOf(sqlane);
+    const build = testLane('build');
+
+    await sqlane.schema.migrate();
+    await database.query(`INSERT INTO ${tablePrefix}migrations (id, applied_at) VALUES ('0099_future', `
+        + `${TIME_SQL[database.family].now})`);
+
+    const tables = await listTables(tablePrefix);
+
+    runner.mount([handle(build, () => {})]);
+    await sqlane.enqueue({ connection: testAdapter.pool, lane: build, payload: {} });
+    await expect(runner.drain()).resolves.toStrictEqual({ completed: 1, retried: 0, failed: 0 });
+    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: [] });
+    await expect(sqlane.schema.getMigrationStatus()).resolves.toStrictEqual({
+        ok: true,
+        missingRequired: [],
+        missingOptional: [],
+        unknownApplied: ['0099_future'],
+    });
+
+    const reason = 'unknown_migrations';
+
+    await expect(sqlane.schema.rollback({ targetVersion: '6.0.0' })).rejects.toMatchObject({ reason });
+    await expect(sqlane.schema.rollback({ targetVersion: '6.0.0' })).rejects.toBeInstanceOf(SchemaNotReadyError);
+    await expect(sqlane.schema.drop()).rejects.toMatchObject({ reason });
+    await expect(sqlane.schema.drop()).rejects.toBeInstanceOf(SchemaNotReadyError);
+    await expect(listTables(tablePrefix)).resolves.toStrictEqual(tables);
+    await expect(recordedIds(tablePrefix)).resolves.toStrictEqual([...ALL_MIGRATIONS, '0099_future'].toSorted());
+    await runner.start();
+    await expect(sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: build,
+        payload: {},
+    })).resolves.toMatchObject({ created: true });
+    await sqlane.close({ deadline: 0 });
+});
+
+test('without the tables, through mysql2 or pg: enqueue, in a transaction too, and jobs.get reject with a '
+    + 'SchemaNotReadyError, the error of the driver as its cause', async () => {
+    const sqlane = sqlaneOf(nextPrefix());
+
+    await sqlane.schema.migrate();
+    await expect(checkSchemaNotReady(sqlane, testAdapter.pool, async (func) => {
+        const connection = await testAdapter.connect();
+
+        try {
+            await connection.begin();
+
+            const result = await func(connection.raw);
+
+            await connection.commit();
+
+            return result;
+        } catch (error) {
+            await connection.rollback();
+
+            throw error;
+        } finally {
+            connection.release();
+        }
+    })).resolves.toStrictEqual(SCHEMA_NOT_READY);
+});
 
 test('rollback: reverts the migrations tagged above targetVersion; migrate() applies them again', async () => {
     const tablePrefix = nextPrefix();
@@ -1113,7 +1188,8 @@ test('rollback: a cut run is finished by running it again (the index gone, its r
         .resolves.toStrictEqual(ALL_MIGRATIONS.slice(0, -SINCE_JOB_LIST.length));
 });
 
-test('rollback: a migration recorded but unknown to this version: a ConfigError, nothing reverted', async () => {
+test('rollback: a migration recorded but unknown to this version: a SchemaNotReadyError (unknown_migrations), nothing '
+    + 'reverted', async () => {
     const tablePrefix = nextPrefix();
     const sqlane = sqlaneOf(tablePrefix);
 
@@ -1121,9 +1197,10 @@ test('rollback: a migration recorded but unknown to this version: a ConfigError,
     await database.query(`INSERT INTO ${tablePrefix}migrations (id, applied_at) VALUES ('0099_future', `
         + `${TIME_SQL[database.family].now})`);
 
-    await expect(sqlane.schema.rollback({ targetVersion: '6.0.0' })).rejects.toThrow(new ConfigError(
+    await expect(sqlane.schema.rollback({ targetVersion: '6.0.0' })).rejects.toThrow(new SchemaNotReadyError(
         'schema.rollback(): migrations unknown to this version are recorded (0099_future): a newer version of sqlane '
         + 'applied them, and their down statements are not in this code',
+        { reason: 'unknown_migrations' },
     ));
     await expect(hasJobsList(tablePrefix)).resolves.toBe(true);
     await expect(recordedIds(tablePrefix)).resolves.toContain('0008_job_list');
@@ -1261,7 +1338,8 @@ test.each([
     await expect(listTables(tablePrefix)).resolves.toStrictEqual(tables);
 });
 
-test('drop: a migration recorded but unknown to this version: a ConfigError, nothing dropped', async () => {
+test('drop: a migration recorded but unknown to this version: a SchemaNotReadyError (unknown_migrations), nothing '
+    + 'dropped', async () => {
     const tablePrefix = nextPrefix();
     const sqlane = sqlaneOf(tablePrefix);
 
@@ -1269,9 +1347,10 @@ test('drop: a migration recorded but unknown to this version: a ConfigError, not
     await database.query(`INSERT INTO ${tablePrefix}migrations (id, applied_at) VALUES ('0099_future', `
         + `${TIME_SQL[database.family].now})`);
 
-    await expect(sqlane.schema.drop()).rejects.toThrow(new ConfigError(
+    await expect(sqlane.schema.drop()).rejects.toThrow(new SchemaNotReadyError(
         'schema.drop(): migrations unknown to this version are recorded (0099_future): a newer version of sqlane '
         + 'applied them, and its tables would be left behind',
+        { reason: 'unknown_migrations' },
     ));
     await expect(listTables(tablePrefix)).resolves.toHaveLength(ALL_TABLES.length);
 });
@@ -1330,10 +1409,9 @@ const JOBS_LIST_ON_SQL = {
 };
 
 /**
- * @param {string} tablePrefix
  * @param {string[]} statements
  */
-async function runAll(tablePrefix, statements) {
+async function runAll(statements) {
     for (const sql of statements) {
         // oxlint-disable-next-line no-await-in-loop -- in order
         await database.query(sql);
@@ -1369,7 +1447,7 @@ test('problems: a column dropped, a type, a collation and a nullability changed'
     const { finishedAt, failureLane } = BROKEN_TYPES[database.family];
 
     await sqlane.schema.migrate();
-    await runAll(tablePrefix, BROKEN_COLUMNS_SQL[database.family](tablePrefix));
+    await runAll(BROKEN_COLUMNS_SQL[database.family](tablePrefix));
 
     await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual({ ok: false, problems: [
         { table, column: 'failure_lane', issue: 'wrong_type', expected: expect.any(String),

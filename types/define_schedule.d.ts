@@ -1,14 +1,14 @@
 /**
  * Defines a code-defined schedule: a timing that adds a job of the lane at each scheduled time. A runner fires it
- * while it is mounted (`runner.mount([schedule])`). It holds no handler code: define it next to its lane.
+ * while it is mounted (`runner.mount([schedule])`). It holds no handler code: define it next to its lane. Its input is
+ * the literal that `schedules.create` takes for a database-defined schedule.
  * @template {import('./types.js').LaneDefinition} J
- * @template P
- * @param {J} lane The lane definition, from `defineLane()`.
- * @param {import('./types.js').ScheduleOptions<J, P>} options `key` and `timing` (required); `payload`, `labels`,
- *     `catchUp`, `overlap` and `jitter`.
- * @returns {import('./index.js').ScheduleDefinition<import('./types.js').HandlerPayload<J>>} Frozen.
+ * @template [P=import('./types.js').JsonValue]
+ * @param {import('./types.js').ScheduleOptions<J, P>} options `lane` (a lane definition, from `defineLane()`), `key`,
+ *     `timing` and `payload` (required: `{}` for none); `labels`, `catchUp`, `overlap` and `jitter`.
+ * @returns {import('./types.js').ScheduleDefinition<import('./types.js').HandlerPayload<J>>} Frozen.
  */
-export declare function defineSchedule<J extends import('./types.js').LaneDefinition, P>(lane: J, options: import('./types.js').ScheduleOptions<J, P>): import('./index.js').ScheduleDefinition<import('./types.js').HandlerPayload<J>>;
+export declare function defineSchedule<J extends import('./types.js').LaneDefinition, P = import('./types.js').JsonValue>(options: import('./types.js').ScheduleOptions<J, P>): import('./types.js').ScheduleDefinition<import('./types.js').HandlerPayload<J>>;
 /**
  * @param {unknown} value
  * @returns {value is import('./types.js').ScheduleDefinition} A schedule as `defineSchedule()` makes it.
