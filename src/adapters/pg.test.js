@@ -31,6 +31,16 @@ test.each([
         options: { dialect: 'postgres', allowUnsupportedDbConfiguration: 1 },
         message: 'pgAdapter: "allowUnsupportedDbConfiguration" must be a boolean',
     },
+    {
+        label: 'an unknown option',
+        options: { dialect: 'postgres', prepared: true },
+        message: 'pgAdapter: unknown options: prepared',
+    },
+    {
+        label: 'an unknown option set to undefined',
+        options: { dialect: 'postgres', dialet: undefined },
+        message: 'pgAdapter: unknown options: dialet',
+    },
 ])('$label: a ConfigError', ({ options, message }) => {
     expect(() => pgAdapter(pool, /** @type {any} */ (options))).toThrow(ConfigError);
     expect(() => pgAdapter(pool, /** @type {any} */ (options))).toThrow(message);

@@ -2,6 +2,23 @@
 // the check of the server, `allowUnsupportedDbVersion` and `allowUnsupportedDbConfiguration`. The worker and
 // `migrate()` check them against the server (server_check.js).
 import { ConfigError } from '../errors.js';
+import { isPlainObject } from '../validate.js';
+
+/** The options of every adapter; an adapter adds its own (`notify`, `prepare`). */
+const SHARED_KEYS = ['dialect', 'allowUnsupportedDbVersion', 'allowUnsupportedDbConfiguration'];
+
+/**
+ * The own options of each adapter that has some: the keys of its `<Lib>OwnOptions` (adapter_types.js), which
+ * dialect.test.js ties to these lists. The other adapters take only the shared ones.
+ */
+export const OWN_KEYS = Object.freeze({
+    pg: /** @type {const} */ (['notify', 'prepare']),
+    postgresJs: /** @type {const} */ (['notify']),
+    drizzle: /** @type {const} */ (['notify']),
+    knex: /** @type {const} */ (['prepare']),
+    sequelize: /** @type {const} */ (['prepare']),
+    mikroOrm: /** @type {const} */ (['prepare']),
+});
 
 /**
  * The checked options of an adapter.
@@ -23,14 +40,25 @@ function listOf(values) {
 }
 
 /**
- * Checks `dialect`, `allowUnsupportedDbVersion` and `allowUnsupportedDbConfiguration` of the options of an adapter.
+ * Checks the keys of the options of an adapter, then `dialect`, `allowUnsupportedDbVersion` and
+ * `allowUnsupportedDbConfiguration`. An unknown key throws, also one set to `undefined` (a setup call).
  * @template {import('../types.js').Dialect} D
  * @param {unknown} options
  * @param {string} where The adapter, for the error.
  * @param {readonly D[]} allowed The dialects of the adapter.
+ * @param {readonly string[]} [ownKeys] The adapter's own options: `notify`, `prepare`.
  * @returns {AdapterDialect<D>}
  */
-export function checkAdapterDialect(options, where, allowed) {
+export function checkAdapterDialect(options, where, allowed, ownKeys = []) {
+    if (isPlainObject(options)) {
+        const keys = new Set([...SHARED_KEYS, ...ownKeys]);
+        const unknown = Object.keys(options).filter(key => !keys.has(key));
+
+        if (unknown.length) {
+            throw new ConfigError(`${where}: unknown options: ${unknown.join(', ')}`);
+        }
+    }
+
     /** @type {{ dialect?: unknown, allowUnsupportedDbVersion?: unknown, allowUnsupportedDbConfiguration?: unknown }} */
     const given = /** @type {any} */ (options) ?? {};
     const dialect = given.dialect;

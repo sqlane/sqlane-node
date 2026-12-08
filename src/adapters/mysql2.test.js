@@ -29,6 +29,16 @@ test.each([
         options: { dialect: 'mysql', allowUnsupportedDbConfiguration: 'yes' },
         message: 'mysql2Adapter: "allowUnsupportedDbConfiguration" must be a boolean',
     },
+    {
+        label: 'an unknown option',
+        options: { dialect: 'mysql', notify: true },
+        message: 'mysql2Adapter: unknown options: notify',
+    },
+    {
+        label: 'an unknown option set to undefined',
+        options: { dialect: 'mysql', dialet: undefined },
+        message: 'mysql2Adapter: unknown options: dialet',
+    },
 ])('$label: a ConfigError', ({ options, message }) => {
     expect(() => mysql2Adapter(pool, /** @type {any} */ (options))).toThrow(new ConfigError(message));
 });

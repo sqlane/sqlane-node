@@ -70,6 +70,18 @@ test.each([
         options: { dialect: 'mysql', allowUnsupportedDbConfiguration: 'yes' },
         message: 'knexAdapter: "allowUnsupportedDbConfiguration" must be a boolean',
     },
+    {
+        label: 'an unknown option',
+        knex: fakeKnex('postgresql', 'pg'),
+        options: { dialect: 'postgres', notify: true },
+        message: 'knexAdapter: unknown options: notify',
+    },
+    {
+        label: 'an unknown option set to undefined',
+        knex: fakeKnex('postgresql', 'pg'),
+        options: { dialect: 'postgres', dialet: undefined },
+        message: 'knexAdapter: unknown options: dialet',
+    },
 ])('$label: a ConfigError', ({ knex, options, message }) => {
     expect(() => knexAdapter(knex, /** @type {any} */ (options))).toThrow(new ConfigError(message));
 });

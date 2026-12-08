@@ -24,12 +24,15 @@ const MAX_WAIT_MS = 10_000;
  */
 
 /**
- * @typedef {object} PrismaAdapterOptions
- * @property {import('../types.js').Dialect} dialect The database of the client: Prisma tells it in no public API.
- * @property {boolean} [allowUnsupportedDbVersion] Runs on a server below the supported minimum, with a warning.
- *     Default: false.
- * @property {boolean} [allowUnsupportedDbConfiguration] MySQL and MariaDB: runs with a `sql_mode` that lacks a required
- *     flag, or has `ALLOW_INVALID_DATES`, with a warning. Never with `NO_BACKSLASH_ESCAPES`. Default: false.
+ * The connections that `enqueue` takes: a Prisma client (a transaction of its own) or the client of an interactive
+ * transaction.
+ * @typedef {PrismaClientLike} PrismaConnection
+ */
+
+/**
+ * The options of the factory: `AdapterSettings` (`dialect`, `allowUnsupportedDbVersion`,
+ * `allowUnsupportedDbConfiguration`).
+ * @typedef {import('../types.js').AdapterSettings} PrismaAdapterOptions
  */
 
 /**
@@ -62,8 +65,8 @@ function isPrismaClient(client) {
  * The adapter for Prisma 7 (MySQL or PostgreSQL). `enqueue` then takes a Prisma client (a transaction of its own) or
  * the client of an interactive transaction (the caller's: the job commits with it).
  * @param {PrismaClientLike} prisma The queue's own Prisma client: claims, leases, results.
- * @param {PrismaAdapterOptions} options
- * @returns {import('../types.js').Adapter<PrismaClientLike>}
+ * @param {PrismaAdapterOptions} options `dialect`: the database of the client: Prisma tells it in no public API.
+ * @returns {import('../types.js').Adapter<PrismaConnection>}
  */
 export function prismaAdapter(prisma, options) {
     if (!isPrismaClient(prisma)) {

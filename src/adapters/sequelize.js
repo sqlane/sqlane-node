@@ -5,8 +5,10 @@
 // the outermost transaction (its `afterCommit` hook), the workers wake at once. With CLS (`Sequelize.useCLS()`), an
 // instance means its CLS transaction, if one runs: as for the queries of Sequelize.
 import { ConfigError } from '../errors.js';
-import { checkAdapterDialect, matchLibraryDialect } from './dialect.js';
+import { checkAdapterDialect, matchLibraryDialect, OWN_KEYS } from './dialect.js';
 import { mariadbExecutor, mysql2Executor, pgExecutor } from './executors.js';
+
+/** @import { SequelizeOwnOptions } from './adapter_types.js' */
 
 /**
  * A Sequelize instance, as far as the adapter reads it.
@@ -27,16 +29,9 @@ import { mariadbExecutor, mysql2Executor, pgExecutor } from './executors.js';
  */
 
 /**
- * @typedef {object} SequelizeAdapterOptions
- * @property {import('../types.js').Dialect} dialect The database: `'mysql'` or `'mariadb'` with the "mysql" dialect of
- *     Sequelize (mysql2), `'mariadb'` with its "mariadb" dialect, `'postgres'` with its "postgres" dialect.
- * @property {boolean} [allowUnsupportedDbVersion] Runs on a server below the supported minimum, with a warning.
- *     Default: false.
- * @property {boolean} [allowUnsupportedDbConfiguration] MySQL and MariaDB: runs with a `sql_mode` that lacks a required
- *     flag, or has `ALLOW_INVALID_DATES`, with a warning. Never with `NO_BACKSLASH_ESCAPES`. Default: false.
- * @property {boolean} [prepare] The "postgres" dialect: named prepared statements, each SQL text parsed and planned
- *     once per connection. Opt-in: not behind a pooler in transaction mode without prepared statement support
- *     (PgBouncer before 1.21). Default: false.
+ * The options of the factory: `AdapterSettings` (`dialect`, `allowUnsupportedDbVersion`,
+ * `allowUnsupportedDbConfiguration`), and its own (`prepare`).
+ * @typedef {import('../types.js').AdapterSettings & SequelizeOwnOptions} SequelizeAdapterOptions
  */
 
 /**
@@ -101,8 +96,9 @@ function checkSequelize(sequelize) {
  * of its own) or a Sequelize transaction, also nested (the caller's: the job commits with it).
  * @param {SequelizeLike} sequelize The queue's own Sequelize instance: claims, leases, results. A small pool of its
  *     own is best.
- * @param {SequelizeAdapterOptions} options `{ dialect }`. The "postgres" dialect: `{ prepare: true }`, named prepared
- *     statements.
+ * @param {SequelizeAdapterOptions} options `dialect`: `'mysql'` or `'mariadb'` with the "mysql" dialect of Sequelize
+ *     (mysql2), `'mariadb'` with its "mariadb" dialect, `'postgres'` with its "postgres" dialect. The "postgres"
+ *     dialect: `{ prepare: true }`, named prepared statements.
  * @returns {import('../types.js').Adapter<SequelizeConnection>}
  */
 export function sequelizeAdapter(sequelize, options) {
@@ -120,7 +116,7 @@ export function sequelizeAdapter(sequelize, options) {
         );
     }
 
-    const checked = checkAdapterDialect(options, 'sequelizeAdapter', ['mysql', 'mariadb', 'postgres']);
+    const checked = checkAdapterDialect(options, 'sequelizeAdapter', ['mysql', 'mariadb', 'postgres'], OWN_KEYS.sequelize);
     const dialect = matchLibraryDialect(
         checked.dialect,
         DIALECTS_BY_SEQUELIZE_DIALECT[sequelizeDialect],

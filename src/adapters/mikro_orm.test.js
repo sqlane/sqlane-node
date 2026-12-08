@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest';
-import { ConfigError } from '../errors.js';
+import { createSqlane } from '../create_sqlane.js';
+import { defineLane } from '../define_lane.js';
+import { ConfigError, InvalidParamsError } from '../errors.js';
 import { mikroOrmAdapter } from './mikro_orm.js';
 
 function method() {}
@@ -62,6 +64,18 @@ test.each([
         em: fakeEntityManager(),
         options: { dialect: 'mysql', allowUnsupportedDbConfiguration: 'yes' },
         message: 'mikroOrmAdapter: "allowUnsupportedDbConfiguration" must be a boolean',
+    },
+    {
+        label: 'an unknown option',
+        em: fakeEntityManager(),
+        options: { dialect: 'mysql', notify: true },
+        message: 'mikroOrmAdapter: unknown options: notify',
+    },
+    {
+        label: 'an unknown option set to undefined',
+        em: fakeEntityManager(),
+        options: { dialect: 'mysql', dialet: undefined },
+        message: 'mikroOrmAdapter: unknown options: dialet',
     },
 ])('$label: a ConfigError', ({ em, options, message }) => {
     expect(() => mikroOrmAdapter(em, /** @type {any} */ (options))).toThrow(message);
@@ -187,3 +201,31 @@ test('{ prepare: true } on MikroORM 7.2: accepted', () => {
 
     expect(mikroOrmAdapter(em, { dialect: 'postgres', prepare: true }).dialect).toBe('postgres');
 });
+
+const report = defineLane({ name: 'report' });
+const NOT_ENTITY_MANAGER = 'mikroOrmAdapter: "connection" must be a MikroORM EntityManager';
+
+test.each([
+    ['enqueue', (/** @type {any} */ sqlane, /** @type {any} */ connection) => sqlane.enqueue({ connection, lane: report, payload: {} })],
+    ['jobs.retry', (/** @type {any} */ sqlane, /** @type {any} */ connection) => sqlane.jobs.retry({
+        connection,
+        jobIds: ['01J00000000000000000000000'],
+    })],
+    ['lanes.pauseGlobally', (/** @type {any} */ sqlane, /** @type {any} */ connection) => sqlane.lanes.pauseGlobally({
+        connection,
+        lane: report,
+    })],
+    ['schedules.create', (/** @type {any} */ sqlane, /** @type {any} */ connection) => sqlane.schedules.create({
+        connection,
+        schedule: { lane: report, key: 'nightly', timing: { cron: '0 3 * * *' }, payload: {} },
+    })],
+].flatMap(([where, call]) => [{}, { query: method }, 'em'].map(connection => ({ where, call, connection }))))(
+    '$where with the connection $connection, not an EntityManager: an InvalidParamsError',
+    async ({ call, connection }) => {
+        const sqlane = createSqlane({ adapter: mikroOrmAdapter(fakeEntityManager(), { dialect: 'postgres' }) });
+        const rejection = (async () => /** @type {any} */ (call)(sqlane, connection))();
+
+        await expect(rejection).rejects.toThrow(new InvalidParamsError(NOT_ENTITY_MANAGER));
+        await expect(rejection).rejects.toBeInstanceOf(InvalidParamsError);
+    },
+);

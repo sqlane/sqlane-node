@@ -4,7 +4,9 @@
 // the adapter uses the instance that it gets, and checks what it uses. postgres.js has no after-commit hook: after an
 // enqueue in a transaction, sqlane re-probes; with `{ notify: true }`, NOTIFY wakes the workers at the commit.
 import { ConfigError } from '../errors.js';
-import { checkAdapterDialect } from './dialect.js';
+import { checkAdapterDialect, OWN_KEYS } from './dialect.js';
+
+/** @import { PostgresJsOwnOptions } from './adapter_types.js' */
 
 /**
  * The `sql` of postgres.js: a pool, a transaction or a reserved connection, as far as the adapter reads it.
@@ -27,14 +29,9 @@ import { checkAdapterDialect } from './dialect.js';
  */
 
 /**
- * @typedef {object} PostgresJsAdapterOptions
- * @property {'postgres'} dialect The database: PostgreSQL 15 or later.
- * @property {boolean} [allowUnsupportedDbVersion] Runs on a server below the supported minimum, with a warning.
- *     Default: false.
- * @property {boolean} [allowUnsupportedDbConfiguration] MySQL and MariaDB: runs with a `sql_mode` that lacks a required
- *     flag, or has `ALLOW_INVALID_DATES`, with a warning. Never with `NO_BACKSLASH_ESCAPES`. Default: false.
- * @property {boolean} [notify] Hints by LISTEN/NOTIFY: `pg_notify` in the enqueue transaction, delivered on commit.
- *     Default: false.
+ * The options of the factory: `AdapterSettings` (`dialect`, `allowUnsupportedDbVersion`,
+ * `allowUnsupportedDbConfiguration`), and its own (`notify`).
+ * @typedef {import('../types.js').AdapterSettings<'postgres'> & PostgresJsOwnOptions} PostgresJsAdapterOptions
  */
 
 /**
@@ -88,7 +85,7 @@ function transformsResults(transform) {
  * a transaction (the caller's: the job commits with it).
  * @param {PostgresJsSql} sql The queue's own `postgres(…)`: claims, leases, results. A small pool of its own is best,
  *     without a `transform` of results (sqlane reads its own columns).
- * @param {PostgresJsAdapterOptions} options
+ * @param {PostgresJsAdapterOptions} options `dialect`: `'postgres'`, PostgreSQL 15 or later.
  * @returns {import('../types.js').Adapter<PostgresJsConnection>}
  */
 export function postgresJsAdapter(sql, options) {
@@ -104,6 +101,7 @@ export function postgresJsAdapter(sql, options) {
         options,
         'postgresJsAdapter',
         ['postgres'],
+        OWN_KEYS.postgresJs,
     );
     const begin = /** @type {NonNullable<PostgresJsSql['begin']>} */ (sql.begin);
 
