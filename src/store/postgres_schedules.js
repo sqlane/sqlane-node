@@ -4,7 +4,7 @@ import { runDatabaseFire, runFire } from './fire_slots.js';
 import { fairGroupColumn, toJobInput } from './postgres_enqueue.js';
 import { hasLabels, rebuildLabels } from './schedule_labels.js';
 import { copyColumns, definitionOf, runRegister } from './schedule_rows.js';
-import { epochMs as sqlEpochMs, msOrNull } from './schedule_sql.js';
+import { epochMs as sqlEpochMs, msOrNull, skipReadCap } from './schedule_sql.js';
 
 const NOW_MS = 'floor(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint';
 const NOW = 'date_trunc(\'milliseconds\', clock_timestamp())';
@@ -448,6 +448,49 @@ export async function readDatabaseLanes(executor, p, lanes) {
     return {
         dbNowMs: rows.length ? Number(rows[0].db_now_ms) : null,
         lanes: rows.map(row => ({ lane: String(row.lane), fireAtMs: Number(row.fire_at_ms) })),
+    };
+}
+
+/**
+ * The soonest `fire_at` of the database-defined schedules of every lane that has a row that fires, of this runner or
+ * not, without a list of lanes: a recursive CTE skips from one lane with database-defined rows to the next on
+ * (defined_in, lane, fire_at), one descent per lane, and takes the lane's first entry. `fire_at` sorts NULLs last: the
+ * soonest, or NULL when the lane has no row that fires (all paused), which is left out. No `fire_at IS NOT NULL` in the
+ * descent: after `lane >`, PostgreSQL before 18 walks a lane's NULL entries one by one, here only the first. The cap
+ * counts the lanes stepped on, paused ones too. A descent costs about 4 of those of readDatabaseLanes: worth it up to a
+ * quarter of the handled lanes. The cap is a literal: with a `$n` limit, PostgreSQL plans the prepared statement again
+ * at each read.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {number} handled The lanes that the runner reads.
+ * @returns {Promise<{ dbNowMs: number | null, lanes: { lane: string, fireAtMs: number }[] } | null>} Null: more lanes
+ *     than the cap of `handled`.
+ */
+export async function readAllDatabaseLanes(executor, p, handled) {
+    const cap = skipReadCap(handled / 4);
+    const rows = await executor.query(`
+        WITH RECURSIVE d(lane, fire_at) AS (
+            (SELECT s.lane, s.fire_at FROM ${p}schedules AS s
+              WHERE s.defined_in = 'database' ORDER BY s.lane, s.fire_at LIMIT 1)
+            UNION ALL
+            SELECT n.lane, n.fire_at FROM d CROSS JOIN LATERAL (
+                SELECT s.lane, s.fire_at FROM ${p}schedules AS s
+                 WHERE s.defined_in = 'database' AND s.lane > d.lane
+                 ORDER BY s.lane, s.fire_at LIMIT 1
+            ) AS n
+        )
+        SELECT d.lane, ${epochMs('d.fire_at')} AS fire_at_ms, ${NOW_MS} AS db_now_ms FROM d LIMIT ${cap + 1}
+    `, []);
+
+    if (rows.length > cap) {
+        return null;
+    }
+
+    return {
+        dbNowMs: rows.length ? Number(rows[0].db_now_ms) : null,
+        lanes: rows.flatMap(row => (row.fire_at_ms === null
+            ? []
+            : [{ lane: String(row.lane), fireAtMs: Number(row.fire_at_ms) }])),
     };
 }
 

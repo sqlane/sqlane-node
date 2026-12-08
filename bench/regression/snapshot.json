@@ -176,8 +176,8 @@
                 "max": 0
             },
             "blocks": {
-                "min": 20000,
-                "max": 20000
+                "min": 20,
+                "max": 22
             }
         },
         "schedule_end": {
@@ -562,8 +562,8 @@
         "idle_poll": {
             "operations": 10,
             "statements": {
-                "min": 20,
-                "max": 20
+                "min": 10,
+                "max": 10
             },
             "rows": {
                 "min": 0,
@@ -759,8 +759,8 @@
         "idle_poll": {
             "operations": 10,
             "statements": {
-                "min": 20,
-                "max": 20
+                "min": 10,
+                "max": 10
             },
             "rows": {
                 "min": 0,
@@ -964,8 +964,8 @@
                 "max": 0
             },
             "blocks": {
-                "min": 20000,
-                "max": 20000
+                "min": 20,
+                "max": 20
             }
         },
         "schedule_end": {

@@ -6,7 +6,7 @@ import { insertJobsMysql } from './mysql_enqueue.js';
 import { hasLabels, rebuildLabels } from './schedule_labels.js';
 import { copyColumns, definitionOf, runRegister } from './schedule_rows.js';
 import { problemOf } from './postgres_schedules.js';
-import { epochMs as sqlEpochMs, msOrNull } from './schedule_sql.js';
+import { epochMs as sqlEpochMs, msOrNull, skipReadCap } from './schedule_sql.js';
 
 const NOW_MS = sqlEpochMs('mysql', 'UTC_TIMESTAMP(3)');
 const epochMs = (/** @type {string} */ column) => sqlEpochMs('mysql', column);
@@ -490,6 +490,36 @@ export function readDatabaseLanesBy(maxLanes) {
 
 /** MySQL: no conversion of an `IN` list; its range optimizer takes thousands of values */
 export const readDatabaseLanes = readDatabaseLanesBy(Infinity);
+
+/**
+ * The soonest `fire_at` of the database-defined schedules of every lane that has a row that fires, of this runner or
+ * not, without a list of lanes: a loose index scan of (defined_in, lane, fire_at), one dive per such lane. A dive costs
+ * about a quarter of one of readDatabaseLanes (which sends and parses the list): worth it up to 4 times the handled
+ * lanes. The cap is a literal, as the other limits.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {number} handled The lanes that the runner reads.
+ * @returns {Promise<{ dbNowMs: number | null, lanes: { lane: string, fireAtMs: number }[] } | null>} Null: more lanes
+ *     than the cap of `handled`.
+ */
+export async function readAllDatabaseLanes(executor, p, handled) {
+    const cap = skipReadCap(handled * 4);
+    const rows = await executor.query(`
+        SELECT lane, ${epochMs('MIN(fire_at)')} AS fire_at_ms, ${NOW_MS} AS db_now_ms
+          FROM ${p}schedules FORCE INDEX (${p}schedules_firing)
+         WHERE defined_in = 'database' AND fire_at IS NOT NULL
+         GROUP BY defined_in, lane LIMIT ${cap + 1}
+    `, []);
+
+    if (rows.length > cap) {
+        return null;
+    }
+
+    return {
+        dbNowMs: rows.length ? Number(rows[0].db_now_ms) : null,
+        lanes: rows.map(row => ({ lane: String(row.lane), fireAtMs: Number(row.fire_at_ms) })),
+    };
+}
 
 /**
  * Inserts the missing coverage rows of scopes, covered from the database time.

@@ -4,6 +4,7 @@ import { fireDatabaseSlotsWith, fireSlotsWith, readDatabaseLanesBy } from './mys
 
 export {
     insertCoverage,
+    readAllDatabaseLanes,
     readSchedules,
     registerSchedules,
     stampCoverage,

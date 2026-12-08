@@ -103,6 +103,24 @@ export declare function readDatabaseLanesBy(maxLanes: number): ReadDatabaseLanes
 /** MySQL: no conversion of an `IN` list; its range optimizer takes thousands of values */
 export declare const readDatabaseLanes: ReadDatabaseLanes;
 /**
+ * The soonest `fire_at` of the database-defined schedules of every lane that has a row that fires, of this runner or
+ * not, without a list of lanes: a loose index scan of (defined_in, lane, fire_at), one dive per such lane. A dive costs
+ * about a quarter of one of readDatabaseLanes (which sends and parses the list): worth it up to 4 times the handled
+ * lanes. The cap is a literal, as the other limits.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {number} handled The lanes that the runner reads.
+ * @returns {Promise<{ dbNowMs: number | null, lanes: { lane: string, fireAtMs: number }[] } | null>} Null: more lanes
+ *     than the cap of `handled`.
+ */
+export declare function readAllDatabaseLanes(executor: Executor, p: string, handled: number): Promise<{
+    dbNowMs: number | null;
+    lanes: {
+        lane: string;
+        fireAtMs: number;
+    }[];
+} | null>;
+/**
  * Inserts the missing coverage rows of scopes, covered from the database time.
  * @param {Executor} executor
  * @param {string} p

@@ -7,6 +7,13 @@ export type Family = 'postgres' | 'mysql';
  */
 export declare function epochMs(family: Family, column: string): string;
 /**
+ * The most lanes of a read of every lane with database-defined schedules (readAllDatabaseLanes): `ideal` rounded down
+ * to a power of two, 16 or more. One SQL text per power of two: a few prepared statements.
+ * @param {number} ideal
+ * @returns {number}
+ */
+export declare const skipReadCap: (ideal: number) => number;
+/**
  * @param {unknown} value Milliseconds, as a driver returns them (a string for a bigint), or null.
  * @returns {number | null}
  */
