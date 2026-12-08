@@ -32,6 +32,16 @@ test.each([
         options: { dialect: 'mysql', allowUnsupportedDbConfiguration: 'yes' },
         message: '"allowUnsupportedDbConfiguration" must be a boolean',
     },
+    {
+        label: 'an unknown option',
+        options: { dialect: 'mysql', prepare: true },
+        message: 'unknown options: prepare',
+    },
+    {
+        label: 'an unknown option set to undefined',
+        options: { dialect: 'mysql', dialet: undefined },
+        message: 'unknown options: dialet',
+    },
 ])('$label: a ConfigError', ({ options, message }) => {
     expect(() => kyselyAdapter(fakeKysely(), /** @type {any} */ (options))).toThrow(`kyselyAdapter: ${message}`);
 });

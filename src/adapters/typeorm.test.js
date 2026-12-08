@@ -93,6 +93,18 @@ test.each([
         options: { dialect: 'mysql', allowUnsupportedDbConfiguration: 'yes' },
         message: 'typeOrmAdapter: "allowUnsupportedDbConfiguration" must be a boolean',
     },
+    {
+        label: 'an unknown option',
+        type: 'postgres',
+        options: { dialect: 'postgres', prepare: true },
+        message: 'typeOrmAdapter: unknown options: prepare',
+    },
+    {
+        label: 'an unknown option set to undefined',
+        type: 'postgres',
+        options: { dialect: 'postgres', dialet: undefined },
+        message: 'typeOrmAdapter: unknown options: dialet',
+    },
 ])('$label: a ConfigError', ({ type, options, message }) => {
     expect(() => typeOrmAdapter(fakeDataSource(type), /** @type {any} */ (options))).toThrow(new ConfigError(message));
 });

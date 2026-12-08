@@ -2,12 +2,15 @@
 // of sqlane runs on the raw driver connection under knex (mysql2, mariadb or pg): knex does not run it, nor log it. No
 // import of knex: the adapter uses the instance it gets, and checks what it uses.
 import { ConfigError } from '../errors.js';
-import { checkAdapterDialect, matchLibraryDialect } from './dialect.js';
+import { checkAdapterDialect, matchLibraryDialect, OWN_KEYS } from './dialect.js';
 import { mariadbExecutor, pgExecutor } from './executors.js';
+import { knexDriverOf } from './knex_driver.js';
+
+/** @import { Executor } from '../types.js' */
+/** @import { KnexOwnOptions, ToExecutor } from './adapter_types.js' */
 
 /** @typedef {import('knex').Knex} Knex */
 /** @typedef {import('knex').Knex.Transaction} KnexTransaction */
-/** @typedef {import('../types.js').Executor} Executor */
 
 /**
  * The connections that `enqueue` takes: a knex instance (a transaction of its own) or a knex transaction.
@@ -15,21 +18,9 @@ import { mariadbExecutor, pgExecutor } from './executors.js';
  */
 
 /**
- * @typedef {object} KnexAdapterOptions
- * @property {import('../types.js').Dialect} dialect The database: `'mysql'` or `'mariadb'` with the mysql2 client,
- *     `'mariadb'` with the mariadb client, `'postgres'` with the pg client.
- * @property {boolean} [allowUnsupportedDbVersion] Runs on a server below the supported minimum, with a warning.
- *     Default: false.
- * @property {boolean} [allowUnsupportedDbConfiguration] MySQL and MariaDB: runs with a `sql_mode` that lacks a required
- *     flag, or has `ALLOW_INVALID_DATES`, with a warning. Never with `NO_BACKSLASH_ESCAPES`. Default: false.
- * @property {boolean} [prepare] pg: named prepared statements, each SQL text parsed and planned once per connection.
- *     Opt-in: not behind a pooler in transaction mode without prepared statement support (PgBouncer before 1.21).
- *     Default: false.
- */
-
-/**
- * Runs sqlane's SQL on a raw driver connection of knex.
- * @typedef {(connection: any) => Executor} ToExecutor
+ * The options of the factory: `AdapterSettings` (`dialect`, `allowUnsupportedDbVersion`,
+ * `allowUnsupportedDbConfiguration`), and its own (`prepare`).
+ * @typedef {import('../types.js').AdapterSettings & KnexOwnOptions} KnexAdapterOptions
  */
 
 /** @type {ToExecutor} A mysql2 connection, of its callback API: knex uses that one. */
@@ -98,46 +89,13 @@ function executorOf(knex, toExecutor) {
 }
 
 /**
- * The driver of a knex instance, and the dialects that it can run.
- * @param {Knex} knex
- * @param {string} where The adapter, for the error.
- * @returns {{ driverName: 'mysql2' | 'mariadb' | 'pg', dialects: import('../types.js').Dialect[] }}
- */
-export function knexDriverOf(knex, where) {
-    const client = /** @type {{ dialect?: unknown, driverName?: unknown, acquireConnection?: unknown } | undefined} */ (
-        knex?.client
-    );
-
-    if (typeof knex?.transaction !== 'function' || typeof client?.acquireConnection !== 'function') {
-        throw new ConfigError(`${where}: expects a knex instance (knex 3)`);
-    }
-
-    if (client.dialect === 'mysql' && client.driverName === 'mysql2') {
-        return { driverName: 'mysql2', dialects: ['mysql', 'mariadb'] };
-    }
-
-    // The mariadb client of knex (and of MikroORM 6): MariaDB, on the callback API of the mariadb driver
-    if (client.dialect === 'mysql' && client.driverName === 'mariadb') {
-        return { driverName: 'mariadb', dialects: ['mariadb'] };
-    }
-
-    if (client.dialect === 'postgresql' && client.driverName === 'pg') {
-        return { driverName: 'pg', dialects: ['postgres'] };
-    }
-
-    throw new ConfigError(
-        `${where}: the client of knex must be "mysql2", "mariadb" or "pg", not ${JSON.stringify(client.driverName ?? null)}`,
-    );
-}
-
-/**
  * @param {Knex} knex
  * @param {KnexAdapterOptions} options
  * @returns {import('./dialect.js').AdapterDialect<import('../types.js').Dialect> & { toExecutor: ToExecutor }}
  */
 function resolveDriver(knex, options) {
     const { driverName, dialects } = knexDriverOf(knex, 'knexAdapter');
-    const checked = checkAdapterDialect(options, 'knexAdapter', ['mysql', 'mariadb', 'postgres']);
+    const checked = checkAdapterDialect(options, 'knexAdapter', ['mysql', 'mariadb', 'postgres'], OWN_KEYS.knex);
     const dialect = matchLibraryDialect(
         checked.dialect,
         dialects,
@@ -170,7 +128,8 @@ function resolveDriver(knex, options) {
  * knex transaction (the caller's: the job commits with it). After the commit of the outermost transaction, the
  * processes wake at once.
  * @param {Knex} knex The queue's own knex: claims, leases, results. A small pool of its own is best.
- * @param {KnexAdapterOptions} options `{ dialect }`. pg: `{ prepare: true }`, named prepared statements.
+ * @param {KnexAdapterOptions} options `dialect`: `'mysql'` or `'mariadb'` with the mysql2 client, `'mariadb'` with the
+ *     mariadb client, `'postgres'` with the pg client. pg: `{ prepare: true }`, named prepared statements.
  * @returns {import('../types.js').Adapter<KnexConnection>}
  */
 export function knexAdapter(knex, options) {

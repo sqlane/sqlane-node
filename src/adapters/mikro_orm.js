@@ -5,11 +5,14 @@
 // runs on the pg pool under Kysely, as the pg adapter). No import of MikroORM: the adapter uses the EntityManager that
 // it gets, and checks it. After the commit of the outermost transaction, the workers wake at once: knex resolves its
 // transaction (MikroORM 6), MikroORM 7 dispatches `afterTransactionCommit`.
-import { ConfigError } from '../errors.js';
-import { checkAdapterDialect, matchLibraryDialect } from './dialect.js';
-import { knexAdapter, knexDriverOf } from './knex.js';
+import { ConfigError, InvalidParamsError } from '../errors.js';
+import { checkAdapterDialect, matchLibraryDialect, OWN_KEYS } from './dialect.js';
+import { knexAdapter } from './knex.js';
+import { knexDriverOf } from './knex_driver.js';
 import { kyselyAdapter } from './kysely.js';
 import { pgAdapter } from './pg.js';
+
+/** @import { MikroOrmOwnOptions } from './adapter_types.js' */
 
 /**
  * A MikroORM EntityManager, as far as the adapter reads it.
@@ -23,17 +26,14 @@ import { pgAdapter } from './pg.js';
  */
 
 /**
- * @typedef {object} MikroOrmAdapterOptions
- * @property {import('../types.js').Dialect} dialect The database: `'mysql'` or `'mariadb'` with `@mikro-orm/mysql`,
- *     `'mariadb'` with `@mikro-orm/mariadb`, `'postgres'` with `@mikro-orm/postgresql`.
- * @property {boolean} [allowUnsupportedDbVersion] Runs on a server below the supported minimum, with a warning.
- *     Default: false.
- * @property {boolean} [allowUnsupportedDbConfiguration] MySQL and MariaDB: runs with a `sql_mode` that lacks a required
- *     flag, or has `ALLOW_INVALID_DATES`, with a warning. Never with `NO_BACKSLASH_ESCAPES`. Default: false.
- * @property {boolean} [prepare] PostgreSQL: named prepared statements, each SQL text parsed and planned once per
- *     connection. MikroORM 6: all of sqlane's SQL. MikroORM 7.2+: the queue's own SQL, on the pg pool under Kysely
- *     (an enqueue runs through Kysely, unnamed). Opt-in: not behind a pooler in transaction mode without prepared
- *     statement support (PgBouncer before 1.21). Default: false.
+ * The connections that `enqueue` takes: an EntityManager (in a transaction, or a transaction of its own).
+ * @typedef {EntityManagerLike} MikroOrmConnection
+ */
+
+/**
+ * The options of the factory: `AdapterSettings` (`dialect`, `allowUnsupportedDbVersion`,
+ * `allowUnsupportedDbConfiguration`), and its own (`prepare`).
+ * @typedef {import('../types.js').AdapterSettings & MikroOrmOwnOptions} MikroOrmAdapterOptions
  */
 
 /** @type {WeakMap<object, (() => void)[]>} The wakes of MikroORM 7 transactions, by transaction, until their commit */
@@ -177,8 +177,9 @@ function lazyExecutor(getExecutor) {
  * transaction (a transaction of its own).
  * @param {EntityManagerLike} em The EntityManager of the queue's own MikroORM: claims, leases, results
  *     (`MikroORM.init()`). A small pool of its own is best.
- * @param {MikroOrmAdapterOptions} options
- * @returns {import('../types.js').Adapter<EntityManagerLike>}
+ * @param {MikroOrmAdapterOptions} options `dialect`: `'mysql'` or `'mariadb'` with `@mikro-orm/mysql`, `'mariadb'` with
+ *     `@mikro-orm/mariadb`, `'postgres'` with `@mikro-orm/postgresql`.
+ * @returns {import('../types.js').Adapter<MikroOrmConnection>}
  */
 export function mikroOrmAdapter(em, options) {
     const found = isEntityManager(em) ? majorOf(em) : null;
@@ -192,6 +193,7 @@ export function mikroOrmAdapter(em, options) {
         options,
         'mikroOrmAdapter',
         ['mysql', 'mariadb', 'postgres'],
+        OWN_KEYS.mikroOrm,
     );
 
     if (options.prepare && dialect !== 'postgres') {
@@ -225,7 +227,7 @@ export function mikroOrmAdapter(em, options) {
      */
     function transactionOf(connection) {
         if (!isEntityManager(connection)) {
-            throw new ConfigError('mikroOrmAdapter: enqueue expects a MikroORM EntityManager');
+            throw new InvalidParamsError('mikroOrmAdapter: "connection" must be a MikroORM EntityManager');
         }
 
         return connection.getTransactionContext();

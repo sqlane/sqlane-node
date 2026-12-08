@@ -98,6 +98,18 @@ test.each([
         options: { dialect: 'mysql', allowUnsupportedDbConfiguration: 'yes' },
         message: 'drizzleAdapter: "allowUnsupportedDbConfiguration" must be a boolean',
     },
+    {
+        label: 'an unknown option',
+        db: fakeDb('NodePgSession', pgPool),
+        options: { dialect: 'postgres', prepare: true },
+        message: 'drizzleAdapter: unknown options: prepare',
+    },
+    {
+        label: 'an unknown option set to undefined',
+        db: fakeDb('NodePgSession', pgPool),
+        options: { dialect: 'postgres', dialet: undefined },
+        message: 'drizzleAdapter: unknown options: dialet',
+    },
 ])('$label: a ConfigError', ({ db, options, message }) => {
     expect(() => drizzleAdapter(db, /** @type {any} */ (options))).toThrow(new ConfigError(message));
 });

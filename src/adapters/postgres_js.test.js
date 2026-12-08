@@ -46,6 +46,16 @@ test.each([
         options: { dialect: 'postgres', allowUnsupportedDbConfiguration: 'no' },
         message: '"allowUnsupportedDbConfiguration" must be a boolean',
     },
+    {
+        label: 'an unknown option',
+        options: { dialect: 'postgres', prepare: true },
+        message: 'postgresJsAdapter: unknown options: prepare',
+    },
+    {
+        label: 'an unknown option set to undefined',
+        options: { dialect: 'postgres', dialet: undefined },
+        message: 'postgresJsAdapter: unknown options: dialet',
+    },
 ])('$label: a ConfigError', ({ options, message }) => {
     expect(() => postgresJsAdapter(fakeSql(), /** @type {any} */ (options))).toThrow(message);
 });

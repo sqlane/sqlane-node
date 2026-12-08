@@ -42,6 +42,7 @@ import type {
     SchemaNotReadyReason,
     SqlaneErrorCode,
     Adapter,
+    AdapterSettings,
     BlockedOn,
     BulkIgnoredJob,
     EnqueueResult,
@@ -56,6 +57,7 @@ import type {
     DeclaredPayload,
     ErrorEvent,
     ErrorOperation,
+    Executor,
     ExponentialBackoff,
     FixedBackoff,
     JobEvent,
@@ -131,6 +133,37 @@ import type {
     ScheduleUpsertParams,
     ScheduleWriteResult,
 } from '@sqlane/core';
+import {
+    knexAdapter,
+    // @ts-expect-error an internal of the adapter: not exported
+    knexDriverOf,
+} from '@sqlane/core/adapter-knex';
+import type {
+    KnexAdapterOptions,
+    KnexConnection,
+    // @ts-expect-error an internal of the adapter: not exported
+    ToExecutor,
+    // @ts-expect-error from the root only
+    Executor as KnexExecutor,
+} from '@sqlane/core/adapter-knex';
+import type {
+    KyselyAdapterOptions,
+    // @ts-expect-error from the root only
+    Executor as KyselyExecutor,
+} from '@sqlane/core/adapter-kysely';
+import type { EntityManagerLike, MikroOrmAdapterOptions, MikroOrmConnection } from '@sqlane/core/adapter-mikro-orm';
+import type { Mysql2AdapterOptions } from '@sqlane/core/adapter-mysql2';
+import type { PgAdapterOptions } from '@sqlane/core/adapter-pg';
+import type { PrismaAdapterOptions, PrismaClientLike, PrismaConnection } from '@sqlane/core/adapter-prisma';
+import type {
+    TypeOrmAdapterOptions,
+    // @ts-expect-error an internal of the adapter: not exported
+    StructuredResult,
+    // @ts-expect-error an internal of the adapter: not exported
+    ManagerLike,
+    // @ts-expect-error an internal of the adapter: not exported
+    QueryRunnerLike,
+} from '@sqlane/core/adapter-typeorm';
 
 // Every SqlaneError code narrows in a switch; the classes of a schema that is not ready and of a call order
 export function errorCodes(caught: unknown) {
@@ -383,6 +416,34 @@ export function nowExported(blockedOn: BlockedOn, ignored: BulkIgnoredJob, issue
     expectTypeOf(issue).toExtend<string>();
     expectTypeOf(blockedOn.type).toEqualTypeOf<'concurrency' | 'rate'>();
     log({ backoffs, next, keyOptions, declared }, 'named');
+}
+
+// AdapterSettings in every <Lib>AdapterOptions; the connection types of Prisma and MikroORM;
+// Adapter and Executor from the root (opaque)
+export function adapterTypes(adapter: Adapter<Pool>, executor: Executor) {
+    expectTypeOf<PgAdapterOptions>().toExtend<AdapterSettings<'postgres'>>();
+    expectTypeOf<Mysql2AdapterOptions>().toExtend<AdapterSettings<'mysql' | 'mariadb'>>();
+    expectTypeOf<KnexAdapterOptions>().toExtend<AdapterSettings>();
+    expectTypeOf<KyselyAdapterOptions>().toEqualTypeOf<AdapterSettings>();
+    expectTypeOf<TypeOrmAdapterOptions>().toEqualTypeOf<AdapterSettings>();
+    expectTypeOf<PrismaAdapterOptions>().toEqualTypeOf<AdapterSettings>();
+    expectTypeOf<MikroOrmAdapterOptions>().toExtend<AdapterSettings>();
+    expectTypeOf<PrismaConnection>().toEqualTypeOf<PrismaClientLike>();
+    expectTypeOf<MikroOrmConnection>().toEqualTypeOf<EntityManagerLike>();
+    expectTypeOf<AdapterSettings>().toEqualTypeOf<{
+        dialect: 'mysql' | 'mariadb' | 'postgres';
+        allowUnsupportedDbVersion?: boolean;
+        allowUnsupportedDbConfiguration?: boolean;
+    }>();
+
+    const settings: AdapterSettings<'postgres'> = { dialect: 'postgres', allowUnsupportedDbVersion: true };
+    // @ts-expect-error pg takes only 'postgres'
+    const mysql: PgAdapterOptions = { dialect: 'mysql' };
+    const knexConnection: KnexConnection | null = null;
+
+    void [adapter, executor, settings, mysql, knexConnection, knexAdapter];
+    void [knexDriverOf, {} as ToExecutor, {} as KnexExecutor, {} as KyselyExecutor, {} as StructuredResult,
+        {} as ManagerLike, {} as QueryRunnerLike];
 }
 
 // The outputs: attemptsMade; a limit key as { limit, key } everywhere; lanes.stats()

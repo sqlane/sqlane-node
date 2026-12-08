@@ -36,6 +36,16 @@ test.each([
         options: { dialect: 'mysql', allowUnsupportedDbConfiguration: 1 },
         message: '"allowUnsupportedDbConfiguration" must be a boolean',
     },
+    {
+        label: 'an unknown option',
+        options: { dialect: 'mysql', notify: true },
+        message: 'unknown options: notify',
+    },
+    {
+        label: 'an unknown option set to undefined',
+        options: { dialect: 'mysql', dialet: undefined },
+        message: 'unknown options: dialet',
+    },
 ])('$label: a ConfigError', ({ options, message }) => {
     expect(() => prismaAdapter(fakePrisma(), /** @type {any} */ (options))).toThrow(`prismaAdapter: ${message}`);
 });

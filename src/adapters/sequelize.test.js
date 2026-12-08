@@ -85,6 +85,18 @@ test.each([
         options: { dialect: 'mysql', allowUnsupportedDbConfiguration: 'yes' },
         message: 'sequelizeAdapter: "allowUnsupportedDbConfiguration" must be a boolean',
     },
+    {
+        label: 'an unknown option',
+        sequelize: fakeSequelize('postgres', '6.37.8'),
+        options: { dialect: 'postgres', notify: true },
+        message: 'sequelizeAdapter: unknown options: notify',
+    },
+    {
+        label: 'an unknown option set to undefined',
+        sequelize: fakeSequelize('postgres', '6.37.8'),
+        options: { dialect: 'postgres', dialet: undefined },
+        message: 'sequelizeAdapter: unknown options: dialet',
+    },
 ])('$label: a ConfigError', ({ sequelize, options, message }) => {
     expect(() => sequelizeAdapter(sequelize, /** @type {any} */ (options))).toThrow(new ConfigError(message));
 });

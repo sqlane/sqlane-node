@@ -8,13 +8,9 @@ import { mysql2Executor as toExecutor } from './executors.js';
  */
 
 /**
- * @typedef {object} Mysql2AdapterOptions
- * @property {'mysql' | 'mariadb'} dialect The database: MySQL 8.4 or later, or MariaDB 10.11 or later. mysql2 speaks
- *     to both, so the app tells which.
- * @property {boolean} [allowUnsupportedDbVersion] Runs on a server below the supported minimum, with a warning.
- *     Default: false.
- * @property {boolean} [allowUnsupportedDbConfiguration] MySQL and MariaDB: runs with a `sql_mode` that lacks a required
- *     flag, or has `ALLOW_INVALID_DATES`, with a warning. Never with `NO_BACKSLASH_ESCAPES`. Default: false.
+ * The options of the factory: `AdapterSettings` (`dialect`, `allowUnsupportedDbVersion`,
+ * `allowUnsupportedDbConfiguration`).
+ * @typedef {import('../types.js').AdapterSettings<'mysql' | 'mariadb'>} Mysql2AdapterOptions
  */
 
 /**
@@ -63,7 +59,8 @@ async function inOwnTransaction(pool, func, readCommitted = false) {
  * The adapter for mysql2 (its promise API). `enqueue` then takes a `Connection`, a `PoolConnection` (in a
  * transaction) or a `Pool`.
  * @param {import('mysql2/promise').Pool} pool The queue's own pool: claims, leases, results.
- * @param {Mysql2AdapterOptions} options `{ dialect: 'mysql' }` or `{ dialect: 'mariadb' }`.
+ * @param {Mysql2AdapterOptions} options `dialect`: `'mysql'` (MySQL 8.4 or later) or `'mariadb'` (MariaDB 10.11 or
+ *     later): mysql2 speaks to both, so the app tells which.
  * @returns {import('../types.js').Adapter<Mysql2Connection>}
  */
 export function mysql2Adapter(pool, options) {

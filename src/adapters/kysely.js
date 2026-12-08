@@ -5,9 +5,10 @@
 import { ConfigError } from '../errors.js';
 import { checkAdapterDialect } from './dialect.js';
 
+/** @import { Executor } from '../types.js' */
+
 /** @typedef {import('kysely').Kysely<any>} Kysely */
 /** @typedef {import('kysely').Transaction<any>} KyselyTransaction */
-/** @typedef {import('../types.js').Executor} Executor */
 
 /**
  * The connections that `enqueue` takes: a Kysely instance (a transaction of its own) or a Kysely transaction.
@@ -15,12 +16,9 @@ import { checkAdapterDialect } from './dialect.js';
  */
 
 /**
- * @typedef {object} KyselyAdapterOptions
- * @property {import('../types.js').Dialect} dialect The database of the Kysely instance: Kysely does not tell it.
- * @property {boolean} [allowUnsupportedDbVersion] Runs on a server below the supported minimum, with a warning.
- *     Default: false.
- * @property {boolean} [allowUnsupportedDbConfiguration] MySQL and MariaDB: runs with a `sql_mode` that lacks a required
- *     flag, or has `ALLOW_INVALID_DATES`, with a warning. Never with `NO_BACKSLASH_ESCAPES`. Default: false.
+ * The options of the factory: `AdapterSettings` (`dialect`, `allowUnsupportedDbVersion`,
+ * `allowUnsupportedDbConfiguration`).
+ * @typedef {import('../types.js').AdapterSettings} KyselyAdapterOptions
  */
 
 /**
@@ -66,7 +64,7 @@ function isKysely(db) {
  * The adapter for Kysely (its MySQL or PostgreSQL dialect). `enqueue` then takes a Kysely instance (a transaction of
  * its own) or a Kysely transaction, also a controlled one (the caller's: the job commits with it).
  * @param {Kysely} db The queue's own Kysely: claims, leases, results. A small pool of its own is best.
- * @param {KyselyAdapterOptions} options
+ * @param {KyselyAdapterOptions} options `dialect`: the database of the Kysely instance: Kysely does not tell it.
  * @returns {import('../types.js').Adapter<KyselyConnection>}
  */
 export function kyselyAdapter(db, options) {

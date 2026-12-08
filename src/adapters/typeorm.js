@@ -7,20 +7,7 @@
 import { ConfigError } from '../errors.js';
 import { checkAdapterDialect, matchLibraryDialect } from './dialect.js';
 
-/** @typedef {{ records: any[], affected?: number }} StructuredResult The result of `query(…, true)` */
-
-/** @typedef {{ queryRunner: QueryRunnerLike }} ManagerLike An EntityManager, as far as the adapter reads it */
-
-/**
- * A TypeORM QueryRunner, as far as the adapter reads it.
- * @typedef {object} QueryRunnerLike
- * @property {(sql: string, params: unknown[], structured: true) => Promise<StructuredResult>} query
- * @property {boolean} isTransactionActive
- * @property {() => Promise<void>} startTransaction
- * @property {() => Promise<void>} release
- * @property {any} [dataSource] TypeORM 1.x.
- * @property {any} [connection] TypeORM 0.3.
- */
+/** @import { ManagerLike, QueryRunnerLike } from './adapter_types.js' */
 
 /**
  * The connections that `enqueue` takes: a DataSource or an EntityManager (a transaction of its own, unless the manager
@@ -29,13 +16,9 @@ import { checkAdapterDialect, matchLibraryDialect } from './dialect.js';
  */
 
 /**
- * @typedef {object} TypeOrmAdapterOptions
- * @property {import('../types.js').Dialect} dialect The database: `'mysql'` or `'mariadb'` with the type `"mysql"`,
- *     `'mariadb'` with the type `"mariadb"`, `'postgres'` with the type `"postgres"`.
- * @property {boolean} [allowUnsupportedDbVersion] Runs on a server below the supported minimum, with a warning.
- *     Default: false.
- * @property {boolean} [allowUnsupportedDbConfiguration] MySQL and MariaDB: runs with a `sql_mode` that lacks a required
- *     flag, or has `ALLOW_INVALID_DATES`, with a warning. Never with `NO_BACKSLASH_ESCAPES`. Default: false.
+ * The options of the factory: `AdapterSettings` (`dialect`, `allowUnsupportedDbVersion`,
+ * `allowUnsupportedDbConfiguration`).
+ * @typedef {import('../types.js').AdapterSettings} TypeOrmAdapterOptions
  */
 
 /** @type {Record<string, import('../types.js').Dialect[]>} By the type of the DataSource */
@@ -135,7 +118,8 @@ async function onRunner(source, func) {
  * transaction of its own), the EntityManager of a transaction (`dataSource.transaction(manager => …)`), or a
  * QueryRunner in a transaction.
  * @param {any} dataSource The queue's own DataSource, initialized: claims, leases, results.
- * @param {TypeOrmAdapterOptions} options
+ * @param {TypeOrmAdapterOptions} options `dialect`: `'mysql'` or `'mariadb'` with the type `"mysql"`, `'mariadb'` with
+ *     the type `"mariadb"`, `'postgres'` with the type `"postgres"`.
  * @returns {import('../types.js').Adapter<TypeOrmConnection>}
  */
 export function typeOrmAdapter(dataSource, options) {

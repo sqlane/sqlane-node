@@ -4,10 +4,12 @@
 // adapter reads the kind that Drizzle gives its classes (a global symbol), and checks what it uses. Drizzle has no
 // after-commit hook: after an enqueue in a transaction, sqlane re-probes.
 import { ConfigError } from '../errors.js';
-import { checkAdapterDialect, matchLibraryDialect } from './dialect.js';
+import { checkAdapterDialect, matchLibraryDialect, OWN_KEYS } from './dialect.js';
 import { mysql2Adapter } from './mysql2.js';
 import { pgAdapter } from './pg.js';
 import { postgresJsAdapter } from './postgres_js.js';
+
+/** @import { DrizzleOwnOptions } from './adapter_types.js' */
 
 /** The kind of a Drizzle class: `MySql2Session`, `NodePgTransaction`, … */
 const ENTITY_KIND = Symbol.for('drizzle:entityKind');
@@ -32,15 +34,9 @@ const DRIVER_BY_SESSION = {
  */
 
 /**
- * @typedef {object} DrizzleAdapterOptions
- * @property {import('../types.js').Dialect} dialect The database: `'mysql'` or `'mariadb'` with mysql2, `'postgres'`
- *     with node-postgres or postgres.js.
- * @property {boolean} [allowUnsupportedDbVersion] Runs on a server below the supported minimum, with a warning.
- *     Default: false.
- * @property {boolean} [allowUnsupportedDbConfiguration] MySQL and MariaDB: runs with a `sql_mode` that lacks a required
- *     flag, or has `ALLOW_INVALID_DATES`, with a warning. Never with `NO_BACKSLASH_ESCAPES`. Default: false.
- * @property {boolean} [notify] PostgreSQL: hints by LISTEN/NOTIFY, as `pgAdapter(pool, { dialect: 'postgres', notify:
- *     true })`.
+ * The options of the factory: `AdapterSettings` (`dialect`, `allowUnsupportedDbVersion`,
+ * `allowUnsupportedDbConfiguration`), and its own (`notify`).
+ * @typedef {import('../types.js').AdapterSettings & DrizzleOwnOptions} DrizzleAdapterOptions
  */
 
 /**
@@ -91,7 +87,8 @@ function clientOf(connection) {
  * transaction of its own) or a Drizzle transaction, also nested (the caller's: the job commits with it).
  * @param {DrizzleDatabase} db The queue's own Drizzle database, over a pool: claims, leases, results. A small pool of
  *     its own is best.
- * @param {DrizzleAdapterOptions} options
+ * @param {DrizzleAdapterOptions} options `dialect`: `'mysql'` or `'mariadb'` with mysql2, `'postgres'` with
+ *     node-postgres or postgres.js.
  * @returns {import('../types.js').Adapter<DrizzleConnection>}
  */
 export function drizzleAdapter(db, options) {
@@ -108,7 +105,7 @@ export function drizzleAdapter(db, options) {
         }`);
     }
 
-    const checked = checkAdapterDialect(options, 'drizzleAdapter', ['mysql', 'mariadb', 'postgres']);
+    const checked = checkAdapterDialect(options, 'drizzleAdapter', ['mysql', 'mariadb', 'postgres'], OWN_KEYS.drizzle);
     const { driver, dialects } = DRIVER_BY_SESSION[sessionKind];
     const dialect = matchLibraryDialect(checked.dialect, dialects, 'drizzleAdapter', `Drizzle uses ${driver}`);
     const { allowUnsupportedDbVersion, allowUnsupportedDbConfiguration } = checked;
