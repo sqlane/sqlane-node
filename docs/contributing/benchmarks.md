@@ -26,7 +26,7 @@ supported version in a container, and counts the statements, the rows and the bl
 statistics (`pg_stat_statements`, `performance_schema`). It runs one more: `paused_lane_blocked`, a lane that shares a
 key with a globally paused lane of 1000 blocked jobs, so each unblock of the key reads past them (its setup blocks
 them with one `UPDATE`). And two of the database-defined schedules: `schedule_database`, one time of 1000 of them
-(`every: '10s'`, one lane, fired by a `defineScheduleFiring`), and `idle_poll`, the read that a started runner with
+(`every: '10s'`, one lane, fired by a `defineDatabaseScheduleFiring`), and `idle_poll`, the read that a started runner with
 handlers of 1000 lanes and no such schedule makes at each poll (one statement; MariaDB two, 500 lanes each, below its
 `in_predicate_conversion_threshold`; its polls for due jobs are left out).
 CI fails when a count leaves the range of
@@ -40,7 +40,7 @@ PostgreSQL, MySQL and MariaDB from binaries, for the working tree and a baseline
 the working tree itself). Per operation it reports the CPU instructions of the sqlane processes and the database
 server, and the statements. A difference beyond ±5% in instructions or ±3% in statements reruns that pair once, and only
 a confirmed slowdown fails. A scenario that the baseline cannot run, `global_rate_limits` against a ref without
-`defineRateLimit` or `reply` against a ref before 11.0, shows n/a and does not fail. Each run starts on a fresh database; after its setup, the server
+`defineRateLimit` or `reply` against a ref without `JobRemovedError`, shows n/a and does not fail. Each run starts on a fresh database; after its setup, the server
 restarts cleanly (InnoDB with a slow shutdown), so no background work of the migrations falls in the window.
 Before the window, the sqlane processes run a minor GC, so a GC in the window comes from its own allocations, not from
 a start-up that differs between the versions. `--db`, `--scenario` and `--window` narrow a run; `--save <file>` writes the numbers.
@@ -115,7 +115,7 @@ bench/run_linux.sh regression --ref . --save bench/regression/results.json   # s
 pnpm bench:generate-docs                                                      # the charts and the generated blocks
 ```
 
-`bench/regression/results.json` has no Linux numbers yet for `schedule_end` and `schedule_database` (added in 11.0):
+`bench/regression/results.json` has no Linux numbers yet for `schedule_end` and `schedule_database`:
 the next `bench/run_linux.sh regression` run adds them.
 
 `kernel.perf_event_paranoid` must be 1 or less on the host, or the counters see user space only: the results say so
@@ -142,7 +142,7 @@ SQLANE_SCALE_OUT=scale.jsonl pnpm test:scale           # also append the results
 A test fails after 30 minutes, so a hung statement fails instead of running for hours; each takes a few minutes at a
 million rows, the jitter cohort about 11.
 
-Results of 11.0 at a million rows, on an Apple M1 Pro with the databases in Docker Desktop:
+Results at a million rows, measured in December 2026 on an Apple M1 Pro with the databases in Docker Desktop:
 
 | At a million rows                                     | PostgreSQL 18          | MySQL 8.4               | MariaDB 11.8            |
 | ----------------------------------------------------- | ---------------------- | ----------------------- | ----------------------- |
