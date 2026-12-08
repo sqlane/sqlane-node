@@ -17,8 +17,8 @@
 <text x="620" y="411" font-size="12" fill="#59636e">jobs/s</text>
 <text x="0" y="436" font-size="13" fill="#59636e">*: enqueue after the COMMIT, not in the caller's transaction.</text>
 <text x="166" y="91" font-size="14" fill="#1f2328" text-anchor="end" font-weight="600">sqlane</text>
-<path d="M174,77H314.4A4,4 0 0 1 318.4,81V91A4,4 0 0 1 314.4,95H174Z" fill="#2a78d6"/>
-<text x="324.4" y="91" font-size="14" fill="#1f2328" font-weight="600">≥ 2,720 jobs/s</text>
+<path d="M174,77H314.1A4,4 0 0 1 318.1,81V91A4,4 0 0 1 314.1,95H174Z" fill="#2a78d6"/>
+<text x="324.1" y="91" font-size="14" fill="#1f2328" font-weight="600">≥ 2,720 jobs/s</text>
 <text x="166" y="127" font-size="14" fill="#1f2328" text-anchor="end">BullMQ (Redis)*</text>
 <path d="M174,113H532.1A4,4 0 0 1 536.1,117V127A4,4 0 0 1 532.1,131H174Z" fill="#2a78d6"/>
 <text x="542.1" y="127" font-size="14" fill="#1f2328">≥ 6,830 jobs/s</text>

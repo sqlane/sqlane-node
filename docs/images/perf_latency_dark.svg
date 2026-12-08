@@ -18,7 +18,7 @@
 <text x="0" y="436" font-size="13" fill="#9198a1">*: enqueue after the COMMIT, not in the caller's transaction.</text>
 <text x="166" y="91" font-size="14" fill="#f0f6fc" text-anchor="end" font-weight="600">sqlane</text>
 <path d="M174,77H248.6A4,4 0 0 1 252.6,81V91A4,4 0 0 1 248.6,95H174Z" fill="#3987e5"/>
-<text x="258.6" y="91" font-size="14" fill="#f0f6fc" font-weight="600">4 ms · p99 6 ms</text>
+<text x="258.6" y="91" font-size="14" fill="#f0f6fc" font-weight="600">4 ms · p99 5 ms</text>
 <text x="166" y="127" font-size="14" fill="#f0f6fc" text-anchor="end">BullMQ (Redis)*</text>
 <path d="M174,113H248.6A4,4 0 0 1 252.6,117V127A4,4 0 0 1 248.6,131H174Z" fill="#3987e5"/>
 <text x="258.6" y="127" font-size="14" fill="#f0f6fc">4 ms · p99 5 ms</text>
