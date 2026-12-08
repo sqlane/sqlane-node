@@ -79,14 +79,14 @@ export type ScheduleFiringParams = {
      * Jobs of the lane were added: wakes the runners.
      */
     onCreated: (lane: string) => void;
-    emit: (event: import('./types.js').EmittedEvent) => void;
+    emit: (event: import('./internal_types.js').EmittedEvent) => void;
     logger: import('./types.js').Logger | undefined;
     /**
      * For tests.
      */
     timings?: Partial<FiringTimings>;
 };
-export type ScheduleFiring = {
+export type DatabaseFirings = {
     /**
      * A mount fires the lane from now on.
      */
@@ -112,12 +112,12 @@ export type ScheduleFiring = {
  * @property {string | null} notifyChannel
  * @property {number} pollIntervalMs
  * @property {(lane: string) => void} onCreated Jobs of the lane were added: wakes the runners.
- * @property {(event: import('./types.js').EmittedEvent) => void} emit
+ * @property {(event: import('./internal_types.js').EmittedEvent) => void} emit
  * @property {import('./types.js').Logger | undefined} logger
  * @property {Partial<FiringTimings>} [timings] For tests.
  */
 /**
- * @typedef {object} ScheduleFiring
+ * @typedef {object} DatabaseFirings
  * @property {(definition: import('./types.js').LaneDefinition) => void} add A mount fires the lane from now on.
  * @property {(definition: import('./types.js').LaneDefinition) => void} remove Its unmount.
  * @property {(lane: string) => boolean} firesLane
@@ -128,6 +128,6 @@ export type ScheduleFiring = {
  */
 /**
  * @param {ScheduleFiringParams} params
- * @returns {ScheduleFiring}
+ * @returns {DatabaseFirings}
  */
-export declare function createScheduleFiring({ store, defaults, maxPayloadBytes, notifyChannel, pollIntervalMs, onCreated, emit, logger, timings, }: ScheduleFiringParams): ScheduleFiring;
+export declare function createScheduleFiring({ store, defaults, maxPayloadBytes, notifyChannel, pollIntervalMs, onCreated, emit, logger, timings, }: ScheduleFiringParams): DatabaseFirings;

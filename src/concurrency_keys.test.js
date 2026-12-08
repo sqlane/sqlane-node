@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { normalizeGlobalLimits } from './concurrency_keys.js';
+import { normalizeGlobalLimits, splitConcurrencyKey } from './concurrency_keys.js';
 import { defineConcurrencyLimit } from './define_concurrency_limit.js';
 import { InvalidConcurrencyLimitError } from './errors.js';
 
@@ -50,4 +50,21 @@ test.each([
     ['11 distinct keys', Array.from({ length: 11 }, (_, index) => order.key(index))],
 ])('rejects %s', (_, entries) => {
     expect(() => normalizeGlobalLimits(entries, 'test')).toThrow(InvalidConcurrencyLimitError);
+});
+
+test.each([
+    ['a key value', 'order:42', { limit: 'order', key: '42' }],
+    ['a key value with ":": split at the first', 'tenant:a:b', { limit: 'tenant', key: 'a:b' }],
+    ['a key value that is ":"', 'tenant::', { limit: 'tenant', key: ':' }],
+    ['a keyless limit: key null', 'global', { limit: 'global', key: null }],
+])('splitConcurrencyKey: %s', (_, stored, split) => {
+    expect(splitConcurrencyKey(stored)).toStrictEqual(split);
+});
+
+test('a key value with ":" is stored as the limit name, ":" and the value: the split gives it back', () => {
+    const tenant = defineConcurrencyLimit({ name: 'tenant', max: 1 });
+    const [{ key }] = normalizeGlobalLimits([tenant.key('a:b')], 'test');
+
+    expect(key).toBe('tenant:a:b');
+    expect(splitConcurrencyKey(key)).toStrictEqual({ limit: 'tenant', key: 'a:b' });
 });

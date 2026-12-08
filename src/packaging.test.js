@@ -61,14 +61,15 @@ test('the core, src/create_sqlane.js, reaches only the modules of the allowlist:
     expect(reached.filter(file => RUNNER_SIDE.includes(file))).toStrictEqual([]);
     expect(reached).toStrictEqual([
         'backoff.js', 'concurrency_keys.js', 'create_sqlane.js', 'cron.js', 'defaults.js', 'define_concurrency_limit.js',
-        'define_rate_limit.js', 'define_schedule.js', 'duration.js', 'enqueue.js', 'error_json.js', 'errors.js',
-        'gcra.js', 'global_pauses.js', 'hint_channel.js', 'jobs_api.js', 'jobs_bulk.js', 'lane_names.js',
+        'define_rate_limit.js', 'define_schedule.js', 'duration.js', 'enqueue.js', 'enqueue_params.js', 'error_json.js',
+        'errors.js', 'gcra.js', 'global_pauses.js', 'hint_channel.js', 'jobs_api.js', 'jobs_bulk.js', 'lane_names.js',
         'local_settings.js', 'migrations.js', 'new_job.js', 'payload.js', 'rate_keys.js', 'rate_limit_shape.js', 'reply_payload.js',
         'reply_to.js', 'schedule.js', 'schedule_changes.js', 'schedule_decision.js', 'schedule_fields.js',
         'schedule_ids.js', 'schedule_reads.js', 'schedule_targets.js', 'schedule_timing.js', 'schedule_transaction.js',
         'schedules_api.js',
         'schedules_bulk.js',
-        'schema/expected.js', 'schema/mariadb.js', 'schema/mysql.js', 'schema/postgres.js', 'schema_status.js',
+        'schema/expected.js', 'schema/mariadb.js', 'schema/mysql.js', 'schema/postgres.js', 'schema_error.js',
+        'schema_status.js',
         'server_check.js', 'sqlane_internals.js', 'store/fire_slots.js', 'store/group_stats.js', 'store/job_reads.js',
         'store/job_writes.js',
         'store/key_stats.js', 'store/mariadb_enqueue.js', 'store/mariadb_final.js', 'store/mariadb_progress.js',

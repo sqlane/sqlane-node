@@ -30,3 +30,11 @@ test.each([
     expect(() => defineConcurrencyLimit(/** @type {any} */ (options))).toThrow(ConfigError);
     expect(() => defineConcurrencyLimit(/** @type {any} */ (options))).toThrow(message);
 });
+
+test('more arguments than the options: a ConfigError that names the one-object form', () => {
+    const call = /** @type {(...args: unknown[]) => unknown} */ (defineConcurrencyLimit);
+
+    expect(() => call({ name: 'a', max: 1 }, {})).toThrow(new ConfigError(
+        'defineConcurrencyLimit(): takes one object: defineConcurrencyLimit({ name, max })',
+    ));
+});

@@ -3,6 +3,7 @@
 // SQL computes. The reply address of a job is its row of `replies` with the same id and the same `created_at`: an
 // orphan row of an earlier job of that id (a job deleted by hand) matches no job. The progress of a job is its row of
 // `progress` written by its current run: while it runs, with its lock token; a row of an earlier run is not seen.
+import { splitConcurrencyKey } from '../concurrency_keys.js';
 import { parseRateKey } from '../rate_limit_shape.js';
 import { isRateKey } from '../rate_keys.js';
 import { jobScheduleOf } from '../schedule_ids.js';
@@ -134,7 +135,9 @@ function parsed(value) {
  * @returns {JobRecord['blockedOn']}
  */
 function blockedOnOf(stored) {
-    return isRateKey(stored) ? { type: 'rate', ...parseRateKey(stored) } : { type: 'concurrency', key: stored };
+    return isRateKey(stored)
+        ? { type: 'rate', ...parseRateKey(stored) }
+        : { type: 'concurrency', ...splitConcurrencyKey(stored) };
 }
 
 /**
@@ -156,7 +159,7 @@ function recordOf(row) {
         id,
         lane: String(row.lane),
         status,
-        attempts: Number(row.attempts),
+        attemptsMade: Number(row.attempts),
         maxAttempts: Number(row.max_attempts),
         stalls: Number(row.stalls),
         maxStalls: Number(row.max_stalls),
@@ -168,7 +171,11 @@ function recordOf(row) {
         schedule: jobScheduleOf(id),
         stuck: status === 'running' && Boolean(Number(row.timed_out)),
         lastError: parsed(row.last_error),
-        globalConcurrencyLimits: keys.map((key, at) => ({ key, max: Number(maxes[at]) })),
+        globalConcurrencyLimits: keys.map((stored, at) => {
+            const { limit, key } = splitConcurrencyKey(stored);
+
+            return { limit, key, max: Number(maxes[at]) };
+        }),
         globalRateLimits: rates.map((rate) => {
             const { limit, key } = parseRateKey(rate.key);
 

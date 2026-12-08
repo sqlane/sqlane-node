@@ -7,8 +7,9 @@ import {
     defineLane,
     defineRateLimit,
     FatalJobError,
-    InvalidOptionsError,
+    InvalidParamsError,
     RateLimitedError,
+    SchemaNotReadyError,
 } from '../../src/index.js';
 import { MAX_STACK_LENGTH } from '../../src/error_json.js';
 import { listJobs } from '../../src/store/job_reads.js';
@@ -78,7 +79,7 @@ async function waitFor(condition) {
     const deadline = Date.now() + 5000;
 
     // oxlint-disable-next-line no-await-in-loop -- polls
-    while (!await condition()) {
+    while (!(await condition())) {
         if (Date.now() > deadline) {
             throw new Error('waitFor: timed out');
         }
@@ -158,15 +159,19 @@ async function enqueueUntilTie(sqlane) {
 
     for (let group = 0; group < 10; group++) {
         // oxlint-disable-next-line no-await-in-loop -- one group after the other
-        await sqlane.enqueueMany(testAdapter.pool, testLane('ping'), keys.map(key => ({
-            payload: {},
-            options: { dedupeKey: `g${group}${key}` },
-        })));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: testLane('ping'),
+            jobs: keys.map(key => ({
+                payload: {},
+                dedupeKey: `g${group}${key}`,
+            })),
+        });
         // oxlint-disable-next-line no-await-in-loop -- one group after the other
         await sleep(5);
 
         // oxlint-disable-next-line no-await-in-loop -- one group after the other
-        const { jobs } = await sqlane.jobs.list({ lane: 'ping' }, { limit: 1000 });
+        const { jobs } = await sqlane.jobs.list({ filter: { lane: 'ping' }, pageSize: 1000 });
         const tie = tieOf(jobs);
 
         if (tie) {
@@ -180,7 +185,7 @@ async function enqueueUntilTie(sqlane) {
 /**
  * @param {Sqlane} sqlane
  * @param {import('../../src/types.js').JobFilter} filter
- * @param {import('../../src/types.js').ListJobsOptions} options The options of every page.
+ * @param {Omit<import('../../src/types.js').JobListParams, 'filter'>} options The other params of every page.
  * @param {string | null} cursor The first cursor.
  * @returns {Promise<string[]>} The ids of the pages from the cursor to the last.
  */
@@ -190,7 +195,7 @@ async function idsFrom(sqlane, filter, options, cursor) {
 
     while (next) {
         // oxlint-disable-next-line no-await-in-loop -- one page after the other
-        const page = await sqlane.jobs.list(filter, { ...options, cursor: next });
+        const page = await sqlane.jobs.list({ filter, ...options, cursor: next });
 
         ids.push(...page.jobs.map(job => job.id));
         next = page.nextCursor;
@@ -199,22 +204,35 @@ async function idsFrom(sqlane, filter, options, cursor) {
     return ids;
 }
 
+/**
+ * @param {string} where
+ * @returns {SchemaNotReadyError} the error of a call of sqlane.jobs on a schema that is not migrated
+ */
+function notMigrated(where) {
+    return new SchemaNotReadyError(`${where}: the schema is not migrated: run schema.migrate()`, {
+        reason: 'missing_migrations',
+    });
+}
+
 describe('jobs.get()', () => {
     test('a pending job: every field, and its payload', async () => {
         const sqlane = await freshSqlane();
         const runAt = new Date(Date.now() + 3_600_000);
         const buildReport = defineLane({ name: 'build_report', failureLane: defineLane({ name: 'report_failed' }) });
-        const { id } = await sqlane.enqueue(testAdapter.pool, buildReport, { reportId: 'r1' }, {
+        const { id } = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: buildReport,
+            payload: { reportId: 'r1' },
             dedupeKey: 'r1',
             runAt,
             maxAttempts: 5,
         });
 
-        await expect(sqlane.jobs.get(id)).resolves.toStrictEqual({
+        await expect(sqlane.jobs.get({ jobId: id })).resolves.toStrictEqual({
             id: 'build_report:r1',
             lane: 'build_report',
             status: 'pending',
-            attempts: 0,
+            attemptsMade: 0,
             maxAttempts: 5,
             stalls: 0,
             maxStalls: 2,
@@ -244,15 +262,15 @@ describe('jobs.get()', () => {
             throw new FatalJobError('no such report');
         })]);
 
-        const ok = await sqlane.enqueue(testAdapter.pool, testLane('ok'), { n: 1 });
-        const broken = await sqlane.enqueue(testAdapter.pool, testLane('broken'), { n: 2 });
+        const ok = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('ok'), payload: { n: 1 } });
+        const broken = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('broken'), payload: { n: 2 } });
 
         await runnerOf(sqlane).drain();
 
-        const completed = await sqlane.jobs.get(ok.id);
-        const failed = await sqlane.jobs.get(broken.id);
+        const completed = await sqlane.jobs.get({ jobId: ok.id });
+        const failed = await sqlane.jobs.get({ jobId: broken.id });
 
-        expect(completed).toMatchObject({ status: 'completed', attempts: 1, lastError: null });
+        expect(completed).toMatchObject({ status: 'completed', attemptsMade: 1, lastError: null });
         expect(completed).toMatchObject({ payload: { n: 1 } });
         expect(completed?.startedAt).toBeInstanceOf(Date);
         expect(completed?.finishedAt).toBeInstanceOf(Date);
@@ -260,7 +278,7 @@ describe('jobs.get()', () => {
         expect(Number(completed?.expiresAt) - Number(completed?.finishedAt)).toBe(3_600_000);
         expect(failed).toMatchObject({
             status: 'failed',
-            attempts: 1,
+            attemptsMade: 1,
             lastError: { name: 'FatalJobError', message: 'no such report', code: 'FATAL_JOB' },
             payload: { n: 2 },
             finishedAt: expect.any(Date),
@@ -281,24 +299,24 @@ describe('jobs.get()', () => {
         runnerOf(sqlane).mount([handle(sync, () => settled)]);
         await runnerOf(sqlane).start();
 
-        const first = await sqlane.enqueue(testAdapter.pool, sync, { orderId: 7 });
+        const first = await sqlane.enqueue({ connection: testAdapter.pool, lane: sync, payload: { orderId: 7 } });
 
-        await waitFor(async () => (await sqlane.jobs.get(first.id))?.stuck === true);
+        await waitFor(async () => (await sqlane.jobs.get({ jobId: first.id }))?.stuck === true);
 
-        const second = await sqlane.enqueue(testAdapter.pool, sync, { orderId: 7 });
+        const second = await sqlane.enqueue({ connection: testAdapter.pool, lane: sync, payload: { orderId: 7 } });
 
-        await waitFor(async () => (await sqlane.jobs.get(second.id))?.status === 'blocked');
-        await expect(sqlane.jobs.get(first.id)).resolves.toMatchObject({
+        await waitFor(async () => (await sqlane.jobs.get({ jobId: second.id }))?.status === 'blocked');
+        await expect(sqlane.jobs.get({ jobId: first.id })).resolves.toMatchObject({
             status: 'running',
             stuck: true,
             startedAt: expect.any(Date),
-            globalConcurrencyLimits: [{ key: 'order:7', max: 1 }],
+            globalConcurrencyLimits: [{ limit: 'order', key: '7', max: 1 }],
             blockedOn: null,
         });
-        await expect(sqlane.jobs.get(second.id)).resolves.toMatchObject({
+        await expect(sqlane.jobs.get({ jobId: second.id })).resolves.toMatchObject({
             status: 'blocked',
             stuck: false,
-            blockedOn: { type: 'concurrency', key: 'order:7' },
+            blockedOn: { type: 'concurrency', limit: 'order', key: '7' },
         });
         finish(undefined);
     });
@@ -312,39 +330,50 @@ describe('jobs.get()', () => {
             throw new RateLimitedError({ limit: api.key(payload.token), retryAfter: '1h' });
         })]);
 
-        const { id } = await sqlane.enqueue(testAdapter.pool, call, { token: 't1' });
+        const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: call, payload: { token: 't1' } });
 
         await runnerOf(sqlane).drain();
-        await expect(sqlane.jobs.get(id)).resolves.toMatchObject({
+        await expect(sqlane.jobs.get({ jobId: id })).resolves.toMatchObject({
             status: 'blocked',
-            attempts: 0,
+            attemptsMade: 0,
             blockedOn: { type: 'rate', limit: 'api', key: 't1' },
             lastError: { name: 'RateLimitedError' },
         });
     });
 
-    test('rate limits as { limit, key }, sorted by the full key; concurrency keys sorted; a slot; a failure job', async () => {
+    test('rate and concurrency limits as { limit, key }, sorted by the full key; a slot; a failure job', async () => {
         const sqlane = await freshSqlane();
         const perClient = defineConcurrencyLimit({ name: 'client', max: 2 });
         const all = defineConcurrencyLimit({ name: 'all', max: 100 });
+        // 'client.eu' < 'client:42' by the full key ('.' < ':'), not by the limit name
+        const clientEu = defineConcurrencyLimit({ name: 'client.eu', max: 3 });
+        const tenant = defineConcurrencyLimit({ name: 'tenant', max: 4 });
         const github = defineRateLimit({ name: 'github', max: 5000, per: '1h', burst: 10 });
         const sms = defineRateLimit({ name: 'sms', max: 10, per: '1s', burst: 3 });
-        const { id } = await sqlane.enqueue(testAdapter.pool, testLane('sync_repo'), {}, {
-            globalConcurrencyLimits: [perClient.key('42'), all],
+        const { id } = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: testLane('sync_repo'),
+            payload: {},
+            globalConcurrencyLimits: [perClient.key('42'), all, tenant.key('a:b'), clientEu],
             globalRateLimits: [sms.cost(2), github.key('t1')],
         });
         const at = new Date('2026-11-11T02:00:00.000Z');
         const slot = await addScheduledJob(sqlane, schedule('nightly_report', { cron: '0 2 * * *' }), { at });
 
-        await expect(sqlane.jobs.get(id)).resolves.toMatchObject({
-            globalConcurrencyLimits: [{ key: 'all', max: 100 }, { key: 'client:42', max: 2 }],
+        await expect(sqlane.jobs.get({ jobId: id })).resolves.toMatchObject({
+            globalConcurrencyLimits: [
+                { limit: 'all', key: null, max: 100 },
+                { limit: 'client.eu', key: null, max: 3 },
+                { limit: 'client', key: '42', max: 2 },
+                { limit: 'tenant', key: 'a:b', max: 4 },
+            ],
             globalRateLimits: [
                 { limit: 'github', key: 't1', max: 5000, per: 3_600_000, burst: 10, cost: 1 },
                 { limit: 'sms', key: null, max: 10, per: 1000, burst: 3, cost: 2 },
             ],
             schedule: null,
         });
-        await expect(sqlane.jobs.get(slot.id)).resolves.toMatchObject({
+        await expect(sqlane.jobs.get({ jobId: slot.id })).resolves.toMatchObject({
             id: 'nightly_report:schedule:k:2026-11-11T02:00:00.000Z',
             schedule: { key: 'k', scheduledAt: at, addedBy: 'scheduled_time' },
         });
@@ -360,10 +389,10 @@ describe('jobs.get()', () => {
                 throw error;
             })]);
 
-            const { id } = await sqlane.enqueue(testAdapter.pool, testLane('broken_text'), {});
+            const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('broken_text'), payload: {} });
 
             await runnerOf(sqlane).drain();
-            await expect(sqlane.jobs.get(id)).resolves.toMatchObject({
+            await expect(sqlane.jobs.get({ jobId: id })).resolves.toMatchObject({
                 status: 'failed',
                 lastError: { name: 'FatalJobError', message: 'a\uFFFDb\uFFFDc', stack: 'x'.repeat(MAX_STACK_LENGTH - 1) },
             });
@@ -375,41 +404,42 @@ describe('jobs.get()', () => {
 
             runnerOf(sqlane).mount([handle(defineLane({ name: 'flaky', backoff: fixedBackoff }), failingOnce('first try'))]);
 
-            const flaky = await sqlane.enqueue(testAdapter.pool, testLane('flaky'), {});
-            const empty = await sqlane.enqueue(testAdapter.pool, testLane('empty'), false, { delay: '1h' });
+            const flaky = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('flaky'), payload: {} });
+            const empty = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('empty'), payload: false, delay: '1h' });
 
             await runnerOf(sqlane).drain({ includeDelayed: true });
-            await expect(sqlane.jobs.get(flaky.id)).resolves.toMatchObject({
+            await expect(sqlane.jobs.get({ jobId: flaky.id })).resolves.toMatchObject({
                 status: 'completed',
-                attempts: 2,
+                attemptsMade: 2,
                 lastError: { name: 'Error', message: 'first try' },
             });
-            await expect(sqlane.jobs.get(empty.id)).resolves.toMatchObject({ status: 'pending', payload: false });
+            await expect(sqlane.jobs.get({ jobId: empty.id })).resolves.toMatchObject({ status: 'pending', payload: false });
         });
 
     test('a JSON null payload is present, as null', async () => {
         const sqlane = await freshSqlane();
-        const { id } = await sqlane.enqueue(testAdapter.pool, testLane('empty'), null, { delay: '1h' });
-        const job = await sqlane.jobs.get(id);
-        const { jobs: [listed] } = await sqlane.jobs.list({ lane: 'empty' }, { includePayload: true });
+        const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('empty'), payload: null, delay: '1h' });
+        const job = await sqlane.jobs.get({ jobId: id });
+        const { jobs: [listed] } = await sqlane.jobs.list({ filter: { lane: 'empty' }, includePayload: true });
 
         expect(job).toHaveProperty('payload', null);
         expect(listed).toHaveProperty('payload', null);
     });
 
-    test('an unknown id, or a string that cannot be an id: null; not a string: InvalidOptionsError', async () => {
+    test('an unknown id, or a string that cannot be an id: null; not a string: InvalidParamsError', async () => {
         const sqlane = await freshSqlane();
 
-        await sqlane.enqueue(testAdapter.pool, testLane('build_report'), {}, { dedupeKey: 'r1' });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('build_report'), payload: {}, dedupeKey: 'r1' });
 
         for (const jobId of ['build_report:none', '', 'build_report:r1 ', ' build_report:r1', 'build_report:é',
             `build_report:${'x'.repeat(300)}`]) {
             // oxlint-disable-next-line no-await-in-loop -- one after the other
-            await expect(sqlane.jobs.get(jobId)).resolves.toBeNull();
+            await expect(sqlane.jobs.get({ jobId })).resolves.toBeNull();
         }
 
-        await expect(sqlane.jobs.get(/** @type {any} */ (42))).rejects.toBeInstanceOf(InvalidOptionsError);
-        await expect(sqlane.jobs.get(/** @type {any} */ (undefined))).rejects.toBeInstanceOf(InvalidOptionsError);
+        await expect(sqlane.jobs.get({ jobId: /** @type {any} */ (42) })).rejects.toBeInstanceOf(InvalidParamsError);
+        await expect(sqlane.jobs.get({ jobId: /** @type {any} */ (undefined) }))
+            .rejects.toBeInstanceOf(InvalidParamsError);
     });
 });
 
@@ -433,42 +463,44 @@ describe('jobs.list()', () => {
 
         runnerOf(sqlane).mount([handle(ok, () => {})]);
 
-        const done = await sqlane.enqueue(testAdapter.pool, ok, { n: 1 });
+        const done = await sqlane.enqueue({ connection: testAdapter.pool, lane: ok, payload: { n: 1 } });
 
         await runnerOf(sqlane).drain();
         await sleep(5);
 
-        const first = await sqlane.enqueue(testAdapter.pool, ok, { n: 2 }, { delay: '1h' });
+        const first = await sqlane.enqueue({ connection: testAdapter.pool, lane: ok, payload: { n: 2 }, delay: '1h' });
 
         await sleep(5);
 
-        const second = await sqlane.enqueue(testAdapter.pool, ok, { n: 3 }, { delay: '1h' });
+        const second = await sqlane.enqueue({ connection: testAdapter.pool, lane: ok, payload: { n: 3 }, delay: '1h' });
 
-        await sqlane.enqueue(testAdapter.pool, testLane('other'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('other'), payload: {} });
 
-        const all = await sqlane.jobs.list({ lane: 'ok' });
+        const all = await sqlane.jobs.list({ filter: { lane: 'ok' } });
 
         expect(all.jobs.map(job => job.id)).toStrictEqual([second.id, first.id, done.id]);
         expect(all.nextCursor).toBeNull();
         expect(all.jobs.map(job => 'payload' in job)).toStrictEqual([false, false, false]);
 
-        const pending = await sqlane.jobs.list({ lane: ok, status: 'pending' }, { includePayload: true });
+        const pending = await sqlane.jobs.list({ filter: { lane: ok, status: 'pending' }, includePayload: true });
 
         expect(pending.jobs.map(job => job.payload)).toStrictEqual([{ n: 3 }, { n: 2 }]);
-        await expect(sqlane.jobs.list({ lane: 'ok', status: ['failed', 'completed'] }))
+        await expect(sqlane.jobs.list({ filter: { lane: 'ok', status: ['failed', 'completed'] } }))
             .resolves.toMatchObject({ jobs: [{ id: done.id, status: 'completed' }], nextCursor: null });
-        await expect(sqlane.jobs.list({ lane: 'ok', status: 'completed' }, { includePayload: true }))
+        await expect(sqlane.jobs.list({ filter: { lane: 'ok', status: 'completed' }, includePayload: true }))
             .resolves.toMatchObject({ jobs: [{ id: done.id, status: 'completed', payload: { n: 1 } }], nextCursor: null });
-        await expect(sqlane.jobs.list({ lane: 'none' })).resolves.toStrictEqual({ jobs: [], nextCursor: null });
+        await expect(sqlane.jobs.list({ filter: { lane: 'none' } })).resolves.toStrictEqual({ jobs: [], nextCursor: null });
 
         // undefined counts as absent; a null cursor is the first page
-        const absent = await sqlane.jobs.list(
-            { lane: 'ok', status: undefined },
-            { limit: undefined, cursor: undefined, includePayload: undefined },
-        );
+        const absent = await sqlane.jobs.list({
+            filter: { lane: 'ok', status: undefined },
+            pageSize: undefined,
+            cursor: undefined,
+            includePayload: undefined,
+        });
 
         expect(absent.jobs.map(job => job.id)).toStrictEqual([second.id, first.id, done.id]);
-        await expect(sqlane.jobs.list({ lane: 'ok' }, { cursor: null, limit: 1 }))
+        await expect(sqlane.jobs.list({ filter: { lane: 'ok' }, cursor: null, pageSize: 1 }))
             .resolves.toMatchObject({ jobs: [{ id: second.id }] });
     });
 
@@ -480,16 +512,16 @@ describe('jobs.list()', () => {
 
         // A page ends after the first job of the group: the next page starts inside it
         const limit = all.findIndex(job => job.id === tie[0].id) + 1;
-        const page1 = await sqlane.jobs.list({ lane: 'ping' }, { limit });
+        const page1 = await sqlane.jobs.list({ filter: { lane: 'ping' }, pageSize: limit });
 
         // A newer job, enqueued between the pages: before the cursor, not in the next pages
-        await sqlane.enqueue(testAdapter.pool, testLane('ping'), {}, { dedupeKey: 'late' });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('ping'), payload: {}, dedupeKey: 'late' });
 
         expect(page1.nextCursor).not.toBeNull();
 
         const paged = [
             ...page1.jobs.map(job => job.id),
-            ...await idsFrom(sqlane, { lane: 'ping' }, { limit }, page1.nextCursor),
+            ...(await idsFrom(sqlane, { lane: 'ping' }, { pageSize: limit }, page1.nextCursor)),
         ];
 
         expect(paged).toStrictEqual(all.map(job => job.id));
@@ -504,27 +536,27 @@ describe('jobs.list()', () => {
         })]);
 
         // The oldest is due now; the others wait: drain() runs only it
-        const target = await sqlane.enqueue(testAdapter.pool, flip, {});
+        const target = await sqlane.enqueue({ connection: testAdapter.pool, lane: flip, payload: {} });
 
         for (let n = 0; n < 4; n++) {
             // oxlint-disable-next-line no-await-in-loop -- one after the other
             await sleep(3);
             // oxlint-disable-next-line no-await-in-loop -- one after the other
-            await sqlane.enqueue(testAdapter.pool, flip, {}, { delay: '1h' });
+            await sqlane.enqueue({ connection: testAdapter.pool, lane: flip, payload: {}, delay: '1h' });
         }
 
-        const page1 = await sqlane.jobs.list({ lane: flip, status: 'pending' }, { limit: 4 });
+        const page1 = await sqlane.jobs.list({ filter: { lane: flip, status: 'pending' }, pageSize: 4 });
 
         expect(page1.jobs).toHaveLength(4);
         expect(page1.nextCursor).not.toBeNull();
 
         await runnerOf(sqlane).drain();
-        await expect(sqlane.jobs.get(target.id)).resolves.toMatchObject({ status: 'failed' });
+        await expect(sqlane.jobs.get({ jobId: target.id })).resolves.toMatchObject({ status: 'failed' });
 
         // The target left the filter: the last page is empty
-        await expect(sqlane.jobs.list({ lane: flip, status: 'pending' }, { limit: 4, cursor: page1.nextCursor }))
+        await expect(sqlane.jobs.list({ filter: { lane: flip, status: 'pending' }, pageSize: 4, cursor: page1.nextCursor }))
             .resolves.toStrictEqual({ jobs: [], nextCursor: null });
-        await expect(sqlane.jobs.list({ lane: flip, status: 'failed' }))
+        await expect(sqlane.jobs.list({ filter: { lane: flip, status: 'failed' } }))
             .resolves.toMatchObject({ jobs: [{ id: target.id }] });
     });
 
@@ -537,24 +569,24 @@ describe('jobs.list()', () => {
         })]);
 
         // The oldest waits; the newer ones are due now: the first drain() fails only them
-        const target = await sqlane.enqueue(testAdapter.pool, flip, {}, { delay: '1h' });
+        const target = await sqlane.enqueue({ connection: testAdapter.pool, lane: flip, payload: {}, delay: '1h' });
 
         for (let n = 0; n < 4; n++) {
             // oxlint-disable-next-line no-await-in-loop -- one after the other
             await sleep(3);
             // oxlint-disable-next-line no-await-in-loop -- one after the other
-            await sqlane.enqueue(testAdapter.pool, flip, {});
+            await sqlane.enqueue({ connection: testAdapter.pool, lane: flip, payload: {} });
         }
 
         await runnerOf(sqlane).drain();
 
-        const page1 = await sqlane.jobs.list({ lane: flip, status: 'failed' }, { limit: 3 });
+        const page1 = await sqlane.jobs.list({ filter: { lane: flip, status: 'failed' }, pageSize: 3 });
 
         expect(page1.jobs).toHaveLength(3);
 
         await runnerOf(sqlane).drain({ includeDelayed: true });
 
-        const page2 = await sqlane.jobs.list({ lane: flip, status: 'failed' }, { limit: 3, cursor: page1.nextCursor });
+        const page2 = await sqlane.jobs.list({ filter: { lane: flip, status: 'failed' }, pageSize: 3, cursor: page1.nextCursor });
 
         expect(page2.jobs).toHaveLength(2);
         expect(page2.jobs.at(-1)?.id).toBe(target.id);
@@ -564,12 +596,12 @@ describe('jobs.list()', () => {
     test('the default limit is 100', async () => {
         const sqlane = await freshSqlane();
 
-        await sqlane.enqueueMany(testAdapter.pool, testLane('ping'), Array.from({ length: 101 }, () => ({ payload: {} })));
+        await sqlane.enqueueMany({ connection: testAdapter.pool, lane: testLane('ping'), jobs: Array.from({ length: 101 }, () => ({ payload: {} })) });
 
-        const page1 = await sqlane.jobs.list({ lane: 'ping' });
+        const page1 = await sqlane.jobs.list({ filter: { lane: 'ping' } });
 
         expect(page1.jobs).toHaveLength(100);
-        await expect(sqlane.jobs.list({ lane: 'ping' }, { cursor: page1.nextCursor }))
+        await expect(sqlane.jobs.list({ filter: { lane: 'ping' }, cursor: page1.nextCursor }))
             .resolves.toMatchObject({ jobs: [{}], nextCursor: null });
     });
 
@@ -578,18 +610,18 @@ describe('jobs.list()', () => {
         const other = createSqlane({ adapter: testAdapter.adapter, tablePrefix: `${database.tablePrefix}${prefixCount}_` });
 
         instances.push(other);
-        await sqlane.enqueueMany(testAdapter.pool, testLane('ping'), [{ payload: {} }, { payload: {} }, { payload: {} }]);
+        await sqlane.enqueueMany({ connection: testAdapter.pool, lane: testLane('ping'), jobs: [{ payload: {} }, { payload: {} }, { payload: {} }] });
 
-        const page1 = await sqlane.jobs.list({ lane: 'ping' }, { limit: 2 });
-        const all = await sqlane.jobs.list({ lane: 'ping' });
+        const page1 = await sqlane.jobs.list({ filter: { lane: 'ping' }, pageSize: 2 });
+        const all = await sqlane.jobs.list({ filter: { lane: 'ping' } });
 
-        await expect(other.jobs.list({ lane: 'ping' }, { limit: 2, cursor: page1.nextCursor }))
+        await expect(other.jobs.list({ filter: { lane: 'ping' }, pageSize: 2, cursor: page1.nextCursor }))
             .resolves.toMatchObject({ jobs: [{ id: all.jobs[2].id }], nextCursor: null });
     });
 
     test('a job that commits after a page was read, older than the cursor, is listed by the next page', async () => {
         const sqlane = await freshSqlane();
-        const older = await sqlane.enqueue(testAdapter.pool, testLane('late'), {});
+        const older = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('late'), payload: {} });
 
         await sleep(5);
 
@@ -598,16 +630,16 @@ describe('jobs.list()', () => {
         try {
             await connection.begin();
 
-            const late = await sqlane.enqueue(connection.raw, testLane('late'), {});
+            const late = await sqlane.enqueue({ connection: connection.raw, lane: testLane('late'), payload: {} });
 
             await sleep(5);
-            await sqlane.enqueueMany(testAdapter.pool, testLane('late'), [{ payload: {} }, { payload: {} }]);
+            await sqlane.enqueueMany({ connection: testAdapter.pool, lane: testLane('late'), jobs: [{ payload: {} }, { payload: {} }] });
 
-            const page1 = await sqlane.jobs.list({ lane: 'late' }, { limit: 2 });
+            const page1 = await sqlane.jobs.list({ filter: { lane: 'late' }, pageSize: 2 });
 
             expect(page1.nextCursor).not.toBeNull();
             await connection.commit();
-            await expect(sqlane.jobs.list({ lane: 'late' }, { limit: 2, cursor: page1.nextCursor }))
+            await expect(sqlane.jobs.list({ filter: { lane: 'late' }, pageSize: 2, cursor: page1.nextCursor }))
                 .resolves.toMatchObject({ jobs: [{ id: late.id }, { id: older.id }], nextCursor: null });
         } finally {
             connection.release();
@@ -617,43 +649,49 @@ describe('jobs.list()', () => {
     test('cursors: bound to their filter; limit and includePayload may change between pages', async () => {
         const sqlane = await freshSqlane();
 
-        await sqlane.enqueueMany(testAdapter.pool, testLane('ping'), [{ payload: { n: 1 } }, { payload: { n: 2 } },
-            { payload: { n: 3 } }]);
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: testLane('ping'),
+            jobs: [{ payload: { n: 1 } }, { payload: { n: 2 } },
+                { payload: { n: 3 } }],
+        });
 
-        const pending = await sqlane.jobs.list({ lane: 'ping', status: 'pending' }, { limit: 1 });
+        const pending = await sqlane.jobs.list({ filter: { lane: 'ping', status: 'pending' }, pageSize: 1 });
         const cursor = pending.nextCursor;
 
         // One status, or the list of it, or the list in another order: the same filter
-        await expect(sqlane.jobs.list({ lane: 'ping', status: ['pending'] }, { limit: 1, cursor }))
+        await expect(sqlane.jobs.list({ filter: { lane: 'ping', status: ['pending'] }, pageSize: 1, cursor }))
             .resolves.toMatchObject({ jobs: [{}] });
 
-        const two = await sqlane.jobs.list({ lane: 'ping', status: ['pending', 'failed'] }, { limit: 1 });
+        const two = await sqlane.jobs.list({ filter: { lane: 'ping', status: ['pending', 'failed'] }, pageSize: 1 });
 
-        await expect(sqlane.jobs.list(
-            { lane: 'ping', status: ['failed', 'pending'] },
-            { limit: 2, cursor: two.nextCursor, includePayload: true },
-        )).resolves.toMatchObject({ jobs: [{ payload: {} }, { payload: {} }], nextCursor: null });
+        await expect(sqlane.jobs.list({
+            filter: { lane: 'ping', status: ['failed', 'pending'] },
+            pageSize: 2,
+            cursor: two.nextCursor,
+            includePayload: true,
+        })).resolves.toMatchObject({ jobs: [{ payload: {} }, { payload: {} }], nextCursor: null });
 
         // Another filter: another name, other statuses, every status against the list of all five
-        const absent = await sqlane.jobs.list({ lane: 'ping' }, { limit: 1 });
+        const absent = await sqlane.jobs.list({ filter: { lane: 'ping' }, pageSize: 1 });
         const allFive = /** @type {const} */ (['pending', 'blocked', 'running', 'completed', 'failed']);
 
         for (const call of [
-            () => sqlane.jobs.list({ lane: 'pong', status: 'pending' }, { cursor }),
-            () => sqlane.jobs.list({ lane: 'ping', status: 'failed' }, { cursor }),
-            () => sqlane.jobs.list({ lane: 'ping' }, { cursor }),
-            () => sqlane.jobs.list({ lane: 'ping', status: allFive }, { cursor: absent.nextCursor }),
+            () => sqlane.jobs.list({ filter: { lane: 'pong', status: 'pending' }, cursor }),
+            () => sqlane.jobs.list({ filter: { lane: 'ping', status: 'failed' }, cursor }),
+            () => sqlane.jobs.list({ filter: { lane: 'ping' }, cursor }),
+            () => sqlane.jobs.list({ filter: { lane: 'ping', status: allFive }, cursor: absent.nextCursor }),
         ]) {
             // oxlint-disable-next-line no-await-in-loop -- one after the other
-            await expect(call()).rejects.toBeInstanceOf(InvalidOptionsError);
+            await expect(call()).rejects.toBeInstanceOf(InvalidParamsError);
         }
     });
 
-    test('bad filters, options and cursors reject with an InvalidOptionsError', async () => {
+    test('bad filters, options and cursors reject with an InvalidParamsError', async () => {
         const sqlane = await freshSqlane();
         const good = [1, 'ping', null, Date.now(), 'ping:x'];
 
-        await expect(sqlane.jobs.list({ lane: 'ping' }, { cursor: cursorOf(good) }))
+        await expect(sqlane.jobs.list({ filter: { lane: 'ping' }, cursor: cursorOf(good) }))
             .resolves.toStrictEqual({ jobs: [], nextCursor: null });
 
         for (const [filter, options] of /** @type {[any, any][]} */ ([
@@ -668,11 +706,13 @@ describe('jobs.list()', () => {
             [{ lane: 'ping', status: 'done' }, undefined],
             [{ lane: 'ping', status: [] }, undefined],
             [{ lane: 'ping', status: ['failed', 'failed'] }, undefined],
-            [{ lane: 'ping' }, null],
             [{ lane: 'ping' }, { order: 'asc' }],
-            [{ lane: 'ping' }, { limit: 0 }],
-            [{ lane: 'ping' }, { limit: 1001 }],
-            [{ lane: 'ping' }, { limit: 1.5 }],
+            // limit as a page size, and a filter key beside the filter
+            [{ lane: 'ping' }, { limit: 10 }],
+            [{ lane: 'ping' }, { status: 'failed' }],
+            [{ lane: 'ping' }, { pageSize: 0 }],
+            [{ lane: 'ping' }, { pageSize: 1001 }],
+            [{ lane: 'ping' }, { pageSize: 1.5 }],
             [{ lane: 'ping' }, { includePayload: 'yes' }],
             [{ lane: 'ping' }, { cursor: 'nonsense' }],
             [{ lane: 'ping' }, { cursor: 42 }],
@@ -685,7 +725,7 @@ describe('jobs.list()', () => {
             [{ lane: 'ping' }, { cursor: cursorOf([1, 'ping', ['failed', 'pending'], Date.now(), 'ping:x']) }],
         ])) {
             // oxlint-disable-next-line no-await-in-loop -- one after the other
-            await expect(sqlane.jobs.list(filter, options)).rejects.toBeInstanceOf(InvalidOptionsError);
+            await expect(sqlane.jobs.list({ filter, ...options })).rejects.toBeInstanceOf(InvalidParamsError);
         }
     });
 });
@@ -698,13 +738,21 @@ describe('replyTo and the replyLane filter', () => {
         const sqlane = await freshSqlane();
         const convert = defineLane({ name: 'convert' });
         const p = `${database.tablePrefix}${prefixCount}_`;
-        const addressed = await sqlane.enqueue(testAdapter.pool, convert, { n: 1 }, {
+        const addressed = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: convert,
+            payload: { n: 1 },
             replyTo: { lane: built, correlation: { orderId: 'o1', at: [1, 'é'] } },
         });
-        const bare = await sqlane.enqueue(testAdapter.pool, convert, { n: 2 }, { replyTo: { lane: built } });
-        const plain = await sqlane.enqueue(testAdapter.pool, convert, { n: 3 });
+        const bare = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: convert,
+            payload: { n: 2 },
+            replyTo: { lane: built },
+        });
+        const plain = await sqlane.enqueue({ connection: testAdapter.pool, lane: convert, payload: { n: 3 } });
 
-        await expect(sqlane.jobs.get(addressed.id)).resolves.toMatchObject({
+        await expect(sqlane.jobs.get({ jobId: addressed.id })).resolves.toMatchObject({
             replyTo: {
                 type: 'lane',
                 lane: 'built',
@@ -715,17 +763,17 @@ describe('replyTo and the replyLane filter', () => {
             },
             progress: null,
         });
-        await expect(sqlane.jobs.get(bare.id)).resolves.toHaveProperty('replyTo.correlation', null);
-        await expect(sqlane.jobs.get(plain.id)).resolves.toHaveProperty('replyTo', null);
+        await expect(sqlane.jobs.get({ jobId: bare.id })).resolves.toHaveProperty('replyTo.correlation', null);
+        await expect(sqlane.jobs.get({ jobId: plain.id })).resolves.toHaveProperty('replyTo', null);
 
         // The list has the same records, with and without the payloads
         for (const includePayload of [false, true]) {
             // oxlint-disable-next-line no-await-in-loop -- one after the other
-            const { jobs } = await sqlane.jobs.list({ lane: convert }, { includePayload });
+            const { jobs } = await sqlane.jobs.list({ filter: { lane: convert }, includePayload });
 
             // oxlint-disable-next-line no-await-in-loop -- one after the other
             expect(jobs.map(job => job.replyTo)).toStrictEqual(await Promise.all([plain, bare, addressed]
-                .map(async ({ id }) => (await sqlane.jobs.get(id))?.replyTo)));
+                .map(async ({ id }) => (await sqlane.jobs.get({ jobId: id }))?.replyTo)));
         }
 
         // A reply sets lastReplyJobId; a forward (by hand here) sets forwardedToJobId
@@ -733,35 +781,45 @@ describe('replyTo and the replyLane filter', () => {
         await runnerOf(sqlane).drain();
         await raw(`UPDATE ${p}replies SET forwarded_to_job_id = ? WHERE id = ?`, ['next:j1', bare.id]);
 
-        const done = await sqlane.jobs.get(addressed.id);
+        const done = await sqlane.jobs.get({ jobId: addressed.id });
         const replyJobId = String(done?.replyTo?.lastReplyJobId);
 
         expect(done).toMatchObject({ status: 'completed', replyTo: { forwardedToJobId: null } });
         // The reply job: on the reply lane, without an address of its own
-        await expect(sqlane.jobs.get(replyJobId)).resolves.toMatchObject({ lane: 'built', replyTo: null });
-        await expect(sqlane.jobs.get(bare.id)).resolves.toHaveProperty('replyTo.forwardedToJobId', 'next:j1');
+        await expect(sqlane.jobs.get({ jobId: replyJobId })).resolves.toMatchObject({ lane: 'built', replyTo: null });
+        await expect(sqlane.jobs.get({ jobId: bare.id })).resolves.toHaveProperty('replyTo.forwardedToJobId', 'next:j1');
     });
 
     test('list({ replyLane }): across lanes, newest first; with a lane: only its jobs; with a status', async () => {
         const sqlane = await freshSqlane();
         const stepA = defineLane({ name: 'step_a' });
         const stepB = defineLane({ name: 'step_b' });
-        const a1 = await sqlane.enqueue(testAdapter.pool, stepA, {}, { replyTo: { lane: built } });
+        const a1 = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: stepA,
+            payload: {},
+            replyTo: { lane: built },
+        });
 
         await sleep(3);
 
-        const b1 = await sqlane.enqueue(testAdapter.pool, stepB, {}, { replyTo: { lane: built } });
+        const b1 = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: stepB,
+            payload: {},
+            replyTo: { lane: built },
+        });
 
         await sleep(3);
 
-        const a2 = await sqlane.enqueue(testAdapter.pool, stepA, {}, { replyTo: { lane: built }, delay: '1h' });
+        const a2 = await sqlane.enqueue({ connection: testAdapter.pool, lane: stepA, payload: {}, replyTo: { lane: built }, delay: '1h' });
 
-        await sqlane.enqueue(testAdapter.pool, stepA, {}, { replyTo: { lane: other } });
-        await sqlane.enqueue(testAdapter.pool, stepA, {});
-        await sqlane.enqueue(testAdapter.pool, built, {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: stepA, payload: {}, replyTo: { lane: other } });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: stepA, payload: {} });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: built, payload: {} });
 
         const ids = async (/** @type {any} */ filter, /** @type {any} */ options = {}) => (
-            await sqlane.jobs.list(filter, options)).jobs.map(job => job.id);
+            await sqlane.jobs.list({ filter, ...options })).jobs.map(job => job.id);
 
         await expect(ids({ replyLane: built })).resolves.toStrictEqual([a2.id, b1.id, a1.id]);
         await expect(ids({ replyLane: 'built', status: undefined }, { includePayload: true }))
@@ -794,10 +852,15 @@ describe('replyTo and the replyLane filter', () => {
 
         for (const lane of ['step_a', 'step_b']) {
             // oxlint-disable-next-line no-await-in-loop -- one insert after the other
-            await sqlane.enqueueMany(testAdapter.pool, testLane(lane), keys.map(key => ({
-                payload: {},
-                options: { dedupeKey: key, replyTo: { lane: built } },
-            })));
+            await sqlane.enqueueMany({
+                connection: testAdapter.pool,
+                lane: testLane(lane),
+                jobs: keys.map(key => ({
+                    payload: {},
+                    dedupeKey: key,
+                    replyTo: { lane: built },
+                })),
+            });
         }
     }
 
@@ -810,11 +873,11 @@ describe('replyTo and the replyLane filter', () => {
 
             await enqueueTwoGroups(sqlane);
 
-            const single = await sqlane.jobs.list(filter, { limit: 1000 });
-            const page1 = await sqlane.jobs.list(filter, { limit: 2 });
+            const single = await sqlane.jobs.list({ filter, pageSize: 1000 });
+            const page1 = await sqlane.jobs.list({ filter, pageSize: 2 });
             const paged = [
                 ...page1.jobs.map(job => job.id),
-                ...await idsFrom(sqlane, filter, { limit: 2 }, page1.nextCursor),
+                ...(await idsFrom(sqlane, filter, { pageSize: 2 }, page1.nextCursor)),
             ];
 
             expect(single.jobs).toHaveLength(count);
@@ -824,8 +887,8 @@ describe('replyTo and the replyLane filter', () => {
             expect(partsOf(page1.nextCursor))
                 .toStrictEqual([1, lane, null, expect.any(Number), expect.any(String), 'built']);
 
-            // A cursor of a lane alone is the one of 10.x: 5 parts
-            expect(partsOf((await sqlane.jobs.list({ lane: 'step_a' }, { limit: 2 })).nextCursor)).toHaveLength(5);
+            // A cursor of a lane alone: 5 parts
+            expect(partsOf((await sqlane.jobs.list({ filter: { lane: 'step_a' }, pageSize: 2 })).nextCursor)).toHaveLength(5);
         });
 
     test.runIf(inject('databaseDialect') !== 'postgres')(
@@ -835,17 +898,18 @@ describe('replyTo and the replyLane filter', () => {
 
             await enqueueTwoGroups(sqlane);
 
-            const single = await sqlane.jobs.list({ replyLane: built }, { limit: 1000 });
+            const single = await sqlane.jobs.list({ filter: { replyLane: built }, pageSize: 1000 });
             const tie = tieOf(single.jobs.filter(job => job.lane === 'step_a'));
 
             expect(tie).toHaveLength(5);
 
             // A page ends after the first job of the group: the next page starts inside it
             const limit = single.jobs.findIndex(job => job.id === tie?.[0].id) + 1;
-            const page1 = await sqlane.jobs.list({ replyLane: built }, { limit });
+            const page1 = await sqlane.jobs.list({ filter: { replyLane: built }, pageSize: limit });
 
-            expect([...page1.jobs.map(job => job.id), ...await idsFrom(sqlane, { replyLane: built }, { limit },
-                page1.nextCursor)]).toStrictEqual(single.jobs.map(job => job.id));
+            const rest = await idsFrom(sqlane, { replyLane: built }, { pageSize: limit }, page1.nextCursor);
+
+            expect([...page1.jobs.map(job => job.id), ...rest]).toStrictEqual(single.jobs.map(job => job.id));
         },
     );
 
@@ -853,7 +917,10 @@ describe('replyTo and the replyLane filter', () => {
         async () => {
             const sqlane = await freshSqlane();
             const p = `${database.tablePrefix}${prefixCount}_`;
-            const first = await sqlane.enqueue(testAdapter.pool, testLane('step_a'), {}, {
+            const first = await sqlane.enqueue({
+                connection: testAdapter.pool,
+                lane: testLane('step_a'),
+                payload: {},
                 dedupeKey: 'k1',
                 replyTo: { lane: built },
             });
@@ -863,28 +930,33 @@ describe('replyTo and the replyLane filter', () => {
             // Another enqueue time than the address's
             await sleep(5);
 
-            const again = await sqlane.enqueue(testAdapter.pool, testLane('step_a'), {}, { dedupeKey: 'k1' });
+            const again = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('step_a'), payload: {}, dedupeKey: 'k1' });
 
             expect(again).toStrictEqual({ id: first.id, created: true });
             await expect(raw(`SELECT id FROM ${p}replies WHERE id = ?`, [first.id])).resolves.toHaveLength(1);
-            await expect(sqlane.jobs.get(first.id)).resolves.toMatchObject({ id: first.id, replyTo: null });
-            await expect(sqlane.jobs.list({ lane: 'step_a' })).resolves.toMatchObject({ jobs: [{ replyTo: null }] });
-            await expect(sqlane.jobs.list({ replyLane: built })).resolves.toStrictEqual({ jobs: [], nextCursor: null });
-            await expect(sqlane.jobs.list({ lane: 'step_a', replyLane: built }))
+            await expect(sqlane.jobs.get({ jobId: first.id })).resolves.toMatchObject({ id: first.id, replyTo: null });
+            await expect(sqlane.jobs.list({ filter: { lane: 'step_a' } })).resolves.toMatchObject({ jobs: [{ replyTo: null }] });
+            await expect(sqlane.jobs.list({ filter: { replyLane: built } }))
+                .resolves.toStrictEqual({ jobs: [], nextCursor: null });
+            await expect(sqlane.jobs.list({ filter: { lane: 'step_a', replyLane: built } }))
                 .resolves.toStrictEqual({ jobs: [], nextCursor: null });
         });
 
-    test('a cursor is bound to its reply lane; bad reply lanes reject with an InvalidOptionsError', async () => {
+    test('a cursor is bound to its reply lane; bad reply lanes reject with an InvalidParamsError', async () => {
         const sqlane = await freshSqlane();
 
-        await sqlane.enqueueMany(testAdapter.pool, testLane('step_a'), [{}, {}, {}].map(() => ({
-            payload: {},
-            options: { replyTo: { lane: built } },
-        })));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: testLane('step_a'),
+            jobs: [{}, {}, {}].map(() => ({
+                payload: {},
+                replyTo: { lane: built },
+            })),
+        });
 
-        const both = await sqlane.jobs.list({ lane: 'step_a', replyLane: built }, { limit: 1 });
-        const alone = await sqlane.jobs.list({ replyLane: built }, { limit: 1 });
-        const plain = await sqlane.jobs.list({ lane: 'step_a' }, { limit: 1 });
+        const both = await sqlane.jobs.list({ filter: { lane: 'step_a', replyLane: built }, pageSize: 1 });
+        const alone = await sqlane.jobs.list({ filter: { replyLane: built }, pageSize: 1 });
+        const plain = await sqlane.jobs.list({ filter: { lane: 'step_a' }, pageSize: 1 });
 
         for (const [filter, cursor] of /** @type {[any, string | null][]} */ ([
             [{ lane: 'step_a' }, both.nextCursor],
@@ -901,10 +973,10 @@ describe('replyTo and the replyLane filter', () => {
             [{ replyLane: built, jobIds: ['a'] }, undefined],
         ])) {
             // oxlint-disable-next-line no-await-in-loop -- one after the other
-            await expect(sqlane.jobs.list(filter, { cursor })).rejects.toBeInstanceOf(InvalidOptionsError);
+            await expect(sqlane.jobs.list({ filter, cursor })).rejects.toBeInstanceOf(InvalidParamsError);
         }
 
-        await expect(sqlane.jobs.list({ replyLane: built }, { limit: 5, cursor: alone.nextCursor }))
+        await expect(sqlane.jobs.list({ filter: { replyLane: built }, pageSize: 5, cursor: alone.nextCursor }))
             .resolves.toMatchObject({ jobs: [{}, {}], nextCursor: null });
     });
 
@@ -932,7 +1004,7 @@ describe('replyTo and the replyLane filter', () => {
             run: testAdapter.adapter.queue.run,
         };
 
-        await sqlane.enqueue(testAdapter.pool, testLane('step_a'), {}, { replyTo: { lane: built } });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('step_a'), payload: {}, replyTo: { lane: built } });
         await listJobs(executor, 'mysql', p, {
             ...filter,
             statuses: ['pending', 'failed'],
@@ -965,23 +1037,24 @@ describe('sqlane.jobs', () => {
         async () => {
             const sqlane = await freshSqlane();
 
-            const { id } = await sqlane.enqueue(testAdapter.pool, testLane('known'), {}, { dedupeKey: 'k1' });
+            const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('known'), payload: {}, dedupeKey: 'k1' });
 
-            await expect(sqlane.jobs.list({ lane: 'unknown' })).resolves.toStrictEqual({ jobs: [], nextCursor: null });
-            await expect(sqlane.jobs.get('unknown:x')).resolves.toBeNull();
+            await expect(sqlane.jobs.list({ filter: { lane: 'unknown' } })).resolves.toStrictEqual({ jobs: [], nextCursor: null });
+            await expect(sqlane.jobs.get({ jobId: 'unknown:x' })).resolves.toBeNull();
             await runnerOf(sqlane).start();
             await sqlane.close();
-            await expect(sqlane.jobs.get(id)).resolves.toMatchObject({ id });
-            await expect(sqlane.jobs.list({ lane: 'known' })).resolves.toMatchObject({ jobs: [{ id }] });
+            await expect(sqlane.jobs.get({ jobId: id })).resolves.toMatchObject({ id });
+            await expect(sqlane.jobs.list({ filter: { lane: 'known' } })).resolves.toMatchObject({ jobs: [{ id }] });
             expect(Object.isFrozen(sqlane.jobs)).toBe(true);
         });
 
-    test('before schema.migrate(): the reads reject with the error of the database', async () => {
+    test('before schema.migrate(): the reads reject with a SchemaNotReadyError, the error of the database as its cause', async () => {
         const sqlane = await freshSqlane({}, { migrate: false });
 
-        await expect(sqlane.jobs.get('ping:x')).rejects.toThrow(/exist/);
-        await expect(sqlane.jobs.list({ lane: 'ping' })).rejects.toThrow(/exist/);
+        await expect(sqlane.jobs.get({ jobId: 'ping:x' })).rejects.toThrow(notMigrated('jobs.get'));
+        await expect(sqlane.jobs.list({ filter: { lane: 'ping' } })).rejects.toThrow(notMigrated('jobs.list'));
+        await expect(sqlane.jobs.get({ jobId: 'ping:x' })).rejects.toHaveProperty('cause.message', expect.stringMatching(/exist/));
         // A string that cannot be an id: null, without a query, so without the tables too
-        await expect(sqlane.jobs.get('')).resolves.toBeNull();
+        await expect(sqlane.jobs.get({ jobId: '' })).resolves.toBeNull();
     });
 });

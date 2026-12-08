@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect } from 'vitest';
-import { ConfigError } from '../../../src/index.js';
+import { SchemaNotReadyError } from '../../../src/index.js';
 import { migrationsOf } from '../../../src/migrations.js';
 import { runnerOf, schedule } from '../../support/runners.js';
 
@@ -24,9 +24,11 @@ export async function checkSchedules(sqlane, p, database) {
 
     // No table of the migrations: the error of the driver, through the ORM
     await database.query(`ALTER TABLE ${p}migrations RENAME TO ${p}migrations_away`);
-    await expect(runnerOf(sqlane).start()).rejects.toThrow(ConfigError);
-    await expect(runnerOf(sqlane).start())
-        .rejects.toThrow(`start(): the table ${p}migrations is missing: run schema.migrate()`);
+    await expect(runnerOf(sqlane).start()).rejects.toThrow(SchemaNotReadyError);
+    await expect(runnerOf(sqlane).start()).rejects.toThrow(new SchemaNotReadyError(
+        `start(): the table ${p}migrations is missing: run schema.migrate()`,
+        { reason: 'missing_migrations' },
+    ));
     await database.query(`ALTER TABLE ${p}migrations_away RENAME TO ${p}migrations`);
 
     // As a database of 3.x: no table of the schedules, the columns of the jobs before 0009_lanes

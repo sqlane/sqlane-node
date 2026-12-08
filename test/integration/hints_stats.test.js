@@ -103,7 +103,7 @@ async function timeUntil(condition, timeoutMs) {
     const startedAt = Date.now();
 
     // oxlint-disable-next-line no-await-in-loop -- polls
-    while (!await condition()) {
+    while (!(await condition())) {
         if (Date.now() - startedAt > timeoutMs) {
             throw new Error('timeUntil: timed out');
         }
@@ -121,14 +121,21 @@ test('lanes.stats: the counts of each name', async () => {
     const store = createStore(testAdapter.adapter, p);
 
     await sqlane.schema.migrate();
-    await sqlane.enqueueMany(testAdapter.pool, testLane('a'), [
-        // Wide margins: runAt comes from the clock of this host, and the database compares it with its own
-        { payload: {}, options: { runAt: new Date(Date.now() - 60_000) } },
-        { payload: {}, options: { runAt: new Date(Date.now() - 30_000) } },
-        { payload: {}, options: { delay: '1h' } },
-    ]);
+    await sqlane.enqueueMany({
+        connection: testAdapter.pool,
+        lane: testLane('a'),
+        jobs: [
+            // Wide margins: runAt comes from the clock of this host, and the database compares it with its own
+            {
+                payload: {},
+                runAt: new Date(Date.now() - 60_000),
+            },
+            { payload: {}, runAt: new Date(Date.now() - 30_000) },
+            { payload: {}, delay: '1h' },
+        ],
+    });
 
-    const ids = await Promise.all([1, 2, 3, 4].map(async () => (await sqlane.enqueue(testAdapter.pool, testLane('b'), {})).id));
+    const ids = await Promise.all([1, 2, 3, 4].map(async () => (await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('b'), payload: {} })).id));
     const [runningId, failedId, ...completedIds] = ids;
     const { jobs: claimed } = await store.claim({
         candidateIds: ids,
@@ -148,11 +155,11 @@ test('lanes.stats: the counts of each name', async () => {
     });
     await store.completeJobs(claimed.filter(job => completedIds.includes(job.id)));
 
-    const stats = await sqlane.lanes.stats();
+    const { lanes: stats } = await sqlane.lanes.stats();
 
     expect(stats).toStrictEqual([
         {
-            name: 'a',
+            lane: 'a',
             pending: 3,
             blocked: 0,
             due: 2,
@@ -164,7 +171,7 @@ test('lanes.stats: the counts of each name', async () => {
             pausedGlobally: false,
         },
         {
-            name: 'b',
+            lane: 'b',
             pending: 0,
             blocked: 0,
             due: 0,
@@ -184,12 +191,12 @@ test('lanes.stats: a name with only completed jobs has an entry', async () => {
     const sqlane = sqlaneOn(p);
 
     await sqlane.schema.migrate();
-    await sqlane.enqueue(testAdapter.pool, testLane('done'), {});
+    await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('done'), payload: {} });
     runnerOf(sqlane).mount([handle('done', () => {})]);
     await runnerOf(sqlane).drain();
 
-    await expect(sqlane.lanes.stats()).resolves.toStrictEqual([{
-        name: 'done',
+    await expect(sqlane.lanes.stats()).resolves.toStrictEqual({ lanes: [{
+        lane: 'done',
         pending: 0,
         blocked: 0,
         due: 0,
@@ -199,7 +206,7 @@ test('lanes.stats: a name with only completed jobs has an entry', async () => {
         completed: 1,
         oldestDueAgeMs: null,
         pausedGlobally: false,
-    }]);
+    }] });
 });
 
 describe('hints', () => {
@@ -218,7 +225,7 @@ describe('hints', () => {
 
         try {
             await connection.begin();
-            await producer.enqueue(connection.raw, testLane('ping'), {});
+            await producer.enqueue({ connection: connection.raw, lane: testLane('ping'), payload: {} });
             await sleep(30);
             await connection.commit();
         } finally {
@@ -247,7 +254,7 @@ describe('hints', () => {
         await storage.run({ owner: 'worker' }, () => runnerOf(worker).start());
         await sleep(100);
         // The memory hint delivers the message in the context of the enqueue
-        await storage.run({ owner: 'request' }, () => producer.enqueue(testAdapter.pool, testLane('ping'), {}));
+        await storage.run({ owner: 'request' }, () => producer.enqueue({ connection: testAdapter.pool, lane: testLane('ping'), payload: {} }));
 
         await expect(timeUntil(async () => (await statuses(p))[0] === 'completed', 5000))
             .resolves.toBeLessThan(2000);
@@ -272,7 +279,7 @@ describe('hints', () => {
         });
 
         await producer.schema.migrate();
-        await expect(producer.enqueue(testAdapter.pool, testLane('ping'), {})).resolves.toMatchObject({ created: true });
+        await expect(producer.enqueue({ connection: testAdapter.pool, lane: testLane('ping'), payload: {} })).resolves.toMatchObject({ created: true });
         await sleep(20);
         expect(errors).toMatchObject([{ type: 'error', operation: 'hint_publish' }]);
     });
@@ -295,11 +302,11 @@ describe('hints', () => {
         }))]);
         runnerOf(second).mount([handle(secondJob, () => {})]);
 
-        await first.enqueue(testAdapter.pool, firstJob, {});
+        await first.enqueue({ connection: testAdapter.pool, lane: firstJob, payload: {} });
         await runnerOf(first).start();
         await timeUntil(async () => (await statuses(p))[0] === 'running', 5000);
         await runnerOf(second).start();
-        await second.enqueue(testAdapter.pool, secondJob, {});
+        await second.enqueue({ connection: testAdapter.pool, lane: secondJob, payload: {} });
         await sleep(200);
         // The second job is blocked on the key; the first process unblocks it, and its hint wakes the second process
         // before its poll in 10 s
@@ -325,7 +332,7 @@ describe('hints', () => {
 
         try {
             await connection.begin();
-            await producer.enqueue(connection.raw, testLane('ping'), {});
+            await producer.enqueue({ connection: connection.raw, lane: testLane('ping'), payload: {} });
             await sleep(300);
             // Not delivered before the commit
             await expect(statuses(p)).resolves.toStrictEqual([]);

@@ -58,7 +58,7 @@ function fillNames(names, free, state) {
 }
 
 /**
- * The linear-scan reference of the design (scratchpad sim.mjs): the same rule, without a heap.
+ * A linear-scan reference implementation: the same rule, without a heap.
  * @param {ShareLane[]} names
  * @param {number} free
  * @param {{ pointer: number }} state
@@ -256,14 +256,14 @@ function checkPrefix(random) {
     return ranked.slice(0, served.size).every(name => served.has(name)) ? [] : [{ ranked, served: [...served] }];
 }
 
-describe('fill: the examples of the design', () => {
-    test('6.2: weights 3:1 on 8 slots', () => {
+describe('fill: worked examples', () => {
+    test('weights 3:1 on 8 slots', () => {
         const names = shareNames([{ name: 'A', weight: 3 }, { name: 'B', weight: 1 }]);
 
         expect(fillNames(names, 8, { pointer: 0 })).toStrictEqual(['A', 'B', 'A', 'A', 'A', 'B', 'A', 'A']);
     });
 
-    test('6.3: A has 4 running, then A and B share the slots that free together', () => {
+    test('A has 4 running, then A and B share the slots that free together', () => {
         const state = { pointer: 0 };
         const counts = { A: 0, B: 0 };
         const claim = (/** @type {number} */ free, /** @type {{ A: number, B: number }} */ available) => fillNames(
@@ -278,7 +278,7 @@ describe('fill: the examples of the design', () => {
         expect(claim(4, { A: 4, B: 1 })).toStrictEqual(['B', 'A', 'A', 'A']);
     });
 
-    test('6.5: the first claims with the group heavy at 2 and at 4', () => {
+    test('the first claims with the group heavy at 2 and at 4', () => {
         const specs = /** @type {Spec[]} */ ([
             { name: 'T', weight: 2, room: 1, groups: ['heavy'] },
             { name: 'R', weight: 1, groups: ['heavy'] },
@@ -431,7 +431,7 @@ describe('fill: convergence of the slot time', () => {
         expect(shares.long).toBeCloseTo(1.9, 1);
     });
 
-    test('6.5: groups, within one slot of the water-filling target', () => {
+    test('groups, within one slot of the water-filling target', () => {
         const specs = [
             { name: 'T', weight: 2, duration: 1, room: 1, groups: ['heavy'] },
             { name: 'R', weight: 1, duration: 1, groups: ['heavy'] },

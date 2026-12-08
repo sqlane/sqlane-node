@@ -151,7 +151,7 @@ async function waitFor(condition, timeoutMs = 5000) {
     const deadline = Date.now() + timeoutMs;
 
     // oxlint-disable-next-line no-await-in-loop -- polls
-    while (!await condition()) {
+    while (!(await condition())) {
         if (Date.now() > deadline) {
             throw new Error('waitFor: timed out');
         }
@@ -183,7 +183,7 @@ function recording(sqlane, body = () => {}) {
     return {
         runs,
         handler: async ({ job }) => {
-            const record = await sqlane.jobs.get(job.id);
+            const record = await sqlane.jobs.get({ jobId: job.id });
 
             runs.push({ info: job, record });
 
@@ -218,8 +218,8 @@ describe('the first run, on each claim path', () => {
         runnerOf(sqlane).mount([handle('only_a', a.handler)]);
         runnerOf(sqlane).mount([handle('only_b', b.handler)]);
 
-        const first = await sqlane.enqueue(testAdapter.pool, testLane('only_a'), {});
-        const second = await sqlane.enqueue(testAdapter.pool, testLane('only_b'), {});
+        const first = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('only_a'), payload: {} });
+        const second = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('only_b'), payload: {} });
 
         // Both due before the start: one claim of two names
         await runnerOf(sqlane).start();
@@ -229,7 +229,7 @@ describe('the first run, on each claim path', () => {
         expectOneTime(claimedOf(events, second.id)[0], b.runs[0]);
 
         // One name due: the claim of one name
-        const third = await sqlane.enqueue(testAdapter.pool, testLane('only_a'), {});
+        const third = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('only_a'), payload: {} });
 
         await waitFor(() => a.runs.length === 2);
         expectOneTime(claimedOf(events, third.id)[0], a.runs[1]);
@@ -244,7 +244,7 @@ describe('the first run, on each claim path', () => {
         runnerOf(sqlane).mount([handle(sync, run.handler)]);
         await runnerOf(sqlane).start();
 
-        const { id } = await sqlane.enqueue(testAdapter.pool, sync, {});
+        const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: sync, payload: {} });
 
         await waitFor(() => run.runs.length === 1);
         expect(claimedOf(events, id)).toHaveLength(1);
@@ -260,7 +260,7 @@ describe('the first run, on each claim path', () => {
         runnerOf(sqlane).mount([handle(call, run.handler)]);
         await runnerOf(sqlane).start();
 
-        const { id } = await sqlane.enqueue(testAdapter.pool, call, {});
+        const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: call, payload: {} });
 
         await waitFor(() => run.runs.length === 1);
         expect(claimedOf(events, id)).toHaveLength(1);
@@ -276,7 +276,7 @@ test('runAt given with the runAt option is the due time of the run', async () =>
     runnerOf(sqlane).mount([handle('later', run.handler)]);
     await runnerOf(sqlane).start();
 
-    const { id } = await sqlane.enqueue(testAdapter.pool, testLane('later'), {}, { runAt });
+    const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('later'), payload: {}, runAt });
 
     await waitFor(() => run.runs.length === 1);
     expect(claimedOf(events, id)[0].runAt).toStrictEqual(runAt);
@@ -291,7 +291,7 @@ test('after a retry: the due time of the backoff', async () => {
     runnerOf(sqlane).mount([handle(flaky, run.handler)]);
     await runnerOf(sqlane).start();
 
-    const { id } = await sqlane.enqueue(testAdapter.pool, flaky, {});
+    const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: flaky, payload: {} });
 
     await waitFor(() => run.runs.length === 2);
 
@@ -313,12 +313,12 @@ test('after a release on close: the due time of the release', async () => {
     }))]);
     await runnerOf(first).start();
 
-    const { id } = await first.enqueue(testAdapter.pool, testLane('long'), {});
+    const { id } = await first.enqueue({ connection: testAdapter.pool, lane: testLane('long'), payload: {} });
 
     await waitFor(() => claimedOf(firstEvents, id).length === 1);
     await first.close({ deadline: '50ms', exitsBy: '100ms' });
 
-    const released = await first.jobs.get(id);
+    const released = await first.jobs.get({ jobId: id });
     const [claimed] = claimedOf(firstEvents, id);
 
     // exitsBy + 2 s after the close, by the database clock
@@ -327,7 +327,7 @@ test('after a release on close: the due time of the release', async () => {
     // Due at once, so that the next run comes now; the run's due time is the stored one
     await raw(`UPDATE ${p}jobs SET run_at = ${nowSql()} WHERE id = ?`, [id]);
 
-    const due = await first.jobs.get(id);
+    const due = await first.jobs.get({ jobId: id });
     const { sqlane: second, events } = sqlaneOn(p);
     const run = recording(second);
 
@@ -347,7 +347,7 @@ test('after a stall: the due time that stall recovery stored', async () => {
     runnerOf(first).mount([handle('stuck', () => sleep(60_000))]);
     await runnerOf(first).start();
 
-    const { id } = await first.enqueue(testAdapter.pool, testLane('stuck'), {});
+    const { id } = await first.enqueue({ connection: testAdapter.pool, lane: testLane('stuck'), payload: {} });
 
     await waitFor(() => claimedOf(firstEvents, id).length === 1);
     // Its lease is not renewed any more: it ends, and another process recovers the job
@@ -356,15 +356,15 @@ test('after a stall: the due time that stall recovery stored', async () => {
     const { sqlane: recovery } = sqlaneOn(p, /** @type {any} */ ({ timings: { ...timings, recoveryIntervalMs: 100 } }));
 
     await runnerOf(recovery).start();
-    await waitFor(async () => (await recovery.jobs.get(id))?.stalls === 1, 8000);
+    await waitFor(async () => (await recovery.jobs.get({ jobId: id }))?.stalls === 1, 8000);
 
-    const stalled = await recovery.jobs.get(id);
+    const stalled = await recovery.jobs.get({ jobId: id });
 
     // Due 30 s after the stall
     expect(Number(stalled?.runAt) - Number(claimedOf(firstEvents, id)[0].startedAt)).toBeGreaterThanOrEqual(25_000);
     await raw(`UPDATE ${p}jobs SET run_at = ${nowSql()} WHERE id = ?`, [id]);
 
-    const due = await recovery.jobs.get(id);
+    const due = await recovery.jobs.get({ jobId: id });
     const { sqlane: second, events } = sqlaneOn(p);
     const run = recording(second);
 
@@ -384,15 +384,15 @@ test('after jobs.retry(): the due time of the retry', async () => {
         throw new FatalJobError('boom');
     })]);
 
-    const { id } = await first.enqueue(testAdapter.pool, testLane('broken'), {});
+    const { id } = await first.enqueue({ connection: testAdapter.pool, lane: testLane('broken'), payload: {} });
 
     await runnerOf(first).drain();
 
-    const failed = await first.jobs.get(id);
+    const failed = await first.jobs.get({ jobId: id });
 
     await first.jobs.retry({ connection: testAdapter.pool, jobIds: [id] });
 
-    const retried = await first.jobs.get(id);
+    const retried = await first.jobs.get({ jobId: id });
 
     expect(Number(retried?.runAt)).toBeGreaterThanOrEqual(Number(failed?.finishedAt));
 
@@ -416,15 +416,15 @@ test('after an unblock: the job keeps its due time; its start delay includes its
     runnerOf(sqlane).mount([handle(sync, run.handler)]);
     await runnerOf(sqlane).start();
 
-    const holder = await sqlane.enqueue(testAdapter.pool, sync, {});
+    const holder = await sqlane.enqueue({ connection: testAdapter.pool, lane: sync, payload: {} });
 
     await waitFor(() => run.runs.length === 1);
 
-    const { id } = await sqlane.enqueue(testAdapter.pool, sync, {});
+    const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: sync, payload: {} });
 
-    await waitFor(async () => (await sqlane.jobs.get(id))?.status === 'blocked');
+    await waitFor(async () => (await sqlane.jobs.get({ jobId: id }))?.status === 'blocked');
 
-    const blocked = await sqlane.jobs.get(id);
+    const blocked = await sqlane.jobs.get({ jobId: id });
 
     await sleep(300);
     release();
@@ -447,7 +447,7 @@ test('after a RateLimitedError on a global rate key: the rerun keeps the due tim
     runnerOf(sqlane).mount([handle(call, run.handler)]);
     await runnerOf(sqlane).start();
 
-    const { id } = await sqlane.enqueue(testAdapter.pool, call, {});
+    const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: call, payload: {} });
 
     await waitFor(() => run.runs.length === 2);
 
@@ -464,7 +464,7 @@ test('drain({ includeDelayed }): the delayed job is due at the drain', async () 
 
     runnerOf(sqlane).mount([handle('delayed', run.handler)]);
 
-    const { id } = await sqlane.enqueue(testAdapter.pool, testLane('delayed'), {}, { delay: '1h' });
+    const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('delayed'), payload: {}, delay: '1h' });
 
     await runnerOf(sqlane).drain({ includeDelayed: true });
 
@@ -489,7 +489,11 @@ test('the slot of a run is taken at its start time', async () => {
 
     runnerOf(sqlane).mount([handle(sync, run.handler)]);
     await runnerOf(sqlane).start();
-    await sqlane.enqueueMany(testAdapter.pool, sync, [{ payload: { n: 1 } }, { payload: { n: 2 } }]);
+    await sqlane.enqueueMany({
+        connection: testAdapter.pool,
+        lane: sync,
+        jobs: [{ payload: { n: 1 } }, { payload: { n: 2 } }],
+    });
     // Two keys per job, two jobs: the reads of both handlers are done
     await waitFor(() => pairs.length === 4);
     expect(run.runs).toHaveLength(2);

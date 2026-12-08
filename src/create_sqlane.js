@@ -1,8 +1,9 @@
 import { withJobSchedule } from './schedule_ids.js';
 import { resolveDefaults } from './defaults.js';
 import { createEnqueuer } from './enqueue.js';
+import { checkEnqueue, checkEnqueueMany } from './enqueue_params.js';
 import { createHintChannel } from './hint_channel.js';
-import { ClosedError, ConfigError } from './errors.js';
+import { ClosedError, ConfigError, InvalidParamsError, InvalidStateError } from './errors.js';
 import { createGlobalPauses } from './global_pauses.js';
 import { dropTables, rollbackMigrations, runMigrations } from './migrations.js';
 import { findSchemaProblems, getMigrationStatus } from './schema_status.js';
@@ -15,7 +16,15 @@ import { createJobsApi } from './jobs_api.js';
 import { createBulk } from './jobs_bulk.js';
 import { setInternals } from './sqlane_internals.js';
 import { createStore } from './store/store.js';
-import { checkDuration, checkInteger, checkObject, checkTablePrefix, isPlainObject } from './validate.js';
+import {
+    checkDuration,
+    checkInteger,
+    checkNoExtraArguments,
+    checkObject,
+    checkTablePrefix,
+    isPlainObject,
+    warnCloseParams,
+} from './validate.js';
 
 const OPTION_NAMES = [
     'adapter', 'defaults', 'hint', 'logger', 'onEvent', 'tablePrefix', 'pollInterval', 'maxPayloadBytes', 'cleanup',
@@ -56,6 +65,18 @@ function resolveHint(adapter, hint) {
 }
 
 /**
+ * The params of `schema.migrate()`, `rollback()` and `drop()`: params that are not an object, or an unknown key
+ * (`undefined` too), throw before any statement. Absent params are `{}`: `rollback()` then
+ * names the missing `targetVersion`.
+ * @param {string} where The caller, for the errors.
+ * @param {unknown} params
+ * @param {readonly string[]} names
+ */
+function checkSchemaParams(where, params, names) {
+    checkObject(params === undefined ? {} : params, names, 'params', { where, ErrorClass: InvalidParamsError });
+}
+
+/**
  * Creates a sqlane: the database side, for every process. It connects, migrates and starts nothing. A process that
  * runs jobs adds a runner over it: `createRunner()`.
  * @template C The connections that `enqueue` accepts, from the adapter.
@@ -65,6 +86,9 @@ function resolveHint(adapter, hint) {
 export function createSqlane(options) {
     const scope = { where: 'createSqlane', ErrorClass: ConfigError };
 
+    // Not a rest parameter: it would show in the declared signature
+    checkNoExtraArguments(arguments.length - 1, 'createSqlane(): takes one object: createSqlane({ adapter, … })',
+        ConfigError);
     checkObject(options, OPTION_NAMES, 'options', scope);
 
     if (!options.adapter) {
@@ -94,7 +118,7 @@ export function createSqlane(options) {
     const { logger, onEvent } = options;
     /**
      * An error of an optimization (hints, wakes): logged as a warning, never thrown.
-     * @param {string} operation
+     * @param {import('./types.js').ErrorOperation} operation
      * @param {unknown} error
      */
     const reportError = (operation, error) => {
@@ -103,7 +127,7 @@ export function createSqlane(options) {
     };
     /**
      * Calls `onEvent`; logs what it throws.
-     * @param {import('./types.js').EmittedEvent} event
+     * @param {import('./internal_types.js').EmittedEvent} event
      */
     const emit = (event) => {
         try {
@@ -250,7 +274,7 @@ export function createSqlane(options) {
         }
 
         if (attached?.isBusy()) {
-            throw new ConfigError(`${where} while started or draining: run it on an instance that is not started`);
+            throw new InvalidStateError(`${where} while started or draining: run it on an instance that is not started`);
         }
     }
 
@@ -285,8 +309,9 @@ export function createSqlane(options) {
 
     /** @type {import('./types.js').Sqlane<C>} */
     const sqlane = {
-        enqueue: async (connection, lane, payload, enqueueOptions) => {
-            const result = await enqueuer.enqueue(connection, lane, payload, enqueueOptions);
+        enqueue: async (params, ...extra) => {
+            const { connection, lane, payload, settings } = checkEnqueue(params, extra.length);
+            const result = await enqueuer.enqueue(connection, lane, payload, settings);
 
             if (result.created) {
                 onCreated(connection, lane.name);
@@ -294,7 +319,8 @@ export function createSqlane(options) {
 
             return result;
         },
-        enqueueMany: async (connection, lane, items) => {
+        enqueueMany: async (params, ...extra) => {
+            const { connection, lane, items } = checkEnqueueMany(params, extra.length);
             const results = await enqueuer.enqueueMany(connection, lane, items);
 
             if (results.some(result => result.created)) {
@@ -306,17 +332,29 @@ export function createSqlane(options) {
         lanes: Object.freeze({ ...pauses.lanes }),
         // The runner closes at once: its mounts and start() then throw, and the deadline counts from the call. Then
         // the hint stops.
-        close: (closeOptions) => {
+        close: (closeOptions, ...extra) => {
             closed = true;
+            // close() never rejects because of its params: the runner, else the instance, warns of the arguments after
+            // them and of unknown keys, on each call
+            const runnerClosed = attached?.close(closeOptions, extra.length);
+
+            if (!attached) {
+                warnCloseParams(logger, closeOptions, extra.length);
+            }
+
             closePromise ??= (async () => {
-                await attached?.close(closeOptions);
+                await runnerClosed;
                 await hintChannel.stop();
             })();
 
             return closePromise;
         },
         schema: {
-            migrate: async (migrateOptions) => {
+            migrate: async (migrateOptions, ...extra) => {
+                checkNoExtraArguments(extra.length, 'schema.migrate(): takes one object: schema.migrate({ targetVersion, '
+                + 'lockTimeout })', InvalidParamsError);
+                checkSchemaParams('schema.migrate()', migrateOptions, ['targetVersion', 'lockTimeout']);
+
                 if (closed) {
                     throw new ClosedError('schema.migrate() after close()');
                 }
@@ -328,7 +366,10 @@ export function createSqlane(options) {
                     }),
                 };
             },
-            rollback: async (rollbackOptions) => {
+            rollback: async (rollbackOptions, ...extra) => {
+                checkNoExtraArguments(extra.length, 'schema.rollback(): takes one object: schema.rollback({ '
+                + 'targetVersion, lockTimeout })', InvalidParamsError);
+                checkSchemaParams('schema.rollback()', rollbackOptions, ['targetVersion', 'lockTimeout']);
                 checkSchemaChange('schema.rollback()');
 
                 return {
@@ -338,7 +379,10 @@ export function createSqlane(options) {
                     }),
                 };
             },
-            drop: async (dropOptions) => {
+            drop: async (dropOptions, ...extra) => {
+                checkNoExtraArguments(extra.length, 'schema.drop(): takes one object: schema.drop({ lockTimeout })',
+                    InvalidParamsError);
+                checkSchemaParams('schema.drop()', dropOptions, ['lockTimeout']);
                 checkSchemaChange('schema.drop()');
 
                 return {
@@ -347,8 +391,16 @@ export function createSqlane(options) {
                     }),
                 };
             },
-            getMigrationStatus: () => getMigrationStatus(adapter, tablePrefix, { installedVersion }),
-            findSchemaProblems: () => findSchemaProblems(adapter, tablePrefix, { installedVersion }),
+            getMigrationStatus: async (...extra) => {
+                checkNoExtraArguments(extra.length, 'schema.getMigrationStatus(): takes no argument', InvalidParamsError);
+
+                return getMigrationStatus(adapter, tablePrefix, { installedVersion });
+            },
+            findSchemaProblems: async (...extra) => {
+                checkNoExtraArguments(extra.length, 'schema.findSchemaProblems(): takes no argument', InvalidParamsError);
+
+                return findSchemaProblems(adapter, tablePrefix, { installedVersion });
+            },
         },
         jobs: createJobsApi(store, bulk),
         schedules: Object.freeze({

@@ -1,7 +1,7 @@
 import { parseDuration } from './duration.js';
 import { ConfigError, InvalidRateLimitError } from './errors.js';
 import { isPerMs, isRateMax, isUpTo, MAX_RATE } from './rate_limit_shape.js';
-import { checkObject, NAME_REGEXP } from './validate.js';
+import { checkNoExtraArguments, checkObject, NAME_REGEXP } from './validate.js';
 
 export { isRateLimit, isRateLimitKey } from './rate_limit_shape.js';
 
@@ -13,6 +13,10 @@ export { isRateLimit, isRateLimitKey } from './rate_limit_shape.js';
  * @returns {import('./types.js').RateLimit} Frozen; `per` in milliseconds.
  */
 export function defineRateLimit(options) {
+    // Not a rest parameter: it would show in the declared signature
+    checkNoExtraArguments(arguments.length - 1,
+        'defineRateLimit(): takes one object: defineRateLimit({ name, max, per, burst })', ConfigError);
+
     const name = typeof options?.name === 'string' ? options.name : '';
     const where = `defineRateLimit(${JSON.stringify(name)})`;
 
@@ -67,7 +71,10 @@ export function defineRateLimit(options) {
         max,
         per,
         burst,
-        key: (/** @type {string | number} */ value, /** @type {{ cost?: number } | undefined} */ keyOptions) => {
+        key: (
+            /** @type {string | number} */ value,
+            /** @type {import('./types.js').RateLimitKeyOptions | undefined} */ keyOptions,
+        ) => {
             const label = `${name}.key()`;
 
             if (typeof value !== 'string' && !Number.isSafeInteger(value)) {

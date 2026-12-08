@@ -24,7 +24,7 @@ export type ProgressWriter = {
  * @param {object} params
  * @param {Pick<import('./store/store.js').Store, 'writeProgress'>} params.store
  * @param {number} params.intervalMs
- * @param {(operation: string, error: unknown) => void} params.reportError
+ * @param {(operation: import('./types.js').ErrorOperation, error: unknown) => void} params.reportError
  * @param {(func: () => void, delayMs: number) => NodeJS.Timeout} params.setTimer An unref'd timer.
  * @param {(timer: NodeJS.Timeout) => void} params.clearTimer
  * @returns {ProgressWriter}
@@ -32,7 +32,7 @@ export type ProgressWriter = {
 export declare function createProgressWriter({ store, intervalMs, reportError, setTimer, clearTimer }: {
     store: Pick<import('./store/store.js').Store, 'writeProgress'>;
     intervalMs: number;
-    reportError: (operation: string, error: unknown) => void;
+    reportError: (operation: import('./types.js').ErrorOperation, error: unknown) => void;
     setTimer: (func: () => void, delayMs: number) => NodeJS.Timeout;
     clearTimer: (timer: NodeJS.Timeout) => void;
 }): ProgressWriter;

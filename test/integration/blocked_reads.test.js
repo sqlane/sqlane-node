@@ -45,8 +45,8 @@ beforeAll(async () => {
     const items = Array.from({ length: BLOCKED }, () => ({ payload: {} }));
 
     await sqlane.schema.migrate();
-    await sqlane.enqueueMany(testAdapter.pool, rated, items);
-    await sqlane.enqueueMany(testAdapter.pool, limited, items);
+    await sqlane.enqueueMany({ connection: testAdapter.pool, lane: rated, jobs: items });
+    await sqlane.enqueueMany({ connection: testAdapter.pool, lane: limited, jobs: items });
     await database.query(`
         UPDATE ${p}jobs SET status = 'blocked',
                blocked_on = CASE lane WHEN 'rated' THEN '@api:x' ELSE 'one:x' END
@@ -57,7 +57,11 @@ beforeAll(async () => {
         VALUES ('one:x', 0, 'held', 't', UTC_TIMESTAMP(3))
     `);
     // A few due jobs for the search of candidates
-    await sqlane.enqueueMany(testAdapter.pool, rated, Array.from({ length: 5 }, () => ({ payload: {} })));
+    await sqlane.enqueueMany({
+        connection: testAdapter.pool,
+        lane: rated,
+        jobs: Array.from({ length: 5 }, () => ({ payload: {} })),
+    });
     await database.query(`ANALYZE TABLE ${p}jobs`);
 });
 
@@ -82,7 +86,7 @@ async function indexReads(func) {
 
         await func(executor);
 
-        return await reads() - before;
+        return (await reads()) - before;
     });
 }
 

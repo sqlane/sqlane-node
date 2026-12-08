@@ -89,8 +89,8 @@ export type Runner = {
     start: (options?: {
         serverCheck?: (() => Promise<void>) | null;
     }) => Promise<void>;
-    drain: (options?: import('./types.js').DrainOptions) => Promise<import('./types.js').DrainResult>;
-    close: (options?: import('./types.js').CloseOptions) => Promise<void>;
+    drain: (options?: import('./types.js').RunnerDrainParams) => Promise<import('./types.js').DrainResult>;
+    close: (options?: import('./types.js').CloseParams) => Promise<void>;
     /**
      * Jobs of the lanes are due: an unblock.
      */
@@ -117,7 +117,7 @@ export type Runner = {
     /**
      * Calls `onEvent`; logs what it throws.
      */
-    emit: (event: import('./types.js').EmittedEvent) => void;
+    emit: (event: import('./internal_types.js').EmittedEvent) => void;
     /**
      * Makes due the jobs blocked on keys with room, wakes and
      * hints them. Never rejects: a failure is an `error` event (operation `unblock`).
@@ -154,7 +154,7 @@ export type Runner = {
     isPausedLocally: (lane: string) => boolean;
     /**
      * The lane is claimed by fair group now
-     * (`LaneRunStatus.fairGroups`).
+     * (`RunnerLaneStatus.claimsByFairGroup`).
      */
     claimsByGroup: (lane: string) => boolean;
 };
@@ -185,8 +185,8 @@ export type Runner = {
  * @property {(options?: { serverCheck?: (() => Promise<void>) | null }) => Promise<void>} start `serverCheck`: the
  *     check of the server that did not run (the database was down): the dispatcher runs it before its first turn,
  *     and the recovery and the cleanup start once it passes.
- * @property {(options?: import('./types.js').DrainOptions) => Promise<import('./types.js').DrainResult>} drain
- * @property {(options?: import('./types.js').CloseOptions) => Promise<void>} close
+ * @property {(options?: import('./types.js').RunnerDrainParams) => Promise<import('./types.js').DrainResult>} drain
+ * @property {(options?: import('./types.js').CloseParams) => Promise<void>} close
  * @property {(lanes: string[]) => void} wakeLanes Jobs of the lanes are due: an unblock.
  * @property {(lanes: string[]) => void} onEnqueued An enqueue: its commit is to come.
  * @property {(lanes: string[]) => void} onCommitted An enqueue committed: wakes at once, then re-probes.
@@ -195,7 +195,7 @@ export type Runner = {
  * @property {() => boolean} isIdle Neither started, draining nor closed.
  * @property {() => boolean} isDraining
  * @property {() => boolean} isBusy Started, draining or closing: its queries run.
- * @property {(event: import('./types.js').EmittedEvent) => void} emit Calls `onEvent`; logs what it throws.
+ * @property {(event: import('./internal_types.js').EmittedEvent) => void} emit Calls `onEvent`; logs what it throws.
  * @property {(keys: string[]) => Promise<void>} unblockKeys Makes due the jobs blocked on keys with room, wakes and
  *     hints them. Never rejects: a failure is an `error` event (operation `unblock`).
  * @property {(key: string, delayMs: number) => void} armRateWake The timer of a rate key: an unblock of its jobs in
@@ -210,7 +210,7 @@ export type Runner = {
  * @property {(lane: string) => void} resumeLocally Claims the lane again, at once.
  * @property {(lane: string) => boolean} isPausedLocally
  * @property {(lane: string) => boolean} claimsByGroup The lane is claimed by fair group now
- *     (`LaneRunStatus.fairGroups`).
+ *     (`RunnerLaneStatus.claimsByFairGroup`).
  */
 /**
  * @param {RunnerParams} params

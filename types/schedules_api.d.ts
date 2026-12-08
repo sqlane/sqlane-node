@@ -21,7 +21,7 @@ export type ScheduleWritesParams = {
     notifyChannel: string | null;
     hintChannel: import('./hint_channel.js').HintChannel;
     attached: () => import('./sqlane_internals.js').AttachedRunner | null;
-    reportError: (operation: string, error: unknown) => void;
+    reportError: (operation: import('./types.js').ErrorOperation, error: unknown) => void;
 };
 /**
  * After a write that changed a lane's rows: the runners of the lane read it again. PostgreSQL NOTIFY came in the

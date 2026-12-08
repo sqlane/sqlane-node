@@ -5,7 +5,7 @@ import { defineRateLimit } from './define_rate_limit.js';
 import { resolveDefaults } from './defaults.js';
 import {
     InvalidConcurrencyLimitError,
-    InvalidOptionsError,
+    InvalidParamsError,
     InvalidRateLimitError,
     PayloadTooLargeError,
 } from './errors.js';
@@ -143,23 +143,23 @@ test('an unknown name takes the defaults', () => {
 });
 
 test.each([
-    ['a bad name', { lane: 'Build' }, InvalidOptionsError],
-    ['an unknown option', { options: { attempts: 3 } }, InvalidOptionsError],
-    ['delay and runAt', { options: { delay: '1s', runAt: new Date() } }, InvalidOptionsError],
-    ['an invalid runAt', { options: { runAt: new Date('nope') } }, InvalidOptionsError],
-    ['a runAt that is not a Date', { options: { runAt: '2030-01-01' } }, InvalidOptionsError],
-    ['a bad delay', { options: { delay: -1 } }, InvalidOptionsError],
-    ['unordered delay units', { options: { delay: '1ms 1d' } }, InvalidOptionsError],
-    ['full retention units', { options: { retention: { completed: '1 days' } } }, InvalidOptionsError],
-    ['a bad maxAttempts', { options: { maxAttempts: 0 } }, InvalidOptionsError],
-    ['a payload that is not JSON', { payload: undefined }, InvalidOptionsError],
+    ['a bad name', { lane: 'Build' }, InvalidParamsError],
+    ['an unknown option', { options: { attempts: 3 } }, InvalidParamsError],
+    ['delay and runAt', { options: { delay: '1s', runAt: new Date() } }, InvalidParamsError],
+    ['an invalid runAt', { options: { runAt: new Date('nope') } }, InvalidParamsError],
+    ['a runAt that is not a Date', { options: { runAt: '2030-01-01' } }, InvalidParamsError],
+    ['a bad delay', { options: { delay: -1 } }, InvalidParamsError],
+    ['unordered delay units', { options: { delay: '1ms 1d' } }, InvalidParamsError],
+    ['full retention units', { options: { retention: { completed: '1 days' } } }, InvalidParamsError],
+    ['a bad maxAttempts', { options: { maxAttempts: 0 } }, InvalidParamsError],
+    ['a payload that is not JSON', { payload: undefined }, InvalidParamsError],
     ['a payload above the limit', { maxPayloadBytes: 10 }, PayloadTooLargeError],
     ['a bad key of a limit', { options: { globalConcurrencyLimits: [report.key(' a')] } }, InvalidConcurrencyLimitError],
     ['a key that is not of a limit', { options: { globalConcurrencyLimits: ['report:1'] } }, InvalidConcurrencyLimitError],
     ['a bad key of a rate limit', { options: { globalRateLimits: [reportApi.key('a ')] } }, InvalidRateLimitError],
     ['a concurrency limit as a rate limit', { options: { globalRateLimits: [report] } }, InvalidRateLimitError],
     ['a rate limit as a concurrency limit', { options: { globalConcurrencyLimits: [reportApi] } }, InvalidConcurrencyLimitError],
-    ['the slot option of 9.x', { options: { slot: { at: new Date() } } }, InvalidOptionsError],
+    ['an unknown option: slot', { options: { slot: { at: new Date() } } }, InvalidParamsError],
 ])('rejects %s', (_, params, ErrorClass) => {
     expect(() => build(/** @type {any} */ (params))).toThrow(ErrorClass);
 });
@@ -172,11 +172,11 @@ test.each([
     ['a dedupeKey with a space at the end', { dedupeKey: 'r1 ' }, BAD_DEDUPE_KEY],
     ['a dedupeKey of 121 characters', { dedupeKey: 'x'.repeat(121) }, BAD_DEDUPE_KEY],
     ['a dedupeKey with the reserved prefix', { dedupeKey: 'schedule:2026' }, 'the "dedupeKey" prefix "schedule:" is reserved'],
-    ['slot of 9.x', { slot: { at: new Date() } }, 'unknown options: slot'],
+    ['an unknown option, slot', { slot: { at: new Date() } }, 'unknown options: slot'],
 ])('rejects %s', (_, options, message) => {
     const bad = () => build({ options: /** @type {any} */ (options) });
 
-    expect(bad).toThrow(InvalidOptionsError);
+    expect(bad).toThrow(InvalidParamsError);
     expect(bad).toThrow(`enqueue("build_report"): ${message}`);
 });
 
@@ -217,7 +217,7 @@ describe('the fair group', () => {
 
     /**
      * @param {unknown} payload
-     * @param {import('./types.js').EnqueueOptions} [options]
+     * @param {import('./types.js').EnqueueSettings} [options]
      * @returns {import('./new_job.js').NewJob}
      */
     const buildGroup = (payload, options) => buildNewJob({
@@ -257,8 +257,8 @@ describe('the fair group', () => {
         ['a space at the end', 'g '],
         ['a non-ASCII character', 'é'],
         ['a number', 42],
-    ])('rejects %s: an InvalidOptionsError', (_, queue) => {
-        expect(() => buildGroup({ queue })).toThrow(new InvalidOptionsError('enqueue("convert"): a fair group has 1 '
+    ])('rejects %s: an InvalidParamsError', (_, queue) => {
+        expect(() => buildGroup({ queue })).toThrow(new InvalidParamsError('enqueue("convert"): a fair group has 1 '
             + `to 255 printable ASCII characters, without spaces at the ends: ${JSON.stringify(queue)}`));
     });
 
@@ -275,8 +275,8 @@ describe('the fair group', () => {
     test.each([
         ['globalConcurrencyLimits', { globalConcurrencyLimits: [report.key('r1')] }],
         ['globalRateLimits', { globalRateLimits: [reportApi.key('r1')] }],
-    ])('the enqueue option %s on a lane with fairGroup: an InvalidOptionsError', (name, options) => {
-        expect(() => buildGroup({ queue: 'a' }, options)).toThrow(new InvalidOptionsError(`enqueue("convert"): `
+    ])('the enqueue option %s on a lane with fairGroup: an InvalidParamsError', (name, options) => {
+        expect(() => buildGroup({ queue: 'a' }, options)).toThrow(new InvalidParamsError(`enqueue("convert"): `
             + `"${name}" does not combine with the "fairGroup" of the lane: only [] is allowed`));
     });
 
@@ -327,9 +327,9 @@ describe('the reply address (replyTo)', () => {
         expect(build({ options: { replyTo } }).reply).toBeNull();
     });
 
-    test('a bad replyTo: an InvalidOptionsError of the enqueue', () => {
+    test('a bad replyTo: an InvalidParamsError of the enqueue', () => {
         expect(() => build({ options: /** @type {any} */ ({ replyTo: { lane: 'report_done' } }) }))
-            .toThrow(new InvalidOptionsError('enqueue("build_report"): "replyTo.lane" must be a lane definition, '
+            .toThrow(new InvalidParamsError('enqueue("build_report"): "replyTo.lane" must be a lane definition, '
                 + 'from defineLane()'));
     });
 });

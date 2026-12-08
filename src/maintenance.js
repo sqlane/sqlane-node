@@ -30,8 +30,8 @@ const FOLD_BATCH = 100;
  * @param {boolean} params.cleanup
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {(func: () => void, delayMs: number) => NodeJS.Timeout} params.setTimer An unref'd timer.
- * @param {(event: import('./types.js').EmittedEvent) => void} params.emit
- * @param {(operation: string, error: unknown) => void} params.reportError
+ * @param {(event: import('./internal_types.js').EmittedEvent) => void} params.emit
+ * @param {(operation: import('./types.js').ErrorOperation, error: unknown) => void} params.reportError
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
  * @param {() => void} params.wake A wake of all lanes of this process.
  * @param {import('./hint_channel.js').HintChannel} params.hintChannel
@@ -52,7 +52,7 @@ export function createMaintenance({
 }) {
     /**
      * A timer that runs func again after it settles, while the runner is started.
-     * @param {string} operation
+     * @param {import('./types.js').ErrorOperation} operation
      * @param {() => Promise<unknown>} func
      * @param {number} intervalMs
      */

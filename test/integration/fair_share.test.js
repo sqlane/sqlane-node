@@ -85,7 +85,7 @@ async function waitFor(condition, timeoutMs = 10_000) {
     const deadline = Date.now() + timeoutMs;
 
     // oxlint-disable-next-line no-await-in-loop -- polls
-    while (!await condition()) {
+    while (!(await condition())) {
         if (Date.now() > deadline) {
             throw new Error('waitFor: timed out');
         }
@@ -152,7 +152,11 @@ function holdingHandlers() {
  * @returns {Promise<void>}
  */
 async function enqueue(sqlane, name, count) {
-    await sqlane.enqueueMany(testAdapter.pool, testLane(name), Array.from({ length: count }, () => ({ payload: {} })));
+    await sqlane.enqueueMany({
+        connection: testAdapter.pool,
+        lane: testLane(name),
+        jobs: Array.from({ length: count }, () => ({ payload: {} })),
+    });
 }
 
 /**
@@ -352,7 +356,11 @@ describe('the worked examples', () => {
         runnerOf(sqlane).mount([handle('p', jobs.handler('p'), { localConcurrencyLimits: [pair] })]);
         runnerOf(sqlane).mount([handle(keyed, jobs.handler('k'), { localConcurrencyLimits: [pair] })]);
         await enqueue(sqlane, 'p', 20);
-        await sqlane.enqueueMany(testAdapter.pool, keyed, Array.from({ length: 10 }, (_, n) => ({ payload: { n } })));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: keyed,
+            jobs: Array.from({ length: 10 }, (_, n) => ({ payload: { n } })),
+        });
         await runnerOf(sqlane).start();
         await waitFor(() => jobs.started.length === 2);
         expect(jobs.running).toStrictEqual({ p: 1, k: 1 });
@@ -431,7 +439,7 @@ function chooseByShare(locked, tieOfA) {
     for (let step = 0; chosen.length < 4 && (rows.a.length || rows.b.length); step++) {
         const next = rows[/** @type {'a' | 'b'} */ (order[step % 2])].shift();
 
-        chosen.push(...next ? [next] : []);
+        chosen.push(...(next ? [next] : []));
     }
 
     return chosen;
@@ -508,7 +516,11 @@ describe('ties and processes', () => {
             await jobs.handler('keyed')(context);
         })]);
         runnerOf(sqlane).mount([handle('plain', jobs.handler('plain'))]);
-        await sqlane.enqueueMany(testAdapter.pool, keyed, [1, 2, 3].map(n => ({ payload: { n } })));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: keyed,
+            jobs: [1, 2, 3].map(n => ({ payload: { n } })),
+        });
         await enqueue(sqlane, 'plain', 10);
         await runnerOf(sqlane).start();
         // keyed 1 holds the key: the 2 other slots go to plain
@@ -532,7 +544,11 @@ describe('ties and processes', () => {
 
         runnerOf(sqlane).mount([handle(keyed, jobs.handler('keyed'))]);
         runnerOf(sqlane).mount([handle('plain', jobs.handler('plain'))]);
-        await sqlane.enqueueMany(testAdapter.pool, keyed, Array.from({ length: 12 }, () => ({ payload: {} })));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: keyed,
+            jobs: Array.from({ length: 12 }, () => ({ payload: {} })),
+        });
         await enqueue(sqlane, 'plain', 12);
         await runnerOf(sqlane).start();
         await waitFor(() => jobs.started.length === 1);
@@ -561,7 +577,11 @@ describe('ties and processes', () => {
         runnerOf(sqlane).mount([handle(keyed, jobs.handler('keyed'))]);
         await enqueue(sqlane, 'p1', 12);
         await enqueue(sqlane, 'p2', 12);
-        await sqlane.enqueueMany(testAdapter.pool, keyed, Array.from({ length: 12 }, () => ({ payload: {} })));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: keyed,
+            jobs: Array.from({ length: 12 }, () => ({ payload: {} })),
+        });
         await runnerOf(sqlane).start();
 
         for (let round = 0; round < 9; round++) {

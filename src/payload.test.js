@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { InvalidOptionsError, PayloadTooLargeError } from './errors.js';
+import { InvalidParamsError, PayloadTooLargeError } from './errors.js';
 import { serializePayload } from './payload.js';
 
 test('accepts a backslash followed by u0000', () => {
@@ -24,5 +24,5 @@ test.each([
     ['a lone surrogate in a key', { '\uDC00': 1 }],
     ['a NUL character', { text: 'a\u0000b' }],
 ])('rejects %s', (_, payload) => {
-    expect(() => serializePayload(payload, 1024, 'test')).toThrow(InvalidOptionsError);
+    expect(() => serializePayload(payload, 1024, 'test')).toThrow(InvalidParamsError);
 });

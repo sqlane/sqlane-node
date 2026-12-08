@@ -12,9 +12,24 @@ export type EnqueuerOptions<C> = {
      */
     notifyChannel: string | null;
 };
+export type EnqueueItem = {
+    payload: unknown;
+    options?: import('./types.js').EnqueueSettings;
+    /**
+     * The prefix of its errors. Default: `enqueue("<lane>")`.
+     */
+    where?: string;
+};
 export type Enqueuer<C> = {
-    enqueue: import('./types.js').Sqlane<C>['enqueue'];
-    enqueueMany: import('./types.js').Sqlane<C>['enqueueMany'];
+    /**
+     *     Positional and internal: the public `enqueue` checks its params, then calls it. No connection: on the queue's
+     *     pool.
+     */
+    enqueue: (connection: C | undefined, lane: import('./types.js').LaneDefinition, payload: unknown, settings?: import('./types.js').EnqueueSettings) => Promise<import('./types.js').EnqueueResult>;
+    /**
+     * As `enqueue`, for several jobs of one lane.
+     */
+    enqueueMany: (connection: C | undefined, lane: import('./types.js').LaneDefinition, items: readonly EnqueueItem[]) => Promise<import('./types.js').EnqueueResult[]>;
     /**
      * A built job. No connection: on the queue's pool, in
      * a transaction of its own.

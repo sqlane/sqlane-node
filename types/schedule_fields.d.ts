@@ -64,6 +64,8 @@ export type ItemRules = {
  */
 export declare function checkItemsShape(given: unknown, where: string, label: string): Record<string, unknown>[];
 /**
+ * Checks that an item is an object without unknown fields: an unknown field is rejected even when it is `undefined`
+ * too; a known field set to `undefined` counts as absent.
  * @param {unknown} item
  * @param {string} where
  * @returns {Record<string, unknown>}
@@ -71,7 +73,7 @@ export declare function checkItemsShape(given: unknown, where: string, label: st
 export declare function checkItemShape(item: unknown, where: string): Record<string, unknown>;
 /**
  * Checks the fields of the items of a call. A field problem is an `InvalidScheduleField`; the shape of the call
- * (`checkItemsShape`), two lanes or a repeated key an `InvalidOptionsError`.
+ * (`checkItemsShape`), two lanes or a repeated key an `InvalidParamsError`.
  * @param {Record<string, unknown>[]} given
  * @param {ItemRules} rules
  * @returns {CheckedItems}

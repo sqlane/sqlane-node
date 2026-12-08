@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { backoffDelay, getBackoffMs } from './backoff.js';
-import { InvalidOptionsError } from './errors.js';
+import { InvalidParamsError } from './errors.js';
 
 const noJitter = () => 0;
 const almostOne = () => 1 - Number.EPSILON;
@@ -62,7 +62,15 @@ test.each([
     ['attempt 0', { rule: { type: 'fixed', delay: '1s' }, attempt: 0 }],
     ['attempt 1.5', { rule: { type: 'fixed', delay: '1s' }, attempt: 1.5 }],
     ['attempt as a string', { rule: { type: 'fixed', delay: '1s' }, attempt: '1' }],
-])('backoffDelay rejects %s with an InvalidOptionsError', (_, params) => {
-    expect(() => backoffDelay(/** @type {any} */ (params))).toThrow(InvalidOptionsError);
+])('backoffDelay rejects %s with an InvalidParamsError', (_, params) => {
+    expect(() => backoffDelay(/** @type {any} */ (params))).toThrow(InvalidParamsError);
     expect(() => backoffDelay(/** @type {any} */ (params))).toThrow(/^backoffDelay/);
+});
+
+test('backoffDelay(params, x): an InvalidParamsError', () => {
+    /** @type {any} */
+    const loose = backoffDelay;
+
+    expect(() => loose({ rule: { type: 'fixed', delay: '1s' }, attempt: 1 }, {}))
+        .toThrow(new InvalidParamsError('backoffDelay(): takes one object: backoffDelay({ rule, attempt })'));
 });

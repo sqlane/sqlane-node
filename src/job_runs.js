@@ -2,6 +2,7 @@
 // fail, wait for a rate limit, or release) and its event. See docs/design.md › Leases and stalls, Rate limits.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { getBackoffMs } from './backoff.js';
+import { splitConcurrencyKey } from './concurrency_keys.js';
 import { parseDuration } from './duration.js';
 import { STALLED_ERROR, toErrorJson } from './error_json.js';
 import {
@@ -112,7 +113,11 @@ function jobInfoOf(claimed) {
         attempt: claimed.attempts + 1,
         maxAttempts: claimed.maxAttempts,
         enqueuedAt: claimed.enqueuedAt,
-        globalConcurrencyLimits: claimed.limits,
+        globalConcurrencyLimits: claimed.limits.map(({ key: stored, max }) => {
+            const { limit, key } = splitConcurrencyKey(stored);
+
+            return { limit, key, max };
+        }),
         schedule: jobScheduleOf(claimed.id),
         runAt: claimed.runAt,
         startedAt: claimed.startedAt,
@@ -158,8 +163,8 @@ export function contextOf(job, progress, forwardReply) {
  * @param {import('./store/store.js').Store} params.store
  * @param {import('./defaults.js').ResolvedDefaults} params.defaults
  * @param {import('./types.js').Logger | undefined} params.logger
- * @param {(event: import('./types.js').EmittedEvent) => void} params.emit
- * @param {(operation: string, error: unknown) => void} params.reportError
+ * @param {(event: import('./internal_types.js').EmittedEvent) => void} params.emit
+ * @param {(operation: import('./types.js').ErrorOperation, error: unknown) => void} params.reportError
  * @param {(lane: string) => void} params.onReplyAdded A reply job of the lane was added: its commit is to come.
  * @param {(lane: string) => void} params.onForwarded The next job of a forward, of the lane, committed.
  * @param {number} params.maxPayloadBytes Of the instance: the largest result of a run that holds an address.
@@ -275,7 +280,7 @@ export function createJobRuns({
 
     /**
      * A warning, and an `error` event: the job still ends.
-     * @param {string} operation
+     * @param {import('./types.js').ErrorOperation} operation
      * @param {unknown} error
      * @param {string} message
      * @param {Record<string, unknown>} fields

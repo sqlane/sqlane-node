@@ -1,21 +1,21 @@
 export type Executor = import('../types.js').Executor;
-export type GroupStatsParams = {
+export type FairGroupStatsParams = {
     lane: string;
-    limit: number;
+    top: number;
     orderBy: 'oldestDue' | 'pending';
 };
 /** @typedef {import('../types.js').Executor} Executor */
 /**
- * @typedef {object} GroupStatsParams
+ * @typedef {object} FairGroupStatsParams
  * @property {string} lane
- * @property {number} limit
+ * @property {number} top
  * @property {'oldestDue' | 'pending'} orderBy
  */
 /**
  * @param {Executor} executor
  * @param {'mysql' | 'postgres'} family
  * @param {string} p
- * @param {GroupStatsParams} params
- * @returns {Promise<import('../types.js').GroupStatsPage>}
+ * @param {FairGroupStatsParams} params
+ * @returns {Promise<import('../types.js').LaneFairGroupStatsResult>}
  */
-export declare function readGroupStats(executor: Executor, family: 'mysql' | 'postgres', p: string, { lane, limit, orderBy }: GroupStatsParams): Promise<import('../types.js').GroupStatsPage>;
+export declare function readFairGroupStats(executor: Executor, family: 'mysql' | 'postgres', p: string, { lane, top, orderBy }: FairGroupStatsParams): Promise<import('../types.js').LaneFairGroupStatsResult>;

@@ -110,7 +110,7 @@ async function waitFor(condition, timeoutMs = 5000) {
     const deadline = Date.now() + timeoutMs;
 
     // oxlint-disable-next-line no-await-in-loop -- polls
-    while (!await condition()) {
+    while (!(await condition())) {
         if (Date.now() > deadline) {
             throw new Error('waitFor: timed out');
         }
@@ -195,7 +195,7 @@ describe('start()', () => {
         })]);
         await runnerOf(sqlane).start();
 
-        const { id } = await sqlane.enqueue(testAdapter.pool, testLane('build_report'), { reportId: 'r1' });
+        const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('build_report'), payload: { reportId: 'r1' } });
 
         // The event comes after the write commits: wait for the event, not for the row
         await waitFor(() => events.some(event => event.type === 'completed'));
@@ -221,7 +221,7 @@ describe('start()', () => {
 
         try {
             await connection.begin();
-            await sqlane.enqueue(connection.raw, testLane('ping'), {});
+            await sqlane.enqueue({ connection: connection.raw, lane: testLane('ping'), payload: {} });
             await sleep(30);
             await connection.commit();
         } finally {
@@ -242,13 +242,13 @@ describe('start()', () => {
         })]);
         await runnerOf(sqlane).start();
         await sleep(100);
-        await sqlane.enqueue(testAdapter.pool, testLane('ping'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('ping'), payload: {} });
         await waitFor(() => events.some(event => event.type === 'completed'));
         // The re-probes of the first enqueue are at 500 ms, then 1 s from it: the second one must not wait for them
         await sleep(250);
 
         const enqueuedAt = Date.now();
-        const { id } = await sqlane.enqueue(testAdapter.pool, testLane('ping'), {});
+        const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('ping'), payload: {} });
 
         await waitFor(() => startedAt.has(id), 3000);
         expect(Number(startedAt.get(id)) - enqueuedAt).toBeLessThan(150);
@@ -260,7 +260,7 @@ describe('start()', () => {
 
         runnerOf(sqlane).mount([handle(defineLane({ name: 'flaky', backoff: fixedBackoff }), flaky.handler)]);
         await runnerOf(sqlane).start();
-        await sqlane.enqueue(testAdapter.pool, testLane('flaky'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('flaky'), payload: {} });
         await waitFor(async () => (await readJobs(p))[0]?.status === 'completed');
 
         expect(flaky.calls()).toBe(3);
@@ -283,7 +283,7 @@ describe('start()', () => {
 
         runnerOf(sqlane).mount([handle(lane, flaky.handler)]);
         await runnerOf(sqlane).start();
-        await sqlane.enqueue(testAdapter.pool, lane, { url: 'https://example.com' });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane, payload: { url: 'https://example.com' } });
         // The poll is at 10 s: the retry runs by its own wake
         await waitFor(async () => (await readJobs(p))[0]?.status === 'completed', 3000);
 
@@ -309,14 +309,14 @@ describe('start()', () => {
         })]);
         await runnerOf(sqlane).start();
 
-        const { id } = await sqlane.enqueue(testAdapter.pool, lane, {});
+        const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane, payload: {} });
 
         await waitFor(() => events.some(event => event.type === 'retried'));
 
-        const record = await sqlane.jobs.get(id);
+        const record = await sqlane.jobs.get({ jobId: id });
 
         expect(events.find(event => event.type === 'retried')).toMatchObject({ delayMs: 3_600_000 });
-        expect(record).toMatchObject({ status: 'pending', attempts: 1 });
+        expect(record).toMatchObject({ status: 'pending', attemptsMade: 1 });
         // The database's clock: within a few seconds of this one
         expect(Math.abs(Number(record?.runAt) - Date.now() - 3_600_000)).toBeLessThan(5000);
         expect(events.filter(event => event.type === 'error').map(event => /** @type {any} */ (event).operation))
@@ -340,7 +340,7 @@ describe('start()', () => {
         ]);
         await runnerOf(sqlane).start();
 
-        const { id } = await sqlane.enqueue(testAdapter.pool, build, { reportId: 'r1' });
+        const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: build, payload: { reportId: 'r1' } });
 
         await waitFor(() => failures.length === 1);
         expect(failures[0]).toMatchObject({
@@ -361,8 +361,8 @@ describe('start()', () => {
         })]);
         runnerOf(sqlane).mount([handle('limited', failingFirst(1, () => new RetryJobError('rate limited', { delay: '300ms' })).handler)]);
         await runnerOf(sqlane).start();
-        await sqlane.enqueue(testAdapter.pool, testLane('fatal'), {});
-        await sqlane.enqueue(testAdapter.pool, testLane('limited'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('fatal'), payload: {} });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('limited'), payload: {} });
         await waitFor(async () => (await readJobs(p)).every(job => ['failed', 'completed'].includes(job.status)));
 
         await expect(readJobs(p)).resolves.toMatchObject([
@@ -379,7 +379,7 @@ describe('start()', () => {
         const { sqlane, p, events } = await freshSqlane();
         /** @type {string[]} */
         const ran = [];
-        const { id } = await sqlane.enqueue(testAdapter.pool, lost, { n: 1 });
+        const { id } = await sqlane.enqueue({ connection: testAdapter.pool, lane: lost, payload: { n: 1 } });
 
         await database.query(DELETE_PAYLOAD_SQL[database.family](p), [id]);
         runnerOf(sqlane).mount([handle(lost, ({ job }) => {
@@ -417,7 +417,7 @@ describe('the async context of a handler', () => {
             await storage.run({ owner: 'worker' }, () => runnerOf(sqlane).start());
             // The first turn has probed nothing; the next poll is 10 s away: the enqueue wakes the handler
             await sleep(100);
-            await storage.run({ owner: 'request' }, () => sqlane.enqueue(testAdapter.pool, testLane('ping'), {}));
+            await storage.run({ owner: 'request' }, () => sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('ping'), payload: {} }));
             await waitFor(() => events.some(event => event.type === 'completed'), 3000);
 
             expect(stores).toStrictEqual([{ owner: 'worker' }]);
@@ -433,7 +433,7 @@ describe('the async context of a handler', () => {
         runnerOf(sqlane).mount([handle('ping', () => {
             stores.push(storage.getStore());
         })]);
-        await storage.run({ owner: 'request' }, () => sqlane.enqueue(testAdapter.pool, testLane('ping'), {}));
+        await storage.run({ owner: 'request' }, () => sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('ping'), payload: {} }));
         await storage.run({ owner: 'test' }, () => runnerOf(sqlane).drain());
 
         expect(stores).toStrictEqual([{ owner: 'test' }]);
@@ -467,7 +467,11 @@ describe('concurrency', () => {
 
         for (const name of ['solo', 'shared_a', 'shared_b', 'free']) {
             // oxlint-disable-next-line no-await-in-loop -- a few enqueues
-            await sqlane.enqueueMany(testAdapter.pool, testLane(name), [1, 2, 3, 4].map(() => ({ payload: {} })));
+            await sqlane.enqueueMany({
+                connection: testAdapter.pool,
+                lane: testLane(name),
+                jobs: [1, 2, 3, 4].map(() => ({ payload: {} })),
+            });
         }
 
         await runnerOf(sqlane).start();
@@ -500,13 +504,13 @@ describe('concurrency', () => {
         }
 
         await runnerOf(sqlane).start();
-        await sqlane.enqueueMany(testAdapter.pool, testLane('busy'), Array.from({ length: 300 }, () => ({ payload: {} })));
+        await sqlane.enqueueMany({ connection: testAdapter.pool, lane: testLane('busy'), jobs: Array.from({ length: 300 }, () => ({ payload: {} })) });
 
         // Enqueues of 150 names in this process: their re-probes wake them all at once, a probe of more than 100
         // names, which reads all names
         for (const name of names) {
             // oxlint-disable-next-line no-await-in-loop -- one enqueue after the other
-            await sqlane.enqueue(testAdapter.pool, testLane(name), {});
+            await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane(name), payload: {} });
         }
 
         await waitFor(async () => (await readJobs(p)).every(job => job.status === 'completed'), 30_000);
@@ -529,8 +533,8 @@ describe('concurrency', () => {
         });
 
         runnerOf(sqlane).mount([handle(sync, async ({ job }) => {
-            const key = job.globalConcurrencyLimits[0].key;
-            const meter = /** @type {ReturnType<typeof concurrencyMeter>} */ (perKey.get(key));
+            const { limit, key } = job.globalConcurrencyLimits[0];
+            const meter = /** @type {ReturnType<typeof concurrencyMeter>} */ (perKey.get(`${limit}:${key}`));
 
             meter.enter();
             allMeter.enter();
@@ -538,7 +542,11 @@ describe('concurrency', () => {
             meter.leave();
             allMeter.leave();
         })]);
-        await sqlane.enqueueMany(testAdapter.pool, sync, [1, 2, 1, 2, 1, 2].map(orderId => ({ payload: { orderId } })));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: sync,
+            jobs: [1, 2, 1, 2, 1, 2].map(orderId => ({ payload: { orderId } })),
+        });
         await runnerOf(sqlane).start();
         await waitFor(async () => (await readJobs(p)).every(job => job.status === 'completed'), 10_000);
 
@@ -565,10 +573,14 @@ describe('concurrency', () => {
             await gates[payload.clientId];
             done.push(payload.clientId);
         })]);
-        await sqlane.enqueueMany(testAdapter.pool, send, Array.from({ length: 600 }, () => ({
-            payload: { clientId: 'flood' },
-        })));
-        await sqlane.enqueueMany(testAdapter.pool, send, [1, 2, 3].map(() => ({ payload: { clientId: 'other' } })));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: send,
+            jobs: Array.from({ length: 600 }, () => ({
+                payload: { clientId: 'flood' },
+            })),
+        });
+        await sqlane.enqueueMany({ connection: testAdapter.pool, lane: send, jobs: [1, 2, 3].map(() => ({ payload: { clientId: 'other' } })) });
         const countsOf = async () => (await database.query(
             `SELECT status, count(*) AS count FROM ${p}jobs GROUP BY status ORDER BY status`,
         )).map(row => [row.status, Number(row.count)]);
@@ -611,7 +623,11 @@ describe('global rate limits', () => {
         runnerOf(sqlane).mount([handle(tick, () => {
             starts.push(Date.now());
         })]);
-        await sqlane.enqueueMany(testAdapter.pool, tick, [1, 2, 3, 4].map(n => ({ payload: { n } })));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: tick,
+            jobs: [1, 2, 3, 4].map(n => ({ payload: { n } })),
+        });
         await runnerOf(sqlane).start();
         await waitFor(async () => (await statusCounts(p)).completed === 4, 3000);
 
@@ -635,10 +651,14 @@ describe('global rate limits', () => {
             done.push(payload.account);
         })]);
         // More than a search reads
-        await sqlane.enqueueMany(testAdapter.pool, call, Array.from({ length: 600 }, () => ({
-            payload: { account: 'flood' },
-        })));
-        await sqlane.enqueueMany(testAdapter.pool, call, [1, 2, 3].map(() => ({ payload: { account: 'other' } })));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: call,
+            jobs: Array.from({ length: 600 }, () => ({
+                payload: { account: 'flood' },
+            })),
+        });
+        await sqlane.enqueueMany({ connection: testAdapter.pool, lane: call, jobs: [1, 2, 3].map(() => ({ payload: { account: 'other' } })) });
         await runnerOf(sqlane).start();
         await waitFor(async () => (await statusCounts(p)).completed === 6, 10_000);
 
@@ -663,7 +683,11 @@ describe('global rate limits', () => {
             runnerOf(each).mount([handle(call, () => {})]);
         }
 
-        await sqlane.enqueueMany(testAdapter.pool, call, Array.from({ length: 12 }, (_, n) => ({ payload: { n } })));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: call,
+            jobs: Array.from({ length: 12 }, (_, n) => ({ payload: { n } })),
+        });
         await Promise.all([runnerOf(sqlane).start(), runnerOf(other).start()]);
         await waitFor(async () => (await statusCounts(p)).completed === 3, 3000);
         await sleep(300);
@@ -687,7 +711,11 @@ describe('global rate limits', () => {
             runnerOf(each).mount([handle(tick, () => {})]);
         }
 
-        await sqlane.enqueueMany(testAdapter.pool, tick, [1, 2, 3].map(n => ({ payload: { n } })));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: tick,
+            jobs: [1, 2, 3].map(n => ({ payload: { n } })),
+        });
         await runnerOf(sqlane).start();
         await waitFor(async () => (await statusCounts(p)).completed === 1, 3000);
         await sqlane.close();
@@ -704,7 +732,11 @@ describe('global rate limits', () => {
         const tick = defineLane({ name: 'tick', globalRateLimits: () => [smooth] });
 
         runnerOf(sqlane).mount([handle(tick, () => {})]);
-        await sqlane.enqueueMany(testAdapter.pool, tick, [1, 2, 3, 4].map(n => ({ payload: { n } })));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: tick,
+            jobs: [1, 2, 3, 4].map(n => ({ payload: { n } })),
+        });
         await expect(runnerOf(sqlane).drain()).resolves.toStrictEqual({ completed: 4, retried: 0, failed: 0 });
     });
 });
@@ -725,7 +757,11 @@ describe('local rate limits', () => {
                 starts.push({ name: job.lane, at: Date.now() });
             }, { localRateLimits: [disk] })]);
             // oxlint-disable-next-line no-await-in-loop -- two names
-            await sqlane.enqueueMany(testAdapter.pool, testLane(name), [1, 2, 3].map(n => ({ payload: { n } })));
+            await sqlane.enqueueMany({
+                connection: testAdapter.pool,
+                lane: testLane(name),
+                jobs: [1, 2, 3].map(n => ({ payload: { n } })),
+            });
         }
 
         await runnerOf(sqlane).start();
@@ -761,7 +797,11 @@ describe('local rate limits', () => {
         instances.push(other);
         runnerOf(sqlane).mount([handle(report, () => {}, { localRateLimits: [hourly] })]);
         runnerOf(other).mount([handle(report, () => {}, { localRateLimits: [hourly] })]);
-        await sqlane.enqueueMany(testAdapter.pool, report, [1, 2, 3].map(n => ({ payload: { n } })));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: report,
+            jobs: [1, 2, 3].map(n => ({ payload: { n } })),
+        });
         await runnerOf(sqlane).start();
         await waitFor(async () => (await statusCounts(p)).completed === 1);
         await sleep(300);
@@ -781,7 +821,11 @@ describe('local rate limits', () => {
         const scan = defineLane({ name: 'scan' });
 
         runnerOf(sqlane).mount([handle(scan, () => {}, { localRateLimits: [disk] })]);
-        await sqlane.enqueueMany(testAdapter.pool, scan, [1, 2, 3, 4].map(n => ({ payload: { n } })));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: scan,
+            jobs: [1, 2, 3, 4].map(n => ({ payload: { n } })),
+        });
         await expect(runnerOf(sqlane).drain()).resolves.toStrictEqual({ completed: 4, retried: 0, failed: 0 });
     });
 });
@@ -801,7 +845,7 @@ function rateLimitedEvent(events) {
  * @param {Sqlane} sqlane
  * @param {import('../../src/types.js').LaneDefinition<any>[]} jobs
  * @param {() => Error} makeError
- * @param {import('../../src/types.js').HandlerOptions} [settings] The local settings of the handlers.
+ * @param {import('../../src/types.js').HandlerSettings} [settings] The local settings of the handlers.
  * @returns {{ name: string, payload: any, at: number }[]} The starts.
  */
 function throwFirst(sqlane, jobs, makeError, settings = {}) {
@@ -836,7 +880,7 @@ describe('RateLimitedError', () => {
         const starts = throwFirst(sqlane, [call], () => new RateLimitedError({ limit: api.key('a1'), retryAfter: '300ms' }));
 
         await runnerOf(sqlane).start();
-        await sqlane.enqueue(testAdapter.pool, call, { account: 'a1', n: 1 });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: call, payload: { account: 'a1', n: 1 } });
         await waitFor(() => Boolean(rateLimitedEvent(events)));
 
         const limitedAt = Date.now();
@@ -854,8 +898,8 @@ describe('RateLimitedError', () => {
         expect(event.retryAt.getTime() - limitedAt).toBeGreaterThan(250);
         expect(event.retryAt.getTime() - limitedAt).toBeLessThanOrEqual(310);
         await expect(readJobs(p)).resolves.toMatchObject([{ status: 'blocked', attempts: 0 }]);
-        await sqlane.enqueue(testAdapter.pool, call, { account: 'a1', n: 2 });
-        await sqlane.enqueue(testAdapter.pool, call, { account: 'a2', n: 3 });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: call, payload: { account: 'a1', n: 2 } });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: call, payload: { account: 'a2', n: 3 } });
         await waitFor(async () => (await statusCounts(p)).completed === 3, 3000);
 
         const late = starts.slice(1).filter(start => start.payload.account === 'a1');
@@ -882,7 +926,10 @@ describe('RateLimitedError', () => {
         const starts = throwFirst(sqlane, [call], () => new RateLimitedError({ retryAfter: '200ms' }));
 
         await runnerOf(sqlane).start();
-        await sqlane.enqueue(testAdapter.pool, call, { account: 'a1', n: 1 }, {
+        await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: call,
+            payload: { account: 'a1', n: 1 },
             globalRateLimits: [api.key('a1'), api.key('a0')],
         });
         await waitFor(() => Boolean(rateLimitedEvent(events)));
@@ -906,7 +953,7 @@ describe('RateLimitedError', () => {
         );
 
         await runnerOf(sqlane).start();
-        await sqlane.enqueue(testAdapter.pool, testLane('scan'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('scan'), payload: {} });
         await waitFor(() => Boolean(rateLimitedEvent(events)));
 
         const limitedAt = Date.now();
@@ -914,7 +961,7 @@ describe('RateLimitedError', () => {
         expect(rateLimitedEvent(events)).toMatchObject({ lane: 'scan', attempt: 1, limit: 'disk', key: null, scope: 'local' });
         await expect(readJobs(p)).resolves.toMatchObject([{ status: 'pending', attempts: 0 }]);
         // Another name of the limit waits too
-        await sqlane.enqueue(testAdapter.pool, testLane('index'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('index'), payload: {} });
         await waitFor(async () => (await statusCounts(p)).completed === 2, 3000);
 
         for (const start of starts.slice(1)) {
@@ -935,8 +982,8 @@ describe('RateLimitedError', () => {
             throwFirst(sqlane, [call], () => new RateLimitedError({ limit: elsewhere, retryAfter: '100ms' }));
             runnerOf(sqlane).mount([handle('plain', failingFirst(1, () => new RateLimitedError({ retryAfter: '50ms' })).handler)]);
             await runnerOf(sqlane).start();
-            await sqlane.enqueue(testAdapter.pool, call, { account: 'a1', n: 1 });
-            await sqlane.enqueue(testAdapter.pool, testLane('plain'), {});
+            await sqlane.enqueue({ connection: testAdapter.pool, lane: call, payload: { account: 'a1', n: 1 } });
+            await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('plain'), payload: {} });
             await waitFor(async () => (await statusCounts(p)).completed === 2, 3000);
 
             await expect(readJobs(p)).resolves.toMatchObject([
@@ -1004,7 +1051,7 @@ describe('a transient error of a claim', () => {
 
         runnerOf(sqlane).mount([handle('a', () => {})]);
         await runnerOf(sqlane).start();
-        await sqlane.enqueue(testAdapter.pool, testLane('a'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: {} });
         await waitFor(() => events.some(event => event.type === 'completed'));
 
         expect(failures.left).toBe(0);
@@ -1019,7 +1066,7 @@ describe('a transient error of a claim', () => {
 
         runnerOf(sqlane).mount([handle('a', () => {})]);
         await runnerOf(sqlane).start();
-        await sqlane.enqueue(testAdapter.pool, testLane('a'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: {} });
         await waitFor(() => events.some(event => event.type === 'completed'));
 
         expect(failures.left).toBe(0);
@@ -1035,7 +1082,7 @@ test('a timeout: the signal aborts; the job keeps running until the handler sett
 
     runnerOf(sqlane).mount([handle(defineLane({ name: 'slow', backoff: fixedBackoff, timeout: '50ms' }), slow.handler)]);
     await runnerOf(sqlane).start();
-    await sqlane.enqueue(testAdapter.pool, testLane('slow'), {});
+    await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('slow'), payload: {} });
     await waitFor(() => events.some(event => event.type === 'timed_out'));
 
     await expect(readJobs(p)).resolves.toMatchObject([{ status: 'running' }]);
@@ -1058,7 +1105,7 @@ describe('close()', () => {
             throw signal.reason;
         })]);
         await runnerOf(sqlane).start();
-        await sqlane.enqueue(testAdapter.pool, testLane('long'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('long'), payload: {} });
         await waitFor(async () => (await readJobs(p))[0]?.status === 'running');
         await sqlane.close({ deadline: '100ms', exitsBy: '200ms' });
 
@@ -1072,7 +1119,7 @@ describe('close()', () => {
 
         runnerOf(sqlane).mount([handle('long', () => sleep(1000))]);
         await runnerOf(sqlane).start();
-        await sqlane.enqueue(testAdapter.pool, testLane('long'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('long'), payload: {} });
         await waitFor(async () => (await readJobs(p))[0]?.status === 'running');
         await sqlane.close({ deadline: '50ms', mode: 'abandon' });
 
@@ -1084,7 +1131,7 @@ describe('close()', () => {
 
         runnerOf(sqlane).mount([handle('short', () => sleep(100))]);
         await runnerOf(sqlane).start();
-        await sqlane.enqueue(testAdapter.pool, testLane('short'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('short'), payload: {} });
         await waitFor(async () => (await readJobs(p))[0]?.status === 'running');
         await sqlane.close({ deadline: '5s' });
 
@@ -1100,9 +1147,9 @@ describe('drain()', () => {
         runnerOf(sqlane).mount([handle('ping', () => {
             calls++;
         })]);
-        await sqlane.enqueueMany(testAdapter.pool, testLane('ping'), [{ payload: {} }, { payload: {} }]);
-        await sqlane.enqueue(testAdapter.pool, testLane('ping'), {}, { delay: '1h' });
-        await sqlane.enqueue(testAdapter.pool, testLane('not_handled'), {});
+        await sqlane.enqueueMany({ connection: testAdapter.pool, lane: testLane('ping'), jobs: [{ payload: {} }, { payload: {} }] });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('ping'), payload: {}, delay: '1h' });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('not_handled'), payload: {} });
 
         await expect(runnerOf(sqlane).drain()).resolves.toStrictEqual({ completed: 2, retried: 0, failed: 0 });
         expect(calls).toBe(2);
@@ -1128,7 +1175,7 @@ describe('drain()', () => {
                 failureRuns++;
             }),
         ]);
-        await sqlane.enqueue(testAdapter.pool, build, {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: build, payload: {} });
 
         await expect(runnerOf(sqlane).drain({ includeDelayed: true }))
             .resolves.toStrictEqual({ completed: 1, retried: 2, failed: 1 });
@@ -1139,7 +1186,7 @@ describe('drain()', () => {
         const { sqlane } = await freshSqlane();
 
         runnerOf(sqlane).mount([handle('long', () => sleep(500))]);
-        await sqlane.enqueue(testAdapter.pool, testLane('long'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('long'), payload: {} });
 
         await expect(runnerOf(sqlane).drain({ timeout: '100ms' })).rejects.toThrow(DrainTimeoutError);
     });
@@ -1217,7 +1264,7 @@ describe('the failure lane: the definition of the process that fails the job dec
         const { p } = await freshSqlane();
         const producer = sqlaneOn(p).sqlane;
         const worker = sqlaneOn(p).sqlane;
-        const { id } = await producer.enqueue(testAdapter.pool, defineLane({ name: 'build', failureLane: aFailed }), {});
+        const { id } = await producer.enqueue({ connection: testAdapter.pool, lane: defineLane({ name: 'build', failureLane: aFailed }), payload: {} });
 
         runnerOf(worker).mount([handle(definition, () => {
             throw new FatalJobError('broken');
@@ -1264,7 +1311,10 @@ describe('a job past its maxStalls', () => {
         /** @type {unknown[]} */
         const failures = [];
         let runs = 0;
-        const { id } = await sqlane.enqueue(testAdapter.pool, build, { reportId: 'r1' }, {
+        const { id } = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: build,
+            payload: { reportId: 'r1' },
             // Lanes without limits: the limits of the enqueue options
             globalConcurrencyLimits: [order],
             globalRateLimits: [once],
@@ -1319,11 +1369,18 @@ describe('a job past its maxStalls', () => {
         const timings = { ...TIMINGS, leaseMs: 1000, renewIntervalMs: 200, recoveryIntervalMs: 200 };
         const { sqlane, p, events } = await freshSqlane(/** @type {any} */ ({ timings }));
         const store = createStore(testAdapter.adapter, p);
-        const orphans = await sqlane.enqueueMany(testAdapter.pool, testLane('orphan'), Array.from({ length: 100 }, () => ({
+        const orphans = await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: testLane('orphan'),
+            jobs: Array.from({ length: 100 }, () => ({
+                payload: {},
+                maxStalls: 0,
+            })),
+        });
+        const keyed = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: testLane('orphan'),
             payload: {},
-            options: { maxStalls: 0 },
-        })));
-        const keyed = await sqlane.enqueue(testAdapter.pool, testLane('orphan'), {}, {
             maxStalls: 0,
             globalConcurrencyLimits: [order],
         });

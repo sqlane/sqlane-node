@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { InvalidOptionsError } from './errors.js';
+import { InvalidParamsError } from './errors.js';
 import { checkBulk } from './jobs_bulk.js';
 
 /** A connection: the checks do not look into it */
@@ -11,7 +11,7 @@ describe('checkBulk', () => {
             ids: ['b', 'a', ' bad', 'é'],
             filter: null,
             mode: 'atomic',
-            strict: false,
+            ifIgnored: 'report',
             includeAffectedJobIds: false,
             budget: 'reset',
             connection,
@@ -22,7 +22,7 @@ describe('checkBulk', () => {
         const ids = Array.from({ length: 1000 }, (_, n) => `j:${n}`);
 
         expect(checkBulk('remove', { connection, jobIds: [...ids, ...ids] }).ids).toHaveLength(1000);
-        expect(() => checkBulk('remove', { connection, jobIds: [...ids, 'j:x'] })).toThrow(InvalidOptionsError);
+        expect(() => checkBulk('remove', { connection, jobIds: [...ids, 'j:x'] })).toThrow(InvalidParamsError);
     });
 
     test('matching: the definition or the name; the statuses that the operation accepts, its default without', () => {
@@ -61,10 +61,10 @@ describe('checkBulk', () => {
     test('batches: matching, without a connection; a connection of undefined counts as absent', () => {
         expect(checkBulk('cancel', { mode: 'batches', matching: { lane: 'ping' } }))
             .toMatchObject({ mode: 'batches', connection: undefined, filter: { lane: 'ping' } });
-        const absent = { connection: undefined, strict: false };
+        const absent = { connection: undefined, ifIgnored: undefined };
 
         expect(checkBulk('cancel', { mode: 'batches', matching: { lane: 'ping' }, ...absent }))
-            .toMatchObject({ mode: 'batches', strict: false });
+            .toMatchObject({ mode: 'batches', ifIgnored: 'report' });
     });
 
     test('atomic: explicit or by default, with a connection', () => {
@@ -73,16 +73,18 @@ describe('checkBulk', () => {
         expect(checkBulk('cancel', { connection, mode: undefined, jobIds: ['a'] })).toMatchObject({ mode: 'atomic' });
     });
 
-    test('budget, strict, includeAffectedJobIds; undefined counts as absent', () => {
+    test('budget, ifIgnored, includeAffectedJobIds; undefined counts as absent', () => {
         expect(checkBulk('retry', {
             connection,
             jobIds: ['a'],
             budget: 'one_more',
-            strict: true,
+            ifIgnored: 'throw',
             includeAffectedJobIds: true,
             mode: undefined,
             matching: undefined,
-        })).toMatchObject({ budget: 'one_more', strict: true, includeAffectedJobIds: true, mode: 'atomic' });
+        })).toMatchObject({ budget: 'one_more', ifIgnored: 'throw', includeAffectedJobIds: true, mode: 'atomic' });
+        expect(checkBulk('cancel', { connection, jobIds: ['a'], ifIgnored: 'report' })).toMatchObject({ ifIgnored: 'report' });
+        expect(checkBulk('cancel', { connection, jobIds: ['a'], ifIgnored: undefined })).toMatchObject({ ifIgnored: 'report' });
     });
 
     const required = 'a client in your transaction, or a pool; or mode: \'batches\' with "matching", on sqlane\'s own '
@@ -92,7 +94,7 @@ describe('checkBulk', () => {
         ['params that are not an object', undefined, 'jobs.cancel: params must be an object'],
         ['an array', [{ jobIds: ['a'] }], 'jobs.cancel: params must be an object'],
         ['an unknown param', { connection, jobIds: ['a'], order: 'id' }, 'jobs.cancel: unknown params: order'],
-        ['the one-argument filter of 10.x', { lane: 'ping', status: 'blocked' },
+        ['a filter at the top level', { lane: 'ping', status: 'blocked' },
             'jobs.cancel: move "lane", "status" into "matching": { connection, matching: { lane, status } }'],
         ['a reply lane beside jobIds', { connection, jobIds: ['a'], replyLane: 'ping' },
             'jobs.cancel: move "replyLane" into "matching": { connection, matching: { replyLane } }'],
@@ -125,10 +127,14 @@ describe('checkBulk', () => {
             'jobs.cancel: "replyLane" must be a lane definition or a name matching /^[a-z][a-z0-9_.-]{0,127}$/'],
         ['a reply lane and running', { connection, matching: { replyLane: 'ping', status: 'running' } },
             'jobs.cancel: "status" takes pending, blocked; it does not change running jobs'],
-        ['strict with matching', { connection, matching: { lane: 'ping' }, strict: true },
-            'jobs.cancel: "strict" is for "jobIds": "matching" reports no ignored job'],
+        ['ifIgnored with matching', { connection, matching: { lane: 'ping' }, ifIgnored: 'throw' },
+            'jobs.cancel: "ifIgnored" is for "jobIds": "matching" reports no ignored job'],
+        ['ifIgnored: \'report\' with matching', { mode: 'batches', matching: { lane: 'ping' }, ifIgnored: 'report' },
+            'jobs.cancel: "ifIgnored" is for "jobIds": "matching" reports no ignored job'],
+        ['a bad ifIgnored', { connection, jobIds: ['a'], ifIgnored: true },
+            'jobs.cancel: "ifIgnored" must be \'report\' or \'throw\', got true'],
     ])('the message of %s', (_, params, message) => {
-        expect(() => checkBulk('cancel', params)).toThrow(new InvalidOptionsError(message));
+        expect(() => checkBulk('cancel', params)).toThrow(new InvalidParamsError(message));
     });
 
     test.each([
@@ -153,19 +159,19 @@ describe('checkBulk', () => {
         ['a bad budget', 'retry', { connection, jobIds: ['a'], budget: 'all' }],
         ['a bad mode', 'cancel', { connection, jobIds: ['a'], mode: 'fast' }],
         ['a BigInt mode', 'cancel', { connection, jobIds: ['a'], mode: 1n }],
-        ['a bad strict', 'cancel', { connection, jobIds: ['a'], strict: 'yes' }],
+        ['a bad ifIgnored', 'cancel', { connection, jobIds: ['a'], ifIgnored: 'yes' }],
         ['a bad includeAffectedJobIds', 'cancel', { connection, jobIds: ['a'], includeAffectedJobIds: 1 }],
-        ['batches with strict', 'cancel', { mode: 'batches', matching: { lane: 'ping' }, strict: true }],
-        ['strict with a reply lane', 'cancel', { connection, matching: { replyLane: 'ping' }, strict: true }],
+        ['batches with ifIgnored', 'cancel', { mode: 'batches', matching: { lane: 'ping' }, ifIgnored: 'throw' }],
+        ['ifIgnored with a reply lane', 'cancel', { connection, matching: { replyLane: 'ping' }, ifIgnored: 'throw' }],
         ['a reply lane definition without a name', 'retry', { connection, matching: { replyLane: {} } }],
     ])('rejects %s', (_, operation, params) => {
         const call = /** @type {any} */ (checkBulk);
 
-        expect(() => call(operation, params)).toThrow(InvalidOptionsError);
+        expect(() => call(operation, params)).toThrow(InvalidParamsError);
     });
 
-    test('the (selector, options) form of 10.x: a second argument rejects, whatever the first', () => {
-        expect(() => checkBulk('cancel', { connection, jobIds: ['a'] }, 1)).toThrow(new InvalidOptionsError(
+    test('a positional (selector, options) call: a second argument rejects, whatever the first', () => {
+        expect(() => checkBulk('cancel', { connection, jobIds: ['a'] }, 1)).toThrow(new InvalidParamsError(
             'jobs.cancel: takes one object, { connection, jobIds } or { connection, matching }, '
             + 'not (selector, options)',
         ));

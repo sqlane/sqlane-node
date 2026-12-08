@@ -10,7 +10,7 @@ import { checkJobsBulk } from './helpers/jobs_bulk_checks.js';
 import { checkScheduleWrites } from './helpers/schedule_write_checks.js';
 import { checkJobsRead } from './helpers/jobs_read_checks.js';
 import { checkForwardAndProgress, checkReplyEnd, checkReplyEnqueue } from './helpers/reply_checks.js';
-import { checkSchemaChanges, SCHEMA_CHANGES } from './helpers/schema_checks.js';
+import { checkSchemaChanges, checkSchemaNotReady, SCHEMA_CHANGES, SCHEMA_NOT_READY } from './helpers/schema_checks.js';
 import { checkStartTimes } from './helpers/start_time_checks.js';
 import { handle, testLane, runnerOf } from '../support/runners.js';
 
@@ -131,6 +131,17 @@ describe.runIf(inject('databaseDialect') === 'postgres').each([
         await expect(checkSchemaChanges(sqlane, p)).resolves.toStrictEqual(SCHEMA_CHANGES);
     });
 
+    test('without the tables: enqueue, in a transaction too, and jobs.get reject with a SchemaNotReadyError, the error '
+        + 'of the driver as its cause', async () => {
+        const { sqlane } = await freshSqlane();
+
+        await expect(checkSchemaNotReady(
+            sqlane,
+            sql,
+            func => sql.begin((/** @type {any} */ tx) => func(tx)),
+        )).resolves.toStrictEqual(SCHEMA_NOT_READY);
+    });
+
     test('the start time of a run: the event, JobInfo, JobRecord and its slots agree', async () => {
         const { sqlane, p, events } = await freshSqlane();
 
@@ -198,17 +209,17 @@ describe.runIf(inject('databaseDialect') === 'postgres').each([
         const { sqlane, p } = await freshSqlane();
 
         await sql.begin(async (/** @type {any} */ tx) => {
-            await expect(sqlane.enqueue(tx, testLane('ping'), { n: 1 }, { dedupeKey: 'a' }))
+            await expect(sqlane.enqueue({ connection: tx, lane: testLane('ping'), payload: { n: 1 }, dedupeKey: 'a' }))
                 .resolves.toStrictEqual({ id: 'ping:a', created: true });
             await expect(statuses(p)).resolves.toStrictEqual([]);
         });
         await expect(sql.begin(async (/** @type {any} */ tx) => {
-            await sqlane.enqueue(tx, testLane('ping'), { n: 2 }, { dedupeKey: 'b' });
+            await sqlane.enqueue({ connection: tx, lane: testLane('ping'), payload: { n: 2 }, dedupeKey: 'b' });
             throw new Error('rollback');
         })).rejects.toThrow('rollback');
 
         await expect(statuses(p)).resolves.toStrictEqual(['pending']);
-        await expect(sqlane.enqueue(sql, testLane('ping'), { n: 3 }, { dedupeKey: 'a' })).resolves.toMatchObject({ created: false });
+        await expect(sqlane.enqueue({ connection: sql, lane: testLane('ping'), payload: { n: 3 }, dedupeKey: 'a' })).resolves.toMatchObject({ created: false });
     });
 
     test('a savepoint rolls back with the outer transaction; the pool: a transaction of its own', async () => {
@@ -216,11 +227,11 @@ describe.runIf(inject('databaseDialect') === 'postgres').each([
 
         await expect(sql.begin(async (/** @type {any} */ tx) => {
             await tx.savepoint(async (/** @type {any} */ inner) => {
-                await sqlane.enqueue(inner, testLane('ping'), {}, { dedupeKey: 'rolled_back' });
+                await sqlane.enqueue({ connection: inner, lane: testLane('ping'), payload: {}, dedupeKey: 'rolled_back' });
             });
             throw new Error('outer rollback');
         })).rejects.toThrow('outer rollback');
-        await sqlane.enqueueMany(sql, testLane('ping'), [{ payload: { n: 1 } }, { payload: { n: 2 } }]);
+        await sqlane.enqueueMany({ connection: sql, lane: testLane('ping'), jobs: [{ payload: { n: 1 } }, { payload: { n: 2 } }] });
 
         await expect(statuses(p)).resolves.toStrictEqual(['pending', 'pending']);
     });
@@ -252,17 +263,21 @@ describe.runIf(inject('databaseDialect') === 'postgres').each([
         runnerOf(sqlane).mount([handle(reportFailed, ({ payload }) => {
             payloads.push(payload.job.lane);
         })]);
-        await sqlane.enqueueMany(sql, report, [{ payload: { id: 1 } }, { payload: { id: 1 } }]);
-        await sqlane.enqueue(sql, failing, {});
+        await sqlane.enqueueMany({
+            connection: sql,
+            lane: report,
+            jobs: [{ payload: { id: 1 } }, { payload: { id: 1 } }],
+        });
+        await sqlane.enqueue({ connection: sql, lane: failing, payload: {} });
 
         await expect(runnerOf(sqlane).drain({ includeDelayed: true }))
             .resolves.toStrictEqual({ completed: 3, retried: 1, failed: 1 });
         expect(payloads).toStrictEqual([{ id: 1 }, { id: 1 }, 'failing']);
-        await expect(sqlane.lanes.stats()).resolves.toMatchObject([
-            { name: 'failing', pending: 0, failed: 1, completed: 0 },
-            { name: 'report', pending: 0, completed: 2 },
-            { name: 'report_failed', pending: 0, completed: 1 },
-        ]);
+        await expect(sqlane.lanes.stats()).resolves.toMatchObject({ lanes: [
+            { lane: 'failing', pending: 0, failed: 1, completed: 0 },
+            { lane: 'report', pending: 0, completed: 2 },
+            { lane: 'report_failed', pending: 0, completed: 1 },
+        ] });
         expect((await statuses(p)).toSorted()).toStrictEqual(['completed', 'completed', 'completed', 'failed']);
     });
 
@@ -277,7 +292,7 @@ describe.runIf(inject('databaseDialect') === 'postgres').each([
         await runnerOf(worker).start();
         await sleep(200);
         await sql.begin(async (/** @type {any} */ tx) => {
-            await producer.enqueue(tx, testLane('ping'), {});
+            await producer.enqueue({ connection: tx, lane: testLane('ping'), payload: {} });
             // The re-probes of the producer are for its own process: they cannot wake the worker
             await sleep(300);
         });
@@ -296,7 +311,7 @@ describe.runIf(inject('databaseDialect') === 'postgres').each([
         const { sqlane, p } = await freshSqlane();
 
         await camel.begin(async (/** @type {any} */ tx) => {
-            await expect(sqlane.enqueue(tx, testLane('ping'), { someKey: 1 }, { dedupeKey: 'a' }))
+            await expect(sqlane.enqueue({ connection: tx, lane: testLane('ping'), payload: { someKey: 1 }, dedupeKey: 'a' }))
                 .resolves.toStrictEqual({ id: 'ping:a', created: true });
         });
         await expect(statuses(p)).resolves.toStrictEqual(['pending']);

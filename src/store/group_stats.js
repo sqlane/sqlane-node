@@ -1,12 +1,12 @@
-// sqlane.lanes.groupStats(): the fair groups of a lane with unfinished jobs, worst first. One statement on the queue's
-// pool, with one database time; `limit + 1` rows tell a truncated page.
+// sqlane.lanes.fairGroupStats(): the fair groups of a lane with unfinished jobs, worst first. One statement on the
+// queue's pool, with one database time; `top + 1` rows tell a truncated result.
 
 /** @typedef {import('../types.js').Executor} Executor */
 
 /**
- * @typedef {object} GroupStatsParams
+ * @typedef {object} FairGroupStatsParams
  * @property {string} lane
- * @property {number} limit
+ * @property {number} top
  * @property {'oldestDue' | 'pending'} orderBy
  */
 
@@ -14,15 +14,15 @@
  * @param {Executor} executor
  * @param {'mysql' | 'postgres'} family
  * @param {string} p
- * @param {GroupStatsParams} params
- * @returns {Promise<import('../types.js').GroupStatsPage>}
+ * @param {FairGroupStatsParams} params
+ * @returns {Promise<import('../types.js').LaneFairGroupStatsResult>}
  */
-export async function readGroupStats(executor, family, p, { lane, limit, orderBy }) {
+export async function readFairGroupStats(executor, family, p, { lane, top, orderBy }) {
     const sql = family === 'postgres' ? postgresSql(p, orderBy) : mysqlSql(p, orderBy);
-    const rows = await executor.query(sql, [lane, limit + 1]);
+    const rows = await executor.query(sql, [lane, top + 1]);
 
     return {
-        groups: rows.slice(0, limit).map(row => ({
+        fairGroups: rows.slice(0, top).map(row => ({
             fairGroup: (row.fair_group ?? null) === null ? null : String(row.fair_group),
             pending: Number(row.pending),
             due: Number(row.due),
@@ -30,7 +30,7 @@ export async function readGroupStats(executor, family, p, { lane, limit, orderBy
             running: Number(row.running),
             oldestDueAgeMs: (row.oldest_due_age_ms ?? null) === null ? null : Number(row.oldest_due_age_ms),
         })),
-        truncated: rows.length > limit,
+        truncated: rows.length > top,
     };
 }
 

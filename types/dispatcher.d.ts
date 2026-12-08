@@ -35,8 +35,8 @@ export type Dispatcher = {
     /**
      * The loop: one turn after the other,
      * while the runner is started. An error of a turn is retried, or reported and backed off. `serverCheck`: the check
-     * of the server that start() could not run (the database was down): no turn before it passes; a `ConfigError` of
-     * it ends the loop.
+     * of the server that start() could not run (the database was down): no turn before it passes; a `ConfigError` or a
+     * `SchemaNotReadyError` of it ends the loop.
      */
     run: (serverCheck?: (() => Promise<void>) | null) => Promise<void>;
     /**
@@ -73,7 +73,7 @@ export type Dispatcher = {
  * @param {() => number} params.random The random start of the tie pointer.
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {import('./types.js').Logger | undefined} params.logger
- * @param {(operation: string, error: unknown) => void} params.reportError
+ * @param {(operation: import('./types.js').ErrorOperation, error: unknown) => void} params.reportError
  * @param {StartJob} params.startJob Takes a slot of the instance and of the local limits of its lane, and runs the job
  *     with the handler of the claim: an unmount during the claim does not change it.
  * @param {(keys: readonly string[]) => Promise<void>} params.unblockKeys The unblock of the concurrency keys: never
@@ -97,7 +97,7 @@ export declare function createDispatcher({ store, registry, localMaxConcurrency,
     random: () => number;
     state: () => import('./runner.js').RunnerState;
     logger: import('./types.js').Logger | undefined;
-    reportError: (operation: string, error: unknown) => void;
+    reportError: (operation: import('./types.js').ErrorOperation, error: unknown) => void;
     startJob: StartJob;
     unblockKeys: (keys: readonly string[]) => Promise<void>;
     armRateWake: (key: string, delayMs: number) => void;

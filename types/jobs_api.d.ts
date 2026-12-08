@@ -37,13 +37,13 @@ export declare function isPossibleJobId(id: unknown): boolean;
 /**
  * @param {ListCursor} cursor
  * @returns {string} Opaque: base64url of a JSON array. A later field of the filter goes at its end, only when it is
- *     not its default, so that older versions of the major read the cursors of the default filters.
+ *     not its default, so that every release of the major reads the cursors of the default filters.
  */
 export declare function encodeCursor({ lane, replyLane, scheduleKey, statuses, enqueuedAtMs, id }: ListCursor): string;
 /**
  * @param {unknown} value
  * @returns {ListCursor}
- * @throws {InvalidOptionsError} The value is not a cursor of `list`.
+ * @throws {InvalidParamsError} The value is not a cursor of `list`.
  */
 export declare function decodeCursor(value: unknown): ListCursor;
 /**
@@ -63,7 +63,7 @@ export declare function statusesOf(status: unknown, where: string): readonly Job
  * @param {unknown} replyLane A lane definition or a name; undefined: none.
  * @param {string} where The method, for the message.
  * @returns {{ lane: string | null, replyLane: string | null }} The names. `lane` null: every lane, with a `replyLane`.
- * @throws {InvalidOptionsError} A lane that is neither a definition nor a valid name; neither of them.
+ * @throws {InvalidParamsError} A lane that is neither a definition nor a valid name; neither of them.
  */
 export declare function laneFilterOf(lane: unknown, replyLane: unknown, where: string): {
     lane: string | null;

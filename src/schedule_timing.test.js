@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { InvalidOptionsError, InvalidScheduleError } from './errors.js';
+import { InvalidParamsError, InvalidScheduleError } from './errors.js';
 import { latestTime, nextScheduledTimes, nextTime, parseTiming, storedTimingOf, timingOfStored } from './schedule_timing.js';
 
 const iso = (/** @type {Date[]} */ dates) => dates.map(date => date.toISOString());
@@ -47,7 +47,8 @@ describe('parseTiming', () => {
         [{ cron: '* * * *' }, 'timing.cron', '5 fields'],
         [{ cron: '0 0 31 2 *' }, 'timing.cron', 'never matches'],
         [{ cron: '* * * * *', timeZone: 'Mars/Olympus' }, 'timing.timeZone', 'Unknown time zone'],
-        [{ at: new Date() }, 'timing', 'unknown field at'],
+        [{ at: new Date() }, 'timing', 'has unknown fields: at'],
+        [{ every: '1m', at: undefined }, 'timing', 'has unknown fields: at'],
         ['0 * * * *', 'timing', 'must be'],
     ])('rejects %j: the field and why', (given, field, message) => {
         const { problem } = parseTiming(given, 0);
@@ -56,7 +57,7 @@ describe('parseTiming', () => {
         expect(problem?.message).toContain(message);
     });
 
-    test('an undefined field counts as absent', () => {
+    test('a known field set to undefined counts as absent', () => {
         expect(parseTiming({ cron: '* * * * *', every: undefined }, 0).problem).toBeUndefined();
     });
 });
@@ -133,16 +134,30 @@ describe('nextScheduledTimes', () => {
         }));
     });
 
-    test.each([0, 101, 1.5, '3'])('count %j: InvalidOptionsError', (count) => {
+    test.each([0, 101, 1.5, '3'])('count %j: InvalidParamsError', (count) => {
         expect(() => nextScheduledTimes({ timing: { every: '1m' }, count: /** @type {any} */ (count) }))
-            .toThrow(InvalidOptionsError);
+            .toThrow(InvalidParamsError);
     });
 
-    test('a bad `after` or an unknown option: InvalidOptionsError', () => {
+    test('an unknown key of an input timing, also one set to undefined: InvalidScheduleError with its field', () => {
+        expect(() => nextScheduledTimes({ timing: /** @type {any} */ ({ every: '1m', at: undefined }) }))
+            .toThrow(expect.objectContaining({
+                code: 'INVALID_SCHEDULE',
+                message: 'nextScheduledTimes: "timing" has unknown fields: at',
+                invalidFields: [{
+                    itemIndex: 0,
+                    key: null,
+                    field: 'timing',
+                    message: 'has unknown fields: at',
+                }],
+            }));
+    });
+
+    test('a bad `after` or an unknown option: InvalidParamsError', () => {
         expect(() => nextScheduledTimes({ timing: { every: '1m' }, after: new Date(Number.NaN) }))
-            .toThrow(InvalidOptionsError);
+            .toThrow(InvalidParamsError);
         expect(() => nextScheduledTimes(/** @type {any} */ ({ timing: { every: '1m' }, limit: 2 })))
-            .toThrow(InvalidOptionsError);
+            .toThrow(InvalidParamsError);
     });
 });
 
@@ -156,7 +171,7 @@ describe('DST', () => {
             .toStrictEqual(['2026-03-29T00:30:00.000Z', '2026-03-29T01:30:00.000Z']);
     });
 
-    test('Europe/Berlin, 25 October 2026 (03:00 → 02:00): 30 2 * * * once at 00:30 UTC (Q15); 30 * * * * twice', () => {
+    test('Europe/Berlin, 25 October 2026 (03:00 → 02:00): 30 2 * * * once at 00:30 UTC; 30 * * * * twice', () => {
         expect(cronTimes('30 2 * * *', 'Europe/Berlin', '2026-10-24T12:00Z', 2))
             .toStrictEqual(['2026-10-25T00:30:00.000Z', '2026-10-26T01:30:00.000Z']);
         expect(cronTimes('30 * * * *', 'Europe/Berlin', '2026-10-25T00:00Z', 3))
@@ -173,4 +188,12 @@ describe('DST', () => {
         expect(cronTimes('0 0 * * *', 'America/Sao_Paulo', '2026-10-31T12:00Z', 3))
             .toStrictEqual(['2026-11-01T03:00:00.000Z', '2026-11-02T03:00:00.000Z', '2026-11-03T03:00:00.000Z']);
     });
+});
+
+test('nextScheduledTimes(params, x): an InvalidParamsError', () => {
+    /** @type {any} */
+    const loose = nextScheduledTimes;
+
+    expect(() => loose({ timing: { every: '1h' } }, {})).toThrow(new InvalidParamsError(
+        'nextScheduledTimes(): takes one object: nextScheduledTimes({ timing, count, after })'));
 });

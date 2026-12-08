@@ -18,8 +18,12 @@ const sqlane = createSqlane({ adapter: drizzleAdapter(db, { dialect: 'postgres',
  * @returns {Promise<void>}
  */
 export async function resendWelcomeEmails(userIds) {
-    await sqlane.enqueueMany(db, sendEmail, userIds.map(userId => ({
-        payload: { to: userId, template: 'welcome' },
-        options: { maxAttempts: 3 },
-    })));
+    await sqlane.enqueueMany({
+        connection: db,
+        lane: sendEmail,
+        jobs: userIds.map(userId => ({
+            payload: { to: userId, template: 'welcome' },
+            maxAttempts: 3,
+        })),
+    });
 }

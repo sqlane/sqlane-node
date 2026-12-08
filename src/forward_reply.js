@@ -3,14 +3,12 @@
 // call before it writes the run's end, and reads then whether the run still holds an address.
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { InvalidOptionsError, LeaseLostError } from './errors.js';
+import { InvalidParamsError, LeaseLostError } from './errors.js';
 import { markForwarded } from './forwarded_reply.js';
+import { checkForwardReply } from './enqueue_params.js';
 import { buildNewJob } from './new_job.js';
+import { schemaErrorOf } from './schema_error.js';
 import { isTransientDbError } from './transient_error.js';
-import { isPlainObject } from './validate.js';
-
-/** The options of enqueue() that a forward refuses: the forward sets them itself */
-const OWN_OPTIONS = ['replyTo', 'dedupeKey'];
 
 /**
  * The latest forwardReply() call of a run.
@@ -95,7 +93,7 @@ export function createForwardReply(job, {
             } catch (error) {
                 // The transaction rolled back, and the dedupe key is derived: a retry is safe
                 if (!isTransientDbError(error) || signal.aborted || Date.now() - since >= maxFinalizingMs) {
-                    throw error;
+                    throw schemaErrorOf('forwardReply()', error);
                 }
             }
 
@@ -124,47 +122,32 @@ export function createForwardReply(job, {
         return /** @type {import('./types.js').ForwardedReply} */ (/** @type {unknown} */ (forwarded));
     }
 
-    return (lane, payload, options) => {
+    return (params, ...extra) => {
         const where = 'forwardReply()';
 
         if (job.settled) {
             // The runner no longer waits for a call: its end may be written already
-            throw new InvalidOptionsError(`${where}: the run has ended`);
+            throw new InvalidParamsError(`${where}: the run has ended`);
         }
 
         if (job.forward && job.forward.state !== 'rejected') {
-            throw new InvalidOptionsError(`${where}: another call of this run is pending or has resolved: a run `
+            throw new InvalidParamsError(`${where}: another call of this run is pending or has resolved: a run `
                 + 'forwards once');
         }
 
-        if (!isPlainObject(lane) || typeof lane.name !== 'string') {
-            throw new InvalidOptionsError(`${where}: the lane must be a lane definition, from defineLane()`);
-        }
-
-        if (options !== undefined && !isPlainObject(options)) {
-            throw new InvalidOptionsError(`${where}: options must be an object`);
-        }
-
-        /** @type {Record<string, unknown>} */
-        const given = options ?? {};
-        const own = OWN_OPTIONS.filter(name => given[name] !== undefined);
-
-        if (own.length) {
-            throw new InvalidOptionsError(`${where}: unknown options: ${own.join(', ')}`);
-        }
+        const { lane, payload, settings } = checkForwardReply(params, extra.length);
 
         if (job.replyLane !== null && lane.name === job.replyLane) {
-            throw new InvalidOptionsError(`${where}: the next lane ${JSON.stringify(lane.name)} is the reply lane of `
+            throw new InvalidParamsError(`${where}: the next lane ${JSON.stringify(lane.name)} is the reply lane of `
                 + 'this job\'s address');
         }
 
-        const definition = /** @type {import('./types.js').LaneDefinition} */ (lane);
         const nextJob = buildNewJob({
-            lane: definition.name,
-            definition,
+            lane: lane.name,
+            definition: lane,
             defaults,
             payload,
-            options: { ...given, dedupeKey: forwardDedupeKey(claimed.id, claimed.enqueuedAt.getTime()) },
+            options: { ...settings, dedupeKey: forwardDedupeKey(claimed.id, claimed.enqueuedAt.getTime()) },
             maxPayloadBytes,
         });
         const promise = forward(nextJob);

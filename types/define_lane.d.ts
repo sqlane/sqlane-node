@@ -6,6 +6,6 @@
  * @template [P=any]
  * @template [R=unknown]
  * @param {import('./types.js').LaneOptions<P>} options
- * @returns {import('./index.js').LaneDefinition<P, R>} Frozen.
+ * @returns {import('./types.js').LaneDefinition<P, R>} Frozen.
  */
-export declare function defineLane<P = any, R = unknown>(options: import('./types.js').LaneOptions<P>): import('./index.js').LaneDefinition<P, R>;
+export declare function defineLane<P = any, R = unknown>(options: import('./types.js').LaneOptions<P>): import('./types.js').LaneDefinition<P, R>;

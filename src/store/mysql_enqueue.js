@@ -33,7 +33,7 @@ async function insertChunk(executor, p, jobs, enqueueToken) {
     // The column of the fair group only when a job has a group: an insert without groups runs on a schema without
     // 0011_fair_groups
     const withGroups = jobs.some(job => job.fairGroup !== null);
-    // The column of the reply address only when a job has one: the statements without addresses are those of 10.x
+    // The column of the reply address only when a job has one: the statements without addresses stay unchanged
     const withReplies = jobs.some(job => job.reply);
     const values = jobs.map(job => `(?, ?, 'pending', ${runAtSql(job).sql}, ?, ?, ?, ?, ?, ?, ?, ?, `
         + `UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)${withGroups ? ', ?' : ''}${withReplies ? ', ?' : ''})`);

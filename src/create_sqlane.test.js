@@ -1,5 +1,12 @@
 import { describe, expect, test, vi } from 'vitest';
-import { ClosedError, ConfigError, InvalidOptionsError } from './errors.js';
+import {
+    ClosedError,
+    ConfigError,
+    InvalidParamsError,
+    InvalidScheduleError,
+    InvalidStateError,
+    SchemaNotReadyError,
+} from './errors.js';
 import { createSqlane } from './create_sqlane.js';
 import { defineConcurrencyLimit } from './define_concurrency_limit.js';
 import { defineLane } from './define_lane.js';
@@ -161,16 +168,18 @@ describe('schedules and start()', () => {
         expect(() => runnerOf(sqlane).mount([schedule(job, { every: '1m' })])).toThrow(/the schedule "k" of lane "keyed"/);
     });
 
-    test('a schema of 9.0: start() throws a ConfigError that says to run schema.migrate(), before any statement on '
-        + 'the schedules, and can be called again', async () => {
+    test('a schema of 9.0: start() throws a SchemaNotReadyError that says to run schema.migrate(), before any '
+        + 'statement on the schedules, and can be called again', async () => {
         const { adapter, statements } = fakeAdapter({ migrations: ['0009_lanes'] });
         const sqlane = createSqlane({ adapter });
 
         runnerOf(sqlane).mount([schedule('tick', { every: '1m' })]);
 
-        await expect(runnerOf(sqlane).start())
-            .rejects.toThrow('start(): the migration 0010_pause is not applied: run schema.migrate()');
-        await expect(runnerOf(sqlane).start()).rejects.toThrow(ConfigError);
+        await expect(runnerOf(sqlane).start()).rejects.toThrow(new SchemaNotReadyError(
+            'start(): the migration 0010_pause is not applied: run schema.migrate()',
+            { reason: 'missing_migrations' },
+        ));
+        await expect(runnerOf(sqlane).start()).rejects.toThrow(SchemaNotReadyError);
         expect(statements).toStrictEqual([]);
         await sqlane.close({ deadline: 0 });
     });
@@ -224,7 +233,7 @@ describe('schedules and start()', () => {
         expect(statements.filter(sql => sql.includes('FOR UPDATE'))).toStrictEqual([]);
     });
 
-    test('schedules.list() and get(): the rows only; a missing table: a ConfigError that asks for schema.migrate()',
+    test('schedules.list() and get(): the rows only; a missing table: SchemaNotReadyError, asks for schema.migrate()',
         async () => {
             const sqlane = createSqlane({ adapter: fakeAdapter().adapter });
 
@@ -235,10 +244,12 @@ describe('schedules and start()', () => {
 
             const missing = createSqlane({ adapter: fakeAdapter({ missingTable: true }).adapter });
 
-            await expect(missing.schedules.list()).rejects.toThrow(
-                new ConfigError('schedules.list: the schema is not migrated: run schema.migrate()'),
-            );
-            await expect(missing.schedules.get({ schedule: { lane: 'tick', key: 'a' } })).rejects.toThrow(ConfigError);
+            await expect(missing.schedules.list()).rejects.toThrow(new SchemaNotReadyError(
+                'schedules.list: the schema is not migrated: run schema.migrate()',
+                { reason: 'missing_migrations' },
+            ));
+            await expect(missing.schedules.get({ schedule: { lane: 'tick', key: 'a' } }))
+                .rejects.toThrow(SchemaNotReadyError);
         });
 });
 
@@ -672,11 +683,11 @@ describe('schema.rollback()', () => {
         ['no targetVersion', {}],
         ['a targetVersion below 6.0.0', { targetVersion: '5.0.0' }],
         ['a bad lockTimeout', { targetVersion: '6.0.0', lockTimeout: 'soon' }],
-    ])('%s: an InvalidOptionsError before any statement', async (_, options) => {
+    ])('%s: an InvalidParamsError before any statement', async (_, options) => {
         const { adapter, versionQueries } = fakeAdapter();
         const sqlane = createSqlane({ adapter });
 
-        await expect(sqlane.schema.rollback(/** @type {any} */ (options))).rejects.toThrow(InvalidOptionsError);
+        await expect(sqlane.schema.rollback(/** @type {any} */ (options))).rejects.toThrow(InvalidParamsError);
         expect(versionQueries()).toBe(0);
     });
 });
@@ -685,7 +696,7 @@ describe.each([
     { method: 'rollback', call: (/** @type {any} */ sqlane) => sqlane.schema.rollback({ targetVersion: '6.0.0' }) },
     { method: 'drop', call: (/** @type {any} */ sqlane) => sqlane.schema.drop() },
 ])('schema.$method()', ({ method, call }) => {
-    test('while started, starting or draining: a ConfigError', async () => {
+    test('while started, starting or draining: an InvalidStateError', async () => {
         const job = defineLane({ name: 'a' });
         const sqlane = createSqlane({ adapter: fakeAdapter().adapter });
         const message = `schema.${method}() while started or draining: run it on an instance that is not started`;
@@ -694,9 +705,9 @@ describe.each([
 
         const starting = runnerOf(sqlane).start();
 
-        await expect(call(sqlane)).rejects.toThrow(new ConfigError(message));
+        await expect(call(sqlane)).rejects.toThrow(new InvalidStateError(message));
         await starting;
-        await expect(call(sqlane)).rejects.toThrow(new ConfigError(message));
+        await expect(call(sqlane)).rejects.toThrow(new InvalidStateError(message));
         await sqlane.close({ deadline: 0 });
 
         const drained = createSqlane({ adapter: fakeAdapter().adapter });
@@ -705,7 +716,7 @@ describe.each([
 
         const draining = runnerOf(drained).drain();
 
-        await expect(call(drained)).rejects.toThrow(new ConfigError(message));
+        await expect(call(drained)).rejects.toThrow(new InvalidStateError(message));
         await draining;
         await drained.close({ deadline: 0 });
     });
@@ -733,7 +744,7 @@ describe('onEvent', () => {
         }));
         const sqlane = createSqlane({ adapter, onEvent: event => events.push(event) });
 
-        await expect(sqlane.enqueue({}, defineLane({ name: 'a' }), {}, { dedupeKey: 'k' }))
+        await expect(sqlane.enqueue({ connection: {}, lane: defineLane({ name: 'a' }), payload: {}, dedupeKey: 'k' }))
             .resolves.toStrictEqual({ id: 'a:k', created: true });
         expect(events).toStrictEqual([{ type: 'error', operation: 'after_commit', error: failure }]);
     });
@@ -756,11 +767,148 @@ describe('onEvent', () => {
         });
 });
 
-test('schema.drop(): a bad lockTimeout, an InvalidOptionsError before any statement', async () => {
+test('schema.drop(): a bad lockTimeout, an InvalidParamsError before any statement', async () => {
     const { adapter, versionQueries } = fakeAdapter();
     const sqlane = createSqlane({ adapter });
 
     await expect(sqlane.schema.drop({ lockTimeout: 'soon' }))
-        .rejects.toThrow(new InvalidOptionsError('schema.drop(): "lockTimeout" must be a duration'));
+        .rejects.toThrow(new InvalidParamsError('schema.drop(): "lockTimeout" must be a duration'));
     expect(versionQueries()).toBe(0);
+});
+
+describe('one object: an argument the call does not take', () => {
+    test('createSqlane(options, x): a ConfigError (a setup call)', () => {
+        /** @type {any} */
+        const loose = createSqlane;
+
+        expect(() => loose({ adapter: fakeAdapter().adapter }, {}))
+            .toThrow(new ConfigError('createSqlane(): takes one object: createSqlane({ adapter, … })'));
+    });
+
+    const ref = { lane: 'report', key: 'daily' };
+    const item = { lane: 'report', key: 'daily', timing: { every: '1h' }, payload: {} };
+
+    test.each([
+        ['lanes.stats(x)', (/** @type {any} */ s) => s.lanes.stats({}), 'lanes.stats(): takes no argument'],
+        ['lanes.stats(undefined)', (/** @type {any} */ s) => s.lanes.stats(undefined),
+            'lanes.stats(): takes no argument'],
+        ['schema.migrate(params, x)', (/** @type {any} */ s) => s.schema.migrate({}, {}),
+            'schema.migrate(): takes one object: schema.migrate({ targetVersion, lockTimeout })'],
+        ['schema.rollback(params, x)', (/** @type {any} */ s) => s.schema.rollback({ targetVersion: '11.0.0' }, {}),
+            'schema.rollback(): takes one object: schema.rollback({ targetVersion, lockTimeout })'],
+        ['schema.drop(params, x)', (/** @type {any} */ s) => s.schema.drop({}, {}),
+            'schema.drop(): takes one object: schema.drop({ lockTimeout })'],
+        ['schema.getMigrationStatus(x)', (/** @type {any} */ s) => s.schema.getMigrationStatus({}),
+            'schema.getMigrationStatus(): takes no argument'],
+        ['schema.findSchemaProblems(x)', (/** @type {any} */ s) => s.schema.findSchemaProblems({}),
+            'schema.findSchemaProblems(): takes no argument'],
+        ['schedules.get(params, x)', (/** @type {any} */ s) => s.schedules.get({ schedule: ref }, {}),
+            'schedules.get(): takes one object: schedules.get({ schedule })'],
+        ['schedules.list(params, x)', (/** @type {any} */ s) => s.schedules.list({}, {}),
+            'schedules.list(): takes one object: schedules.list({ filter, pageSize, cursor, orderBy, '
+            + 'includePayload })'],
+        ['schedules.list(params, undefined)', (/** @type {any} */ s) => s.schedules.list({}, undefined),
+            'schedules.list(): takes one object: schedules.list({ filter, pageSize, cursor, orderBy, '
+            + 'includePayload })'],
+        ['schedules.create(params, x)', (/** @type {any} */ s) => s.schedules.create({ connection: {}, schedule: item },
+            {}), 'schedules.create(): takes one object: schedules.create({ connection, schedule, ifExists })'],
+        ['schedules.createMany(params, x)', (/** @type {any} */ s) => s.schedules.createMany({ connection: {},
+            schedules: [item] }, {}), 'schedules.createMany(): takes one object: schedules.createMany({ connection, '
+            + 'schedules, ifExists, ifInvalid })'],
+        ['schedules.upsert(params, x)', (/** @type {any} */ s) => s.schedules.upsert({ connection: {}, schedule: item },
+            {}), 'schedules.upsert(): takes one object: schedules.upsert({ connection, schedule })'],
+        ['schedules.upsertMany(params, x)', (/** @type {any} */ s) => s.schedules.upsertMany({ connection: {},
+            schedules: [item] }, {}), 'schedules.upsertMany(): takes one object: schedules.upsertMany({ connection, '
+            + 'schedules, ifInvalid })'],
+        ['schedules.update(params, x)', (/** @type {any} */ s) => s.schedules.update({ connection: {},
+            schedule: { ...ref, paused: true } }, {}),
+        'schedules.update(): takes one object: schedules.update({ connection, schedule, ifNotFound })'],
+        ['schedules.updateMany(params, x)', (/** @type {any} */ s) => s.schedules.updateMany({ connection: {},
+            schedules: [{ ...ref, paused: true }] }, {}), 'schedules.updateMany(): takes one object: '
+            + 'schedules.updateMany({ connection, schedules, ifNotFound, ifInvalid })'],
+    ])('%s: an InvalidParamsError, before any statement', async (_, call, message) => {
+        const { adapter, statements, versionQueries } = fakeAdapter();
+        const sqlane = createSqlane({ adapter });
+
+        await expect(call(sqlane)).rejects.toThrow(new InvalidParamsError(message));
+        expect(statements).toStrictEqual([]);
+        expect(versionQueries()).toBe(0);
+    });
+
+    test.each([
+        ['schema.migrate({ bogus })', (/** @type {any} */ s) => s.schema.migrate({ bogus: 1 }),
+            'schema.migrate(): unknown params: bogus'],
+        ['schema.migrate({ bogus: undefined })', (/** @type {any} */ s) => s.schema.migrate({ bogus: undefined }),
+            'schema.migrate(): unknown params: bogus'],
+        ['schema.migrate(null)', (/** @type {any} */ s) => s.schema.migrate(null),
+            'schema.migrate(): params must be an object'],
+        ['schema.migrate(version)', (/** @type {any} */ s) => s.schema.migrate('11.0.0'),
+            'schema.migrate(): params must be an object'],
+        ['schema.rollback({ targetVersion, bogus })', (/** @type {any} */ s) => s.schema.rollback({
+            targetVersion: '11.0.0', force: true, bogus: undefined }), 'schema.rollback(): unknown params: force, bogus'],
+        ['schema.rollback(version)', (/** @type {any} */ s) => s.schema.rollback('11.0.0'),
+            'schema.rollback(): params must be an object'],
+        ['schema.drop({ bogus })', (/** @type {any} */ s) => s.schema.drop({ bogus: 1 }),
+            'schema.drop(): unknown params: bogus'],
+        ['schema.drop({ targetVersion })', (/** @type {any} */ s) => s.schema.drop({ targetVersion: '11.0.0' }),
+            'schema.drop(): unknown params: targetVersion'],
+    ])('%s: an unknown key or params that are not an object, an InvalidParamsError before any statement', async (
+        _,
+        call,
+        message,
+    ) => {
+        const { adapter, statements, versionQueries } = fakeAdapter();
+        const sqlane = createSqlane({ adapter });
+
+        await expect(call(sqlane)).rejects.toThrow(new InvalidParamsError(message));
+        expect(statements).toStrictEqual([]);
+        expect(versionQueries()).toBe(0);
+    });
+
+    const TIMING = 'has unknown fields: at';
+    const full = { ...item, lane: defineLane({ name: 'report' }) };
+
+    // An unknown key of a schedule item or of its timing, also one set to undefined
+    test.each([
+        ['schedules.create: an item key', (/** @type {any} */ s) => s.schedules.create({ connection: {},
+            schedule: { ...item, bogus: undefined } }), InvalidParamsError,
+        `schedules.create: unknown fields of a schedule: bogus`],
+        ['schedules.createMany: an item key', (/** @type {any} */ s) => s.schedules.createMany({ connection: {},
+            schedules: [item, { ...item, key: 'b', bogus: undefined }], ifInvalid: 'report' }), InvalidParamsError,
+        `schedules.createMany: unknown fields of a schedule: bogus`],
+        ['schedules.upsert: an item key', (/** @type {any} */ s) => s.schedules.upsert({ connection: {},
+            schedule: { ...item, bogus: undefined } }), InvalidParamsError,
+        `schedules.upsert: unknown fields of a schedule: bogus`],
+        ['schedules.update: an item key', (/** @type {any} */ s) => s.schedules.update({ connection: {},
+            schedule: { ...ref, payload: {}, bogus: undefined } }), InvalidParamsError,
+        `schedules.update: unknown fields of a schedule: bogus`],
+        ['schedules.updateMany: an item key', (/** @type {any} */ s) => s.schedules.updateMany({ connection: {},
+            schedules: [{ ...ref, payload: {}, bogus: undefined }] }), InvalidParamsError,
+        `schedules.updateMany: unknown fields of a schedule: bogus`],
+        ['schedules.create: a timing key', (/** @type {any} */ s) => s.schedules.create({ connection: {},
+            schedule: { ...full, timing: { every: '1h', at: undefined } } }), InvalidScheduleError,
+        `schedules.create: item 0 (key "daily"): "timing" ${TIMING}`],
+        ['schedules.upsertMany: a timing key', (/** @type {any} */ s) => s.schedules.upsertMany({ connection: {},
+            schedules: [{ ...full, timing: { every: '1h', at: undefined } }] }), InvalidScheduleError,
+        `schedules.upsertMany: item 0 (key "daily"): "timing" ${TIMING}`],
+        ['schedules.update: a timing key', (/** @type {any} */ s) => s.schedules.update({ connection: {},
+            schedule: { ...ref, timing: { cron: '0 * * * *', at: undefined } } }), InvalidScheduleError,
+        `schedules.update: item 0 (key "daily"): "timing" ${TIMING}`],
+    ])('%s set to undefined: rejected before any statement', async (_, call, ErrorClass, message) => {
+        const { adapter, statements, versionQueries } = fakeAdapter();
+        const sqlane = createSqlane({ adapter });
+
+        await expect(call(sqlane)).rejects.toBeInstanceOf(ErrorClass);
+        await expect(call(sqlane)).rejects.toHaveProperty('message', message);
+        expect(statements).toStrictEqual([]);
+        expect(versionQueries()).toBe(0);
+    });
+
+    test('schema.rollback(): an unknown key is checked before the state of the instance', async () => {
+        const sqlane = createSqlane({ adapter: fakeAdapter().adapter });
+
+        await sqlane.close();
+        await expect(sqlane.schema.rollback(/** @type {any} */ ({ targetVersion: '11.0.0', bogus: 1 })))
+            .rejects.toThrow(new InvalidParamsError('schema.rollback(): unknown params: bogus'));
+    });
 });

@@ -12,7 +12,7 @@ import { checkJobsBulk } from './helpers/jobs_bulk_checks.js';
 import { checkScheduleWrites } from './helpers/schedule_write_checks.js';
 import { checkJobsRead } from './helpers/jobs_read_checks.js';
 import { checkForwardAndProgress, checkReplyEnd, checkReplyEnqueue } from './helpers/reply_checks.js';
-import { checkSchemaChanges, SCHEMA_CHANGES } from './helpers/schema_checks.js';
+import { checkSchemaChanges, checkSchemaNotReady, SCHEMA_CHANGES, SCHEMA_NOT_READY } from './helpers/schema_checks.js';
 import { checkStartTimes } from './helpers/start_time_checks.js';
 import { handle, testLane, runnerOf } from '../support/runners.js';
 
@@ -150,7 +150,7 @@ test('schema.migrate() through Prisma: the tables, once', async () => {
  * kept.
  */
 const REVERTED_AFTER_TIMEOUT = [
-    ...dialect === 'postgres' ? ['0014_schedules_as_data', '0013_progress'] : [],
+    ...(dialect === 'postgres' ? ['0014_schedules_as_data', '0013_progress'] : []),
     '0012_replies', '0011_fair_groups', '0010_pause', '0009_lanes', '0008_job_list',
 ];
 
@@ -189,6 +189,17 @@ test('the schema through the adapter: rollback(), migrate() again, drop()', asyn
     const { sqlane, p } = await freshSqlane();
 
     await expect(checkSchemaChanges(sqlane, p)).resolves.toStrictEqual(SCHEMA_CHANGES);
+});
+
+test('without the tables: enqueue, in a transaction too, and jobs.get reject with a SchemaNotReadyError, the error '
+    + 'of the driver as its cause', async () => {
+    const { sqlane } = await freshSqlane();
+
+    await expect(checkSchemaNotReady(
+        sqlane,
+        prisma,
+        func => prisma.$transaction((/** @type {any} */ tx) => func(tx)),
+    )).resolves.toStrictEqual(SCHEMA_NOT_READY);
 });
 
 test('the start time of a run: the event, JobInfo, JobRecord and its slots agree', async () => {
@@ -262,23 +273,23 @@ test('enqueue in an interactive transaction: the job commits with it, and rolls 
     const { sqlane, p } = await freshSqlane();
 
     await prisma.$transaction(async (/** @type {any} */ tx) => {
-        await expect(sqlane.enqueue(tx, testLane('ping'), { n: 1 }, { dedupeKey: 'a' }))
+        await expect(sqlane.enqueue({ connection: tx, lane: testLane('ping'), payload: { n: 1 }, dedupeKey: 'a' }))
             .resolves.toStrictEqual({ id: 'ping:a', created: true });
         await expect(statuses(p)).resolves.toStrictEqual([]);
     });
     await expect(prisma.$transaction(async (/** @type {any} */ tx) => {
-        await sqlane.enqueue(tx, testLane('ping'), { n: 2 }, { dedupeKey: 'b' });
+        await sqlane.enqueue({ connection: tx, lane: testLane('ping'), payload: { n: 2 }, dedupeKey: 'b' });
         throw new Error('rollback');
     })).rejects.toThrow('rollback');
 
     await expect(statuses(p)).resolves.toStrictEqual(['pending']);
-    await expect(sqlane.enqueue(prisma, testLane('ping'), { n: 3 }, { dedupeKey: 'a' })).resolves.toMatchObject({ created: false });
+    await expect(sqlane.enqueue({ connection: prisma, lane: testLane('ping'), payload: { n: 3 }, dedupeKey: 'a' })).resolves.toMatchObject({ created: false });
 });
 
 test('a client: a transaction of its own', async () => {
     const { sqlane, p } = await freshSqlane();
 
-    await sqlane.enqueueMany(prisma, testLane('ping'), [{ payload: { n: 1 } }, { payload: { n: 2 } }]);
+    await sqlane.enqueueMany({ connection: prisma, lane: testLane('ping'), jobs: [{ payload: { n: 1 } }, { payload: { n: 2 } }] });
     await expect(statuses(p)).resolves.toStrictEqual(['pending', 'pending']);
 });
 
@@ -288,7 +299,7 @@ test('a worker runs a job enqueued in a transaction', async () => {
     runnerOf(sqlane).mount([handle('ping', () => {})]);
     await runnerOf(sqlane).start();
     await prisma.$transaction(async (/** @type {any} */ tx) => {
-        await sqlane.enqueue(tx, testLane('ping'), {});
+        await sqlane.enqueue({ connection: tx, lane: testLane('ping'), payload: {} });
     });
 
     await waitFor(() => events.some(event => event.type === 'completed'));
@@ -320,16 +331,20 @@ test('drain: retries, global limits and a failure job', async () => {
     runnerOf(sqlane).mount([handle(reportFailed, ({ payload }) => {
         failures.push(payload.job.lane);
     })]);
-    await sqlane.enqueueMany(prisma, report, [{ payload: { id: 1 } }, { payload: { id: 1 } }]);
-    await sqlane.enqueue(prisma, failing, {});
+    await sqlane.enqueueMany({
+        connection: prisma,
+        lane: report,
+        jobs: [{ payload: { id: 1 } }, { payload: { id: 1 } }],
+    });
+    await sqlane.enqueue({ connection: prisma, lane: failing, payload: {} });
 
     await expect(runnerOf(sqlane).drain({ includeDelayed: true }))
         .resolves.toStrictEqual({ completed: 3, retried: 1, failed: 1 });
     expect(failures).toStrictEqual(['failing']);
-    await expect(sqlane.lanes.stats()).resolves.toMatchObject([
-        { name: 'failing', pending: 0, failed: 1, completed: 0 },
-        { name: 'report', pending: 0, completed: 2 },
-        { name: 'report_failed', pending: 0, completed: 1 },
-    ]);
+    await expect(sqlane.lanes.stats()).resolves.toMatchObject({ lanes: [
+        { lane: 'failing', pending: 0, failed: 1, completed: 0 },
+        { lane: 'report', pending: 0, completed: 2 },
+        { lane: 'report_failed', pending: 0, completed: 1 },
+    ] });
     expect((await statuses(p)).toSorted()).toStrictEqual(['completed', 'completed', 'completed', 'failed']);
 });

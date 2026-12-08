@@ -2,7 +2,7 @@
 // allow, by the share of their lanes, and starts them. See docs/design.md › Dispatcher: one loop per process, Claim.
 import { hostname } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ConfigError } from './errors.js';
+import { ConfigError, SchemaNotReadyError } from './errors.js';
 import { movedPointer, orderDueRows, requestGroups } from './fair_groups.js';
 import { chooseRows, fill, rankLanes, replayTie, shareLanesOfRequests } from './fair_share.js';
 import { incrementUs, waitUs } from './gcra.js';
@@ -45,8 +45,8 @@ const CLAIM_LANES_PER_SLOT = 4;
  * @property {(lane: string) => boolean} isPaused
  * @property {(serverCheck?: (() => Promise<void>) | null) => Promise<void>} run The loop: one turn after the other,
  *     while the runner is started. An error of a turn is retried, or reported and backed off. `serverCheck`: the check
- *     of the server that start() could not run (the database was down): no turn before it passes; a `ConfigError` of
- *     it ends the loop.
+ *     of the server that start() could not run (the database was down): no turn before it passes; a `ConfigError` or a
+ *     `SchemaNotReadyError` of it ends the loop.
  * @property {(dueLanes: string[]) => Promise<{ candidates: number, claimed: number }>} claimAndStart Claims the due
  *     jobs of the lanes, by share within the free slots, and starts them. For drain(). The lanes not handled here, or
  *     paused, are left out.
@@ -87,7 +87,7 @@ function groupsLeft(rows, claimed) {
  * @param {() => number} params.random The random start of the tie pointer.
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {import('./types.js').Logger | undefined} params.logger
- * @param {(operation: string, error: unknown) => void} params.reportError
+ * @param {(operation: import('./types.js').ErrorOperation, error: unknown) => void} params.reportError
  * @param {StartJob} params.startJob Takes a slot of the instance and of the local limits of its lane, and runs the job
  *     with the handler of the claim: an unmount during the claim does not change it.
  * @param {(keys: readonly string[]) => Promise<void>} params.unblockKeys The unblock of the concurrency keys: never
@@ -1049,8 +1049,8 @@ export function createDispatcher({
                 } catch (error) {
                     reportError('server_check', error);
 
-                    if (error instanceof ConfigError) {
-                        // A wrong dialect or an unsupported version: no claim, ever
+                    if (error instanceof ConfigError || error instanceof SchemaNotReadyError) {
+                        // A wrong dialect, an unsupported version or a schema not migrated: no claim, ever
                         return;
                     }
 

@@ -14,7 +14,7 @@ import { createRunner } from './runner.js';
  * @param {import('./registry.js').Registry} registry
  * @param {import('./types.js').LaneDefinition | string} lane A definition, or a name: a definition without options.
  * @param {import('./types.js').Handler} handler
- * @param {import('./types.js').HandlerOptions} [settings] Its local settings.
+ * @param {import('./types.js').HandlerSettings} [settings] Its local settings.
  * @returns {import('./registry.js').HandlerEntry}
  */
 function addLane(registry, lane, handler, settings = {}) {
@@ -1025,7 +1025,6 @@ test.each([
     { label: 'an unknown mode', options: { mode: 'kill' } },
     { label: 'an exitsBy before the deadline', options: { deadline: 0, exitsBy: -1 } },
     { label: 'an exitsBy that is not a duration', options: { exitsBy: 'later' } },
-    { label: 'an unknown option', options: { timeout: '1s' } },
 ])('close(): $label logs a warning, and close() still closes', async ({ options }) => {
     /** @type {string[]} */
     const warnings = [];

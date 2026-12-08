@@ -60,7 +60,7 @@ export type KeyUnblocks = {
  * @param {(timer: NodeJS.Timeout) => void} params.clearTimer
  * @param {(lanes: string[]) => void} params.wake A wake of the lanes of this process: their jobs are due.
  * @param {import('./hint_channel.js').HintChannel} params.hintChannel
- * @param {(operation: string, error: unknown) => void} params.reportError
+ * @param {(operation: import('./types.js').ErrorOperation, error: unknown) => void} params.reportError
  * @returns {KeyUnblocks}
  */
 export declare function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hintChannel, reportError }: {
@@ -70,5 +70,5 @@ export declare function createKeyUnblocks({ store, state, setTimer, clearTimer, 
     clearTimer: (timer: NodeJS.Timeout) => void;
     wake: (lanes: string[]) => void;
     hintChannel: import('./hint_channel.js').HintChannel;
-    reportError: (operation: string, error: unknown) => void;
+    reportError: (operation: import('./types.js').ErrorOperation, error: unknown) => void;
 }): KeyUnblocks;

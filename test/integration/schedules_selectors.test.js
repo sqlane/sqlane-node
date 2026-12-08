@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, inject, test, vi } fr
 import {
     createSqlane,
     defineLane,
-    InvalidOptionsError,
+    InvalidParamsError,
     ScheduleNotFoundError,
 } from '../../src/index.js';
 import { parseScheduleJobId } from '../../src/schedule_ids.js';
@@ -157,8 +157,9 @@ async function listed(sqlane, filter) {
     let cursor = null;
 
     do {
+        /** @type {import('../../src/types.js').SchedulePage} */
         // oxlint-disable-next-line no-await-in-loop -- page after page
-        const page = await sqlane.schedules.list({ filter, cursor, limit: 2 });
+        const page = await sqlane.schedules.list({ filter, cursor, pageSize: 2 });
 
         found.push(...page.schedules.map(({ lane, key }) => `${lane}:${key}`));
         cursor = page.nextCursor;
@@ -254,8 +255,33 @@ describe('labels', () => {
         await expect(listed(sqlane, { paused: false, lane: report })).resolves.toStrictEqual(['report:a', 'report:c']);
         await expect(listed(sqlane, { labels: { tenant: '1' } })).resolves.toStrictEqual([]);
         await expect(sqlane.schedules.list({ filter: { labels: { '9x': 'a' } } })).rejects
-            .toThrow(InvalidOptionsError);
+            .toThrow(InvalidParamsError);
         await expect(sqlane.schedules.list({ filter: { paused: /** @type {any} */ ('yes') } })).rejects.toThrow('"paused" must be a boolean');
+    });
+});
+
+describe('schedules.list: pageSize', () => {
+    test('pages of pageSize; limit and a page size out of 1 to 1000 reject before any statement', async () => {
+        const { sqlane } = await freshSqlane();
+
+        await sqlane.schedules.createMany({ connection: testAdapter.pool, schedules: [item('a'), item('b'), item('c')] });
+
+        const first = await sqlane.schedules.list({ filter: { lane: report }, pageSize: 2 });
+        const second = await sqlane.schedules.list({ filter: { lane: report }, pageSize: 2, cursor: first.nextCursor });
+
+        expect(first.schedules.map(({ key }) => key)).toStrictEqual(['a', 'b']);
+        expect(second).toMatchObject({ schedules: [{ key: 'c' }], nextCursor: null });
+
+        const anyList = /** @type {any} */ (sqlane.schedules).list;
+
+        await expect(anyList({ limit: 2 })).rejects
+            .toThrow(new InvalidParamsError('schedules.list: the page size is "pageSize": schedules.list({ pageSize })'));
+
+        for (const [pageSize, shown] of [[0, '0'], [1001, '1001'], [1.5, '1.5'], ['2', '\'2\'']]) {
+            // oxlint-disable-next-line no-await-in-loop -- one case after the other
+            await expect(anyList({ pageSize })).rejects
+                .toThrow(`schedules.list: "pageSize" must be an integer from 1 to 1000, got ${shown}`);
+        }
     });
 });
 
@@ -330,7 +356,7 @@ describe('pause and resume', () => {
         expect(pauses[0].pausedAt.getTime()).toBeLessThanOrEqual(pauses[1].pausedAt.getTime());
     });
 
-    test('upsert and update of a paused schedule keep its reasons and no next time (Q5 in the scenarios)', async () => {
+    test('upsert and update of a paused schedule keep its reasons and no next time', async () => {
         const { sqlane } = await freshSqlane();
 
         await sqlane.schedules.create({ connection: testAdapter.pool, schedule: item('a') });
@@ -532,7 +558,7 @@ describe('remove', () => {
 
             for (let index = 0; index < 4; index++) {
                 // oxlint-disable-next-line no-await-in-loop -- in order
-                ids.push((await sqlane.schedules.runNow(target)).jobId);
+                ids.push((await sqlane.schedules.runNow(target)).id);
             }
 
             await query(`UPDATE ${p}jobs SET status = 'blocked', blocked_on = 'x' WHERE id = ?`, [ids[1]]);
@@ -559,7 +585,7 @@ describe('remove', () => {
             expect(Object.fromEntries(rows.map(row => [row.id, row.status]))).toStrictEqual({
                 [ids[0]]: 'failed', [ids[1]]: 'failed', [ids[2]]: 'failed', [ids[3]]: 'running',
             });
-            await expect(sqlane.jobs.get(ids[0])).resolves.toMatchObject({ lastError: { name: 'JobCancelledError' } });
+            await expect(sqlane.jobs.get({ jobId: ids[0] })).resolves.toMatchObject({ lastError: { name: 'JobCancelledError' } });
             await expect(query(`SELECT job_id FROM ${p}schedule_unfinished_jobs`)).resolves.toStrictEqual([
                 { job_id: ids[3] }]);
             await expect(get(sqlane, 'a')).resolves.toBeNull();
@@ -691,7 +717,8 @@ describe('moveToLane', () => {
 });
 
 describe('runNow', () => {
-    test('one job now with the stored payload, by the database time; paused or not; not the last job', async () => {
+    test('one job now with the stored payload, by the database time; paused or not; not the last job; { id, created: '
+        + 'true }', async () => {
         const { sqlane, p } = await freshSqlane();
         const target = { connection: testAdapter.pool, schedule: { lane: report, key: 'a' } };
 
@@ -704,16 +731,19 @@ describe('runNow', () => {
         const second = await sqlane.schedules.runNow(target);
         const after = await dbNow();
 
-        expect(first.jobId).not.toBe(second.jobId);
-        expect(first.jobId).toMatch(/^report:schedule:a:run_now:[0-9A-HJKMNP-TV-Z]{26}$/);
+        // An EnqueueResult: a new ULID each time, so always created
+        expect(first).toStrictEqual({ id: expect.stringMatching(/^report:schedule:a:run_now:[0-9A-HJKMNP-TV-Z]{26}$/),
+            created: true });
+        expect(second).toStrictEqual({ id: expect.any(String), created: true });
+        expect(first.id).not.toBe(second.id);
 
-        const ms = /** @type {number} */ (ulidTimeOf(first.jobId.slice(-26)));
+        const ms = /** @type {number} */ (ulidTimeOf(first.id.slice(-26)));
 
         expect(ms).toBeGreaterThanOrEqual(before);
         expect(ms).toBeLessThanOrEqual(after);
-        expect(parseScheduleJobId(first.jobId)).toMatchObject({ lane: 'report', key: 'a', addedBy: 'run_now' });
+        expect(parseScheduleJobId(first.id)).toMatchObject({ lane: 'report', key: 'a', addedBy: 'run_now' });
 
-        const job = /** @type {any} */ (await sqlane.jobs.get(first.jobId));
+        const job = /** @type {any} */ (await sqlane.jobs.get({ jobId: first.id }));
 
         expect(job).toMatchObject({ status: 'pending', payload: { n: 1 },
             schedule: { key: 'a', addedBy: 'run_now', scheduledAt: new Date(ms) } });
@@ -721,7 +751,7 @@ describe('runNow', () => {
         expect(job.runAt.getTime()).toBeLessThanOrEqual(after);
         await expect(get(sqlane, 'a')).resolves.toMatchObject({ paused: true, lastJob: null });
         await expect(query(`SELECT job_id FROM ${p}schedule_unfinished_jobs ORDER BY job_id`)).resolves.toStrictEqual(
-            [first.jobId, second.jobId].toSorted().map(job_id => ({ job_id })),
+            [first.id, second.id].toSorted().map(job_id => ({ job_id })),
         );
     });
 
@@ -732,11 +762,11 @@ describe('runNow', () => {
 
         await registerSchedules(sqlane, [code]);
         await expect(sqlane.schedules.runNow({ connection: testAdapter.pool, schedule: code })).resolves
-            .toMatchObject({ jobId: expect.stringMatching(/^report:schedule:code:run_now:/) });
+            .toMatchObject({ id: expect.stringMatching(/^report:schedule:code:run_now:/) });
         await expect(sqlane.schedules.runNow({ connection: testAdapter.pool, schedule: { lane: report, key: 'zz' } }))
             .rejects.toMatchObject({ name: 'ScheduleNotFoundError', schedules: [{ lane: 'report', key: 'zz' }] });
         await expect(sqlane.schedules.runNow(/** @type {any} */ ({ connection: testAdapter.pool,
-            schedule: { lane: 'report', key: 'code' } }))).rejects.toThrow(InvalidOptionsError);
+            schedule: { lane: 'report', key: 'code' } }))).rejects.toThrow(InvalidParamsError);
 
         const connection = await testAdapter.connect();
 
@@ -770,7 +800,7 @@ describe('runNow', () => {
         expect(ran[0]).toMatchObject({ key: 'a', addedBy: 'run_now' });
     });
 
-    test('a schedule whose payload no runner stored yet: InvalidOptionsError', async () => {
+    test('a schedule whose payload no runner stored yet: InvalidParamsError', async () => {
         const { sqlane, p } = await freshSqlane();
 
         await query(`INSERT INTO ${p}schedules (id, lane, ${KEY}, defined_in, created_at, updated_at)
@@ -780,7 +810,7 @@ describe('runNow', () => {
     });
 });
 
-test('the writes refuse the form of 10.x and a missing schedule key, before any read', async () => {
+test('the writes refuse a positional call and a missing schedule key, before any read', async () => {
     const { sqlane } = await freshSqlane();
 
     await expect(/** @type {any} */ (sqlane.schedules).pause({ lane: 'report', key: 'a' }, { connection: 1 }))

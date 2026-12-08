@@ -20,14 +20,17 @@ const replyLane = defineLane({ name: 'reply_check_done' });
  */
 export async function checkReplyEnqueue(sqlane, connection, transaction, { p, database }) {
     const postgres = database.family === 'postgres';
-    const plain = await sqlane.enqueue(connection, request, {}, {
+    const plain = await sqlane.enqueue({
+        connection,
+        lane: request,
+        payload: {},
         replyTo: { lane: replyLane, correlation: { n: 1, tags: ['a'] } },
     });
     /** @type {import('../../../src/types.js').EnqueueResult | undefined} */
     let inTransaction;
 
     await transaction(async (tx) => {
-        inTransaction = await sqlane.enqueue(tx, request, {}, { dedupeKey: 'k', replyTo: { lane: replyLane } });
+        inTransaction = await sqlane.enqueue({ connection: tx, lane: request, payload: {}, dedupeKey: 'k', replyTo: { lane: replyLane } });
     });
 
     const ids = [plain.id, /** @type {import('../../../src/types.js').EnqueueResult} */ (inTransaction).id];
@@ -116,10 +119,16 @@ export async function checkReplyEnd(sqlane, connection, { p, database }) {
     };
 
     // A result and an error
-    const completed = await sqlane.enqueue(connection, ended, { n: 1 }, {
+    const completed = await sqlane.enqueue({
+        connection,
+        lane: ended,
+        payload: { n: 1 },
         replyTo: { lane: replyLane, correlation: { k: 'c' } },
     });
-    const failed = await sqlane.enqueue(connection, ended, { fail: true }, {
+    const failed = await sqlane.enqueue({
+        connection,
+        lane: ended,
+        payload: { fail: true },
         replyTo: { lane: replyLane, correlation: { k: 'f' } },
     });
 
@@ -150,10 +159,23 @@ export async function checkReplyEnd(sqlane, connection, { p, database }) {
     });
 
     // Replies refused by the database: their jobs still complete or fail; the other's reply is added
-    const refused = await sqlane.enqueue(connection, ended, { n: 2 }, { replyTo: { lane: refusedLane } });
-    const other = await sqlane.enqueue(connection, ended, { n: 3 }, { replyTo: { lane: replyLane } });
-    const refusedFail = await sqlane.enqueue(connection, ended, { fail: true }, { replyTo: { lane: refusedLane } });
-    const refusedFailure = await sqlane.enqueue(connection, endedRefusedFailure, { fail: true }, {
+    const refused = await sqlane.enqueue({
+        connection,
+        lane: ended,
+        payload: { n: 2 },
+        replyTo: { lane: refusedLane },
+    });
+    const other = await sqlane.enqueue({ connection, lane: ended, payload: { n: 3 }, replyTo: { lane: replyLane } });
+    const refusedFail = await sqlane.enqueue({
+        connection,
+        lane: ended,
+        payload: { fail: true },
+        replyTo: { lane: refusedLane },
+    });
+    const refusedFailure = await sqlane.enqueue({
+        connection,
+        lane: endedRefusedFailure,
+        payload: { fail: true },
         replyTo: { lane: replyLane },
     });
 
@@ -187,7 +209,7 @@ async function until(check) {
     const deadline = Date.now() + 5000;
 
     // oxlint-disable-next-line no-await-in-loop -- polls
-    while (!await check()) {
+    while (!(await check())) {
         if (Date.now() > deadline) {
             throw new Error('timed out');
         }
@@ -221,19 +243,22 @@ export async function checkForwardAndProgress(sqlane, connection, { p, database 
     runner.mount([
         handle(forwarding, async ({ job, setProgress, forwardReply }) => {
             setProgress({ n: 1, s: 'é' });
-            await until(async () => Boolean((await sqlane.jobs.get(job.id))?.progress));
-            seen.push((await sqlane.jobs.get(job.id))?.progress);
+            await until(async () => Boolean((await sqlane.jobs.get({ jobId: job.id }))?.progress));
+            seen.push((await sqlane.jobs.get({ jobId: job.id }))?.progress);
             setProgress(null);
-            await until(async () => (await sqlane.jobs.get(job.id))?.progress?.value === null);
-            seen.push((await sqlane.jobs.get(job.id))?.progress);
-            forwarded = await forwardReply(forwardedTo, { rows: 2 });
+            await until(async () => (await sqlane.jobs.get({ jobId: job.id }))?.progress?.value === null);
+            seen.push((await sqlane.jobs.get({ jobId: job.id }))?.progress);
+            forwarded = await forwardReply({ lane: forwardedTo, payload: { rows: 2 } });
 
             return forwarded;
         }),
         handle(forwardedTo, ({ payload }) => ({ imported: payload.rows })),
     ]);
 
-    const first = await sqlane.enqueue(connection, forwarding, {}, {
+    const first = await sqlane.enqueue({
+        connection,
+        lane: forwarding,
+        payload: {},
         replyTo: { lane: replyLane, correlation: { k: 'fwd' } },
     });
     const before = Date.now();
@@ -270,12 +295,12 @@ export async function checkForwardAndProgress(sqlane, connection, { p, database 
         outcome: 'result',
         result: { imported: 2 },
     }]);
-    await expect(sqlane.jobs.get(first.id)).resolves.toMatchObject({
+    await expect(sqlane.jobs.get({ jobId: first.id })).resolves.toMatchObject({
         status: 'completed',
         progress: null,
         replyTo: { lane: 'reply_check_done', forwardedToJobId: nextId, lastReplyJobId: null },
     });
-    await expect(sqlane.jobs.get(nextId)).resolves.toMatchObject({
+    await expect(sqlane.jobs.get({ jobId: nextId })).resolves.toMatchObject({
         status: 'completed',
         progress: null,
         replyTo: {

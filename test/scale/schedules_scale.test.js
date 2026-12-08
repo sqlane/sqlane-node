@@ -3,10 +3,10 @@
 // database; the results go to docs/contributing/benchmarks.md › Scale. SQLANE_SCALE_SIZE sets the size (default
 // 1,000,000; the cohorts are a fifth of it); SQLANE_SCALE_OUT, a file that gets the results as JSON.
 //
-// - S7: the "Re-sync from a settings table" recipe of docs/api.md over a million settings rows: memory stays at one
+// - The "Re-sync from a settings table" recipe of docs/api.md over a million settings rows: memory stays at one
 //   page, a few statements per 1000 rows, untouched rows keep their next time, last time and pauses, two syncs at once
 //   and a sync racing a user's edit end correct, a second run writes nothing.
-// - S6 at full size: 52,000 monitors in 52 chunks of upsertMany.
+// - The chunked import at full size: 52,000 monitors in 52 chunks of upsertMany.
 // - list: each filter and order reads about `limit` rows (counted by the database), next to a million rows.
 // - A cohort of 200,000 schedules due at one time: every one gets its job (no dropped tail), `late` marked; the jobs
 //   run, and their ends reach the rows (the fold) also for rows that a transaction held; with jitter: fired over 10
@@ -25,7 +25,7 @@ import {
     defineHandler,
     defineLane,
     defineSchedule,
-    defineScheduleFiring,
+    defineDatabaseScheduleFiring,
     FatalJobError,
 } from '../../src/index.js';
 import { parseTiming, storedTimingOf } from '../../src/schedule_timing.js';
@@ -189,7 +189,7 @@ const maskToCronDays = mask => [0, 1, 2, 3, 4, 5, 6].filter(day => mask & (1 << 
 /**
  * The recipe's builder: every setting the sync owns.
  * @param {Record<string, any>} row
- * @returns {import('../../src/types.js').ScheduleItem<any>}
+ * @returns {import('../../src/types.js').ScheduleOptions<any>}
  */
 function toDigest(row) {
     return {
@@ -367,7 +367,7 @@ function syncSettingsPage(afterUserId, stats) {
  * @returns {Promise<string | null>} The next cursor.
  */
 async function removeOrphansPage(cursor, stats) {
-    const page = await sqlane.schedules.list({ filter: { lane: digest, definedIn: 'database' }, limit: CHUNK, cursor });
+    const page = await sqlane.schedules.list({ filter: { lane: digest, definedIn: 'database' }, pageSize: CHUNK, cursor });
     const digests = page.schedules.filter(schedule => /^user-\d+$/.test(schedule.key));
     const userIds = digests.map(schedule => Number(schedule.key.slice('user-'.length)));
 
@@ -503,7 +503,7 @@ describe(`schedules at scale: ${SIZE} rows`, () => {
     /** @type {number[]} */
     const edited = [];
 
-    test('S7: the first sync creates a digest per enabled row, a page in memory', async () => {
+    test('re-sync: the first sync creates a digest per enabled row, a page in memory', async () => {
         const stats = await syncDigests();
         const enabled = await count(`SELECT COUNT(*) FROM ${p}settings WHERE enabled`);
 
@@ -514,7 +514,7 @@ describe(`schedules at scale: ${SIZE} rows`, () => {
         expect(stats.maxHeapMb - stats.startHeapMb).toBeLessThan(300);
     });
 
-    test('S7: a sync updates the changed rows and removes the gone ones; the rest keeps next, last and pauses; two '
+    test('re-sync: a sync updates the changed rows and removes the gone ones; the rest keeps next, last and pauses; two '
         + 'syncs at once and an edit racing them end correct', async () => {
         await sqlane.schedules.pause({ connection: app.pool, schedules: paused.map(key => ({ lane: digest, key })),
             reason: 'holiday' });
@@ -526,7 +526,7 @@ describe(`schedules at scale: ${SIZE} rows`, () => {
             timing: { cron: '0 6 * * *' }, payload: {} } });
         await sqlane.schedules.create({ connection: app.pool, schedule: { lane: digest, key: 'manual-1',
             timing: { cron: '0 6 * * *' }, payload: { userId: 0 } } });
-        await registerSchedules(sqlane, [defineSchedule(digest, { key: 'code-1', timing: { every: '1h' } })]);
+        await registerSchedules(sqlane, [defineSchedule({ lane: digest, key: 'code-1', timing: { every: '1h' }, payload: {} })]);
 
         const before = await storedState(untouched);
         const changed = await count(`SELECT COUNT(*) FROM ${p}settings WHERE user_id % 100 = 7 AND enabled`);
@@ -563,8 +563,8 @@ describe(`schedules at scale: ${SIZE} rows`, () => {
 
         // The changed rows (a sample) and the edited rows match their settings
         const checked = [
-            ...await query(`SELECT * FROM ${p}settings WHERE user_id % 1100 = 7 AND enabled`),
-            ...await query(`SELECT * FROM ${p}settings WHERE user_id IN (${[...new Set(edited), 0].join(', ')})`),
+            ...(await query(`SELECT * FROM ${p}settings WHERE user_id % 1100 = 7 AND enabled`)),
+            ...(await query(`SELECT * FROM ${p}settings WHERE user_id IN (${[...new Set(edited), 0].join(', ')})`)),
         ];
 
         expect(checked.length).toBeGreaterThan(0);
@@ -576,7 +576,7 @@ describe(`schedules at scale: ${SIZE} rows`, () => {
         }
     });
 
-    test('S7: a sync of unchanged rows writes nothing', async () => {
+    test('re-sync: a sync of unchanged rows writes nothing', async () => {
         const updatedBefore = await count(`SELECT MAX(${epochMs('updated_at')}) FROM ${p}schedules`);
         const stats = await syncDigests();
 
@@ -587,7 +587,7 @@ describe(`schedules at scale: ${SIZE} rows`, () => {
         await expect(count(`SELECT MAX(${epochMs('updated_at')}) FROM ${p}schedules`)).resolves.toBe(updatedBefore);
     });
 
-    test('S6: 52,000 monitors in chunks of 1000, then all unchanged', async () => {
+    test('chunked import: 52,000 monitors in chunks of 1000, then all unchanged', async () => {
         const items = Array.from({ length: MONITORS }, (_, index) => ({ lane: monitor, key: `monitor-${index}`,
             timing: { every: '1m' }, payload: { url: `https://example.com/${index}` }, jitter: '30s' }));
         /**
@@ -644,9 +644,9 @@ describe(`schedules at scale: ${SIZE} rows`, () => {
                         late += event.late ? 1 : 0;
                     }
                 } });
-            const firingRunner = createRunner(firing);
+            const firingRunner = createRunner({ sqlane: firing });
 
-            firingRunner.mount([defineScheduleFiring(cohort)]);
+            firingRunner.mount([defineDatabaseScheduleFiring({ lane: cohort })]);
             await firingRunner.start();
 
             try {
@@ -694,12 +694,15 @@ describe(`schedules at scale: ${SIZE} rows`, () => {
                         ends.lastMs = performance.now();
                     }
                 } });
-            const workerRunner = createRunner(worker, { localMaxConcurrency: 50 });
+            const workerRunner = createRunner({ sqlane: worker, localMaxConcurrency: 50 });
 
-            workerRunner.mount([defineHandler(cohort, ({ payload }) => {
-                if (Number(String(/** @type {any} */ (payload).key).slice(2)) % 10 === 0) {
-                    throw new FatalJobError('fails');
-                }
+            workerRunner.mount([defineHandler({
+                lane: cohort,
+                handler: ({ payload }) => {
+                    if (Number(String(/** @type {any} */ (payload).key).slice(2)) % 10 === 0) {
+                        throw new FatalJobError('fails');
+                    }
+                },
             })]);
 
             const runStart = performance.now();
@@ -773,9 +776,9 @@ describe(`schedules at scale: ${SIZE} rows`, () => {
                     late += event.late ? 1 : 0;
                 }
             } });
-        const firingRunner = createRunner(firing);
+        const firingRunner = createRunner({ sqlane: firing });
 
-        firingRunner.mount([defineScheduleFiring(cohortJitter)]);
+        firingRunner.mount([defineDatabaseScheduleFiring({ lane: cohortJitter })]);
         await firingRunner.start();
 
         try {
@@ -827,8 +830,8 @@ describe(`schedules at scale: ${SIZE} rows`, () => {
         const { sqlane: readerSqlane } = reader;
 
         // The first call checks the schema: not part of a read
-        await readerSqlane.schedules.list({ limit: 1 });
-        /** @type {[string, import('../../src/types.js').ListSchedulesOptions][]} */
+        await readerSqlane.schedules.list({ pageSize: 1 });
+        /** @type {[string, import('../../src/types.js').ScheduleListParams][]} */
         const cases = [
             ['no filter', {}],
             ['lane', { filter: { lane: digest } }],
@@ -853,10 +856,10 @@ describe(`schedules at scale: ${SIZE} rows`, () => {
 
         try {
             for (const [name, options] of cases) {
-                const first = await reader.measure(() => readerSqlane.schedules.list({ ...options, limit: LIMIT }));
+                const first = await reader.measure(() => readerSqlane.schedules.list({ ...options, pageSize: LIMIT }));
                 const cursor = first.value.nextCursor;
-                const second = cursor && await reader.measure(() => readerSqlane.schedules.list({ ...options,
-                    limit: LIMIT, cursor }));
+                const second = cursor && (await reader.measure(() => readerSqlane.schedules.list({ ...options,
+                    pageSize: LIMIT, cursor })));
 
                 reads.push({ name, firstPage: { schedules: first.value.schedules.length, rowsRead: first.rows,
                     ms: first.ms }, secondPage: second && { schedules: second.value.schedules.length,
@@ -935,7 +938,7 @@ function createReader() {
             const before = await rowsRead();
             const { value, ms } = await timed(work);
 
-            return { value, ms, rows: await rowsRead() - before };
+            return { value, ms, rows: (await rowsRead()) - before };
         };
 
         return {
@@ -971,11 +974,11 @@ function createReader() {
     return {
         sqlane: readerSqlane,
         measure: async (work) => {
-            const idle = -(await handlerReads()) + await handlerReads();
+            const idle = -(await handlerReads()) + (await handlerReads());
             const before = await handlerReads();
             const { value, ms } = await timed(work);
 
-            return { value, ms, rows: await handlerReads() - before - idle };
+            return { value, ms, rows: (await handlerReads()) - before - idle };
         },
         close: async () => {
             await readerSqlane.close();

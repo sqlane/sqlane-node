@@ -134,7 +134,10 @@ async function freshTables() {
  * @returns {Promise<ClaimedJob>}
  */
 async function claimedJob({ sqlane, store }, options = {}, leaseMs = LEASE_MS) {
-    const { id } = await sqlane.enqueue(testAdapter.pool, withKeys, { orderId: 1 }, {
+    const { id } = await sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: withKeys,
+        payload: { orderId: 1 },
         runAt: new Date(Date.now() - 1000),
         ...options,
     });
@@ -333,7 +336,11 @@ test.runIf(inject('databaseDialect') === 'postgres')('completeJobs: PostgreSQL r
 test('completeJobs: one write for many jobs, the own ones only; the payloads stay', async () => {
     const tables = await freshTables();
     const job = await claimedJob(tables);
-    const ids = (await tables.sqlane.enqueueMany(testAdapter.pool, testLane('plain'), [{ payload: { n: 1 } }, { payload: { n: 2 } }]))
+    const ids = (await tables.sqlane.enqueueMany({
+        connection: testAdapter.pool,
+        lane: testLane('plain'),
+        jobs: [{ payload: { n: 1 } }, { payload: { n: 2 } }],
+    }))
         .map(result => result.id);
     const { jobs: [plain, lost] } = await tables.store.claim({
         candidateIds: ids,
@@ -736,8 +743,16 @@ test('sweepSlots: the blocked part unblocks a concurrency key with room and a ra
     const { p } = tables;
     const quick = defineRateLimit({ name: 'quick', max: 10, per: '1s' });
     const runAt = new Date(Date.now() - 1000);
-    const onKey = await tables.sqlane.enqueue(testAdapter.pool, withKeys, { orderId: 1 }, { runAt });
-    const onRate = await tables.sqlane.enqueue(testAdapter.pool, withKeys, { orderId: 2 }, {
+    const onKey = await tables.sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: withKeys,
+        payload: { orderId: 1 },
+        runAt,
+    });
+    const onRate = await tables.sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: withKeys,
+        payload: { orderId: 2 },
         globalRateLimits: [quick.key('a')],
         runAt,
     });

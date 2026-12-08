@@ -1,12 +1,13 @@
 // `sqlane.schedules.get()` and `list()`: the checks of the arguments and the cursor of the list. The SQL is in
 // store/schedule_reads.js. See docs/design.md › Schedules.
-import { InvalidOptionsError } from './errors.js';
-import { scheduleOf, withSchemaError } from './global_pauses.js';
+import { InvalidParamsError } from './errors.js';
+import { scheduleOf } from './global_pauses.js';
+import { withSchemaError } from './schema_error.js';
 import { shown } from './jobs_api.js';
 import { checkedLaneName } from './lane_names.js';
 import { isScheduleKey, labelsProblem } from './schedule.js';
 import { parseDuration } from './duration.js';
-import { checkObject, NAME_REGEXP } from './validate.js';
+import { checkNoExtraArguments, checkObject, isPlainObject, NAME_REGEXP } from './validate.js';
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
@@ -52,7 +53,7 @@ function decodeCursor(value, orderBy) {
         }
     }
 
-    const error = new InvalidOptionsError(`schedules.list: "cursor" must be the nextCursor of a list with orderBy '${
+    const error = new InvalidParamsError(`schedules.list: "cursor" must be the nextCursor of a list with orderBy '${
         orderBy}'`);
 
     if (!Array.isArray(parts)) {
@@ -97,7 +98,7 @@ function isPosition(lane, key) {
  */
 function filterOf(filter) {
     const where = 'schedules.list';
-    const scope = { where, ErrorClass: InvalidOptionsError };
+    const scope = { where, ErrorClass: InvalidParamsError };
     const { lane, definedIn, labels, paused, minFailedJobsInARow, minOverdue, firingProblem } = checkObject(filter,
         ['lane', 'definedIn', 'labels', 'paused', 'minFailedJobsInARow', 'minOverdue', 'firingProblem'], 'filter',
         scope);
@@ -105,17 +106,17 @@ function filterOf(filter) {
 
     if (minFailedJobsInARow !== undefined && (!Number.isSafeInteger(minFailedJobsInARow)
         || /** @type {number} */ (minFailedJobsInARow) < 1)) {
-        throw new InvalidOptionsError(`${where}: "filter.minFailedJobsInARow" must be an integer from 1, got ${
+        throw new InvalidParamsError(`${where}: "filter.minFailedJobsInARow" must be an integer from 1, got ${
             shown(minFailedJobsInARow)}`);
     }
 
     if (minOverdue !== undefined && minOverdueMs === null) {
-        throw new InvalidOptionsError(`${where}: "filter.minOverdue" must be a duration, such as '1h' or 60000, got ${
+        throw new InvalidParamsError(`${where}: "filter.minOverdue" must be a duration, such as '1h' or 60000, got ${
             shown(minOverdue)}`);
     }
 
     if (firingProblem !== undefined && !FIRING_PROBLEMS.has(/** @type {string} */ (firingProblem))) {
-        throw new InvalidOptionsError(`${where}: "filter.firingProblem" must be 'no_runner' or 'job_not_added', got ${
+        throw new InvalidParamsError(`${where}: "filter.firingProblem" must be 'no_runner' or 'job_not_added', got ${
             shown(firingProblem)}`);
     }
 
@@ -123,16 +124,16 @@ function filterOf(filter) {
         const problem = labelsProblem(labels);
 
         if (problem) {
-            throw new InvalidOptionsError(`${where}: "filter.${problem.field}" ${problem.message}`);
+            throw new InvalidParamsError(`${where}: "filter.${problem.field}" ${problem.message}`);
         }
     }
 
     if (paused !== undefined && typeof paused !== 'boolean') {
-        throw new InvalidOptionsError(`${where}: "paused" must be a boolean, got ${shown(paused)}`);
+        throw new InvalidParamsError(`${where}: "paused" must be a boolean, got ${shown(paused)}`);
     }
 
     if (definedIn !== undefined && definedIn !== 'code' && definedIn !== 'database') {
-        throw new InvalidOptionsError(`${where}: "definedIn" must be 'code' or 'database', got ${shown(definedIn)}`);
+        throw new InvalidParamsError(`${where}: "definedIn" must be 'code' or 'database', got ${shown(definedIn)}`);
     }
 
     /** @type {string[] | null} */
@@ -140,7 +141,7 @@ function filterOf(filter) {
 
     if (Array.isArray(lane)) {
         if (!lane.length || lane.length > MAX_LIMIT) {
-            throw new InvalidOptionsError(`${where}: "lane" must list 1 to ${MAX_LIMIT} lanes`);
+            throw new InvalidParamsError(`${where}: "lane" must list 1 to ${MAX_LIMIT} lanes`);
         }
 
         lanes = [...new Set(lane.map(item => checkedLaneName(item, where, '"lane"')))].toSorted();
@@ -167,11 +168,14 @@ function filterOf(filter) {
  */
 export function createScheduleReads({ store }) {
     return {
-        get: async (params) => {
+        get: async (params, ...extra) => {
             const where = 'schedules.get';
+
+            checkNoExtraArguments(extra.length, 'schedules.get(): takes one object: schedules.get({ schedule })',
+                InvalidParamsError);
             const { schedule } = checkObject(params, ['schedule'], 'params', {
                 where,
-                ErrorClass: InvalidOptionsError,
+                ErrorClass: InvalidParamsError,
             });
 
             // The caller names the type of the payload: the database has JSON
@@ -179,35 +183,43 @@ export function createScheduleReads({ store }) {
 
             return /** @type {any} */ (await withSchemaError(where, () => store.getSchedule(ref)));
         },
-        list: async (params = {}) => {
+        list: async (params = {}, ...extra) => {
             const where = 'schedules.list';
-            const { filter = {}, limit = DEFAULT_LIMIT, cursor, orderBy = 'laneAndKey', includePayload = false }
-                = checkObject(params, ['filter', 'limit', 'cursor', 'orderBy', 'includePayload'], 'params', {
+
+            checkNoExtraArguments(extra.length, 'schedules.list(): takes one object: schedules.list({ filter, '
+            + 'pageSize, cursor, orderBy, includePayload })', InvalidParamsError);
+
+            if (isPlainObject(params) && 'limit' in params) {
+                throw new InvalidParamsError(`${where}: the page size is "pageSize": schedules.list({ pageSize })`);
+            }
+
+            const { filter = {}, pageSize = DEFAULT_LIMIT, cursor, orderBy = 'laneAndKey', includePayload = false }
+                = checkObject(params, ['filter', 'pageSize', 'cursor', 'orderBy', 'includePayload'], 'params', {
                     where,
-                    ErrorClass: InvalidOptionsError,
+                    ErrorClass: InvalidParamsError,
                 });
             const listFilter = filterOf(filter);
 
-            if (!Number.isSafeInteger(limit) || /** @type {number} */ (limit) < 1
-                || /** @type {number} */ (limit) > MAX_LIMIT) {
-                throw new InvalidOptionsError(`${where}: "limit" must be an integer from 1 to ${MAX_LIMIT}, got ${
-                    shown(limit)}`);
+            if (!Number.isSafeInteger(pageSize) || /** @type {number} */ (pageSize) < 1
+                || /** @type {number} */ (pageSize) > MAX_LIMIT) {
+                throw new InvalidParamsError(`${where}: "pageSize" must be an integer from 1 to ${MAX_LIMIT}, got ${
+                    shown(pageSize)}`);
             }
 
             if (orderBy !== 'laneAndKey' && orderBy !== 'nextScheduledAt') {
-                throw new InvalidOptionsError(`${where}: "orderBy" must be 'laneAndKey' or 'nextScheduledAt', got ${
+                throw new InvalidParamsError(`${where}: "orderBy" must be 'laneAndKey' or 'nextScheduledAt', got ${
                     shown(orderBy)}`);
             }
 
             if (typeof includePayload !== 'boolean') {
-                throw new InvalidOptionsError(`${where}: "includePayload" must be a boolean`);
+                throw new InvalidParamsError(`${where}: "includePayload" must be a boolean`);
             }
 
             const after = cursor === undefined || cursor === null ? null : decodeCursor(cursor, orderBy);
             const { schedules, last } = await withSchemaError(where, () => store.listSchedules({
                 ...listFilter,
                 orderBy,
-                limit: /** @type {number} */ (limit),
+                limit: /** @type {number} */ (pageSize),
                 after,
                 includePayload,
             }));

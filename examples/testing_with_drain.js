@@ -17,7 +17,7 @@ test('an ordered report is built', async () => {
 
 test('the nightly report runs', async () => {
     runner.mount(scheduleHandlers);
-    await sqlane.enqueue(db, nightlyReport, {});
+    await sqlane.enqueue({ connection: db, lane: nightlyReport, payload: {} });
 
     await expect(runner.drain()).resolves.toMatchObject({ completed: 1, failed: 0 });
 });

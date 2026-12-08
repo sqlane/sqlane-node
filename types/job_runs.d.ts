@@ -147,8 +147,8 @@ export declare function contextOf(job: RunningJob, progress: ProgressSink, forwa
  * @param {import('./store/store.js').Store} params.store
  * @param {import('./defaults.js').ResolvedDefaults} params.defaults
  * @param {import('./types.js').Logger | undefined} params.logger
- * @param {(event: import('./types.js').EmittedEvent) => void} params.emit
- * @param {(operation: string, error: unknown) => void} params.reportError
+ * @param {(event: import('./internal_types.js').EmittedEvent) => void} params.emit
+ * @param {(operation: import('./types.js').ErrorOperation, error: unknown) => void} params.reportError
  * @param {(lane: string) => void} params.onReplyAdded A reply job of the lane was added: its commit is to come.
  * @param {(lane: string) => void} params.onForwarded The next job of a forward, of the lane, committed.
  * @param {number} params.maxPayloadBytes Of the instance: the largest result of a run that holds an address.
@@ -170,8 +170,8 @@ export declare function createJobRuns({ store, defaults, logger, emit, reportErr
     store: import('./store/store.js').Store;
     defaults: import('./defaults.js').ResolvedDefaults;
     logger: import('./types.js').Logger | undefined;
-    emit: (event: import('./types.js').EmittedEvent) => void;
-    reportError: (operation: string, error: unknown) => void;
+    emit: (event: import('./internal_types.js').EmittedEvent) => void;
+    reportError: (operation: import('./types.js').ErrorOperation, error: unknown) => void;
     onReplyAdded: (lane: string) => void;
     onForwarded: (lane: string) => void;
     maxPayloadBytes: number;

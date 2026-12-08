@@ -457,12 +457,12 @@ export type StoreMethods = {
     /**
      * One statement on the queue's pool, no lock.
      */
-    keyStats: (params: import('./key_stats.js').KeyStatsParams) => Promise<import('../types.js').KeyStatsPage>;
+    keyStats: (params: import('./key_stats.js').KeyStatsParams) => Promise<import('../types.js').JobKeyStatsResult>;
     /**
-     * One statement on the queue's pool, no lock. Needs
-     * `0011_fair_groups`.
+     * One statement on the queue's pool, no
+     * lock. Needs `0011_fair_groups`.
      */
-    groupStats: (params: import('./group_stats.js').GroupStatsParams) => Promise<import('../types.js').GroupStatsPage>;
+    fairGroupStats: (params: import('./group_stats.js').FairGroupStatsParams) => Promise<import('../types.js').LaneFairGroupStatsResult>;
     /**
      * Reads the rows, inserts the missing ones, writes the definition
      * copies that differ, inserts the missing coverage rows: 3 or 4 statements per 500.

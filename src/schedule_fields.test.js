@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { resolveDefaults } from './defaults.js';
 import { defineConcurrencyLimit } from './define_concurrency_limit.js';
 import { defineLane } from './define_lane.js';
-import { InvalidOptionsError, InvalidScheduleError } from './errors.js';
+import { InvalidParamsError, InvalidScheduleError } from './errors.js';
 import { checkItems, checkItemShape, checkItemsShape, invalidScheduleError } from './schedule_fields.js';
 import { storedTimingOf } from './schedule_timing.js';
 
@@ -36,21 +36,24 @@ const check = (items, rules = {}) => checkItems(items, { ...RULES, ...rules });
 const problems = (fields, rules) => check([item(fields)], rules).invalid[0]
     .map(({ field, message }) => ({ field, message }));
 
-describe('the shape of a call: InvalidOptionsError', () => {
+describe('the shape of a call: InvalidParamsError', () => {
     test('1 to 1000 items, with the documented message', () => {
         expect(() => checkItemsShape([], 'schedules.createMany', 'schedules')).toThrow(
-            new InvalidOptionsError('schedules.createMany: "schedules" takes 1 to 1000 schedules, got 0: write them in chunks of 1000'),
+            new InvalidParamsError('schedules.createMany: "schedules" takes 1 to 1000 schedules, got 0: write them in chunks of 1000'),
         );
         expect(() => checkItemsShape(Array.from({ length: 52_000 }, () => item({})), 'schedules.createMany',
             'schedules')).toThrow('schedules.createMany: "schedules" takes 1 to 1000 schedules, got 52000: write them in chunks of '
                 + '1000');
         expect(checkItemsShape(Array.from({ length: 1000 }, () => item({})), 'w', 'schedules')).toHaveLength(1000);
-        expect(() => checkItemsShape('x', 'w', 'schedules')).toThrow(InvalidOptionsError);
+        expect(() => checkItemsShape('x', 'w', 'schedules')).toThrow(InvalidParamsError);
     });
 
-    test('an item is an object without unknown fields; an undefined field is absent', () => {
-        expect(() => checkItemShape(null, 'w')).toThrow(InvalidOptionsError);
-        expect(() => checkItemShape(item({ spec: 'x' }), 'w')).toThrow('unknown field spec');
+    test('an item is an object without unknown fields, also one set to undefined; an undefined known field is '
+        + 'absent', () => {
+        expect(() => checkItemShape(null, 'w')).toThrow(InvalidParamsError);
+        expect(() => checkItemShape(item({ spec: 'x' }), 'w')).toThrow('unknown fields of a schedule: spec');
+        expect(() => checkItemShape(item({ spec: undefined }), 'schedules.create')).toThrow(new InvalidParamsError(
+            'schedules.create: unknown fields of a schedule: spec'));
         expect(checkItemShape(item({ labels: undefined }), 'w')).toBeTruthy();
     });
 
@@ -62,7 +65,7 @@ describe('the shape of a call: InvalidOptionsError', () => {
         expect(() => check([item({ key: 'a' }), item({ key: 'a' })])).toThrow('the key "a" is given twice');
         // A name in update
         expect(() => check([item({ key: 'a' }), item({ key: 'b', lane: 'other' })], { laneName: true }))
-            .toThrow(InvalidOptionsError);
+            .toThrow(InvalidParamsError);
     });
 });
 

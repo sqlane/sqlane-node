@@ -1,7 +1,9 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
 import { chooseRows } from '../../src/fair_share.js';
-import { ConfigError, createSqlane, defineConcurrencyLimit, defineLane, defineRateLimit } from '../../src/index.js';
+import {
+    createSqlane, defineConcurrencyLimit, defineLane, defineRateLimit, SchemaNotReadyError,
+} from '../../src/index.js';
 import { createStore } from '../../src/store/store.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
@@ -178,8 +180,18 @@ const lanesOf = rows => (rows ?? []).map(row => row.name).toSorted();
  */
 async function pausedAndOther() {
     const tables = await freshTables();
-    const paused = await tables.sqlane.enqueue(testAdapter.pool, testLane('paused'), {}, { runAt: ago(20) });
-    const other = await tables.sqlane.enqueue(testAdapter.pool, testLane('other'), {}, { runAt: ago(10) });
+    const paused = await tables.sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: testLane('paused'),
+        payload: {},
+        runAt: ago(20),
+    });
+    const other = await tables.sqlane.enqueue({
+        connection: testAdapter.pool,
+        lane: testLane('other'),
+        payload: {},
+        runAt: ago(10),
+    });
 
     await tables.store.pauseLane('paused');
 
@@ -210,7 +222,7 @@ async function raceClaimsWithPauses(store, lane, rounds) {
             const within = before.paused && paused && before.round === round;
 
             claimed += jobs.length;
-            claimedWhilePaused.push(...within ? jobs.map(job => job.id) : []);
+            claimedWhilePaused.push(...(within ? jobs.map(job => job.id) : []));
             if (jobs.length) {
                 // oxlint-disable-next-line no-await-in-loop -- one claim after the other
                 await store.completeJobs(jobs);
@@ -277,10 +289,14 @@ describe('the pauses of the store', () => {
 
     test('blockedKeysOfLane: the keys of the blocked jobs of the lane, once each', async () => {
         const { p, sqlane, store } = await freshTables();
-        const jobs = await sqlane.enqueueMany(testAdapter.pool, testLane('a'), [{ payload: {} }, { payload: {} }, {
-            payload: {},
-        }, { payload: {} }]);
-        const [other] = await sqlane.enqueueMany(testAdapter.pool, testLane('b'), [{ payload: {} }]);
+        const jobs = await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: testLane('a'),
+            jobs: [{ payload: {} }, { payload: {} }, {
+                payload: {},
+            }, { payload: {} }],
+        });
+        const [other] = await sqlane.enqueueMany({ connection: testAdapter.pool, lane: testLane('b'), jobs: [{ payload: {} }] });
 
         await block(p, 'k1', [jobs[0].id, jobs[1].id]);
         await block(p, '@r1', [jobs[2].id]);
@@ -367,8 +383,8 @@ describe('a paused lane: the claims skip it wherever a lane is chosen', () => {
     test('the claim of due jobs of several lanes: none of a paused lane, nor its next due time', async () => {
         const { store, sqlane, other } = await pausedAndOther();
 
-        await sqlane.enqueue(testAdapter.pool, testLane('paused'), {}, { delay: '1h' });
-        await sqlane.enqueue(testAdapter.pool, testLane('other'), {}, { delay: '1h' });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('paused'), payload: {}, delay: '1h' });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('other'), payload: {}, delay: '1h' });
 
         const result = await claimDue(store, ['paused', 'other']);
 
@@ -380,15 +396,15 @@ describe('a paused lane: the claims skip it wherever a lane is chosen', () => {
     test('the claim of due jobs of one paused lane: none, nor its next due time', async () => {
         const { store, sqlane } = await pausedAndOther();
 
-        await sqlane.enqueue(testAdapter.pool, testLane('paused'), {}, { delay: '1h' });
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('paused'), payload: {}, delay: '1h' });
 
         await expect(claimDue(store, ['paused'])).resolves.toMatchObject({ jobs: [], next: [], limited: [] });
     });
 
     test('makeDue (drain({ includeDelayed })): not the delayed jobs of a paused lane', async () => {
         const { p, store, sqlane, paused, other } = await pausedAndOther();
-        const pausedLater = await sqlane.enqueue(testAdapter.pool, testLane('paused'), {}, { delay: '1h' });
-        const otherLater = await sqlane.enqueue(testAdapter.pool, testLane('other'), {}, { delay: '1h' });
+        const pausedLater = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('paused'), payload: {}, delay: '1h' });
+        const otherLater = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('other'), payload: {}, delay: '1h' });
 
         await store.makeDue(['paused', 'other']);
 
@@ -404,11 +420,17 @@ describe('a paused lane: the claims skip it wherever a lane is chosen', () => {
         // One name, two maxes: the room of the key is by the max of its oldest blocked job
         const one = defineConcurrencyLimit({ name: 'shared', max: 1 });
         const two = defineConcurrencyLimit({ name: 'shared', max: 2 });
-        const paused = await sqlane.enqueue(testAdapter.pool, testLane('paused'), {}, {
+        const paused = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: testLane('paused'),
+            payload: {},
             globalConcurrencyLimits: [one.key('k')],
             runAt: ago(20),
         });
-        const other = await sqlane.enqueue(testAdapter.pool, testLane('other'), {}, {
+        const other = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: testLane('other'),
+            payload: {},
             globalConcurrencyLimits: [two.key('k')],
             runAt: ago(10),
         });
@@ -432,14 +454,22 @@ describe('a paused lane: the claims skip it wherever a lane is chosen', () => {
         // One key, two settings: one start an hour for `paused`, 10 a second for `other`
         const slow = defineRateLimit({ name: 'shared', max: 1, per: '1h' });
         const fast = defineRateLimit({ name: 'shared', max: 10, per: '1s', burst: 10 });
-        const paused = await sqlane.enqueue(testAdapter.pool, testLane('paused'), {}, {
+        const paused = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: testLane('paused'),
+            payload: {},
             globalRateLimits: [slow],
             runAt: ago(20),
         });
-        const others = await sqlane.enqueueMany(testAdapter.pool, testLane('other'), [10, 9].map(secondsAgo => ({
-            payload: {},
-            options: { globalRateLimits: [fast], runAt: ago(secondsAgo) },
-        })));
+        const others = await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane: testLane('other'),
+            jobs: [10, 9].map(secondsAgo => ({
+                payload: {},
+                globalRateLimits: [fast],
+                runAt: ago(secondsAgo),
+            })),
+        });
 
         // A debt of 0.5 s: none for `paused` (an hour each), 5 for `other`
         await database.query(SET_TAT_SQL[database.family](p), ['@shared', -0.5]);
@@ -459,11 +489,17 @@ describe('a paused lane: the claims skip it wherever a lane is chosen', () => {
         + 'behind it (%s)', async (seen) => {
         const { p, sqlane, store } = await freshTables();
         const api = defineRateLimit({ name: 'api', max: 10, per: '1s', burst: 10 });
-        const paused = await sqlane.enqueue(testAdapter.pool, testLane('paused'), {}, {
+        const paused = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: testLane('paused'),
+            payload: {},
             globalRateLimits: [api],
             runAt: ago(20),
         });
-        const other = await sqlane.enqueue(testAdapter.pool, testLane('other'), {}, {
+        const other = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane: testLane('other'),
+            payload: {},
             globalRateLimits: [api],
             runAt: ago(10),
         });
@@ -483,9 +519,13 @@ describe('a paused lane: the claims skip it wherever a lane is chosen', () => {
         async () => {
             const { sqlane, store } = await freshTables();
 
-            await sqlane.enqueueMany(testAdapter.pool, testLane('raced'), Array.from({ length: 300 }, () => ({
-                payload: {},
-            })));
+            await sqlane.enqueueMany({
+                connection: testAdapter.pool,
+                lane: testLane('raced'),
+                jobs: Array.from({ length: 300 }, () => ({
+                    payload: {},
+                })),
+            });
 
             const { claimed, claimedWhilePaused } = await raceClaimsWithPauses(store, 'raced', 30);
 
@@ -545,7 +585,7 @@ describe('a paused lane in a runner', () => {
             await sqlane.schema.migrate();
             await store.pauseLane('paused');
 
-            const job = await sqlane.enqueue(testAdapter.pool, testLane('paused'), {}, { runAt: ago(10) });
+            const job = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('paused'), payload: {}, runAt: ago(10) });
             const runner = runnerOf(sqlane);
 
             runner.mount([handle('paused', ({ job: running }) => {
@@ -633,8 +673,8 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane: 'not_deployed' });
         await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane });
 
-        const paused = await sqlane.enqueue(testAdapter.pool, lane, {});
-        const other = await sqlane.enqueue(testAdapter.pool, testLane('other'), {});
+        const paused = await sqlane.enqueue({ connection: testAdapter.pool, lane, payload: {} });
+        const other = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('other'), payload: {} });
 
         runner.mount([handle(lane, ({ job }) => {
             ran.push(job.id);
@@ -643,21 +683,21 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         })]);
         await expect(runner.drain()).resolves.toStrictEqual({ completed: 1, retried: 0, failed: 0 });
         expect(ran).toStrictEqual([other.id]);
-        await expect(sqlane.lanes.stats()).resolves.toMatchObject([
-            { name: 'not_deployed', pending: 0, due: 0, oldestDueAgeMs: null, pausedGlobally: true },
-            { name: 'other', completed: 1, pausedGlobally: false },
-            { name: 'paused', pending: 1, due: 1, pausedGlobally: true },
-        ]);
+        await expect(sqlane.lanes.stats()).resolves.toMatchObject({ lanes: [
+            { lane: 'not_deployed', pending: 0, due: 0, oldestDueAgeMs: null, pausedGlobally: true },
+            { lane: 'other', completed: 1, pausedGlobally: false },
+            { lane: 'paused', pending: 1, due: 1, pausedGlobally: true },
+        ] });
 
         await sqlane.lanes.resumeGlobally({ connection: testAdapter.pool, lane: 'paused' });
         await sqlane.lanes.resumeGlobally({ connection: testAdapter.pool, lane: 'paused' });
         await expect(runner.drain()).resolves.toStrictEqual({ completed: 1, retried: 0, failed: 0 });
         expect(ran).toStrictEqual([other.id, paused.id]);
-        await expect(sqlane.lanes.stats()).resolves.toMatchObject([
-            { name: 'not_deployed', pausedGlobally: true },
-            { name: 'other', pausedGlobally: false },
-            { name: 'paused', completed: 1, pausedGlobally: false },
-        ]);
+        await expect(sqlane.lanes.stats()).resolves.toMatchObject({ lanes: [
+            { lane: 'not_deployed', pausedGlobally: true },
+            { lane: 'other', pausedGlobally: false },
+            { lane: 'paused', completed: 1, pausedGlobally: false },
+        ] });
         await expect(statuses(p)).resolves.toStrictEqual({ [paused.id]: 'completed', [other.id]: 'completed' });
     });
 
@@ -675,7 +715,7 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane: 'woken' });
         await runner.start();
 
-        const job = await sqlane.enqueue(testAdapter.pool, testLane('woken'), {});
+        const job = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('woken'), payload: {} });
 
         await sleep(300);
         expect(ran).toStrictEqual([]);
@@ -695,14 +735,14 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         try {
             await connection.begin();
             await sqlane.lanes.pauseGlobally({ connection: connection.raw, lane: 'tx' });
-            await expect(sqlane.lanes.stats()).resolves.toStrictEqual([]);
+            await expect(sqlane.lanes.stats()).resolves.toStrictEqual({ lanes: [] });
             await connection.commit();
-            await expect(sqlane.lanes.stats()).resolves.toMatchObject([{ name: 'tx', pausedGlobally: true }]);
+            await expect(sqlane.lanes.stats()).resolves.toMatchObject({ lanes: [{ lane: 'tx', pausedGlobally: true }] });
 
             await connection.begin();
             await sqlane.lanes.resumeGlobally({ connection: connection.raw, lane: 'tx' });
             await connection.rollback();
-            await expect(sqlane.lanes.stats()).resolves.toMatchObject([{ name: 'tx', pausedGlobally: true }]);
+            await expect(sqlane.lanes.stats()).resolves.toMatchObject({ lanes: [{ lane: 'tx', pausedGlobally: true }] });
         } finally {
             connection.release();
         }
@@ -712,7 +752,10 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         async () => {
             const { p, sqlane } = await freshSqlane();
             const order = defineConcurrencyLimit({ name: 'order', max: 1 });
-            const job = await sqlane.enqueue(testAdapter.pool, testLane('keyed'), {}, {
+            const job = await sqlane.enqueue({
+                connection: testAdapter.pool,
+                lane: testLane('keyed'),
+                payload: {},
                 globalConcurrencyLimits: [order.key(1)],
             });
 
@@ -732,8 +775,18 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         const api = defineRateLimit({ name: 'api', max: 10, per: '1s', burst: 10 });
         const order = defineConcurrencyLimit({ name: 'order', max: 1 });
         const lane = defineLane({ name: 'probed', timeout: '1m' });
-        const rated = await sqlane.enqueue(testAdapter.pool, lane, {}, { globalRateLimits: [api] });
-        const keyed = await sqlane.enqueue(testAdapter.pool, lane, {}, { globalConcurrencyLimits: [order.key(1)] });
+        const rated = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane,
+            payload: {},
+            globalRateLimits: [api],
+        });
+        const keyed = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane,
+            payload: {},
+            globalConcurrencyLimits: [order.key(1)],
+        });
         const runner = runnerOf(sqlane);
 
         runner.mount([handle(lane, () => {})]);
@@ -751,7 +804,7 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         async () => {
             const { p, sqlane } = await freshSqlane();
             const api = defineRateLimit({ name: 'api', max: 10, per: '1s', burst: 10 });
-            const job = await sqlane.enqueue(testAdapter.pool, testLane('idle_rated'), {}, { globalRateLimits: [api] });
+            const job = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('idle_rated'), payload: {}, globalRateLimits: [api] });
 
             runnerOf(sqlane).mount([handle('idle_rated', () => {})]);
             await block(p, '@api', [job.id]);
@@ -769,8 +822,13 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         });
         const order = defineConcurrencyLimit({ name: 'order', max: 1 });
         const lane = defineLane({ name: 'tx_resumed', timeout: '1m' });
-        const plain = await sqlane.enqueue(testAdapter.pool, lane, {});
-        const keyed = await sqlane.enqueue(testAdapter.pool, lane, {}, { globalConcurrencyLimits: [order.key(1)] });
+        const plain = await sqlane.enqueue({ connection: testAdapter.pool, lane, payload: {} });
+        const keyed = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane,
+            payload: {},
+            globalConcurrencyLimits: [order.key(1)],
+        });
         /** @type {string[]} */
         const ran = [];
         const runner = runnerOf(sqlane);
@@ -800,7 +858,7 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         async () => {
             const { p, sqlane } = await freshSqlane();
             const api = defineRateLimit({ name: 'api', max: 10, per: '1s', burst: 10 });
-            const job = await sqlane.enqueue(testAdapter.pool, testLane('rated'), {}, { globalRateLimits: [api] });
+            const job = await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('rated'), payload: {}, globalRateLimits: [api] });
 
             await block(p, '@api', [job.id]);
             await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane: 'rated' });
@@ -813,8 +871,18 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         const api = defineRateLimit({ name: 'api', max: 10, per: '1s', burst: 10 });
         const order = defineConcurrencyLimit({ name: 'order', max: 1 });
         const lane = defineLane({ name: 'limited', timeout: '1m' });
-        const rated = await sqlane.enqueue(testAdapter.pool, lane, {}, { globalRateLimits: [api] });
-        const keyed = await sqlane.enqueue(testAdapter.pool, lane, {}, { globalConcurrencyLimits: [order.key(1)] });
+        const rated = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane,
+            payload: {},
+            globalRateLimits: [api],
+        });
+        const keyed = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane,
+            payload: {},
+            globalConcurrencyLimits: [order.key(1)],
+        });
         /** @type {string[]} */
         const ran = [];
         const runner = runnerOf(sqlane);
@@ -830,7 +898,12 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         expect(ran.toSorted()).toStrictEqual([rated.id, keyed.id].toSorted());
 
         // Started: the rate key's timer unblocks at once
-        const later = await sqlane.enqueue(testAdapter.pool, lane, {}, { globalRateLimits: [api] });
+        const later = await sqlane.enqueue({
+            connection: testAdapter.pool,
+            lane,
+            payload: {},
+            globalRateLimits: [api],
+        });
 
         await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane });
         await block(p, '@api', [later.id]);
@@ -840,26 +913,31 @@ describe('sqlane.lanes.pauseGlobally() and resumeGlobally()', () => {
         expect(ran.at(-1)).toBe(later.id);
     });
 
-    test('a schema of 9.0: a ConfigError that asks for schema.migrate()', async () => {
+    test('a schema of 9.0: a SchemaNotReadyError (missing_migrations) that asks for schema.migrate()', async () => {
         prefixCount++;
 
         const p = `${database.tablePrefix}${prefixCount}_`;
         const sqlane = createSqlane({ adapter: testAdapter.adapter, tablePrefix: p });
         const message = 'the schema is not migrated: run schema.migrate()';
+        const reason = 'missing_migrations';
 
         instances.push(sqlane);
         await sqlane.schema.migrate({ targetVersion: '9.0.0' });
-        await sqlane.enqueue(testAdapter.pool, testLane('a'), {});
+        await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('a'), payload: {} });
         await expect(sqlane.lanes.pauseGlobally({
             connection: testAdapter.pool,
             lane: 'a',
-        })).rejects.toThrow(`lanes.pauseGlobally(): ${message}`);
+        })).rejects.toThrow(new SchemaNotReadyError(`lanes.pauseGlobally(): ${message}`, { reason }));
         await expect(sqlane.lanes.resumeGlobally({
             connection: testAdapter.pool,
             lane: 'a',
-        })).rejects.toThrow(ConfigError);
-        await expect(sqlane.lanes.stats()).rejects.toThrow(`lanes.stats(): ${message}`);
-        await expect(sqlane.schedules.list()).rejects.toThrow(`schedules.list: ${message}`);
+        })).rejects.toThrow(new SchemaNotReadyError(`lanes.resumeGlobally(): ${message}`, { reason }));
+        await expect(sqlane.lanes.stats()).rejects.toThrow(new SchemaNotReadyError(`lanes.stats(): ${message}`, {
+            reason,
+        }));
+        await expect(sqlane.schedules.list()).rejects.toThrow(new SchemaNotReadyError(`schedules.list: ${message}`, {
+            reason,
+        }));
     });
 });
 

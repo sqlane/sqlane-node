@@ -1,47 +1,23 @@
-// `sqlane.lanes.pauseGlobally()` / `resumeGlobally()` and `lanes.stats()`: the pauses of lanes for every process,
-// stored in the database. A runner reads them in its claims (store/pauses.js). No runner needed. See docs/design.md ›
-// Global pauses. The pauses of schedules are schedules_bulk.js.
+// `sqlane.lanes.pauseGlobally()` / `resumeGlobally()`, `lanes.stats()` and `lanes.fairGroupStats()`: the pauses of
+// lanes for every process, stored in the database, and the counts of the lanes. A runner reads the pauses in its claims
+// (store/pauses.js). No runner needed. See docs/design.md › Global pauses. The pauses of schedules are
+// schedules_bulk.js.
 import { isScheduleDefinition } from './define_schedule.js';
-import { ConfigError, InvalidOptionsError } from './errors.js';
+import { InvalidParamsError, SchemaNotReadyError } from './errors.js';
 import { isLaneDefinition } from './local_settings.js';
 import { isRateKey } from './rate_keys.js';
 import { isScheduleKey } from './schedule.js';
 import { shown } from './jobs_api.js';
-import { isMissingColumnError, isMissingIndexError, isMissingTableError } from './transient_error.js';
+import { schemaErrorOf, withSchemaError } from './schema_error.js';
+import { isMissingColumnError } from './transient_error.js';
 import { checkedLaneName } from './lane_names.js';
-import { checkConnection, checkObject } from './validate.js';
+import { checkConnection, checkNoExtraArguments, checkObject, isPlainObject } from './validate.js';
 
 /**
  * A resume in the caller's transaction, whose commit the adapter cannot tell: the unblocks of its blocked jobs run
  * again at these times, when the commit can have happened
  */
 const RESUME_RECHECKS_MS = [1000, 5000];
-
-/**
- * @param {string} where
- * @param {unknown} error
- * @returns {unknown} A missing table or column (a migration not run, such as 0010_pause): a `ConfigError`. Another
- *     error: as it is.
- */
-export function schemaErrorOf(where, error) {
-    return isMissingTableError(error) || isMissingColumnError(error) || isMissingIndexError(error)
-        ? new ConfigError(`${where}: the schema is not migrated: run schema.migrate()`, { cause: error })
-        : error;
-}
-
-/**
- * @template T
- * @param {string} where
- * @param {() => Promise<T>} func
- * @returns {Promise<T>} A missing table or column: a `ConfigError` (schemaErrorOf).
- */
-export async function withSchemaError(where, func) {
-    try {
-        return await func();
-    } catch (error) {
-        throw schemaErrorOf(where, error);
-    }
-}
 
 /**
  * The params of `lanes.pauseGlobally()` and `resumeGlobally()`.
@@ -51,11 +27,11 @@ export async function withSchemaError(where, func) {
  * @returns {{ name: string, connection: unknown }} The name of the lane, and the connection.
  */
 function laneParamsOf(params, extra, where) {
-    const scope = { where, ErrorClass: InvalidOptionsError };
+    const scope = { where, ErrorClass: InvalidParamsError };
 
-    // The form of 10.x: (lane, options)
+    // Positional (lane, options), or a lane passed bare
     if (extra > 0 || typeof params === 'string' || isLaneDefinition(params)) {
-        throw new InvalidOptionsError(`${where}: takes one object, { connection, lane }, not (lane, options)`);
+        throw new InvalidParamsError(`${where}: takes one object, { connection, lane }, not (lane, options)`);
     }
 
     const { connection, lane } = checkObject(params, ['connection', 'lane'], 'params', scope);
@@ -72,13 +48,17 @@ function laneParamsOf(params, extra, where) {
  * @returns {{ id: string, lane: string, key: string }} `id`: the primary key of its row, `<lane>:<key>`.
  */
 export function scheduleOf(schedule, where) {
+    if (!isScheduleDefinition(schedule) && (!isPlainObject(schedule) || isLaneDefinition(schedule))) {
+        throw new InvalidParamsError(`${where}: "schedule" must be a schedule definition or { lane, key }`);
+    }
+
     const given = isScheduleDefinition(schedule)
         ? schedule
-        : checkObject(schedule, ['lane', 'key'], 'schedule', { where, ErrorClass: InvalidOptionsError });
-    const lane = checkedLaneName(given.lane, where);
+        : checkObject(schedule, ['lane', 'key'], 'fields of "schedule"', { where, ErrorClass: InvalidParamsError });
+    const lane = checkedLaneName(given.lane, where, '"lane"');
 
     if (!isScheduleKey(given.key)) {
-        throw new InvalidOptionsError(`${where}: "key" must have 1 to 64 printable ASCII characters, without spaces at `
+        throw new InvalidParamsError(`${where}: "key" must have 1 to 64 printable ASCII characters, without spaces at `
             + 'the ends');
     }
 
@@ -92,14 +72,14 @@ export function scheduleOf(schedule, where) {
  * @property {() => import('./sqlane_internals.js').AttachedRunner | null} attached The runner of this process.
  * @property {import('./hint_channel.js').HintChannel} hintChannel
  * @property {(keys: string[]) => Promise<void>} unblockKeys Never rejects.
- * @property {(operation: string, error: unknown) => void} reportError
+ * @property {(operation: import('./types.js').ErrorOperation, error: unknown) => void} reportError
  * @property {() => boolean} isClosed The sqlane is closed: no unblock after it.
  */
 
 /**
  * @param {GlobalPausesParams} params
  * @returns {{
- *     lanes: Pick<import('./sqlane.js').SqlaneLanes, 'pauseGlobally' | 'resumeGlobally' | 'stats' | 'groupStats'>,
+ *     lanes: Pick<import('./sqlane.js').SqlaneLanes, 'pauseGlobally' | 'resumeGlobally' | 'stats' | 'fairGroupStats'>,
  * }}
  */
 export function createGlobalPauses({ store, adapter, attached, hintChannel, unblockKeys, reportError, isClosed }) {
@@ -215,41 +195,52 @@ export function createGlobalPauses({ store, adapter, attached, hintChannel, unbl
                     await resumeAfterCommit(connection, name);
                 }
             },
-            groupStats: async (lane, options = {}) => {
-                const where = 'lanes.groupStats()';
-                const name = checkedLaneName(lane, where);
-                const { limit = 100, orderBy = 'oldestDue' } = checkObject(options, ['limit', 'orderBy'], 'options', {
-                    where,
-                    ErrorClass: InvalidOptionsError,
-                });
+            fairGroupStats: async (params, ...extra) => {
+                const where = 'lanes.fairGroupStats()';
 
-                if (!Number.isSafeInteger(limit) || /** @type {number} */ (limit) < 1
-                    || /** @type {number} */ (limit) > 1000) {
-                    throw new InvalidOptionsError(`${where}: "limit" must be an integer from 1 to 1000, got ${
-                        shown(limit)}`);
+                // A lane passed bare, positional (lane, options), or not an object
+                if (extra.length || !isPlainObject(params) || isLaneDefinition(params)) {
+                    throw new InvalidParamsError(`${where}: takes one object: lanes.fairGroupStats({ lane, top, `
+                        + 'orderBy })');
+                }
+
+                if ('limit' in params) {
+                    throw new InvalidParamsError(`${where}: the count is "top": lanes.fairGroupStats({ lane, top })`);
+                }
+
+                const { lane, top = 100, orderBy = 'oldestDue' } = checkObject(params, ['lane', 'top', 'orderBy'],
+                    'params', { where, ErrorClass: InvalidParamsError });
+                const name = checkedLaneName(lane, where, '"lane"');
+
+                if (!Number.isSafeInteger(top) || /** @type {number} */ (top) < 1
+                    || /** @type {number} */ (top) > 1000) {
+                    throw new InvalidParamsError(`${where}: "top" must be an integer from 1 to 1000, got ${shown(top)}`);
                 }
 
                 if (orderBy !== 'oldestDue' && orderBy !== 'pending') {
-                    throw new InvalidOptionsError(`${where}: "orderBy" must be 'oldestDue' or 'pending', got ${
+                    throw new InvalidParamsError(`${where}: "orderBy" must be 'oldestDue' or 'pending', got ${
                         shown(orderBy)}`);
                 }
 
                 try {
-                    return await store.groupStats({ lane: name, limit: /** @type {number} */ (limit), orderBy });
+                    return await store.fairGroupStats({ lane: name, top: /** @type {number} */ (top), orderBy });
                 } catch (error) {
+                    // A missing column: the fair groups of 0011_fair_groups. Another missing object: the schema
                     throw isMissingColumnError(error)
-                        ? new ConfigError(`${where}: the fair groups need the migration 0011_fair_groups: run `
-                            + 'schema.migrate()', { cause: error })
-                        : error;
+                        ? new SchemaNotReadyError(`${where}: the fair groups need the migration 0011_fair_groups: run `
+                            + 'schema.migrate()', { reason: 'missing_migrations', cause: error })
+                        : schemaErrorOf(where, error);
                 }
             },
-            stats: () => withSchemaError('lanes.stats()', async () => {
+            stats: (...extra) => withSchemaError('lanes.stats()', async () => {
+                checkNoExtraArguments(extra.length, 'lanes.stats(): takes no argument', InvalidParamsError);
+
                 const [stats, paused] = await Promise.all([store.getStats(), store.readPausedLanes()]);
                 const pausedNames = new Set(paused);
-                const listed = new Set(stats.map(row => row.name));
-                const withPause = stats.map(row => Object.assign(row, { pausedGlobally: pausedNames.has(row.name) }));
+                const listed = new Set(stats.map(row => row.lane));
+                const withPause = stats.map(row => Object.assign(row, { pausedGlobally: pausedNames.has(row.lane) }));
                 const withoutJobs = paused.filter(lane => !listed.has(lane)).map(lane => ({
-                    name: lane,
+                    lane,
                     pending: 0,
                     blocked: 0,
                     due: 0,
@@ -261,7 +252,7 @@ export function createGlobalPauses({ store, adapter, attached, hintChannel, unbl
                     pausedGlobally: true,
                 }));
 
-                return [...withPause, ...withoutJobs].toSorted((a, b) => (a.name < b.name ? -1 : 1));
+                return { lanes: [...withPause, ...withoutJobs].toSorted((a, b) => (a.lane < b.lane ? -1 : 1)) };
             }),
         },
     };

@@ -7,17 +7,26 @@ import { nightlyReport, sendDigest, syncTenant } from './jobs.js';
 import { db, sqlane } from './sqlane.js';
 
 export const scheduleHandlers = [
-    defineHandler(nightlyReport, async ({ job, signal }) => {
-        // The scheduled time, also when the job runs late: the day of the report. A job added by hand has none
-        const day = job.schedule?.scheduledAt ?? new Date();
+    defineHandler({
+        lane: nightlyReport,
+        handler: async ({ job, signal }) => {
+            // The scheduled time, also when the job runs late: the day of the report. A job added by hand has none
+            const day = job.schedule?.scheduledAt ?? new Date();
 
-        await fetch(`https://reports.example.com/nightly?day=${day.toISOString()}`, { method: 'POST', signal });
+            await fetch(`https://reports.example.com/nightly?day=${day.toISOString()}`, { method: 'POST', signal });
+        },
     }),
-    defineHandler(syncTenant, async ({ payload, signal }) => {
-        await fetch(`https://erp.example.com/tenants/${payload.tenantId}/sync`, { method: 'POST', signal });
+    defineHandler({
+        lane: syncTenant,
+        handler: async ({ payload, signal }) => {
+            await fetch(`https://erp.example.com/tenants/${payload.tenantId}/sync`, { method: 'POST', signal });
+        },
     }),
-    defineHandler(sendDigest, async ({ payload, signal }) => {
-        await fetch(`https://mail.example.com/digests/${payload.userId}`, { method: 'POST', signal });
+    defineHandler({
+        lane: sendDigest,
+        handler: async ({ payload, signal }) => {
+            await fetch(`https://mail.example.com/digests/${payload.userId}`, { method: 'POST', signal });
+        },
     }),
 ];
 
@@ -83,8 +92,9 @@ export async function printSchedules() {
     let cursor = null;
 
     do {
+        /** @type {import('@sqlane/core').SchedulePage} */
         // oxlint-disable-next-line no-await-in-loop -- one page after the other
-        const page = await sqlane.schedules.list({ limit: 100, cursor });
+        const page = await sqlane.schedules.list({ pageSize: 100, cursor });
 
         for (const schedule of page.schedules) {
             console.log(schedule.definedIn, schedule.lane, schedule.key, schedule.nextScheduledAt?.toISOString(),

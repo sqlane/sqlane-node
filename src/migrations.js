@@ -1,5 +1,5 @@
 import { parseDuration } from './duration.js';
-import { ConfigError, InvalidOptionsError, MigrationLockTimeoutError } from './errors.js';
+import { ConfigError, InvalidParamsError, MigrationLockTimeoutError, SchemaNotReadyError } from './errors.js';
 import { mariadbMigrations, mariadbMigrationsTable } from './schema/mariadb.js';
 import { mysqlMigrations, mysqlMigrationsTable } from './schema/mysql.js';
 import { postgresMigrations, postgresMigrationsTable } from './schema/postgres.js';
@@ -82,7 +82,7 @@ function checkTarget(targetVersion, migrations, installed, where) {
         || compareVersions(/** @type {string} */ (targetVersion), MIN_TARGET_VERSION) < 0
         || compareVersions(/** @type {string} */ (targetVersion), maxTarget) > 0
     ) {
-        throw new InvalidOptionsError(
+        throw new InvalidParamsError(
             `${where}: "targetVersion" must be a version 'X.Y.Z' from ${MIN_TARGET_VERSION} to ${maxTarget}`,
         );
     }
@@ -99,7 +99,7 @@ function checkLockTimeout(lockTimeout, where) {
     const lockTimeoutMs = parseDuration(lockTimeout ?? '10m');
 
     if (lockTimeoutMs === null) {
-        throw new InvalidOptionsError(`${where}: "lockTimeout" must be a duration`);
+        throw new InvalidParamsError(`${where}: "lockTimeout" must be a duration`);
     }
 
     return lockTimeoutMs;
@@ -267,7 +267,7 @@ function withMigrationLock(adapter, p, lock, func) {
  * @template C
  * @param {import('./types.js').Adapter<C>} adapter
  * @param {string} tablePrefix Checked.
- * @param {import('./types.js').MigrateOptions} [options]
+ * @param {import('./types.js').SchemaMigrateParams} [options]
  * @param {SchemaContext} [context] The version of package.json is read only with a `targetVersion`.
  * @returns {Promise<string[]>} The ids of the applied migrations.
  */
@@ -355,7 +355,7 @@ async function withTableLockError(where, lockTimeoutMs, func) {
  * @template C
  * @param {import('./types.js').Adapter<C>} adapter
  * @param {string} tablePrefix Checked.
- * @param {import('./types.js').RollbackOptions} options
+ * @param {import('./types.js').SchemaRollbackParams} options
  * @param {SchemaContext} [context]
  * @returns {Promise<string[]>} The ids of the reverted migrations, in the order of their revert.
  */
@@ -380,8 +380,9 @@ export async function rollbackMigrations(adapter, tablePrefix, options, context 
         const unknown = unknownIds(recorded, known);
 
         if (unknown.length > 0) {
-            throw new ConfigError(`${where}: migrations unknown to this version are recorded (${unknown.join(', ')}): `
-                + 'a newer version of sqlane applied them, and their down statements are not in this code');
+            throw new SchemaNotReadyError(`${where}: migrations unknown to this version are recorded (${
+                unknown.join(', ')}): a newer version of sqlane applied them, and their down statements are not in this `
+                + 'code', { reason: 'unknown_migrations' });
         }
 
         const reverted = known
@@ -411,7 +412,7 @@ export async function rollbackMigrations(adapter, tablePrefix, options, context 
  * @template C
  * @param {import('./types.js').Adapter<C>} adapter
  * @param {string} tablePrefix Checked.
- * @param {import('./types.js').DropOptions} [options]
+ * @param {import('./types.js').SchemaDropParams} [options]
  * @param {SchemaContext} [context]
  * @returns {Promise<string[]>} The tables that existed, in the order of the drop: `<p>migrations` last.
  */
@@ -451,8 +452,10 @@ export async function dropTables(adapter, tablePrefix, options = {}, context = {
         const unknown = unknownIds(recorded, known);
 
         if (unknown.length > 0) {
-            throw new ConfigError(`${where}: migrations unknown to this version are recorded (${unknown.join(', ')}): `
-                + 'a newer version of sqlane applied them, and its tables would be left behind');
+            throw new SchemaNotReadyError(`${where}: migrations unknown to this version are recorded (${
+                unknown.join(', ')}): a newer version of sqlane applied them, and its tables would be left behind`, {
+                reason: 'unknown_migrations',
+            });
         }
 
         const restore = dialect === 'postgres' ? null : await boundMysqlTableLocks(executor, lockTimeoutMs);

@@ -1,12 +1,12 @@
 import { describe, expect, test } from 'vitest';
 import { defineLane } from './define_lane.js';
 import { defineSchedule } from './define_schedule.js';
-import { InvalidOptionsError } from './errors.js';
+import { InvalidParamsError } from './errors.js';
 import { checkMove, checkRunNow, checkTargets } from './schedule_targets.js';
 
 const report = defineLane({ name: 'report' });
 const pool = { pool: true };
-const daily = defineSchedule(report, { key: 'daily', timing: { cron: '0 3 * * *' } });
+const daily = defineSchedule({ lane: report, key: 'daily', timing: { cron: '0 3 * * *' }, payload: {} });
 
 describe('checkTargets', () => {
     test('schedule: one ref, by a lane name or definition, or a schedule definition', () => {
@@ -35,7 +35,7 @@ describe('checkTargets', () => {
             .toThrow('"schedules" must be an array of 1 to 1000');
         expect(() => checkTargets('resume', { connection: pool, reason: 'ops',
             schedules: Array.from({ length: 1001 }, (_, index) => ({ lane: 'a', key: `k${index}` })) }, 0))
-            .toThrow(InvalidOptionsError);
+            .toThrow(InvalidParamsError);
     });
 
     test('matching: lane or labels, definedIn; batches without a connection', () => {
@@ -73,13 +73,13 @@ describe('checkTargets', () => {
             'no space at either end'],
         ['an unknown field', { connection: pool, schedule: { lane: 'a', key: 'k' }, reason: 'r', force: true },
             'unknown params: force'],
-        ['the (schedule, options) form of 10.x', { lane: 'a', key: 'k' }, 'takes one object'],
-    ])('pause, %s: InvalidOptionsError', (_, params, message) => {
-        expect(() => checkTargets('pause', params, 0)).toThrow(InvalidOptionsError);
+        ['a positional (schedule, options) call', { lane: 'a', key: 'k' }, 'takes one object'],
+    ])('pause, %s: InvalidParamsError', (_, params, message) => {
+        expect(() => checkTargets('pause', params, 0)).toThrow(InvalidParamsError);
         expect(() => checkTargets('pause', params, 0)).toThrow(message);
     });
 
-    test('remove: no reason; booleans checked; the 10.x form with options, or a definition alone', () => {
+    test('remove: no reason; booleans checked; a positional call with options, or a definition alone', () => {
         expect(() => checkTargets('remove', { connection: pool, schedule: daily, reason: 'r' }, 0))
             .toThrow('unknown params: reason');
         expect(() => checkTargets('remove', { connection: pool, schedule: daily, allowCodeDefined: 'yes' }, 0))
@@ -101,7 +101,7 @@ describe('checkMove', () => {
         ['to a name', { connection: pool, from: 'old', to: 'report' }, '"to" must be a lane definition'],
         ['the same lane', { connection: pool, from: 'report', to: report }, 'the same lane'],
         ['no connection', { from: 'old', to: report }, '"connection" is required'],
-    ])('%s: InvalidOptionsError', (_, params, message) => {
+    ])('%s: InvalidParamsError', (_, params, message) => {
         expect(() => checkMove(params, 0)).toThrow(message);
     });
 });
@@ -118,7 +118,7 @@ describe('checkRunNow', () => {
         ['no connection', { schedule: { lane: report, key: 'a' } }, '"connection" is required'],
         ['batches', { mode: 'batches', schedule: { lane: report, key: 'a' } }, 'unknown params: mode'],
         ['no key', { connection: pool, schedule: { lane: report } }, 'needs "lane" and "key"'],
-    ])('%s: InvalidOptionsError', (_, params, message) => {
+    ])('%s: InvalidParamsError', (_, params, message) => {
         expect(() => checkRunNow(params, 0)).toThrow(message);
     });
 });

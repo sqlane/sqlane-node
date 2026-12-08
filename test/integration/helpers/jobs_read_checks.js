@@ -12,29 +12,35 @@ import { testLane } from '../../support/runners.js';
  */
 export async function checkJobsRead(sqlane, connection) {
     const api = defineRateLimit({ name: 'api', max: 10, per: '1s' });
-    const [first, ...others] = await sqlane.enqueueMany(connection, testLane('read_check'), /** @type {any[]} */ ([
-        { payload: false, options: { globalRateLimits: [api.key('t1')] } },
-        { payload: { n: 2 } },
-        { payload: { n: 3 } },
-    ]));
+    const [first, ...others] = await sqlane.enqueueMany({
+        connection,
+        lane: testLane('read_check'),
+        jobs: /** @type {any[]} */ ([
+            { payload: false, globalRateLimits: [api.key('t1')] },
+            { payload: { n: 2 } },
+            { payload: { n: 3 } },
+        ]),
+    });
 
-    await expect(sqlane.jobs.get(first.id)).resolves.toMatchObject({
+    await expect(sqlane.jobs.get({ jobId: first.id })).resolves.toMatchObject({
         id: first.id,
         status: 'pending',
-        attempts: 0,
+        attemptsMade: 0,
         stuck: false,
         enqueuedAt: expect.any(Date),
         globalRateLimits: [{ limit: 'api', key: 't1', max: 10, per: 1000, burst: 1, cost: 1 }],
         payload: false,
     });
 
-    const page1 = await sqlane.jobs.list({ lane: 'read_check', status: 'pending' }, { limit: 2 });
-    const page2 = await sqlane.jobs.list(
-        { lane: 'read_check', status: 'pending' },
-        { limit: 2, cursor: page1.nextCursor, includePayload: true },
-    );
+    const page1 = await sqlane.jobs.list({ filter: { lane: 'read_check', status: 'pending' }, pageSize: 2 });
+    const page2 = await sqlane.jobs.list({
+        filter: { lane: 'read_check', status: 'pending' },
+        pageSize: 2,
+        cursor: page1.nextCursor,
+        includePayload: true,
+    });
     const ids = [...page1.jobs, ...page2.jobs].map(job => job.id);
-    const single = await sqlane.jobs.list({ lane: 'read_check', status: 'pending' }, { limit: 1000 });
+    const single = await sqlane.jobs.list({ filter: { lane: 'read_check', status: 'pending' }, pageSize: 1000 });
 
     expect(page1.jobs).toHaveLength(2);
     expect(page1.nextCursor).not.toBeNull();
@@ -52,8 +58,8 @@ export async function checkJobsRead(sqlane, connection) {
     // A JSON null payload is present, as null. Not on PostgreSQL: enqueue() of a null payload fails there (a bug of
     // enqueue, fixed apart)
     if (inject('databaseDialect') !== 'postgres') {
-        const empty = await sqlane.enqueue(connection, testLane('read_null'), null);
-        const job = await sqlane.jobs.get(empty.id);
+        const empty = await sqlane.enqueue({ connection, lane: testLane('read_null'), payload: null });
+        const job = await sqlane.jobs.get({ jobId: empty.id });
 
         expect(job).toHaveProperty('payload', null);
     }

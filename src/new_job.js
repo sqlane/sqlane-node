@@ -1,6 +1,6 @@
 import { createMonotonicUlid } from './ulid.js';
 import { parseDuration } from './duration.js';
-import { InvalidOptionsError } from './errors.js';
+import { InvalidParamsError } from './errors.js';
 import { MAX_LIMIT_KEY_LENGTH, normalizeGlobalLimits } from './concurrency_keys.js';
 import { normalizeGlobalRateLimits } from './rate_keys.js';
 import { serializePayload } from './payload.js';
@@ -13,7 +13,8 @@ import {
     PRINTABLE_ID_REGEXP,
 } from './validate.js';
 
-const ENQUEUE_OPTION_NAMES = [
+/** The settings of an enqueued job: `EnqueueSettings` */
+export const ENQUEUE_OPTION_NAMES = [
     'dedupeKey', 'delay', 'runAt', 'maxAttempts', 'maxStalls', 'retention', 'globalConcurrencyLimits', 'globalRateLimits',
     'replyTo',
 ];
@@ -71,8 +72,10 @@ const ulid = createMonotonicUlid();
  * @property {import('./types.js').LaneDefinition} definition Its options: over the defaults.
  * @property {import('./defaults.js').ResolvedDefaults} defaults
  * @property {unknown} payload
- * @property {import('./types.js').EnqueueOptions | undefined} options
+ * @property {import('./types.js').EnqueueSettings | undefined} options
  * @property {number} maxPayloadBytes
+ * @property {string} [where] The prefix of its errors, e.g. `enqueueMany("convert"): jobs[2]`. Default:
+ *     `enqueue("<lane>")`.
  * @property {{ at: number, key: string, runNow?: string }} [slot] The scheduled time of a schedule: the job gets its
  *     dedupe key, which an enqueue cannot give (its prefix is reserved). For the scheduler. `runNow`: the ULID of a
  *     run-now job instead (`schedules.runNow`).
@@ -85,14 +88,14 @@ const ulid = createMonotonicUlid();
 function checkDedupeKey(dedupeKey, where) {
     if (typeof dedupeKey !== 'string' || dedupeKey.length > MAX_DEDUPE_KEY_LENGTH
         || !PRINTABLE_ID_REGEXP.test(dedupeKey)) {
-        throw new InvalidOptionsError(
+        throw new InvalidParamsError(
             `${where}: "dedupeKey" must have 1 to ${MAX_DEDUPE_KEY_LENGTH} printable ASCII characters, without spaces `
             + `at the ends: ${JSON.stringify(dedupeKey)}`,
         );
     }
 
     if (dedupeKey.startsWith(SCHEDULE_DEDUPE_PREFIX)) {
-        throw new InvalidOptionsError(`${where}: the "dedupeKey" prefix "${SCHEDULE_DEDUPE_PREFIX}" is reserved for `
+        throw new InvalidParamsError(`${where}: the "dedupeKey" prefix "${SCHEDULE_DEDUPE_PREFIX}" is reserved for `
             + 'the jobs of schedules');
     }
 }
@@ -114,7 +117,7 @@ function fairGroupOf(definition, contextOf, options, where) {
         const limits = options[name];
 
         if (limits !== undefined && !(Array.isArray(limits) && limits.length === 0)) {
-            throw new InvalidOptionsError(`${where}: "${name}" does not combine with the "fairGroup" of the lane: `
+            throw new InvalidParamsError(`${where}: "${name}" does not combine with the "fairGroup" of the lane: `
                 + 'only [] is allowed');
         }
     }
@@ -127,7 +130,7 @@ function fairGroupOf(definition, contextOf, options, where) {
     }
 
     if (typeof group !== 'string' || group.length > MAX_LIMIT_KEY_LENGTH || !PRINTABLE_ID_REGEXP.test(group)) {
-        throw new InvalidOptionsError(`${where}: a fair group has 1 to ${MAX_LIMIT_KEY_LENGTH} printable ASCII `
+        throw new InvalidParamsError(`${where}: a fair group has 1 to ${MAX_LIMIT_KEY_LENGTH} printable ASCII `
             + `characters, without spaces at the ends: ${JSON.stringify(group)}`);
     }
 
@@ -141,12 +144,12 @@ function fairGroupOf(definition, contextOf, options, where) {
  */
 function getSchedule(options, where) {
     if (options.delay !== undefined && options.runAt !== undefined) {
-        throw new InvalidOptionsError(`${where}: "delay" or "runAt", not both`);
+        throw new InvalidParamsError(`${where}: "delay" or "runAt", not both`);
     }
 
     if (options.runAt !== undefined) {
         if (!(options.runAt instanceof Date) || Number.isNaN(options.runAt.getTime())) {
-            throw new InvalidOptionsError(`${where}: "runAt" must be a valid Date`);
+            throw new InvalidParamsError(`${where}: "runAt" must be a valid Date`);
         }
 
         return { delayMs: 0, runAt: options.runAt };
@@ -155,7 +158,7 @@ function getSchedule(options, where) {
     const delayMs = options.delay === undefined ? 0 : parseDuration(options.delay);
 
     if (delayMs === null) {
-        throw new InvalidOptionsError(`${where}: "delay" must be a duration, got ${JSON.stringify(options.delay)}`);
+        throw new InvalidParamsError(`${where}: "delay" must be a duration, got ${JSON.stringify(options.delay)}`);
     }
 
     return { delayMs, runAt: null };
@@ -184,14 +187,14 @@ function resolveJobSettings(definition, defaults, options = {}) {
  * @param {NewJobParams} params
  * @returns {NewJob}
  */
-export function buildNewJob({ lane, definition, defaults, payload, options = {}, maxPayloadBytes, slot }) {
-    const where = `enqueue(${JSON.stringify(lane)})`;
-
+export function buildNewJob({
+    lane, definition, defaults, payload, options = {}, maxPayloadBytes, where = `enqueue(${JSON.stringify(lane)})`, slot,
+}) {
     if (typeof lane !== 'string' || !NAME_REGEXP.test(lane)) {
-        throw new InvalidOptionsError(`${where}: the lane name must match ${NAME_REGEXP}`);
+        throw new InvalidParamsError(`${where}: the lane name must match ${NAME_REGEXP}`);
     }
 
-    const scope = { where, ErrorClass: InvalidOptionsError };
+    const scope = { where, ErrorClass: InvalidParamsError };
 
     checkObject(options, ENQUEUE_OPTION_NAMES, 'options', scope);
     checkOptionFields(options, scope);

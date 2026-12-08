@@ -37,7 +37,7 @@ export type TargetCall = {
  * @param {unknown} params
  * @param {number} extra The count of the arguments after the params.
  * @returns {TargetCall}
- * @throws {InvalidOptionsError}
+ * @throws {InvalidParamsError}
  */
 export declare function checkTargets(method: TargetMethod, params: unknown, extra: number): TargetCall;
 /**

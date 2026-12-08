@@ -27,7 +27,8 @@ export type StoredTiming = {
     everyFrom: Date | null;
 };
 /**
- * Checks and normalizes an input timing: `{ cron, timeZone? }` or `{ every }`. An `undefined` field counts as absent.
+ * Checks and normalizes an input timing: `{ cron, timeZone? }` or `{ every }`. A known field set to `undefined` counts
+ * as absent; an unknown field is a problem even when it is `undefined`.
  * @param {unknown} given
  * @param {number} everyFromMs Where an interval counts from: 0 (1970) for code-defined, the write for database-defined.
  * @returns {{ timing: Timing, problem?: undefined } | { problem: TimingProblem, timing?: undefined }}
@@ -69,13 +70,8 @@ export declare function nextTime(timing: Timing, afterMs: number): number | null
 export declare function latestTime(timing: Timing, atMs: number): number | null;
 /**
  * The next scheduled times of a timing, soonest first, strictly after `after`. No database; no pause, no jitter.
- * @param {{ timing: import('./types.js').ScheduleTiming | import('./types.js').StoredScheduleTiming,
- *     count?: number | undefined, after?: Date | undefined }} options `count`: 1 to 100, default 1. `after`: default
- *     now, by the clock of this process. An input `{ every }` counts from `after`, as a write at that moment would.
+ * @param {import('./types.js').NextScheduledTimesParams} options `count`: 1 to 100, default 1. `after`: default now,
+ *     by the clock of this process. An input `{ every }` counts from `after`, as a write at that moment would.
  * @returns {Date[]} Fewer than `count` only when the timing has no more within the runtime horizon.
  */
-export declare function nextScheduledTimes(options: {
-    timing: import('./types.js').ScheduleTiming | import('./types.js').StoredScheduleTiming;
-    count?: number | undefined;
-    after?: Date | undefined;
-}): Date[];
+export declare function nextScheduledTimes(options: import('./types.js').NextScheduledTimesParams): Date[];

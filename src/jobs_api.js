@@ -1,14 +1,26 @@
 // sqlane.jobs: the checks of the arguments and the cursors of the lists. The SQL is in store/job_reads.js.
 import { inspect } from 'node:util';
-import { InvalidOptionsError } from './errors.js';
+import { InvalidParamsError } from './errors.js';
+import { isConcurrencyLimit, isConcurrencyLimitKey } from './define_concurrency_limit.js';
 import { checkedLaneName } from './lane_names.js';
+import { isRateLimit, isRateLimitKey } from './rate_limit_shape.js';
+import { schemaErrorOf } from './schema_error.js';
 import { isScheduleKey } from './schedule.js';
-import { checkObject, NAME_REGEXP, PRINTABLE_ID_REGEXP } from './validate.js';
+import { checkNoExtraArguments, checkObject, isPlainObject, NAME_REGEXP, PRINTABLE_ID_REGEXP } from './validate.js';
 
 /** @typedef {import('./types.js').JobStatus} JobStatus */
 
 /** @type {readonly JobStatus[]} The order in which a set of statuses is normalized */
 const STATUSES = ['pending', 'blocked', 'running', 'completed', 'failed'];
+/** The keys of a `JobFilter`: at the top level of the params of `jobs.list`, they throw */
+const FILTER_KEYS = ['lane', 'status', 'replyLane', 'scheduleKey'];
+/** The one-object form of the reads, for the message of a positional call */
+const ONE_OBJECT = {
+    get: 'takes one object: jobs.get({ jobId })',
+    list: 'takes one object: jobs.list({ filter, pageSize, cursor, includePayload })',
+};
+/** The message of an argument after the params of `keyStats` */
+const KEY_STATS_FORM = 'jobs.keyStats(): takes one object: jobs.keyStats({ limit, type, top, orderBy })';
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
 /** The longest job id: ids of the database are varchar(255) */
@@ -47,7 +59,7 @@ export function isPossibleJobId(id) {
 /**
  * @param {ListCursor} cursor
  * @returns {string} Opaque: base64url of a JSON array. A later field of the filter goes at its end, only when it is
- *     not its default, so that older versions of the major read the cursors of the default filters.
+ *     not its default, so that every release of the major reads the cursors of the default filters.
  */
 export function encodeCursor({ lane, replyLane, scheduleKey, statuses, enqueuedAtMs, id }) {
     const parts = [CURSOR_VERSION, lane, statuses, enqueuedAtMs, id];
@@ -64,7 +76,7 @@ export function encodeCursor({ lane, replyLane, scheduleKey, statuses, enqueuedA
 /**
  * @param {unknown} value
  * @returns {ListCursor}
- * @throws {InvalidOptionsError} The value is not a cursor of `list`.
+ * @throws {InvalidParamsError} The value is not a cursor of `list`.
  */
 export function decodeCursor(value) {
     /** @type {unknown} */
@@ -92,7 +104,7 @@ export function decodeCursor(value) {
         || !isPossibleJobId(parts[4])
         || !(parts.length === 5 || isName(parts[5]) || (parts[5] === null && parts.length === 7))
         || !(parts.length < 7 || isScheduleKey(parts[6]))) {
-        throw new InvalidOptionsError('jobs.list: "cursor" must be the nextCursor of a list');
+        throw new InvalidParamsError('jobs.list: "cursor" must be the nextCursor of a list');
     }
 
     return {
@@ -144,7 +156,7 @@ export function statusesOf(status, where) {
 
     if (!list.length || list.some(item => !STATUSES.includes(/** @type {JobStatus} */ (item)))
         || new Set(list).size !== list.length) {
-        throw new InvalidOptionsError(`${where}: "status" must be a status or a non-empty list of statuses without `
+        throw new InvalidParamsError(`${where}: "status" must be a status or a non-empty list of statuses without `
             + `duplicates, of ${STATUSES.join(', ')}; got ${shown(status)}`);
     }
 
@@ -157,12 +169,66 @@ export function statusesOf(status, where) {
  * @param {unknown} replyLane A lane definition or a name; undefined: none.
  * @param {string} where The method, for the message.
  * @returns {{ lane: string | null, replyLane: string | null }} The names. `lane` null: every lane, with a `replyLane`.
- * @throws {InvalidOptionsError} A lane that is neither a definition nor a valid name; neither of them.
+ * @throws {InvalidParamsError} A lane that is neither a definition nor a valid name; neither of them.
  */
 export function laneFilterOf(lane, replyLane, where) {
     return {
         lane: lane === undefined && replyLane !== undefined ? null : checkedLaneName(lane, where, '"lane"'),
         replyLane: replyLane === undefined ? null : checkedLaneName(replyLane, where, '"replyLane"'),
+    };
+}
+
+/**
+ * The `limit` filter of `keyStats`: a limit definition, or a limit name.
+ * @param {unknown} limit
+ * @param {string} where
+ * @returns {{ name: string, type: 'concurrency' | 'rate' | null } | null} Its name, and the type of a definition (null:
+ *     a name, of either type); null: no filter.
+ * @throws {InvalidParamsError} Another value: a number (a page size: that is `top`), a bad name, a key of a limit.
+ */
+function limitFilterOf(limit, where) {
+    if (limit === undefined) {
+        return null;
+    }
+
+    if (typeof limit === 'number') {
+        throw new InvalidParamsError(`${where}: "limit" filters by a limit; the page size is "top": keyStats({ top: 20 })`);
+    }
+
+    if (typeof limit === 'string') {
+        if (!NAME_REGEXP.test(limit)) {
+            throw new InvalidParamsError(`${where}: "limit" must be a limit definition or a limit name matching ${
+                NAME_REGEXP}, got ${shown(limit)}`);
+        }
+
+        return { name: limit, type: null };
+    }
+
+    if (isConcurrencyLimitKey(limit) || isRateLimitKey(limit)) {
+        throw new InvalidParamsError(`${where}: "limit" takes the limit, not one of its keys: pass the definition or its `
+            + 'name');
+    }
+
+    if (isConcurrencyLimit(limit)) {
+        return { name: limit.name, type: 'concurrency' };
+    }
+
+    if (isRateLimit(limit)) {
+        return { name: limit.name, type: 'rate' };
+    }
+
+    throw new InvalidParamsError(`${where}: "limit" must be a limit definition or a limit name, got ${shown(limit)}`);
+}
+
+/**
+ * For `.catch()` on the promise of a store call: no await frame of its own.
+ * @param {string} where
+ * @returns {(error: unknown) => never} Throws a missing table, column or index as a `SchemaNotReadyError`
+ *     (schemaErrorOf), another error as it is.
+ */
+function schemaErrorIn(where) {
+    return (error) => {
+        throw schemaErrorOf(where, error);
     };
 }
 
@@ -174,19 +240,28 @@ export function laneFilterOf(lane, replyLane, where) {
  * @returns {import('./sqlane.js').SqlaneJobs}
  */
 export function createJobsApi(store, bulk) {
-    const scope = { where: 'jobs.list', ErrorClass: InvalidOptionsError };
+    const scope = { where: 'jobs.list', ErrorClass: InvalidParamsError };
     /**
      * @param {'retry' | 'rerun' | 'cancel' | 'remove'} operation
      * @param {unknown} params
-     * @param {unknown[]} extra The arguments after the params: the (selector, options) form of 10.x.
+     * @param {unknown[]} extra The arguments after the params: a positional (selector, options) call.
      * @returns {Promise<import('./types.js').BulkResult>}
      */
     const bulkOf = (operation, params, extra) => bulk(operation, params, extra.length);
 
     return Object.freeze({
-        get: async (/** @type {string} */ jobId) => {
+        get: async (/** @type {unknown} */ params, /** @type {unknown[]} */ ...extra) => {
+            if (extra.length || !isPlainObject(params)) {
+                throw new InvalidParamsError(`jobs.get(): ${ONE_OBJECT.get}`);
+            }
+
+            const { jobId } = checkObject(params, ['jobId'], 'params', {
+                where: 'jobs.get',
+                ErrorClass: InvalidParamsError,
+            });
+
             if (typeof jobId !== 'string') {
-                throw new InvalidOptionsError(`jobs.get: "jobId" must be a string, got ${typeof jobId}`);
+                throw new InvalidParamsError(`jobs.get: "jobId" must be a string, got ${typeof jobId}`);
             }
 
             if (!isPossibleJobId(jobId)) {
@@ -194,50 +269,63 @@ export function createJobsApi(store, bulk) {
             }
 
             // The caller names the type of the payload: the database has JSON
-            return /** @type {any} */ (await store.getJob(jobId));
+            return /** @type {any} */ (await store.getJob(jobId).catch(schemaErrorIn('jobs.get')));
         },
-        list: async (
-            /** @type {import('./types.js').JobFilter} */ filter,
-            /** @type {import('./types.js').ListJobsOptions | undefined} */ options = {},
-        ) => {
-            const { lane: given, status, replyLane: givenReply, scheduleKey: givenKey } = checkObject(
-                filter,
-                ['lane', 'status', 'replyLane', 'scheduleKey'],
-                'filter',
+        list: async (/** @type {unknown} */ params, /** @type {unknown[]} */ ...extra) => {
+            if (extra.length || !isPlainObject(params)) {
+                throw new InvalidParamsError(`jobs.list(): ${ONE_OBJECT.list}`);
+            }
+
+            // Filter keys at the top level: jobs.list({ lane, status })
+            const filterKey = FILTER_KEYS.find(key => key in params);
+
+            if (filterKey) {
+                throw new InvalidParamsError(`jobs.list(): "${filterKey}" is a filter key: jobs.list({ filter: { ${
+                    filterKey}, … } })`);
+            }
+
+            if ('limit' in params) {
+                throw new InvalidParamsError('jobs.list: the page size is "pageSize": jobs.list({ filter, pageSize })');
+            }
+
+            const { filter, pageSize = DEFAULT_LIMIT, cursor, includePayload = false } = checkObject(
+                params,
+                ['filter', 'pageSize', 'cursor', 'includePayload'],
+                'params',
                 scope,
             );
-            const { limit = DEFAULT_LIMIT, cursor, includePayload = false } = checkObject(
-                options,
-                ['limit', 'cursor', 'includePayload'],
-                'options',
+            const { lane: given, status, replyLane: givenReply, scheduleKey: givenKey } = checkObject(
+                filter,
+                FILTER_KEYS,
+                'filter',
                 scope,
             );
             const { lane, replyLane } = laneFilterOf(given, givenReply, 'jobs.list');
             const scheduleKey = givenKey === undefined ? null : givenKey;
 
             if (scheduleKey !== null && (lane === null || !isScheduleKey(scheduleKey))) {
-                throw new InvalidOptionsError('jobs.list: "scheduleKey" must be the key of a schedule (1 to 64 printable '
+                throw new InvalidParamsError('jobs.list: "scheduleKey" must be the key of a schedule (1 to 64 printable '
                     + 'ASCII characters, without spaces at the ends), with "lane"');
             }
 
             const statuses = statusesOf(status, 'jobs.list');
 
-            if (!Number.isSafeInteger(limit) || /** @type {number} */ (limit) < 1
-                || /** @type {number} */ (limit) > MAX_LIMIT) {
-                throw new InvalidOptionsError(
-                    `jobs.list: "limit" must be an integer from 1 to ${MAX_LIMIT}, got ${shown(limit)}`,
+            if (!Number.isSafeInteger(pageSize) || /** @type {number} */ (pageSize) < 1
+                || /** @type {number} */ (pageSize) > MAX_LIMIT) {
+                throw new InvalidParamsError(
+                    `jobs.list: "pageSize" must be an integer from 1 to ${MAX_LIMIT}, got ${shown(pageSize)}`,
                 );
             }
 
             if (typeof includePayload !== 'boolean') {
-                throw new InvalidOptionsError('jobs.list: "includePayload" must be a boolean');
+                throw new InvalidParamsError('jobs.list: "includePayload" must be a boolean');
             }
 
             const after = cursor === undefined || cursor === null ? null : decodeCursor(cursor);
 
             if (after && (after.lane !== lane || after.replyLane !== replyLane || after.scheduleKey !== scheduleKey
                 || JSON.stringify(after.statuses) !== JSON.stringify(statuses))) {
-                throw new InvalidOptionsError('jobs.list: "cursor" is the cursor of a list with another filter');
+                throw new InvalidParamsError('jobs.list: "cursor" is the cursor of a list with another filter');
             }
 
             const { jobs, last } = await store.listJobs({
@@ -245,44 +333,65 @@ export function createJobsApi(store, bulk) {
                 replyLane,
                 scheduleKey,
                 statuses,
-                limit: /** @type {number} */ (limit),
+                limit: /** @type {number} */ (pageSize),
                 after: after && { enqueuedAtMs: after.enqueuedAtMs, id: after.id },
                 includePayload,
-            });
+            }).catch(schemaErrorIn('jobs.list'));
 
             return {
                 jobs: /** @type {any[]} */ (jobs),
                 nextCursor: last && encodeCursor({ lane, replyLane, scheduleKey, statuses, ...last }),
             };
         },
-        keyStats: async (/** @type {import('./types.js').KeyStatsOptions | undefined} */ options = {}) => {
+        keyStats: async (/** @type {unknown} */ params = {}, /** @type {unknown[]} */ ...extra) => {
             const where = 'jobs.keyStats';
-            const { limit = DEFAULT_LIMIT, type, orderBy = 'blocked' } = checkObject(
-                options,
-                ['limit', 'type', 'orderBy'],
-                'options',
-                { where, ErrorClass: InvalidOptionsError },
-            );
 
-            if (!Number.isSafeInteger(limit) || /** @type {number} */ (limit) < 1
-                || /** @type {number} */ (limit) > MAX_LIMIT) {
-                throw new InvalidOptionsError(`${where}: "limit" must be an integer from 1 to ${MAX_LIMIT}, got ${
-                    shown(limit)}`);
+            checkNoExtraArguments(extra.length, KEY_STATS_FORM, InvalidParamsError);
+
+            // keyStats(erpTenant): the limit is the filter, a key of the params
+            if (isConcurrencyLimit(params) || isRateLimit(params)) {
+                throw new InvalidParamsError(KEY_STATS_FORM);
+            }
+
+            const { limit, type, top = DEFAULT_LIMIT, orderBy = 'blocked' } = checkObject(
+                params,
+                ['limit', 'type', 'top', 'orderBy'],
+                'params',
+                { where, ErrorClass: InvalidParamsError },
+            );
+            const filter = limitFilterOf(limit, where);
+
+            if (!Number.isSafeInteger(top) || /** @type {number} */ (top) < 1
+                || /** @type {number} */ (top) > MAX_LIMIT) {
+                throw new InvalidParamsError(`${where}: "top" must be an integer from 1 to ${MAX_LIMIT}, got ${
+                    shown(top)}`);
             }
 
             if (type !== undefined && type !== 'concurrency' && type !== 'rate') {
-                throw new InvalidOptionsError(`${where}: "type" must be 'concurrency' or 'rate', got ${shown(type)}`);
+                throw new InvalidParamsError(`${where}: "type" must be 'concurrency' or 'rate', got ${shown(type)}`);
             }
 
             if (orderBy !== 'blocked' && orderBy !== 'held') {
-                throw new InvalidOptionsError(`${where}: "orderBy" must be 'blocked' or 'held', got ${shown(orderBy)}`);
+                throw new InvalidParamsError(`${where}: "orderBy" must be 'blocked' or 'held', got ${shown(orderBy)}`);
             }
 
-            if (type === 'rate' && orderBy === 'held') {
-                throw new InvalidOptionsError(`${where}: rate keys hold no slot: "orderBy: 'held'" needs another type`);
+            if (filter?.type && type !== undefined && type !== filter.type) {
+                throw new InvalidParamsError(`${where}: "limit" is a ${filter.type} limit: "type: '${type}'" excludes it`);
             }
 
-            return store.keyStats({ limit: /** @type {number} */ (limit), type: type ?? null, orderBy });
+            // A definition implies its type
+            const kind = type ?? filter?.type ?? null;
+
+            if (kind === 'rate' && orderBy === 'held') {
+                throw new InvalidParamsError(`${where}: rate keys hold no slot: "orderBy: 'held'" needs another type`);
+            }
+
+            return store.keyStats({
+                top: /** @type {number} */ (top),
+                type: kind,
+                limitName: filter?.name ?? null,
+                orderBy,
+            }).catch(schemaErrorIn(where));
         },
         retry: (/** @type {unknown} */ params, /** @type {unknown[]} */ ...extra) => bulkOf('retry', params, extra),
         rerun: (/** @type {unknown} */ params, /** @type {unknown[]} */ ...extra) => bulkOf('rerun', params, extra),

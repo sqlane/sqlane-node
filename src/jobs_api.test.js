@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest';
-import { InvalidOptionsError } from './errors.js';
+import { defineConcurrencyLimit } from './define_concurrency_limit.js';
+import { defineRateLimit } from './define_rate_limit.js';
+import { InvalidParamsError } from './errors.js';
 import { createJobsApi, decodeCursor, encodeCursor, isPossibleJobId } from './jobs_api.js';
 
 /**
@@ -73,7 +75,7 @@ describe('cursors', () => {
     test('a reply lane: a 6th part, only when set; the lane may then be null', () => {
         const plain = JSON.parse(Buffer.from(encodeCursor(CURSOR), 'base64url').toString('utf8'));
 
-        // A cursor without a reply lane is the one of 10.x: 5 parts
+        // A cursor without a reply lane: 5 parts
         expect(plain).toStrictEqual([1, 'build_report', ['pending', 'failed'], CURSOR.enqueuedAtMs, CURSOR.id]);
 
         for (const cursor of [
@@ -134,20 +136,20 @@ describe('cursors', () => {
         ['more than 1400 characters', Buffer.from(`[1, "build_report", null, 0, "build_report:r1"${' '.repeat(1010)}]`)
             .toString('base64url')],
     ])('decode rejects %s', (_, cursor) => {
-        expect(() => decodeCursor(cursor)).toThrow(InvalidOptionsError);
+        expect(() => decodeCursor(cursor)).toThrow(InvalidParamsError);
     });
 });
 
 describe('list: unknown fields', () => {
     test.each([
         ['in the filter', { lane: 'build_report', sort: undefined }, undefined],
-        ['in the options', { lane: 'build_report' }, { order: undefined }],
+        ['in the params', { lane: 'build_report' }, { order: undefined }],
         ['with a reply lane', { replyLane: 'report_built', sort: undefined }, undefined],
     ])('an unknown field set to undefined rejects %s', async (_, filter, options) => {
         const jobs = createJobsApi(/** @type {any} */ ({}), /** @type {any} */ (null));
 
-        await expect(jobs.list(/** @type {any} */ (filter), /** @type {any} */ (options)))
-            .rejects.toBeInstanceOf(InvalidOptionsError);
+        await expect(jobs.list(/** @type {any} */ ({ filter, ...options })))
+            .rejects.toBeInstanceOf(InvalidParamsError);
     });
 });
 
@@ -158,14 +160,107 @@ describe('list: arguments whose message cannot be JSON', () => {
     circular.push(circular);
 
     test.each([
-        ['a BigInt limit', { lane: 'build_report' }, { limit: 10n }],
+        ['a BigInt page size', { lane: 'build_report' }, { pageSize: 10n }],
         ['a BigInt status', { lane: 'build_report', status: 1n }, {}],
         ['a circular list of statuses', { lane: 'build_report', status: circular }, {}],
-    ])('%s rejects with an InvalidOptionsError', async (_, filter, options) => {
+    ])('%s rejects with an InvalidParamsError', async (_, filter, options) => {
         const jobs = createJobsApi(/** @type {any} */ ({}), /** @type {any} */ (null));
 
-        await expect(jobs.list(/** @type {any} */ (filter), /** @type {any} */ (options)))
-            .rejects.toBeInstanceOf(InvalidOptionsError);
+        await expect(jobs.list(/** @type {any} */ ({ filter, ...options })))
+            .rejects.toBeInstanceOf(InvalidParamsError);
+    });
+});
+
+/**
+ * @returns {any} A jobs API whose store throws on any statement.
+ */
+function readsWithoutStore() {
+    return createJobsApi(/** @type {any} */ ({
+        getJob: async () => {
+            throw new Error('no statement');
+        },
+        listJobs: async () => {
+            throw new Error('no statement');
+        },
+    }), /** @type {any} */ (null));
+}
+
+describe('get and list: one object', () => {
+    const GET_FORM = 'jobs.get(): takes one object: jobs.get({ jobId })';
+    const LIST_FORM = 'jobs.list(): takes one object: jobs.list({ filter, pageSize, cursor, includePayload })';
+
+    test.each([
+        ['an id passed bare', ['build_report:r1'], GET_FORM],
+        ['no argument', [], GET_FORM],
+        ['null', [null], GET_FORM],
+        ['a number', [42], GET_FORM],
+        ['an extra argument', [{ jobId: 'build_report:r1' }, {}], GET_FORM],
+        ['a number id', [{ jobId: 42 }], 'jobs.get: "jobId" must be a string, got number'],
+        ['no id', [{}], 'jobs.get: "jobId" must be a string, got undefined'],
+        ['an unknown key', [{ jobId: 'build_report:r1', id: 'x' }], 'jobs.get: unknown params: id'],
+        // No connection on the reads
+        ['a connection', [{ jobId: 'build_report:r1', connection: {} }], 'jobs.get: unknown params: connection'],
+    ])('get: %s rejects with an InvalidParamsError, before any statement', async (_, args, message) => {
+        const call = readsWithoutStore().get(...args);
+
+        await expect(call).rejects.toBeInstanceOf(InvalidParamsError);
+        await expect(call).rejects.toThrow(message);
+    });
+
+    test.each([
+        ['a positional (filter, options)', [{ lane: 'step' }, { limit: 10 }], LIST_FORM],
+        ['a positional (filter, undefined)', [{ lane: 'step' }, undefined], LIST_FORM],
+        ['no argument', [], LIST_FORM],
+        ['a lane name', ['step'], LIST_FORM],
+        ['filter keys at the top level', [{ lane: 'step', status: 'failed' }],
+            'jobs.list(): "lane" is a filter key: jobs.list({ filter: { lane, … } })'],
+        ['a reply lane at the top', [{ replyLane: 'built' }],
+            'jobs.list(): "replyLane" is a filter key: jobs.list({ filter: { replyLane, … } })'],
+        ['a status at the top, beside the filter', [{ filter: { lane: 'step' }, status: 'failed' }],
+            'jobs.list(): "status" is a filter key: jobs.list({ filter: { status, … } })'],
+        ['a schedule key at the top', [{ filter: { lane: 'step' }, scheduleKey: 'daily' }],
+            'jobs.list(): "scheduleKey" is a filter key: jobs.list({ filter: { scheduleKey, … } })'],
+        ['limit', [{ filter: { lane: 'step' }, limit: 10 }],
+            'jobs.list: the page size is "pageSize": jobs.list({ filter, pageSize })'],
+        ['limit set to undefined', [{ filter: { lane: 'step' }, limit: undefined }],
+            'jobs.list: the page size is "pageSize": jobs.list({ filter, pageSize })'],
+        ['no filter', [{ pageSize: 10 }], 'jobs.list: filter must be an object'],
+        ['a page size of 0', [{ filter: { lane: 'step' }, pageSize: 0 }],
+            'jobs.list: "pageSize" must be an integer from 1 to 1000, got 0'],
+        ['a page size of 1001', [{ filter: { lane: 'step' }, pageSize: 1001 }],
+            'jobs.list: "pageSize" must be an integer from 1 to 1000, got 1001'],
+        ['a fractional page size', [{ filter: { lane: 'step' }, pageSize: 1.5 }],
+            'jobs.list: "pageSize" must be an integer from 1 to 1000, got 1.5'],
+        ['an unknown key', [{ filter: { lane: 'step' }, order: 'asc' }], 'jobs.list: unknown params: order'],
+        ['a connection', [{ filter: { lane: 'step' }, connection: {} }], 'jobs.list: unknown params: connection'],
+    ])('list: %s rejects with an InvalidParamsError, before any statement', async (_, args, message) => {
+        const call = readsWithoutStore().list(...args);
+
+        await expect(call).rejects.toBeInstanceOf(InvalidParamsError);
+        await expect(call).rejects.toThrow(message);
+    });
+
+    test('list: pageSize 1 and 1000 are the bounds; the store gets it as its limit, with includePayload', async () => {
+        const { jobs, calls } = withListStore();
+
+        await jobs.list({ filter: { lane: 'step' }, pageSize: 1 });
+        await jobs.list({ filter: { lane: 'step' }, pageSize: 1000, includePayload: true });
+        await jobs.list({ filter: { lane: 'step' }, pageSize: undefined, cursor: null });
+        expect(calls.map(({ limit, includePayload }) => ({ limit, includePayload }))).toStrictEqual([
+            { limit: 1, includePayload: false },
+            { limit: 1000, includePayload: true },
+            { limit: 100, includePayload: false },
+        ]);
+    });
+
+    test('list: paging with { ...params, cursor } continues the same filter', async () => {
+        const { jobs, calls } = withListStore();
+        const params = { filter: { lane: 'step', status: /** @type {const} */ ('failed') }, pageSize: 2 };
+        const page = await jobs.list(params);
+
+        await jobs.list({ ...params, cursor: page.nextCursor });
+        expect(calls[1]).toMatchObject({ lane: 'step', statuses: ['failed'], limit: 2,
+            after: { enqueuedAtMs: 1000, id: 'step:j1' } });
     });
 });
 
@@ -227,9 +322,9 @@ function withListStore() {
 describe('list: the reply lane', () => {
     test('with a lane, or alone; a definition or a name; its cursor continues only its filter', async () => {
         const { jobs, calls } = withListStore();
-        const both = await jobs.list({ lane: 'step', replyLane: { name: 'report_built' } });
-        const alone = await jobs.list({ replyLane: 'report_built', status: 'running' });
-        const plain = await jobs.list({ lane: 'step', replyLane: undefined });
+        const both = await jobs.list({ filter: { lane: 'step', replyLane: { name: 'report_built' } } });
+        const alone = await jobs.list({ filter: { replyLane: 'report_built', status: 'running' } });
+        const plain = await jobs.list({ filter: { lane: 'step', replyLane: undefined } });
 
         expect(calls.map(({ lane, replyLane, statuses }) => ({ lane, replyLane, statuses }))).toStrictEqual([
             { lane: 'step', replyLane: 'report_built', statuses: null },
@@ -237,8 +332,8 @@ describe('list: the reply lane', () => {
             { lane: 'step', replyLane: null, statuses: null },
         ]);
 
-        await jobs.list({ lane: 'step', replyLane: 'report_built' }, { cursor: both.nextCursor });
-        await jobs.list({ replyLane: 'report_built', status: 'running' }, { cursor: alone.nextCursor });
+        await jobs.list({ filter: { lane: 'step', replyLane: 'report_built' }, cursor: both.nextCursor });
+        await jobs.list({ filter: { replyLane: 'report_built', status: 'running' }, cursor: alone.nextCursor });
         expect(calls.slice(3).map(call => call.after)).toStrictEqual([
             { enqueuedAtMs: 1000, id: 'step:j1' },
             { enqueuedAtMs: 1000, id: 'step:j1' },
@@ -253,7 +348,7 @@ describe('list: the reply lane', () => {
             [{ lane: 'step', replyLane: 'report_built' }, plain.nextCursor],
         ])) {
             // oxlint-disable-next-line no-await-in-loop -- one after the other
-            await expect(jobs.list(filter, { cursor })).rejects
+            await expect(jobs.list({ filter, cursor })).rejects
                 .toThrow('jobs.list: "cursor" is the cursor of a list with another filter');
         }
     });
@@ -267,11 +362,11 @@ describe('list: the reply lane', () => {
         ['a reply lane of null', { replyLane: null }, /"replyLane" must be a lane definition or a name/],
         ['a bad lane with a reply lane', { lane: 'Bad Name', replyLane: 'report_built' },
             /"lane" must be a lane definition or a name/],
-    ])('%s rejects with an InvalidOptionsError', async (_, filter, message) => {
+    ])('%s rejects with an InvalidParamsError', async (_, filter, message) => {
         const { jobs, calls } = withListStore();
-        const call = jobs.list(/** @type {any} */ (filter));
+        const call = jobs.list({ filter: /** @type {any} */ (filter) });
 
-        await expect(call).rejects.toBeInstanceOf(InvalidOptionsError);
+        await expect(call).rejects.toBeInstanceOf(InvalidParamsError);
         await expect(call).rejects.toThrow(message);
         expect(calls).toStrictEqual([]);
     });
@@ -280,14 +375,14 @@ describe('list: the reply lane', () => {
 describe('list: the schedule key', () => {
     test('with a lane; its cursor continues only its filter', async () => {
         const { jobs, calls } = withListStore();
-        const page = await jobs.list({ lane: 'step', scheduleKey: 'eu:daily' });
+        const page = await jobs.list({ filter: { lane: 'step', scheduleKey: 'eu:daily' } });
 
         expect(calls[0]).toMatchObject({ lane: 'step', replyLane: null, scheduleKey: 'eu:daily' });
-        await jobs.list({ lane: 'step', scheduleKey: 'eu:daily' }, { cursor: page.nextCursor });
+        await jobs.list({ filter: { lane: 'step', scheduleKey: 'eu:daily' }, cursor: page.nextCursor });
         expect(calls[1]).toMatchObject({ scheduleKey: 'eu:daily', after: { enqueuedAtMs: 1000, id: 'step:j1' } });
-        await expect(jobs.list({ lane: 'step' }, { cursor: page.nextCursor })).rejects
+        await expect(jobs.list({ filter: { lane: 'step' }, cursor: page.nextCursor })).rejects
             .toThrow('jobs.list: "cursor" is the cursor of a list with another filter');
-        await expect(jobs.list({ lane: 'step', scheduleKey: 'other' }, { cursor: page.nextCursor })).rejects
+        await expect(jobs.list({ filter: { lane: 'step', scheduleKey: 'other' }, cursor: page.nextCursor })).rejects
             .toThrow('jobs.list: "cursor" is the cursor of a list with another filter');
     });
 
@@ -296,10 +391,11 @@ describe('list: the schedule key', () => {
         ['an empty key', { lane: 'step', scheduleKey: '' }],
         ['a key of 65 characters', { lane: 'step', scheduleKey: 'k'.repeat(65) }],
         ['a number', { lane: 'step', scheduleKey: 7 }],
-    ])('%s: an InvalidOptionsError', async (_, filter) => {
+    ])('%s: an InvalidParamsError', async (_, filter) => {
         const { jobs, calls } = withListStore();
 
-        await expect(jobs.list(/** @type {any} */ (filter))).rejects.toThrow('"scheduleKey" must be the key of a schedule');
+        await expect(jobs.list({ filter: /** @type {any} */ (filter) })).rejects
+            .toThrow('"scheduleKey" must be the key of a schedule');
         expect(calls).toStrictEqual([]);
     });
 });
@@ -322,38 +418,113 @@ function withStore() {
     return { jobs: createJobsApi(/** @type {any} */ (store), /** @type {any} */ (null)), calls };
 }
 
-describe('keyStats: options', () => {
-    test('the defaults: 100 keys, every type, ordered by the blocked jobs', async () => {
+const erpTenant = defineConcurrencyLimit({ name: 'erp_tenant', max: 2 });
+const erpRate = defineRateLimit({ name: 'erp_rate', max: 10, per: '1s' });
+
+describe('keyStats: params', () => {
+    test('the defaults: 100 keys, every type and limit, ordered by the blocked jobs', async () => {
         const { jobs, calls } = withStore();
 
         await jobs.keyStats();
-        await jobs.keyStats({ limit: undefined, type: undefined, orderBy: undefined });
-        await jobs.keyStats({ limit: 3, type: 'concurrency', orderBy: 'held' });
+        await jobs.keyStats(undefined);
+        await jobs.keyStats({});
+        await jobs.keyStats({ limit: undefined, type: undefined, top: undefined, orderBy: undefined });
+        await jobs.keyStats({ top: 3, type: 'concurrency', orderBy: 'held' });
         expect(calls).toStrictEqual([
-            { limit: 100, type: null, orderBy: 'blocked' },
-            { limit: 100, type: null, orderBy: 'blocked' },
-            { limit: 3, type: 'concurrency', orderBy: 'held' },
+            ...Array.from({ length: 4 }, () => ({ top: 100, type: null, limitName: null, orderBy: 'blocked' })),
+            { top: 3, type: 'concurrency', limitName: null, orderBy: 'held' },
         ]);
     });
 
-    test.each([
-        ['an unknown option', { unknown: 1 }],
-        ['an unknown option set to undefined', { unknown: undefined }],
-        ['a limit of 0', { limit: 0 }],
-        ['a limit of 1001', { limit: 1001 }],
-        ['a fractional limit', { limit: 1.5 }],
-        ['a string limit', { limit: '5' }],
-        ['a BigInt limit', { limit: 10n }],
-        ['an unknown type', { type: 'mutex' }],
-        ['a type of null', { type: null }],
-        ['an unknown order', { orderBy: 'age' }],
-        ['the held order of rate keys', { type: 'rate', orderBy: 'held' }],
-        ['null', null],
-        ['a string', 'x'],
-    ])('%s rejects with an InvalidOptionsError', async (_, options) => {
+    test('limit: a definition sets its type; a name keeps the given type, or none', async () => {
         const { jobs, calls } = withStore();
 
-        await expect(jobs.keyStats(/** @type {any} */ (options))).rejects.toBeInstanceOf(InvalidOptionsError);
+        await jobs.keyStats({ limit: erpTenant, top: 10 });
+        await jobs.keyStats({ limit: erpTenant, type: 'concurrency', orderBy: 'held' });
+        await jobs.keyStats({ limit: erpRate });
+        await jobs.keyStats({ limit: erpRate, type: 'rate' });
+        await jobs.keyStats({ limit: 'erp_rate' });
+        await jobs.keyStats({ limit: 'erp_rate', type: 'rate' });
+        await jobs.keyStats({ limit: 'erp_tenant', orderBy: 'held' });
+        expect(calls).toStrictEqual([
+            { top: 10, type: 'concurrency', limitName: 'erp_tenant', orderBy: 'blocked' },
+            { top: 100, type: 'concurrency', limitName: 'erp_tenant', orderBy: 'held' },
+            { top: 100, type: 'rate', limitName: 'erp_rate', orderBy: 'blocked' },
+            { top: 100, type: 'rate', limitName: 'erp_rate', orderBy: 'blocked' },
+            { top: 100, type: null, limitName: 'erp_rate', orderBy: 'blocked' },
+            { top: 100, type: 'rate', limitName: 'erp_rate', orderBy: 'blocked' },
+            { top: 100, type: null, limitName: 'erp_tenant', orderBy: 'held' },
+        ]);
+    });
+
+    const name = String(/^[a-z][a-z0-9_.-]{0,127}$/);
+
+    // The exact messages
+    test.each([
+        ['a number limit (a page size)', { limit: 20 },
+            'jobs.keyStats: "limit" filters by a limit; the page size is "top": keyStats({ top: 20 })'],
+        ['a number limit with top', { limit: 0, top: 5 },
+            'jobs.keyStats: "limit" filters by a limit; the page size is "top": keyStats({ top: 20 })'],
+        ['a limit name of capitals', { limit: 'ERP' },
+            `jobs.keyStats: "limit" must be a limit definition or a limit name matching ${name}, got 'ERP'`],
+        ['an empty limit name', { limit: '' },
+            `jobs.keyStats: "limit" must be a limit definition or a limit name matching ${name}, got ''`],
+        ['a stored key as the limit name', { limit: 'erp_tenant:acme' },
+            `jobs.keyStats: "limit" must be a limit definition or a limit name matching ${name}, got 'erp_tenant:acme'`],
+        ['a key of a concurrency limit', { limit: erpTenant.key('acme') },
+            'jobs.keyStats: "limit" takes the limit, not one of its keys: pass the definition or its name'],
+        ['a key of a rate limit', { limit: erpRate.key('acme') },
+            'jobs.keyStats: "limit" takes the limit, not one of its keys: pass the definition or its name'],
+        ['the cost of a rate limit', { limit: erpRate.cost(1) },
+            'jobs.keyStats: "limit" takes the limit, not one of its keys: pass the definition or its name'],
+        ['a plain object', { limit: { name: 'erp_tenant', max: 2 } },
+            'jobs.keyStats: "limit" must be a limit definition or a limit name, got { name: \'erp_tenant\', max: 2 }'],
+        ['null', { limit: null }, 'jobs.keyStats: "limit" must be a limit definition or a limit name, got null'],
+        ['a BigInt', { limit: 10n }, 'jobs.keyStats: "limit" must be a limit definition or a limit name, got 10n'],
+        ['a rate limit with type concurrency', { limit: erpRate, type: 'concurrency' },
+            'jobs.keyStats: "limit" is a rate limit: "type: \'concurrency\'" excludes it'],
+        ['a concurrency limit with type rate', { limit: erpTenant, type: 'rate' },
+            'jobs.keyStats: "limit" is a concurrency limit: "type: \'rate\'" excludes it'],
+        ['a rate limit with the held order', { limit: erpRate, orderBy: 'held' },
+            'jobs.keyStats: rate keys hold no slot: "orderBy: \'held\'" needs another type'],
+        ['the held order of rate keys', { type: 'rate', orderBy: 'held' },
+            'jobs.keyStats: rate keys hold no slot: "orderBy: \'held\'" needs another type'],
+        ['a name of rate keys with the held order', { limit: 'erp_rate', type: 'rate', orderBy: 'held' },
+            'jobs.keyStats: rate keys hold no slot: "orderBy: \'held\'" needs another type'],
+        ['top 0', { top: 0 }, 'jobs.keyStats: "top" must be an integer from 1 to 1000, got 0'],
+        ['top 1001', { top: 1001 }, 'jobs.keyStats: "top" must be an integer from 1 to 1000, got 1001'],
+        ['a fractional top', { top: 1.5 }, 'jobs.keyStats: "top" must be an integer from 1 to 1000, got 1.5'],
+        ['a string top', { top: '5' }, 'jobs.keyStats: "top" must be an integer from 1 to 1000, got \'5\''],
+        ['a BigInt top', { top: 10n }, 'jobs.keyStats: "top" must be an integer from 1 to 1000, got 10n'],
+        ['an unknown type', { type: 'mutex' }, 'jobs.keyStats: "type" must be \'concurrency\' or \'rate\', got \'mutex\''],
+        ['a type of null', { type: null }, 'jobs.keyStats: "type" must be \'concurrency\' or \'rate\', got null'],
+        ['an unknown order', { orderBy: 'age' }, 'jobs.keyStats: "orderBy" must be \'blocked\' or \'held\', got \'age\''],
+        ['an unknown key', { unknown: 1 }, 'jobs.keyStats: unknown params: unknown'],
+        ['an unknown key set to undefined', { unknown: undefined }, 'jobs.keyStats: unknown params: unknown'],
+        ['null params', null, 'jobs.keyStats: params must be an object'],
+        ['a string', 'x', 'jobs.keyStats: params must be an object'],
+    ])('%s: an InvalidParamsError, before any query', async (_, params, message) => {
+        const { jobs, calls } = withStore();
+        const rejection = jobs.keyStats(/** @type {any} */ (params));
+
+        await expect(rejection).rejects.toBeInstanceOf(InvalidParamsError);
+        await expect(rejection).rejects.toThrow(message);
+        expect(calls).toStrictEqual([]);
+    });
+
+    test.each([
+        ['params and another argument', [{}, {}]],
+        ['params and undefined', [{ top: 5 }, undefined]],
+        ['no params and an argument', [undefined, 1]],
+        ['a concurrency limit as the params', [erpTenant]],
+        ['a rate limit as the params', [erpRate]],
+    ])('%s: an InvalidParamsError that names the one object, before any query', async (_, args) => {
+        const { jobs, calls } = withStore();
+        const call = /** @type {(...args: unknown[]) => Promise<unknown>} */ (jobs.keyStats);
+
+        await expect(call(...args)).rejects.toThrow(new InvalidParamsError(
+            'jobs.keyStats(): takes one object: jobs.keyStats({ limit, type, top, orderBy })',
+        ));
         expect(calls).toStrictEqual([]);
     });
 });

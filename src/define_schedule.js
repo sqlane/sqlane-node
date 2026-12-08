@@ -3,31 +3,30 @@ import { isLaneDefinition } from './local_settings.js';
 import { checkSchedule, scheduleEntryOf as entryOf } from './schedule.js';
 import { isPlainObject } from './validate.js';
 
-// Returns the alias of index.js, not of types.js: the declaration of an exported definition then names '@sqlane/core'
-// (scripts/check_declaration_emit.js)
+const ONE_OBJECT = 'defineSchedule(): takes one object: defineSchedule({ lane, key, timing, payload, '
+    + '...settings })';
+
 /**
  * Defines a code-defined schedule: a timing that adds a job of the lane at each scheduled time. A runner fires it
- * while it is mounted (`runner.mount([schedule])`). It holds no handler code: define it next to its lane.
+ * while it is mounted (`runner.mount([schedule])`). It holds no handler code: define it next to its lane. Its input is
+ * the literal that `schedules.create` takes for a database-defined schedule.
  * @template {import('./types.js').LaneDefinition} J
- * @template P
- * @param {J} lane The lane definition, from `defineLane()`.
- * @param {import('./types.js').ScheduleOptions<J, P>} options `key` and `timing` (required); `payload`, `labels`,
- *     `catchUp`, `overlap` and `jitter`.
- * @returns {import('./index.js').ScheduleDefinition<import('./types.js').HandlerPayload<J>>} Frozen.
+ * @template [P=import('./types.js').JsonValue]
+ * @param {import('./types.js').ScheduleOptions<J, P>} options `lane` (a lane definition, from `defineLane()`), `key`,
+ *     `timing` and `payload` (required: `{}` for none); `labels`, `catchUp`, `overlap` and `jitter`.
+ * @returns {import('./types.js').ScheduleDefinition<import('./types.js').HandlerPayload<J>>} Frozen.
  */
-export function defineSchedule(lane, options) {
-    const name = isLaneDefinition(lane) ? lane.name : '';
-
-    if (!isLaneDefinition(lane)) {
-        throw new ConfigError(`defineSchedule(${JSON.stringify(name)}): the lane must be a lane definition, from `
-            + 'defineLane()');
+export function defineSchedule(options) {
+    // Not a rest parameter: it would show in the declared signature. A lane passed bare, or more arguments, throws
+    if (arguments.length > 1 || !isPlainObject(options) || (isLaneDefinition(options) && !('lane' in options))) {
+        throw new ConfigError(ONE_OBJECT);
     }
 
-    const checked = checkSchedule(lane, options);
+    const checked = checkSchedule(options);
     const given = /** @type {Record<string, unknown>} */ (options);
     const timing = /** @type {Record<string, unknown>} */ (given.timing);
     const definition = Object.freeze({
-        lane,
+        lane: given.lane,
         key: checked.key,
         timing: Object.freeze(Object.fromEntries(Object.entries(timing).filter(([, value]) => value !== undefined))),
         payload: deepFreeze(structuredClone(checked.payload)),
@@ -57,7 +56,7 @@ export function isScheduleDefinition(value) {
 export function scheduleEntryOf(schedule) {
     const { lane, key, timing, payload, labels, catchUp, overlap, jitter } = schedule;
 
-    return entryOf(checkSchedule(lane, { key, timing, payload, labels, catchUp, overlap, jitter }), lane);
+    return entryOf(checkSchedule({ lane, key, timing, payload, labels, catchUp, overlap, jitter }), lane);
 }
 
 /**

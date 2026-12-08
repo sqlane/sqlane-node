@@ -18,7 +18,7 @@ import { checkJobsBulk } from './helpers/jobs_bulk_checks.js';
 import { checkScheduleWrites } from './helpers/schedule_write_checks.js';
 import { checkJobsRead } from './helpers/jobs_read_checks.js';
 import { checkForwardAndProgress, checkReplyEnd, checkReplyEnqueue } from './helpers/reply_checks.js';
-import { checkSchemaChanges, SCHEMA_CHANGES } from './helpers/schema_checks.js';
+import { checkSchemaChanges, checkSchemaNotReady, SCHEMA_CHANGES, SCHEMA_NOT_READY } from './helpers/schema_checks.js';
 import { checkStartTimes } from './helpers/start_time_checks.js';
 import { handle, testLane, runnerOf } from '../support/runners.js';
 
@@ -160,6 +160,17 @@ describe.each([
         await expect(checkSchemaChanges(sqlane, p)).resolves.toStrictEqual(SCHEMA_CHANGES);
     });
 
+    test('without the tables: enqueue, in a transaction too, and jobs.get reject with a SchemaNotReadyError, the error '
+        + 'of the driver as its cause', async () => {
+        const { sqlane } = await freshSqlane();
+
+        await expect(checkSchemaNotReady(
+            sqlane,
+            db,
+            func => db.transaction(tx => func(tx)),
+        )).resolves.toStrictEqual(SCHEMA_NOT_READY);
+    });
+
     test('the start time of a run: the event, JobInfo, JobRecord and its slots agree', async () => {
         const { sqlane, p, events } = await freshSqlane();
 
@@ -233,17 +244,17 @@ describe.each([
         const { sqlane, p } = await freshSqlane();
 
         await db.transaction(async (tx) => {
-            await expect(sqlane.enqueue(tx, testLane('ping'), { n: 1 }, { dedupeKey: 'a' }))
+            await expect(sqlane.enqueue({ connection: tx, lane: testLane('ping'), payload: { n: 1 }, dedupeKey: 'a' }))
                 .resolves.toStrictEqual({ id: 'ping:a', created: true });
             await expect(statuses(p)).resolves.toStrictEqual([]);
         });
         await expect(db.transaction(async (tx) => {
-            await sqlane.enqueue(tx, testLane('ping'), { n: 2 }, { dedupeKey: 'b' });
+            await sqlane.enqueue({ connection: tx, lane: testLane('ping'), payload: { n: 2 }, dedupeKey: 'b' });
             throw new Error('rollback');
         })).rejects.toThrow('rollback');
 
         await expect(statuses(p)).resolves.toStrictEqual(['pending']);
-        await expect(sqlane.enqueue(db, testLane('ping'), { n: 3 }, { dedupeKey: 'a' })).resolves.toMatchObject({ created: false });
+        await expect(sqlane.enqueue({ connection: db, lane: testLane('ping'), payload: { n: 3 }, dedupeKey: 'a' })).resolves.toMatchObject({ created: false });
     });
 
     test('a nested transaction rolls back with the outer one; a database: a transaction of its own', async () => {
@@ -251,11 +262,11 @@ describe.each([
 
         await expect(db.transaction(async (outer) => {
             await outer.transaction(async (/** @type {DrizzleConnection} */ inner) => {
-                await sqlane.enqueue(inner, testLane('ping'), {}, { dedupeKey: 'rolled_back' });
+                await sqlane.enqueue({ connection: inner, lane: testLane('ping'), payload: {}, dedupeKey: 'rolled_back' });
             });
             throw new Error('outer rollback');
         })).rejects.toThrow('outer rollback');
-        await sqlane.enqueueMany(db, testLane('ping'), [{ payload: { n: 1 } }, { payload: { n: 2 } }]);
+        await sqlane.enqueueMany({ connection: db, lane: testLane('ping'), jobs: [{ payload: { n: 1 } }, { payload: { n: 2 } }] });
 
         await expect(statuses(p)).resolves.toStrictEqual(['pending', 'pending']);
     });
@@ -285,8 +296,12 @@ describe.each([
         runnerOf(sqlane).mount([handle(reportFailed, ({ payload }) => {
             failures.push(payload.job.lane);
         })]);
-        await sqlane.enqueueMany(db, report, [{ payload: { id: 1 } }, { payload: { id: 1 } }]);
-        await sqlane.enqueue(db, failing, {});
+        await sqlane.enqueueMany({
+            connection: db,
+            lane: report,
+            jobs: [{ payload: { id: 1 } }, { payload: { id: 1 } }],
+        });
+        await sqlane.enqueue({ connection: db, lane: failing, payload: {} });
 
         await expect(runnerOf(sqlane).drain({ includeDelayed: true }))
             .resolves.toStrictEqual({ completed: 3, retried: 1, failed: 1 });
@@ -305,7 +320,7 @@ describe.each([
         await runnerOf(worker).start();
         await sleep(200);
         await db.transaction(async (tx) => {
-            await producer.enqueue(tx, testLane('ping'), {});
+            await producer.enqueue({ connection: tx, lane: testLane('ping'), payload: {} });
         });
 
         const committedAt = Date.now();

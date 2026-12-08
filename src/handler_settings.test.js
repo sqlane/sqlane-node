@@ -14,11 +14,11 @@ const withKeys = defineLane({ name: 'with_keys', globalConcurrencyLimits: () => 
 
 /**
  * @param {Partial<import('./types.js').SqlaneOptions<any>>} [options]
- * @param {import('./types.js').RunnerOptions} [runnerOptions]
+ * @param {Omit<import('./types.js').RunnerOptions, 'sqlane'>} [runnerOptions]
  * @returns {import('./sqlane.js').Runner}
  */
 function runnerWith(options = {}, runnerOptions = {}) {
-    return createRunner(createSqlane({ adapter, ...options }), { localMaxConcurrency: 10, ...runnerOptions });
+    return createRunner({ sqlane: createSqlane({ adapter, ...options }), localMaxConcurrency: 10, ...runnerOptions });
 }
 
 const noop = () => {};
@@ -30,27 +30,31 @@ test.each([
     ['two limits with one name and different maxes', () => {
         const runner = runnerWith();
 
-        runner.mount([defineHandler(a, noop, { localConcurrencyLimits: [heavy] })]);
-        runner.mount([defineHandler(b, noop, {
+        runner.mount([defineHandler({ lane: a, handler: noop, localConcurrencyLimits: [heavy] })]);
+        runner.mount([defineHandler({
+            lane: b,
+            handler: noop,
             localConcurrencyLimits: [defineConcurrencyLimit({ name: 'heavy', max: 3 })],
         })]);
     }, 'the concurrency limit "heavy" has the max 3 here and 2 in another handler'],
     ['two rate limits with one name and different settings', () => {
         const runner = runnerWith();
 
-        runner.mount([defineHandler(a, noop, { localRateLimits: [defineRateLimit({ name: 'disk', max: 10, per: '1s' })] })]);
-        runner.mount([defineHandler(b, noop, {
+        runner.mount([defineHandler({ lane: a, handler: noop, localRateLimits: [defineRateLimit({ name: 'disk', max: 10, per: '1s' })] })]);
+        runner.mount([defineHandler({
+            lane: b,
+            handler: noop,
             localRateLimits: [defineRateLimit({ name: 'disk', max: 10, per: '1s', burst: 5 })],
         })]);
     }, 'the rate limit "disk" has max 10 per 1000 ms, burst 5 here and max 10 per 1000 ms, burst 1 in another '
     + 'handler'],
-    ['a definition with global limits without a timeout', () => runnerWith().mount([defineHandler(withKeys, noop)]),
+    ['a definition with global limits without a timeout', () => runnerWith().mount([defineHandler({ lane: withKeys, handler: noop })]),
         'needs a timeout'],
     ['a lane mounted twice', () => {
         const runner = runnerWith();
 
-        runner.mount([defineHandler(a, noop)]);
-        runner.mount([defineHandler(a, noop)]);
+        runner.mount([defineHandler({ lane: a, handler: noop })]);
+        runner.mount([defineHandler({ lane: a, handler: noop })]);
     }, 'the lane "a" is handled here already'],
     ['concurrency', () => createSqlane(/** @type {any} */ ({ adapter, concurrency: 5 })),
         'createSqlane: unknown options: concurrency'],
@@ -63,9 +67,11 @@ test('one limit shared by several handlers; limits with one name and one max are
     const runner = runnerWith();
 
     expect(() => {
-        runner.mount([defineHandler(a, noop, { localConcurrencyLimits: [heavy], fairShareWeight: 2 })]);
-        runner.mount([defineHandler(b, noop, { localConcurrencyLimits: [heavy] })]);
-        runner.mount([defineHandler(defineLane({ name: 'c' }), noop, {
+        runner.mount([defineHandler({ lane: a, handler: noop, localConcurrencyLimits: [heavy], fairShareWeight: 2 })]);
+        runner.mount([defineHandler({ lane: b, handler: noop, localConcurrencyLimits: [heavy] })]);
+        runner.mount([defineHandler({
+            lane: defineLane({ name: 'c' }),
+            handler: noop,
             localConcurrencyLimits: [defineConcurrencyLimit({ name: 'heavy', max: 2 })],
         })]);
     }).not.toThrow();
@@ -96,7 +102,7 @@ test('start() accepts a local limit above the cap of the runner: the lower one a
     const runner = runnerWith({}, { localMaxConcurrency: 2 });
     const wide = defineConcurrencyLimit({ name: 'wide', max: 20 });
 
-    runner.mount([defineHandler(a, noop, { localConcurrencyLimits: [wide] })]);
+    runner.mount([defineHandler({ lane: a, handler: noop, localConcurrencyLimits: [wide] })]);
 
     // The dispatcher fails on the fake adapter: it reports the error and goes on, until close()
     await expect(runner.start()).resolves.toBeUndefined();
@@ -106,6 +112,6 @@ test('start() accepts a local limit above the cap of the runner: the lower one a
 test('a definition with global limits takes its timeout from the definition or the defaults', () => {
     const timed = defineLane({ name: 'k', globalConcurrencyLimits: () => [], timeout: '1m' });
 
-    expect(() => runnerWith().mount([defineHandler(timed, noop)])).not.toThrow();
-    expect(() => runnerWith({ defaults: { timeout: '1m' } }).mount([defineHandler(withKeys, noop)])).not.toThrow();
+    expect(() => runnerWith().mount([defineHandler({ lane: timed, handler: noop })])).not.toThrow();
+    expect(() => runnerWith({ defaults: { timeout: '1m' } }).mount([defineHandler({ lane: withKeys, handler: noop })])).not.toThrow();
 });

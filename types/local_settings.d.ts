@@ -9,6 +9,6 @@ export declare function isLaneDefinition(value: unknown): value is import('./typ
  * Checks `fairShareWeight`, `localConcurrencyLimits` and `localRateLimits`.
  * @param {Record<string, unknown>} options
  * @param {string} where
- * @returns {import('./types.js').HandlerOptions} The settings that are set, with frozen copies of the limits.
+ * @returns {import('./types.js').HandlerSettings} The settings that are set, with frozen copies of the limits.
  */
-export declare function checkLocalSettings(options: Record<string, unknown>, where: string): import('./types.js').HandlerOptions;
+export declare function checkLocalSettings(options: Record<string, unknown>, where: string): import('./types.js').HandlerSettings;

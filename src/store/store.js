@@ -1,5 +1,5 @@
 // The store: the SQL of one dialect, bound to an adapter and a table prefix.
-import { readGroupStats } from './group_stats.js';
+import { readFairGroupStats } from './group_stats.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { getJob, listJobs } from './job_reads.js';
 import { getSchedule, listSchedules } from './schedule_reads.js';
@@ -314,10 +314,10 @@ const ALL_SWEEP_PARTS = { lingers: true, orphans: true, blocked: true };
  * @property {(params: import('./job_reads.js').ListParams) => Promise<{ jobs: import('../types.js').JobRecord[],
  *     last: { enqueuedAtMs: number, id: string } | null }>} listJobs A plain read, no lock.
  * @property {(params: import('./key_stats.js').KeyStatsParams)
- *     => Promise<import('../types.js').KeyStatsPage>} keyStats One statement on the queue's pool, no lock.
- * @property {(params: import('./group_stats.js').GroupStatsParams)
- *     => Promise<import('../types.js').GroupStatsPage>} groupStats One statement on the queue's pool, no lock. Needs
- *     `0011_fair_groups`.
+ *     => Promise<import('../types.js').JobKeyStatsResult>} keyStats One statement on the queue's pool, no lock.
+ * @property {(params: import('./group_stats.js').FairGroupStatsParams)
+ *     => Promise<import('../types.js').LaneFairGroupStatsResult>} fairGroupStats One statement on the queue's pool, no
+ *     lock. Needs `0011_fair_groups`.
  * @property {(entries: import('../schedule.js').ScheduleEntry[], now: () => number)
  *     => Promise<ScheduleRead>} registerSchedules Reads the rows, inserts the missing ones, writes the definition
  *     copies that differ, inserts the missing coverage rows: 3 or 4 statements per 500.
@@ -667,7 +667,7 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
         foldEnds: (limit, after) => inQueue(executor => foldEnds({ executor, family, p }, { limit, after })),
         deleteOrphanEnds: limit => inQueue(executor => deleteOrphanEnds({ executor, family, p }, { limit })),
         makeDue: lanes => inQueue(executor => final.makeDue(executor, p, lanes)),
-        groupStats: params => readGroupStats(adapter.queue, family, p, params),
+        fairGroupStats: params => readFairGroupStats(adapter.queue, family, p, params),
         getStats: () => final.getStats(adapter.queue, p),
         getJob: id => getJob(adapter.queue, family, p, id),
         listJobs: params => listJobs(adapter.queue, family, p, params),

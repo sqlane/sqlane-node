@@ -2,25 +2,60 @@
 // sqlane: its database, its hint and its events. See docs/design.md.
 import { isScheduleDefinition } from './define_schedule.js';
 import { parseDuration } from './duration.js';
-import { ClosedError, ConfigError, InvalidOptionsError } from './errors.js';
+import { ClosedError, ConfigError, InvalidParamsError, InvalidStateError, SchemaNotReadyError } from './errors.js';
+import { scheduleOf } from './global_pauses.js';
+import { isLaneDefinition } from './local_settings.js';
 import { createMounts } from './mounts.js';
 import { createRegistry } from './registry.js';
 import { createRunner as createWorker } from './runner.js';
 import { createScheduleFiring } from './schedule_firing.js';
 import { createScheduler } from './scheduler.js';
-import { internalsOf } from './sqlane_internals.js';
+import { internalsOf, isSqlane } from './sqlane_internals.js';
 import { recordedIds } from './store/schema_reads.js';
 import { isMissingTableError } from './transient_error.js';
 import { checkedLaneName } from './lane_names.js';
-import { checkInteger, checkObject, isPlainObject, NAME_REGEXP } from './validate.js';
+import {
+    checkInteger,
+    checkNoExtraArguments,
+    checkObject,
+    isPlainObject,
+    NAME_REGEXP,
+    warnCloseParams,
+} from './validate.js';
 
 /** @typedef {import('./sqlane.js').Runner} Runner */
 /** @typedef {import('./sqlane.js').Mount} Mount */
 /** @typedef {import('./types.js').RunnerOptions} RunnerOptions */
-/** @typedef {import('./types.js').LaneRunStatus} LaneRunStatus */
-/** @typedef {import('./types.js').ScheduleRunStatus} ScheduleRunStatus */
 
-const RUNNER_OPTION_NAMES = ['localMaxConcurrency', 'logger'];
+const RUNNER_OPTION_NAMES = ['sqlane', 'localMaxConcurrency', 'logger'];
+// The one-object form of each method of the runner that takes params, for the error of another form
+const ONE_OBJECT = {
+    pauseLocally: 'takes one object: pauseLocally({ lane })',
+    resumeLocally: 'takes one object: resumeLocally({ lane })',
+    getLaneStatus: 'takes one object: getLaneStatus({ lane })',
+    getScheduleStatus: 'takes one object: getScheduleStatus({ schedule })',
+};
+
+/**
+ * The params of a method of the runner: one object with the allowed keys. Not an object, a lane or schedule definition
+ * passed bare (`pauseLocally(lane)`), an object with a `name` and none of the keys (a lane-like object passed bare), or
+ * more arguments: an `InvalidParamsError` that names the one-object form.
+ * @param {keyof typeof ONE_OBJECT} method
+ * @param {unknown} params
+ * @param {number} extra The count of the arguments after the params.
+ * @param {readonly string[]} names The keys of the params.
+ * @returns {Record<string, unknown>}
+ */
+function runnerParamsOf(method, params, extra, names) {
+    const where = `${method}()`;
+
+    if (extra > 0 || !isPlainObject(params) || isLaneDefinition(params) || isScheduleDefinition(params)
+        || (typeof params.name === 'string' && !names.some(name => name in params))) {
+        throw new InvalidParamsError(`${where}: ${ONE_OBJECT[method]}`);
+    }
+
+    return checkObject(params, names, 'params', { where, ErrorClass: InvalidParamsError });
+}
 
 /**
  * The migrations that the runner needs, in order: the claims and the scheduler read the table and column of
@@ -34,8 +69,8 @@ const REQUIRED_MIGRATIONS = ['0010_pause', '0012_replies', '0013_progress', '001
  * Reads the records of the migrations: the required ones must be there.
  * @param {import('./sqlane_internals.js').SqlaneInternals} core
  * @param {string} where The caller, for the errors.
- * @returns {Promise<void>} Rejects with a `ConfigError` that names the first missing required one, or with the error
- *     of the read.
+ * @returns {Promise<void>} Rejects with a `SchemaNotReadyError` (`missing_migrations`) that names the missing table or
+ *     the first missing required one, or with the error of the read.
  */
 async function checkMigrations(core, where) {
     const p = core.tablePrefix;
@@ -45,7 +80,8 @@ async function checkMigrations(core, where) {
         recorded = await recordedIds(core.adapter.queue, p);
     } catch (error) {
         if (isMissingTableError(error)) {
-            throw new ConfigError(`${where}: the table ${p}migrations is missing: run schema.migrate()`, {
+            throw new SchemaNotReadyError(`${where}: the table ${p}migrations is missing: run schema.migrate()`, {
+                reason: 'missing_migrations',
                 cause: error,
             });
         }
@@ -56,7 +92,9 @@ async function checkMigrations(core, where) {
     const missing = REQUIRED_MIGRATIONS.find(id => !recorded.has(id));
 
     if (missing) {
-        throw new ConfigError(`${where}: the migration ${missing} is not applied: run schema.migrate()`);
+        throw new SchemaNotReadyError(`${where}: the migration ${missing} is not applied: run schema.migrate()`, {
+            reason: 'missing_migrations',
+        });
     }
 }
 
@@ -66,8 +104,8 @@ async function checkMigrations(core, where) {
  * @param {{ localMaxConcurrency: number, logger: import('./types.js').Logger | undefined }} options
  * @returns {{ mounts: import('./mounts.js').Mounts, worker: ReturnType<typeof createWorker>,
  *     registry: import('./registry.js').Registry, scheduler: import('./scheduler.js').Scheduler,
- *     scheduleFiring: import('./schedule_firing.js').ScheduleFiring,
- *     start: () => Promise<void>, close: (options?: import('./types.js').CloseOptions) => Promise<void>,
+ *     scheduleFiring: import('./schedule_firing.js').DatabaseFirings,
+ *     start: () => Promise<void>, close: (options?: import('./types.js').CloseParams, extra?: number) => Promise<void>,
  *     checkDrain: () => Promise<void>, isStarting: () => boolean, isDraining: () => boolean }} `isStarting`: a
  *     start() runs, its check of the server or its registration. `checkDrain`: the check of the migrations of
  *     drain(), during which `isDraining`.
@@ -75,7 +113,7 @@ async function checkMigrations(core, where) {
 function buildRunner(core, { localMaxConcurrency, logger }) {
     const { store, defaults, hintChannel, testTimings } = core;
     const registry = createRegistry({ defaultTimeoutMs: defaults.timeoutMs });
-    /** @type {import('./schedule_firing.js').ScheduleFiring | null} Set below: the worker routes its hints to it */
+    /** @type {import('./schedule_firing.js').DatabaseFirings | null} Set below: the worker routes its hints to it */
     let firing = null;
     const worker = createWorker({
         store,
@@ -169,7 +207,7 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
         try {
             await checkStart();
         } catch (error) {
-            if (error instanceof ConfigError) {
+            if (error instanceof ConfigError || error instanceof SchemaNotReadyError) {
                 throw error;
             }
 
@@ -201,7 +239,8 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
         if (serverCheck) {
             const check = serverCheck;
 
-            // The dispatcher runs it before its first turn, again until it passes; never after a ConfigError
+            // The dispatcher runs it before its first turn, again until it passes; never after a ConfigError or a
+            // SchemaNotReadyError
             await worker.start({
                 serverCheck: async () => {
                     await check();
@@ -254,10 +293,15 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
     /**
      * The worker closes at once: mounts and start() then throw, and the deadline counts from the call. The scheduler
      * stops in parallel, and a pending registration of start() ends first.
-     * @param {import('./types.js').CloseOptions} [closeOptions]
+     * @param {import('./types.js').CloseParams} [closeOptions]
+     * @param {number} [extra] The count of the arguments after the options. They, unknown keys and options that are
+     *     not an object get a warning on each call, as an invalid option gets; close() never rejects because
+     *     of its params.
      * @returns {Promise<void>}
      */
-    function close(closeOptions) {
+    function close(closeOptions, extra = 0) {
+        warnCloseParams(logger, closeOptions, extra);
+
         closePromise ??= (async () => {
             const workerClosed = worker.close(closeOptions);
 
@@ -278,7 +322,7 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
      */
     async function checkDrain() {
         if (drainChecking) {
-            throw new ConfigError('drain() runs without start(), and one at a time');
+            throw new InvalidStateError('drain() runs without start(), and one at a time');
         }
 
         drainChecking = true;
@@ -322,17 +366,25 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
 /**
  * Creates the runner of this process over a sqlane: it runs the handlers and fires the schedules that it mounts, in
  * `start()` (production) or `drain()` (tests). One runner per sqlane. Its events go to the `onEvent` of the sqlane.
- * @param {import('./types.js').Sqlane<any>} sqlane The sqlane, from `createSqlane()`: its database, hint and events.
- * @param {RunnerOptions} [options] `localMaxConcurrency` (default 10), `logger` (default: the sqlane's).
+ * @param {RunnerOptions} options `sqlane` (required): the sqlane, from `createSqlane()`: its database, hint and events.
+ *     `localMaxConcurrency` (default 10), `logger` (default: the sqlane's).
  * @returns {Runner}
  */
-export function createRunner(sqlane, options = {}) {
+export function createRunner(options) {
     const where = 'createRunner()';
-    const core = internalsOf(sqlane, where);
+
+    // Not a rest parameter: it would show in the declared signature. A positional call, (sqlane, options?), throws; a
+    // sqlane of another copy of the package is told apart by its enqueue
+    if (arguments.length > 1 || !isPlainObject(options) || isSqlane(options)
+        || (typeof (/** @type {Record<string, unknown>} */ (options)).enqueue === 'function' && !('sqlane' in options))) {
+        throw new ConfigError(`${where}: takes one object: createRunner({ sqlane, … })`);
+    }
+
     const scope = { where, ErrorClass: ConfigError };
 
     checkObject(options, RUNNER_OPTION_NAMES, 'options', scope);
 
+    const core = internalsOf(options.sqlane, where);
     const { localMaxConcurrency = 10, logger = core.logger } = options;
 
     checkInteger(localMaxConcurrency, '"localMaxConcurrency"', scope);
@@ -354,7 +406,7 @@ export function createRunner(sqlane, options = {}) {
         }
 
         if (isDraining()) {
-            throw new ConfigError(`${method} during drain(): mount and unmount before drain() or after it`);
+            throw new InvalidStateError(`${method} during drain(): mount and unmount before drain() or after it`);
         }
     }
 
@@ -366,7 +418,10 @@ export function createRunner(sqlane, options = {}) {
             const handle = mounts.mount(parts);
 
             return Object.freeze({
-                unmount: () => {
+                // A setup call: ConfigError
+                unmount: (/** @type {unknown[]} */ ...extra) => {
+                    checkNoExtraArguments(extra.length, 'unmount(): takes no argument', ConfigError);
+
                     if (!worker.isClosed()) {
                         checkMountable('unmount()');
                     }
@@ -375,46 +430,59 @@ export function createRunner(sqlane, options = {}) {
                 },
             });
         },
-        pauseLocally: (lane) => {
-            worker.pauseLocally(checkedLaneName(lane, 'pauseLocally()'));
-        },
-        resumeLocally: (lane) => {
-            worker.resumeLocally(checkedLaneName(lane, 'resumeLocally()'));
-        },
-        getStatus: /** @type {Runner['getStatus']} */ (/** @type {unknown} */ ((
-            /** @type {unknown} */ target,
-        ) => {
-            if (isScheduleDefinition(target)) {
-                const id = `${target.lane.name}:${target.key}`;
+        pauseLocally: (params, ...extra) => {
+            const { lane } = runnerParamsOf('pauseLocally', params, extra.length, ['lane']);
 
-                return { mounted: scheduler.has(id) };
+            worker.pauseLocally(checkedLaneName(lane, 'pauseLocally()', '"lane"'));
+        },
+        resumeLocally: (params, ...extra) => {
+            const { lane } = runnerParamsOf('resumeLocally', params, extra.length, ['lane']);
+
+            worker.resumeLocally(checkedLaneName(lane, 'resumeLocally()', '"lane"'));
+        },
+        getLaneStatus: (params, ...extra) => {
+            const { lane } = runnerParamsOf('getLaneStatus', params, extra.length, ['lane']);
+            const name = isPlainObject(lane) ? lane.name : lane;
+
+            if (typeof name !== 'string') {
+                throw new InvalidParamsError('getLaneStatus(): "lane" must be a lane definition or a name');
             }
 
             // A name that no lane can have: not mounted (a typo)
-            const name = isPlainObject(target) ? target.name : target;
-
-            if (typeof name !== 'string') {
-                throw new InvalidOptionsError('getStatus(): the lane must be a lane definition or a name');
-            }
-
             return {
                 mounted: NAME_REGEXP.test(name) && registry.getEntry(name) !== undefined,
                 pausedLocally: worker.isPausedLocally(name),
                 running: registry.runningOf(name),
-                fairGroups: worker.claimsByGroup(name),
+                claimsByFairGroup: worker.claimsByGroup(name),
                 firesDatabaseSchedules: scheduleFiring.firesLane(name),
             };
-        })),
-        start: async () => {
+        },
+        getScheduleStatus: (params, ...extra) => {
+            const { schedule } = runnerParamsOf('getScheduleStatus', params, extra.length, ['schedule']);
+
+            // A database-defined schedule is never mounted: getLaneStatus() shows its firing
+            return { mounted: scheduler.has(scheduleOf(schedule, 'getScheduleStatus()').id) };
+        },
+        start: async (...extra) => {
+            checkNoExtraArguments(extra.length, 'start(): takes no argument', InvalidParamsError);
+
             if (isDraining()) {
-                throw new ConfigError('start() during drain(): start the runner after drain()');
+                throw new InvalidStateError('start() during drain(): start the runner after drain()');
             }
 
             return built.start();
         },
-        drain: async (drainOptions) => {
+        drain: async (drainOptions = {}, ...extra) => {
+            checkNoExtraArguments(extra.length, 'drain(): takes one object: drain({ timeout, includeDelayed })',
+                InvalidParamsError);
+            // One object: an unknown key throws, `undefined` too
+            checkObject(drainOptions, ['timeout', 'includeDelayed'], 'params', {
+                where: 'drain()',
+                ErrorClass: InvalidParamsError,
+            });
+
             if (worker.isStarted() || built.isStarting()) {
-                throw new ConfigError('drain() after start(): drain() is for tests, without start()');
+                throw new InvalidStateError('drain() after start(): drain() is for tests, without start()');
             }
 
             // The errors of drain() itself first: the read of the migrations comes after them
@@ -422,15 +490,15 @@ export function createRunner(sqlane, options = {}) {
                 throw new ClosedError('drain() after close()');
             }
 
-            if (parseDuration(drainOptions?.timeout ?? '10s') === null) {
-                throw new InvalidOptionsError('drain(): "timeout" must be a duration');
+            if (parseDuration(drainOptions.timeout ?? '10s') === null) {
+                throw new InvalidParamsError('drain(): "timeout" must be a duration');
             }
 
             await built.checkDrain();
 
             return worker.drain(drainOptions);
         },
-        close: built.close,
+        close: (closeOptions, ...extra) => built.close(closeOptions, extra.length),
     };
 
     return Object.freeze(runner);

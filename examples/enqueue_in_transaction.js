@@ -12,7 +12,10 @@ export async function orderReport(reportId) {
     return db.transaction(async (tx) => {
         await tx.insert(reports).values({ id: reportId, status: 'ordered' }).onConflictDoNothing();
 
-        const { created } = await sqlane.enqueue(tx, buildReport, { reportId }, {
+        const { created } = await sqlane.enqueue({
+            connection: tx,
+            lane: buildReport,
+            payload: { reportId },
             dedupeKey: reportId, // one job per report while its row exists
             delay: '10s',
         });
@@ -27,10 +30,14 @@ export async function orderReport(reportId) {
  * @returns {Promise<number>} The jobs added.
  */
 export async function sendNewsletter(emails) {
-    const results = await sqlane.enqueueMany(db, sendEmail, emails.map(email => ({
-        payload: { to: email, template: 'newsletter' },
-        options: { dedupeKey: `newsletter-2026-11:${email}` },
-    })));
+    const results = await sqlane.enqueueMany({
+        connection: db,
+        lane: sendEmail,
+        jobs: emails.map(email => ({
+            payload: { to: email, template: 'newsletter' },
+            dedupeKey: `newsletter-2026-11:${email}`,
+        })),
+    });
 
     return results.filter(result => result.created).length;
 }

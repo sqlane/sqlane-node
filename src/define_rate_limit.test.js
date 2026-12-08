@@ -89,3 +89,11 @@ test.each([
     expect(() => defineRateLimit(/** @type {any} */ (options))).toThrow(ConfigError);
     expect(() => defineRateLimit(/** @type {any} */ (options))).toThrow(message);
 });
+
+test('more arguments than the options: a ConfigError that names the one-object form', () => {
+    const call = /** @type {(...args: unknown[]) => unknown} */ (defineRateLimit);
+
+    expect(() => call({ name: 'a', max: 1, per: '1s' }, {})).toThrow(new ConfigError(
+        'defineRateLimit(): takes one object: defineRateLimit({ name, max, per, burst })',
+    ));
+});

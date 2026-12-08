@@ -15,14 +15,7 @@ const LABEL_NAME_REGEXP = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const MAX_LABEL_VALUE_LENGTH = 128;
 // oxlint-disable-next-line no-control-regex -- control characters are what it finds
 const CONTROL_REGEXP = /[\u0000-\u001F\u007F-\u009F]/;
-const OPTION_NAMES = ['key', 'timing', 'payload', 'labels', 'catchUp', 'overlap', 'jitter'];
-/** The options of `defineSchedule()` in 10.x: a hint to the new shape */
-const OLD_OPTION_NAMES = new Map([
-    ['cron', 'timing: { cron, timeZone }'],
-    ['timezone', 'timing: { cron, timeZone }'],
-    ['every', 'timing: { every }'],
-    ['missed', 'catchUp: \'latest\' | \'none\''],
-]);
+const OPTION_NAMES = ['lane', 'key', 'timing', 'payload', 'labels', 'catchUp', 'overlap', 'jitter'];
 
 /**
  * A field of a schedule that is not valid.
@@ -192,28 +185,19 @@ export function definitionHashOf({ cron, timeZone, everyMs, payloadJson, labelsJ
  */
 
 /**
- * Checks the options of `defineSchedule()`.
- * @param {unknown} lane
- * @param {unknown} options
+ * Checks the options of `defineSchedule()`: an object (the caller rejects a bare lane).
+ * @param {Record<string, unknown>} options
  * @returns {CheckedSchedule}
  */
-export function checkSchedule(lane, options) {
+export function checkSchedule(options) {
+    const { lane } = options;
     const name = isPlainObject(lane) && typeof lane.name === 'string' ? lane.name : '';
     const where = `defineSchedule(${JSON.stringify(name)})`;
-
-    if (!NAME_REGEXP.test(name)) {
-        throw new ConfigError(`${where}: the lane must be a lane definition, from defineLane()`);
-    }
-
-    if (isPlainObject(options)) {
-        const old = Object.keys(options).find(option => OLD_OPTION_NAMES.has(option));
-
-        if (old) {
-            throw new ConfigError(`${where}: unknown option "${old}": use ${OLD_OPTION_NAMES.get(old)}`);
-        }
-    }
-
     const given = checkObject(options, OPTION_NAMES, 'options', { where, ErrorClass: ConfigError });
+
+    if (!NAME_REGEXP.test(name) || !Object.isFrozen(lane)) {
+        throw new ConfigError(`${where}: "lane" must be a lane definition, from defineLane()`);
+    }
     const { key, catchUp = 'latest', overlap = 'allow', labels = {} } = given;
     /**
      * @param {FieldProblem} problem
@@ -266,10 +250,15 @@ export function checkSchedule(lane, options) {
         fail(jitter.problem);
     }
 
+    // Required for every lane, typed or not
+    if (given.payload === undefined) {
+        throw new ConfigError(`${where}: "payload" is required: pass {} for none`);
+    }
+
     let payloadJson;
 
     try {
-        payloadJson = serializePayload(given.payload === undefined ? {} : given.payload, Infinity, where);
+        payloadJson = serializePayload(given.payload, Infinity, where);
     } catch (error) {
         throw new ConfigError(/** @type {Error} */ (error).message, { cause: error });
     }

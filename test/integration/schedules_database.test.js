@@ -6,8 +6,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, inject, test, vi } fr
 import {
     createSqlane,
     defineLane,
-    defineScheduleFiring,
-    InvalidOptionsError,
+    defineDatabaseScheduleFiring,
+    InvalidParamsError,
     InvalidScheduleError,
     ScheduleAlreadyExistsError,
     ScheduleDefinedInCodeError,
@@ -133,7 +133,7 @@ async function rowsOf(p) {
 /**
  * @param {string} key
  * @param {Record<string, unknown>} [fields]
- * @returns {import('../../src/types.js').ScheduleItem<any>}
+ * @returns {import('../../src/types.js').ScheduleOptions<any>}
  */
 function item(key, fields = {}) {
     return /** @type {any} */ ({ lane: report, key, timing: { every: '1h' }, payload: { key }, ...fields });
@@ -375,14 +375,14 @@ describe('create and createMany', () => {
         expect(results[1].nextScheduledAt).toBeNull();
     });
 
-    test('the shape of a call: InvalidOptionsError before any statement', async () => {
+    test('the shape of a call: InvalidParamsError before any statement', async () => {
         const { sqlane } = await freshSqlane();
         const many = Array.from({ length: 1001 }, (_, index) => item(`k${index}`));
 
         await expect(sqlane.schedules.createMany({ connection: testAdapter.pool, schedules: many }))
             .rejects.toThrow('schedules.createMany: "schedules" takes 1 to 1000 schedules, got 1001: write them in chunks of 1000');
         await expect(sqlane.schedules.create(/** @type {any} */ ({ schedule: item('a') })))
-            .rejects.toThrow(InvalidOptionsError);
+            .rejects.toThrow(InvalidParamsError);
         await expect(sqlane.schedules.create(/** @type {any} */ ({ connection: undefined, schedule: item('a') })))
             .rejects.toThrow('"connection" is required');
         await expect(sqlane.schedules.create(/** @type {any} */ ({ connection: testAdapter.pool, schedule: item('a'),
@@ -509,7 +509,7 @@ describe('a refused call writes nothing and leaves the caller\'s transaction usa
         ['InvalidScheduleError of a stored field', InvalidScheduleError, (/** @type {Sqlane} */ sqlane,
             /** @type {any} */ connection) => sqlane.schedules.update({ connection,
             schedule: { lane: report, key: 'a', timing: { every: '1m' } } })],
-        ['InvalidOptionsError', InvalidOptionsError, (/** @type {Sqlane} */ sqlane, /** @type {any} */ connection) =>
+        ['InvalidParamsError', InvalidParamsError, (/** @type {Sqlane} */ sqlane, /** @type {any} */ connection) =>
             sqlane.schedules.createMany({ connection, schedules: [item('n'), item('n')] })],
     ])('%s', async (_name, ErrorClass, call) => {
         const { sqlane, p } = await freshSqlane();
@@ -619,7 +619,7 @@ describe('the fire of database-defined schedules', () => {
         runner.mount([handle(report, async (/** @type {any} */ job) => {
             payloads.push(job.payload);
         })]);
-        expect(runner.getStatus(report).firesDatabaseSchedules).toBe(true);
+        expect(runner.getLaneStatus({ lane: report }).firesDatabaseSchedules).toBe(true);
         await runner.start();
         await sqlane.schedules.create({ connection: testAdapter.pool, schedule: item('a', { timing: { every: '1s' } }) });
         await waitFor(() => payloads.length >= 1);
@@ -635,7 +635,7 @@ describe('the fire of database-defined schedules', () => {
         });
     });
 
-    test('defineScheduleFiring alone fires them, its jobs left to the runners of the lane; another lane does not',
+    test('defineDatabaseScheduleFiring alone fires them, its jobs left to the runners of the lane; another lane does not',
         async () => {
             const { sqlane, p } = await freshSqlane();
             const other = defineLane({ name: 'other' });
@@ -647,11 +647,12 @@ describe('the fire of database-defined schedules', () => {
                 schedule: item('a', { timing: { every: '1s' } }) });
             await sleep(1500);
             await expect(jobIds(p)).resolves.toStrictEqual([]);
-            expect(runner.getStatus(report).firesDatabaseSchedules).toBe(false);
+            expect(runner.getLaneStatus({ lane: report }).firesDatabaseSchedules).toBe(false);
 
-            const firing = runner.mount([defineScheduleFiring(report)]);
+            const firing = runner.mount([defineDatabaseScheduleFiring({ lane: report })]);
 
-            expect(runner.getStatus(report)).toMatchObject({ mounted: false, firesDatabaseSchedules: true });
+            expect(runner.getLaneStatus({ lane: report }))
+                .toMatchObject({ mounted: false, firesDatabaseSchedules: true });
             await waitFor(async () => (await jobIds(p)).length >= 1);
             firing.unmount();
             await expect(query(`SELECT status FROM ${p}jobs`)).resolves.toMatchObject([{ status: 'pending' }]);
@@ -724,7 +725,7 @@ describe('the fire of database-defined schedules', () => {
         expect(new Set(firedKeys(events))).toStrictEqual(new Set(['good']));
         expect(errorOperations(events)).toStrictEqual([]);
         expect(events.find(({ type }) => type === 'schedule_job_not_added')).toMatchObject({
-            lane: 'report', scheduleKey: 'bad', failedTriesInARow: 1, error: { name: 'InvalidOptionsError' },
+            lane: 'report', scheduleKey: 'bad', failedTriesInARow: 1, error: { name: 'InvalidParamsError' },
         });
     });
 
@@ -744,7 +745,7 @@ describe('the fire of database-defined schedules', () => {
         const before = await query(`SELECT ${epochMs('fire_at')} AS fire_ms FROM ${p}schedules
             WHERE id IN (${unreadable.map(() => '?').join(', ')}) ORDER BY id`, unreadable);
 
-        runner.mount([defineScheduleFiring(report)]);
+        runner.mount([defineDatabaseScheduleFiring({ lane: report })]);
         await runner.start();
         await waitFor(() => firedKeys(events).length === 150, 15_000);
         expect(firedKeys(events).filter(key => Number(key.slice(1)) < 150)).toStrictEqual([]);
@@ -797,7 +798,7 @@ async function insertDatabaseRows(p, lanes, count, due) {
 }
 
 /**
- * The row of a code-defined schedule, as a runner of 10.x left it: no definition stored.
+ * The row of a code-defined schedule whose definition no runner has stored.
  * @param {string} p
  * @param {string} lane
  * @param {string} key
@@ -896,7 +897,7 @@ describe('the cost of the reads of the firing', () => {
 
         const runner = runnerOf(sqlane);
 
-        runner.mount(['big', ...lanes].map(lane => defineScheduleFiring(defineLane({ name: lane }))));
+        runner.mount(['big', ...lanes].map(lane => defineDatabaseScheduleFiring({ lane: defineLane({ name: lane }) })));
         await runner.start();
         await waitFor(() => statements.some(isLockDue));
         await runner.close();

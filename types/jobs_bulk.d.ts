@@ -17,7 +17,10 @@ export type BulkCall = {
     ids: string[] | null;
     filter: import('./store/job_writes.js').Filter | null;
     mode: 'atomic' | 'batches';
-    strict: boolean;
+    /**
+     * `'throw'`: an ignored id rejects the call, which changes nothing.
+     */
+    ifIgnored: 'report' | 'throw';
     includeAffectedJobIds: boolean;
     budget: 'reset' | 'one_more';
     connection: unknown;
@@ -32,7 +35,7 @@ export type BulkCall = {
  * @property {string[] | null} ids The distinct ids, in the order of their first appearance. Null: a filter.
  * @property {import('./store/job_writes.js').Filter | null} filter
  * @property {'atomic' | 'batches'} mode
- * @property {boolean} strict
+ * @property {'report' | 'throw'} ifIgnored `'throw'`: an ignored id rejects the call, which changes nothing.
  * @property {boolean} includeAffectedJobIds
  * @property {'reset' | 'one_more'} budget
  * @property {unknown} connection
@@ -41,9 +44,9 @@ export type BulkCall = {
 /**
  * @param {Operation} operation
  * @param {unknown} params `{ connection, jobIds | matching, ... }`, or `{ mode: 'batches', matching, ... }`.
- * @param {number} [extra] The count of the arguments after the params: the (selector, options) form of 10.x.
+ * @param {number} [extra] The count of the arguments after the params: a positional (selector, options) call.
  * @returns {BulkCall}
- * @throws {InvalidOptionsError}
+ * @throws {InvalidParamsError}
  */
 export declare function checkBulk(operation: Operation, params: unknown, extra?: number): BulkCall;
 export type RefusedReply = {
@@ -88,8 +91,8 @@ export type BulkDeps = {
      * Never rejects.
      */
     unblockKeys: (keys: string[]) => Promise<void>;
-    emit: (event: import('./types.js').EmittedEvent) => void;
-    reportError: (operation: string, error: unknown) => void;
+    emit: (event: import('./internal_types.js').EmittedEvent) => void;
+    reportError: (operation: import('./types.js').ErrorOperation, error: unknown) => void;
     logger: import('./types.js').Logger | undefined;
     notifyChannel: string | null;
 };
@@ -130,8 +133,8 @@ export type WaitingCancel = {
  * @property {string} tablePrefix
  * @property {(lane: string, committed: boolean) => void} wakeFor
  * @property {(keys: string[]) => Promise<void>} unblockKeys Never rejects.
- * @property {(event: import('./types.js').EmittedEvent) => void} emit
- * @property {(operation: string, error: unknown) => void} reportError
+ * @property {(event: import('./internal_types.js').EmittedEvent) => void} emit
+ * @property {(operation: import('./types.js').ErrorOperation, error: unknown) => void} reportError
  * @property {import('./types.js').Logger | undefined} logger
  * @property {string | null} notifyChannel
  */

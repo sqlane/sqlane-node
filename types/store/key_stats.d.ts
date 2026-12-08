@@ -5,11 +5,19 @@ export type KeyStats = import('../types.js').KeyStats;
 /** The blocked jobs that a key counts: one more is read, and means more */
 export declare const BLOCKED_CAP = 1000;
 export type KeyStatsParams = {
-    limit: number;
+    /**
+     * The most keys returned.
+     */
+    top: number;
     /**
      * Null: every type.
      */
     type: 'concurrency' | 'rate' | null;
+    /**
+     * Only the keys of the limits of this name (of `type`, else of both types); null:
+     * every limit.
+     */
+    limitName: string | null;
     orderBy: 'blocked' | 'held';
 };
 export type Dialect = {
@@ -58,9 +66,9 @@ export type Dialect = {
      */
     debtUs: string;
     /**
-     * The placeholder of the limit.
+     * The placeholder of the n-th parameter (from 1), in the order of the text.
      */
-    limitParam: string;
+    param: (n: number) => string;
 };
 /**
  * A row of the statement as `KeyStats`.
@@ -74,6 +82,17 @@ export declare function toKeyStats(row: Record<string, unknown>): KeyStats;
  * @param {'mysql' | 'postgres'} family
  * @param {string} p
  * @param {KeyStatsParams} params
- * @returns {Promise<import('../types.js').KeyStatsPage>}
+ * @returns {Promise<import('../types.js').JobKeyStatsResult>}
  */
-export declare function keyStats(executor: Executor, family: 'mysql' | 'postgres', p: string, params: KeyStatsParams): Promise<import('../types.js').KeyStatsPage>;
+export declare function keyStats(executor: Executor, family: 'mysql' | 'postgres', p: string, params: KeyStatsParams): Promise<import('../types.js').JobKeyStatsResult>;
+/**
+ * The statement of `keyStats` and its parameters (exported for the tests of its text).
+ * @param {'mysql' | 'postgres'} family
+ * @param {string} p
+ * @param {KeyStatsParams} params
+ * @returns {{ sql: string, values: unknown[] }}
+ */
+export declare function keyStatsSqlOf(family: 'mysql' | 'postgres', p: string, params: KeyStatsParams): {
+    sql: string;
+    values: unknown[];
+};

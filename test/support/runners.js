@@ -15,14 +15,14 @@ const lanes = new Map();
 /**
  * The runner of the instance: created at the first call, with the options of that call.
  * @param {import('../../src/types.js').Sqlane<any>} sqlane
- * @param {import('../../src/types.js').RunnerOptions} [options]
+ * @param {Omit<import('../../src/types.js').RunnerOptions, 'sqlane'>} [options]
  * @returns {import('../../src/sqlane.js').Runner}
  */
 export function runnerOf(sqlane, options) {
     let runner = runners.get(sqlane);
 
     if (!runner) {
-        runner = createRunner(sqlane, options);
+        runner = createRunner({ sqlane, ...options });
         runners.set(sqlane, runner);
     }
 
@@ -57,11 +57,11 @@ function laneOf(given) {
  * A handler of a lane: a definition, or the name of a lane of the tests.
  * @param {LaneDefinition | string} given
  * @param {import('../../src/types.js').Handler} handler
- * @param {import('../../src/types.js').HandlerOptions} [options]
+ * @param {import('../../src/types.js').HandlerSettings} [options]
  * @returns {import('../../src/types.js').LaneHandler}
  */
 export function handle(given, handler, options) {
-    return defineHandler(laneOf(given), handler, options);
+    return defineHandler({ lane: laneOf(given), handler, ...options });
 }
 
 /**
@@ -76,5 +76,6 @@ export function schedule(given, options) {
     const timing = rest.timing ?? Object.fromEntries(Object.entries({ cron, timeZone, every })
         .filter(([, value]) => value !== undefined));
 
-    return defineSchedule(laneOf(given), /** @type {any} */ ({ key: 'k', ...rest, timing }));
+    // A payload is required: {} unless the options give one
+    return defineSchedule(/** @type {any} */ ({ lane: laneOf(given), key: 'k', payload: {}, ...rest, timing }));
 }
