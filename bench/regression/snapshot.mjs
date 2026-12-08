@@ -12,7 +12,7 @@ import { createPool } from 'mysql2/promise';
 import { Pool } from 'pg';
 import { TEST_DATABASES } from '../../test/support/databases.js';
 import { statsServer } from '../lib/db_stats.mjs';
-import { SCENARIOS } from './scenarios.mjs';
+import { SCENARIOS, runnerOf } from './scenarios.mjs';
 
 const HERE = import.meta.dirname;
 const SNAPSHOT = join(HERE, 'snapshot.json');
@@ -80,11 +80,10 @@ function matches(expected, actual) {
 /**
  * @param {import('../../test/support/databases.js').TestDatabase} database
  * @param {import('../lib/db_stats.mjs').StatsServer} stats
- * @param {string} adminUrl
  * @param {import('./scenarios.mjs').Scenario} scenario
  * @returns {Promise<{ counts: Counts, byStatement: import('../lib/db_stats.mjs').StatementStats['byStatement'] }>}
  */
-async function runScenario(database, stats, adminUrl, scenario) {
+async function runScenario(database, stats, scenario) {
     const name = `snapshot_${scenario.name}`;
     const url = await stats.createDatabase(name);
     /** @type {any} */
@@ -104,7 +103,9 @@ async function runScenario(database, stats, adminUrl, scenario) {
             lib,
             pool,
             create: options => lib.createSqlane({ adapter, ...options }),
-            createRunner: lib.createRunner,
+            createRunner: (/** @type {any} */ sqlane, /** @type {Record<string, unknown> | undefined} */ options) => (
+                runnerOf(lib, sqlane, options)
+            ),
             measure: async (func) => {
                 await stats.reset(name);
                 await func();
@@ -177,7 +178,7 @@ for (const database of databases) {
             const results = [];
 
             for (let run = 0; run < runs; run++) {
-                results.push(await runScenario(database, stats, adminUrl, scenario));
+                results.push(await runScenario(database, stats, scenario));
             }
 
             const range = rangeOf(results.map(result => result.counts));

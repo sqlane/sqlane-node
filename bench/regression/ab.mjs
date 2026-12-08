@@ -229,7 +229,7 @@ const SCENARIOS = [
         ],
         per: 'replied',
         align: 'poll',
-        // An export of 11.0, as replies
+        // The export that the replies need
         requires: 'JobRemovedError',
     },
     {
@@ -525,7 +525,7 @@ async function runScenario(lane, scenario, { variant, src, attempt }) {
 
     // The setup's DDL leaves work to the server's background processes: a checkpoint, InnoDB's purge and dirty pages.
     // In the window, it would count as the cost of the scenario (an idle worker's second cost 30% more on MySQL after
-    // the migrations of 6.0). A clean restart does it all first
+    // the migrations). A clean restart does it all first
     await restartLane(lane);
 
     /** @type {Child[]} */
