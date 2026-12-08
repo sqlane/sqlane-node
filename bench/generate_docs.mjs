@@ -1475,7 +1475,10 @@ function conditions() {
     const machine = machineName(perf) ?? 'unknown machine';
     const runDays = [...new Set([dates.perf, throughputRows.length && dates.throughput, dates.cron].filter(Boolean)
         .map(day))];
-    const versions = LIBS.map(({ id, name, versionName }) => `${versionName ?? name} ${versionOf(id)}`);
+    // sqlane: the checkout of the run, which the date names; its package.json version is the last release, not the code
+    const versions = LIBS.map(({ id, name, versionName }) => (id === 'sqlane'
+        ? `sqlane (measured on ${runDays.join(' and ')})`
+        : `${versionName ?? name} ${versionOf(id)}`));
     const parallel = [...new Set([machines.perf.parallel, machines.cron.parallel])];
     const latency = perf.latency
         ? `${perf.latency.oneWayMs} ms each way on the container's loopback (netem), so each round trip between a `
