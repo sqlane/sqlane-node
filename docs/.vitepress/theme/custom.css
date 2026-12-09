@@ -71,6 +71,21 @@ html:not(.dark) .vp-code span {
     .VPDoc.has-aside .container .content .content-container {
         max-width: 860px;
     }
+
+    /* 100 columns of code (WIDTH of scripts/check_doc_blocks.js) fit the 784 px column of 1440 px without scrolling:
+       13 px code (100 columns of a 0.6 em font: 780 px), and a block takes 24 px of the margin on each side, so that
+       its text lines up with the prose. Not a block in a tip, whose box would not hold it. In a list, the indent leaves
+       about 97 columns. */
+    .VPDoc.has-aside .vp-doc div[class*='language-'] {
+        --vp-code-font-size: 13px;
+    }
+
+    .VPDoc.has-aside .vp-doc > div > :is(div[class*='language-'], .vp-code-group),
+    .VPDoc.has-aside .vp-doc > div > details > :is(div[class*='language-'], .vp-code-group),
+    .VPDoc.has-aside .vp-doc > div > :is(ul, ol) > li > div[class*='language-'] {
+        margin-right: -24px;
+        margin-left: -24px;
+    }
 }
 
 /* On wider screens, an identifier in a table cell stays on one line (`@sqlane/core/adapter-mysql2`): the table scrolls
