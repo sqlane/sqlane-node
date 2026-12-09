@@ -379,6 +379,7 @@ const config = {
             { text: 'Quick start', link: '/quick-start' },
             { text: 'API', link: '/api' },
             { text: 'Adapters', link: '/adapters' },
+            { text: 'Troubleshooting', link: '/guides/troubleshooting' },
             { text: `Upgrade to ${major}`, link: `/migrations/${major}` },
             {
                 text: 'More',
@@ -404,6 +405,13 @@ const config = {
             {
                 text: 'Learn',
                 items: [{ text: 'Glossary', link: '/learn/glossary' }],
+            },
+            {
+                text: 'Guides',
+                items: [
+                    { text: 'Troubleshooting', link: '/guides/troubleshooting' },
+                    { text: 'Production checklist', link: '/guides/production-checklist' },
+                ],
             },
             {
                 text: 'Reference',
