@@ -4333,43 +4333,14 @@ await Promise.all([publisher.quit(), subscriber.quit()]);
 ## Errors
 
 Every error sqlane creates is a `SqlaneError` with a stable `code`. All classes are exported from `@sqlane/core`.
-
-| Class                          | `code`                      | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ------------------------------ | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ConfigError`                  | `CONFIG`                    | A configuration to fix in code: an option of [`createSqlane`](#createsqlane), [`createRunner`](#createrunner), a definition, [`runner.mount`](#runnermount) or an adapter is invalid, or `createSqlane` or `unmount()` gets an argument that it does not take; a positional setup call (`createRunner(sqlane)`, `defineHandler(lane, fn)`, `defineSchedule(lane, options)`), whose message names the object form; the database server fails its check (dialect, version, `sql_mode`); a second runner for one sqlane; tables under the prefix that sqlane did not create, in [`schema.drop`](#sqlaneschemadrop). Also the `error` of an `error` event when a [backoff function](#a-backoff-function) returns an invalid value, or a code-defined schedule that a database-defined one shadows. |
-| `InvalidParamsError`           | `INVALID_PARAMS`            | An argument of a call that is not a setup call is invalid: `enqueue`, `enqueueMany`, `forwardReply`, a method of `sqlane.jobs`, `.lanes`, `.schedules` or `.schema`, a runner's `start`, `drain`, `pauseLocally`, `resumeLocally`, `getLaneStatus` or `getScheduleStatus`, [`nextScheduledTimes`](#nextscheduledtimes) or [`backoffDelay`](#backoffdelay). This includes a `connection`, such as one that is not an EntityManager for [`mikroOrmAdapter`](adapters.md#mikroorm), an unknown key of the params, also one set to `undefined`, and an argument after the params object (or any argument of a call that takes none, such as `lanes.stats()`). `close` never throws for its params: it logs a warning.                                                                              |
-| `PayloadTooLargeError`         | `PAYLOAD_TOO_LARGE`         | An enqueued payload's JSON exceeds `maxPayloadBytes`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `InvalidConcurrencyLimitError` | `INVALID_CONCURRENCY_LIMIT` | A global concurrency limit or limit key is invalid, or a job has more than 10 concurrency limit keys.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `InvalidRateLimitError`        | `INVALID_RATE_LIMIT`        | A global rate limit is invalid, a job has more than 10 limit keys in all, or `new RateLimitedError()` gets invalid options or a message that is not a string.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `InvalidStateError`            | `INVALID_STATE`             | A call that the lifecycle state of the sqlane instance or the runner does not allow, such as `start()` during [`runner.drain`](#runnerdrain); the closed state is its subclass `ClosedError`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `ClosedError`                  | `CLOSED`                    | `start`, `drain` or `mount` after [`runner.close`](#runnerclose), or `createRunner` or a schema change after [`sqlane.close`](#sqlaneclose). An `InvalidStateError`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `SchemaNotReadyError`          | `SCHEMA_NOT_READY`          | sqlane's own tables or recorded migrations are not what the call needs; `reason` tells which (see the notes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `DrainTimeoutError`            | `DRAIN_TIMEOUT`             | [`runner.drain`](#runnerdrain) passes its `timeout`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `MigrationLockTimeoutError`    | `MIGRATION_LOCK_TIMEOUT`    | [`schema.migrate`](#sqlaneschemamigrate), [`rollback`](#sqlaneschemarollback) or [`drop`](#sqlaneschemadrop) waits past `lockTimeout` for its lock.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `IgnoredJobsError`             | `IGNORED_JOBS`              | A [bulk `sqlane.jobs` method](#sqlanejobsretry-rerun-cancel-and-remove) with `ifIgnored: 'throw'` would ignore some ids; nothing changes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `JobTimeoutError`              | `JOB_TIMEOUT`               | An attempt passes the lane's `timeout`: aborts the [`signal`](#the-handler-context) and fails the attempt.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `ShutdownError`                | `SHUTDOWN`                  | [`runner.close`](#runnerclose) reaches its deadline with the handler running: aborts its `signal`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `LeaseLostError`               | `LEASE_LOST`                | The runner cannot renew the lease in time: aborts the handler's `signal`; [`forwardReply()`](#forwardreply) rejects with it when the run no longer owns its job.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `MissingPayloadError`          | `MISSING_PAYLOAD`           | The job's payload is missing: the job fails for good.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `JobCancelledError`            | `JOB_CANCELLED`             | The `lastError` of a job that [`jobs.cancel`](#sqlanejobscancel) cancelled.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `JobRemovedError`              | `JOB_REMOVED`               | The reply error of a waiting job that [`jobs.remove`](#sqlanejobsremove) deleted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `InvalidResultError`           | `INVALID_RESULT`            | A handler's return value is not JSON, or larger than `maxPayloadBytes`, or a `ForwardedReply` that this run did not make, for a job with a reply address: the job completes, and replies this error.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `FatalJobError`                | `FATAL_JOB`                 | Thrown by your handler to fail the job at once; see [How a handler ends](#how-a-handler-ends).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `RetryJobError`                | `RETRY_JOB`                 | Thrown by your handler to retry after its own `delay` instead of the backoff.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `InvalidScheduleError`         | `INVALID_SCHEDULE`          | A schedule item of a [`sqlane.schedules` write](#sqlaneschedulescreate-and-createmany) is invalid, or a timing of [`nextScheduledTimes`](#nextscheduledtimes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `ScheduleAlreadyExistsError`   | `SCHEDULE_ALREADY_EXISTS`   | [`schedules.create`](#sqlaneschedulescreate-and-createmany) with `ifExists: 'throw'` found keys. Nothing written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `ScheduleNotFoundError`        | `SCHEDULE_NOT_FOUND`        | [`schedules.update`](#sqlaneschedulesupdate-and-updatemany), `pause`, `resume` or `remove` with `ifNotFound: 'throw'`, or `runNow`, found no schedule with a key. Nothing written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `ScheduleDefinedInCodeError`   | `SCHEDULE_DEFINED_IN_CODE`  | `schedules.upsert` or `update` of a key of a code-defined schedule, or `remove` of one without `allowCodeDefined`. Nothing written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `RateLimitedError`             | `RATE_LIMITED`              | Thrown by your handler when the other side limits the rate: the job waits for its rate limit, using no attempt. `new RateLimitedError(message, { retryAfter, limit?, cause? })`, or without the `message`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+Each class below has its cause and what to do. [Troubleshooting](guides/troubleshooting.md) has the checks for the
+errors whose cause takes a diagnosis.
 
 Each method lists the errors it throws. Other database and driver errors pass through unchanged.
 
-An unknown key has one message form: `<call>: unknown <what>: <keys>`, such as `drain(): unknown params: deadline`,
-`pgAdapter: unknown options: prepared` or `schedules.create: unknown fields of a schedule: bogus`. In a field of
-`invalidFields`, the form is `has unknown fields: <keys>`. [`close`](#runnerclose) logs a warning instead:
-`sqlane: close(): unknown params: <keys>`.
+### `SqlaneError`
 
-**`SqlaneError`.** The base class of all the classes above; it extends `Error`.
+The base class of all the classes below; it extends `Error`.
 
 | Field   | Type              | Description                                                                              |
 | ------- | ----------------- | ---------------------------------------------------------------------------------------- |
@@ -4377,15 +4348,10 @@ An unknown key has one message form: `<call>: unknown <what>: <keys>`, such as `
 | `name`  | `string`          | Such as `'ConfigError'`.                                                                 |
 | `cause` | `unknown`         | The cause passed to the constructor, if any.                                             |
 
-`SqlaneErrorCode`, exported from `@sqlane/core`, is the union of the codes in the table above. It may grow in a minor
-release: keep a `default` branch when you switch on it. The constructor of `SqlaneError` takes a `SqlaneErrorCode` too.
+`SqlaneErrorCode`, exported from `@sqlane/core`, is the union of the codes of the classes below. It may grow in a
+minor release: keep a `default` branch when you switch on it. The constructor of `SqlaneError` takes a
+`SqlaneErrorCode` too.
 
-Extra fields: `SchemaNotReadyError.reason` (`SchemaNotReadyReason`: `'missing_migrations'` or `'unknown_migrations'`; it
-may grow in a minor release), `InvalidScheduleError.invalidFields` (`{ itemIndex, key, field, message }[]`),
-`ScheduleAlreadyExistsError.schedules` (`{ lane, key, definedIn }[]`), `ScheduleNotFoundError.schedules` and
-`ScheduleDefinedInCodeError.schedules` (`{ lane, key }[]`), `IgnoredJobsError.ignoredJobs` (the jobs the call would
-have ignored, as its result lists them), `RetryJobError.delay` (the wait before the next attempt), `RateLimitedError.limit` and `retryAfter` (the rate limit
-the handler named, if any, and the wait it asked for), and `FatalJobError.details` (the structured data, as given).
 The options of the constructors are exported as `<Class>Options`: `SchemaNotReadyErrorOptions`,
 `RateLimitedErrorOptions`, `IgnoredJobsErrorOptions`, `FatalJobErrorOptions`, `RetryJobErrorOptions`,
 `InvalidScheduleErrorOptions`, `ScheduleAlreadyExistsErrorOptions`, `ScheduleNotFoundErrorOptions` and
@@ -4393,24 +4359,14 @@ The options of the constructors are exported as `<Class>Options`: `SchemaNotRead
 
 **Notes**
 
-- **`InvalidStateError` cases.** The fix is the order of the calls: `start()`, `mount()` or `unmount()` during
-  [`runner.drain`](#runnerdrain); `drain()` after `start()` or during another drain;
-  [`schema.rollback`](#sqlaneschemarollback) or [`drop`](#sqlaneschemadrop) while this instance's runner is started,
-  starting or draining.
-- **`SchemaNotReadyError` reasons.** `'missing_migrations'`: a table, column, index or required migration is missing;
-  run [`schema.migrate`](#sqlaneschemamigrate). [`runner.start`](#runnerstart), [`drain`](#runnerdrain) and every
-  call that reads or writes sqlane's tables throw it, with the driver's error as `cause`. `'unknown_migrations'`: a
-  newer version migrated the database, and [`schema.rollback`](#sqlaneschemarollback) or
-  [`drop`](#sqlaneschemadrop) cannot proceed without that version.
-- **Behind or ahead.** A table or column that a newer major dropped is `'missing_migrations'` too: the driver's error
-  cannot tell "behind" from "ahead";
-  [`getMigrationStatus().unknownApplied`](#a-database-that-a-newer-version-migrated) can.
 - **Checking an error.** Use `instanceof` with the exported class, or compare `code`; both work for every class. A
   `ClosedError` is also an `InvalidStateError`.
+- **An unknown key** has one message form: `<call>: unknown <what>: <keys>`, such as `drain(): unknown params:
+  deadline`, `pgAdapter: unknown options: prepared` or `schedules.create: unknown fields of a schedule: bogus`. In a
+  field of `invalidFields`, the form is `has unknown fields: <keys>`. [`close`](#runnerclose) logs a warning instead:
+  `sqlane: close(): unknown params: <keys>`.
 - **Errors of a job.** `JobTimeoutError`, `ShutdownError` and `LeaseLostError` reach your handler as `signal.reason`.
   A job's `lastError` is a plain [`JobError`](#jobrecord-and-joberror): check its `name`.
-- **`JobCancelledError` in a handler.** Throwing it is an ordinary failure: the job is retried or fails as usual. The
-  same holds for `JobRemovedError` and `InvalidResultError`.
 - **In a reply.** A reply's `error` is a `JobError`: its `name` tells `JobCancelledError`, `JobRemovedError` and
   `InvalidResultError` apart from a handler's error.
 
@@ -4429,6 +4385,237 @@ try {
     }
 }
 ```
+
+### `ConfigError`
+
+<a id="config"></a>Code `CONFIG`. A configuration to fix in code, or a database server that fails its check:
+
+- an option of [`createSqlane`](#createsqlane), [`createRunner`](#createrunner), a definition,
+  [`runner.mount`](#runnermount) or an adapter is invalid, or `createSqlane` or `unmount()` gets an argument that it
+  does not take;
+- a positional setup call (`createRunner(sqlane)`, `defineHandler(lane, fn)`, `defineSchedule(lane, options)`), whose
+  message names the object form;
+- a second runner for one sqlane instance;
+- the database server fails its [check](adapters.md#the-dialect-and-the-server-check): dialect, version or `sql_mode`;
+- tables under the prefix that sqlane did not create, in [`schema.drop`](#sqlaneschemadrop).
+
+It is also the `error` of an `error` [event](#events) when a [backoff function](#a-backoff-function) returns an
+invalid value, or when a database-defined schedule shadows a code-defined one.
+
+**What to do.** Fix the option or the call that the message names. For the server check, see
+[`ConfigError` at migrate or start](guides/troubleshooting.md#configerror-at-migrate-or-start-the-server-check).
+
+### `InvalidParamsError`
+
+<a id="invalid_params"></a>Code `INVALID_PARAMS`. An argument of a call that is not a setup call is invalid:
+`enqueue`, `enqueueMany`, `forwardReply`, a method of `sqlane.jobs`, `.lanes`, `.schedules` or `.schema`, a runner's
+`start`, `drain`, `pauseLocally`, `resumeLocally`, `getLaneStatus` or `getScheduleStatus`,
+[`nextScheduledTimes`](#nextscheduledtimes) or [`backoffDelay`](#backoffdelay). This includes:
+
+- a `connection` of the wrong kind, such as one that is not an EntityManager for
+  [`mikroOrmAdapter`](adapters.md#mikroorm);
+- an unknown key of the params, also one set to `undefined`;
+- an argument after the params object, or any argument of a call that takes none, such as `lanes.stats()`.
+
+`close` never throws for its params: it logs a warning.
+
+**What to do.** Fix the argument that the message names. The method's Errors table lists each case.
+
+### `PayloadTooLargeError`
+
+<a id="payload_too_large"></a>Code `PAYLOAD_TOO_LARGE`. An enqueued payload's JSON exceeds `maxPayloadBytes`.
+
+**What to do.** Store the large data in a table of yours and pass its id, or raise `maxPayloadBytes` of
+[`createSqlane`](#createsqlane).
+
+### `InvalidConcurrencyLimitError`
+
+<a id="invalid_concurrency_limit"></a>Code `INVALID_CONCURRENCY_LIMIT`. A global concurrency limit or limit key is
+invalid, or a job has more than 10 concurrency limit keys.
+
+**What to do.** Fix the definition or the key that the message names; see
+[`defineConcurrencyLimit`](#defineconcurrencylimit).
+
+### `InvalidRateLimitError`
+
+<a id="invalid_rate_limit"></a>Code `INVALID_RATE_LIMIT`. A global rate limit is invalid, a job has more than 10 limit
+keys in all, or `new RateLimitedError()` gets invalid options or a message that is not a string.
+
+**What to do.** Fix the definition or the options that the message names; see [`defineRateLimit`](#defineratelimit)
+and [`RateLimitedError`](#ratelimitederror).
+
+### `InvalidStateError`
+
+<a id="invalid_state"></a>Code `INVALID_STATE`. A call that the lifecycle state of the sqlane instance or the runner
+does not allow. The closed state is its subclass [`ClosedError`](#closederror). The cases:
+
+- `start()`, `mount()` or `unmount()` during [`runner.drain`](#runnerdrain);
+- `drain()` after `start()`, or during another drain;
+- [`schema.rollback`](#sqlaneschemarollback) or [`drop`](#sqlaneschemadrop) while this instance's runner is started,
+  starting or draining.
+
+**What to do.** Change the order of the calls: a runner either drains (tests, scripts) or starts (workers).
+
+### `ClosedError`
+
+<a id="closed"></a>Code `CLOSED`. `start`, `drain` or `mount` after [`runner.close`](#runnerclose), or `createRunner`
+or a schema change after [`sqlane.close`](#sqlaneclose). An `InvalidStateError`.
+
+**What to do.** Close at shutdown only. To run jobs again, create a new sqlane instance and its runner.
+
+### `SchemaNotReadyError`
+
+<a id="schema_not_ready"></a>Code `SCHEMA_NOT_READY`. sqlane's own tables or recorded migrations are not what the call
+needs. Its `reason` (`SchemaNotReadyReason`) tells which; it may grow in a minor release.
+
+- `'missing_migrations'`: a table, column, index or required migration is missing.
+  [`runner.start`](#runnerstart), [`drain`](#runnerdrain) and every call that reads or writes sqlane's tables throw
+  it, with the driver's error as `cause`.
+- `'unknown_migrations'`: a newer version migrated the database, and [`schema.rollback`](#sqlaneschemarollback) or
+  [`drop`](#sqlaneschemadrop) cannot proceed without that version.
+
+A table or column that a newer major dropped is `'missing_migrations'` too: the driver's error cannot tell "behind"
+from "ahead". [`getMigrationStatus().unknownApplied`](#a-database-that-a-newer-version-migrated) can.
+
+**What to do.** `'missing_migrations'`: run [`schema.migrate`](#sqlaneschemamigrate) at deploy, with the
+`tablePrefix` of the app. `'unknown_migrations'`: run the call with the newer version. See
+[`SchemaNotReadyError` at start or in a call](guides/troubleshooting.md#schemanotreadyerror-at-start-or-in-a-call).
+
+### `DrainTimeoutError`
+
+<a id="drain_timeout"></a>Code `DRAIN_TIMEOUT`. [`runner.drain`](#runnerdrain) passes its `timeout`.
+
+**What to do.** Look for a handler that does not settle, or for handlers that keep adding due jobs. Raise `timeout`
+if the jobs need longer.
+
+### `MigrationLockTimeoutError`
+
+<a id="migration_lock_timeout"></a>Code `MIGRATION_LOCK_TIMEOUT`. [`schema.migrate`](#sqlaneschemamigrate),
+[`rollback`](#sqlaneschemarollback) or [`drop`](#sqlaneschemadrop) waits past `lockTimeout` for its lock.
+
+**What to do.** Find the process that holds the lock; see
+[`MigrationLockTimeoutError` at migrate, rollback or drop](guides/troubleshooting.md#migrationlocktimeouterror-at-migrate-rollback-or-drop).
+
+### `IgnoredJobsError`
+
+<a id="ignored_jobs"></a>Code `IGNORED_JOBS`. A [bulk `sqlane.jobs` method](#sqlanejobsretry-rerun-cancel-and-remove)
+with `ifIgnored: 'throw'` would ignore some ids; nothing changes. `ignoredJobs` holds the jobs the call would have
+ignored, as its result lists them.
+
+**What to do.** Read `ignoredJobs`, then call again without those ids, or with `ifIgnored: 'report'`.
+
+### `JobTimeoutError`
+
+<a id="job_timeout"></a>Code `JOB_TIMEOUT`. An attempt passes the lane's `timeout`: sqlane aborts the
+[`signal`](#the-handler-context) with it and fails the attempt.
+
+**What to do.** Pass `signal` to the handler's I/O, so the handler ends at the timeout. Raise the lane's `timeout` if
+the work needs longer. See
+[Jobs are stuck past their timeout](guides/troubleshooting.md#jobs-are-stuck-past-their-timeout).
+
+### `ShutdownError`
+
+<a id="shutdown"></a>Code `SHUTDOWN`. [`runner.close`](#runnerclose) reaches its deadline with the handler running:
+sqlane aborts its `signal` with it.
+
+**What to do.** Pass `signal` to the handler's I/O. Set `deadline` and `exitsBy` to fit your platform's grace period.
+
+### `LeaseLostError`
+
+<a id="lease_lost"></a>Code `LEASE_LOST`. The runner cannot renew the lease in time: sqlane aborts the handler's
+`signal` with it. [`forwardReply()`](#forwardreply) rejects with it when the run no longer owns its job.
+
+**What to do.** See
+[`LeaseLostError` or `StalledError` in the logs](guides/troubleshooting.md#leaselosterror-or-stallederror-in-the-logs).
+
+### `MissingPayloadError`
+
+<a id="missing_payload"></a>Code `MISSING_PAYLOAD`. The job's payload is missing, such as after a manual change of the
+tables: the job fails for good.
+
+**What to do.** Enqueue the job again. Delete sqlane's rows only through [`jobs.remove`](#sqlanejobsremove).
+
+### `JobCancelledError`
+
+<a id="job_cancelled"></a>Code `JOB_CANCELLED`. The `lastError` of a job that [`jobs.cancel`](#sqlanejobscancel)
+cancelled.
+
+**What to do.** Nothing: it marks a cancelled job. Throwing it in a handler is an ordinary failure: the job is retried
+or fails as usual.
+
+### `JobRemovedError`
+
+<a id="job_removed"></a>Code `JOB_REMOVED`. The reply error of a waiting job that [`jobs.remove`](#sqlanejobsremove)
+deleted.
+
+**What to do.** Nothing: it marks a removed job in a reply. Throwing it in a handler is an ordinary failure.
+
+### `InvalidResultError`
+
+<a id="invalid_result"></a>Code `INVALID_RESULT`. For a job with a reply address: a handler's return value is not
+JSON, or is larger than `maxPayloadBytes`, or is a `ForwardedReply` that this run did not make. The job completes, and
+replies this error. See [How a handler ends](#how-a-handler-ends).
+
+**What to do.** Return a JSON value within `maxPayloadBytes`. Throwing it in a handler is an ordinary failure.
+
+### `FatalJobError`
+
+<a id="fatal_job"></a>Code `FATAL_JOB`. Thrown by your handler to fail the job at once. `details` holds the structured
+data, as given. See [How a handler ends](#how-a-handler-ends).
+
+**What to do.** Read the job's `lastError`. Once you fixed the cause, [`jobs.retry`](#sqlanejobsretry) runs it again.
+
+### `RetryJobError`
+
+<a id="retry_job"></a>Code `RETRY_JOB`. Thrown by your handler to retry after its own `delay` instead of the backoff.
+`delay` is the wait before the next attempt. See [How a handler ends](#how-a-handler-ends).
+
+**What to do.** Nothing: the job retries while attempts are left.
+
+### `InvalidScheduleError`
+
+<a id="invalid_schedule"></a>Code `INVALID_SCHEDULE`. A schedule item of a
+[`sqlane.schedules` write](#sqlaneschedulescreate-and-createmany) is invalid, or a timing of
+[`nextScheduledTimes`](#nextscheduledtimes). `invalidFields` lists each problem: `{ itemIndex, key, field, message }[]`.
+
+**What to do.** Fix the fields that `invalidFields` names.
+
+### `ScheduleAlreadyExistsError`
+
+<a id="schedule_already_exists"></a>Code `SCHEDULE_ALREADY_EXISTS`.
+[`schedules.create`](#sqlaneschedulescreate-and-createmany) with `ifExists: 'throw'` found keys. Nothing written.
+`schedules` lists them: `{ lane, key, definedIn }[]`.
+
+**What to do.** Use [`schedules.upsert`](#sqlaneschedulesupsert-and-upsertmany) to write them anyway, or
+`ifExists: 'keep'` to keep the stored ones.
+
+### `ScheduleNotFoundError`
+
+<a id="schedule_not_found"></a>Code `SCHEDULE_NOT_FOUND`.
+[`schedules.update`](#sqlaneschedulesupdate-and-updatemany), `pause`, `resume` or `remove` with
+`ifNotFound: 'throw'`, or `runNow`, found no schedule with a key. Nothing written. `schedules` lists the keys:
+`{ lane, key }[]`.
+
+**What to do.** Check the lane and key, or pass `ifNotFound: 'report'`.
+
+### `ScheduleDefinedInCodeError`
+
+<a id="schedule_defined_in_code"></a>Code `SCHEDULE_DEFINED_IN_CODE`. `schedules.upsert` or `update` of a key of a
+code-defined schedule, or `remove` of one without `allowCodeDefined`. Nothing written. `schedules` lists the keys:
+`{ lane, key }[]`.
+
+**What to do.** Change a code-defined schedule in its [`defineSchedule`](#defineschedule). To remove its row, pass
+`allowCodeDefined`.
+
+### `RateLimitedError`
+
+<a id="rate_limited"></a>Code `RATE_LIMITED`. Thrown by your handler when the other side limits the rate: the job
+waits for its rate limit, using no attempt. `new RateLimitedError(message, { retryAfter, limit?, cause? })`, or
+without the `message`. `limit` and `retryAfter` are the rate limit the handler named, if any, and the wait it asked
+for. See [How a handler ends](#how-a-handler-ends).
+
+**What to do.** Nothing: the job runs again once its rate limit allows it. If it waits long, see
+[Jobs stay blocked](guides/troubleshooting.md#jobs-stay-blocked).
 
 ## Events
 
@@ -4491,36 +4678,39 @@ have only their own.
 - `operation` (`ErrorOperation`, exported from `@sqlane/core`): what failed, one of the values below. A minor version
   may add values: give a `switch` on it a `default` branch.
 
-| `operation`                    | When                                                                                                                                                                                                                                                            |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `after_commit`                 | The work after the commit of a write failed: the wake, the hint or the unblock after an enqueue, a bulk jobs call, a schedules write, or a global pause or resume.                                                                                              |
-| `backoff`                      | A [backoff function](#a-backoff-function) threw or returned a value that is not a duration; the job retries after the default backoff.                                                                                                                          |
-| `delete_expired_jobs`          | The deletion of [expired jobs](#retention) failed; it runs again at its next interval.                                                                                                                                                                          |
-| `dispatch`                     | A claim turn of the runner failed; the next turn tries again.                                                                                                                                                                                                   |
-| `drain`                        | A claim round of [`drain()`](#runnerdrain) lost a race (a deadlock); the next round does the work again.                                                                                                                                                        |
-| `error_details`                | A `FatalJobError`'s `details` is not JSON or larger than 16 KiB; dropped.                                                                                                                                                                                       |
-| `failure_job`                  | The database refused the failure job of a failed job; a `failure_job_not_added` event comes too.                                                                                                                                                                |
-| `fold_schedule_ends`           | Recording the ends of the jobs of schedules failed; it is tried again soon.                                                                                                                                                                                     |
-| `hint_listen`                  | `Hint.subscribe` rejected at `start()`; the runner starts and polls.                                                                                                                                                                                            |
-| `hint_message`                 | Code that ran on a message of the [`hint`](#hint) threw.                                                                                                                                                                                                        |
-| `hint_publish`                 | `Hint.publish` rejected.                                                                                                                                                                                                                                        |
-| `hint_unsubscribe`             | The unsubscribe function of the hint rejected.                                                                                                                                                                                                                  |
-| `mark_timed_out`               | Writing the timeout of an attempt failed.                                                                                                                                                                                                                       |
-| `progress_value`               | `setProgress()` got a value that is not JSON or too large; dropped.                                                                                                                                                                                             |
-| `progress_write`               | A runner failed to write progress; it tries again at the next interval.                                                                                                                                                                                         |
-| `read_payloads`                | Reading the payloads of claimed jobs failed; the jobs are released.                                                                                                                                                                                             |
-| `recover_stale_jobs`           | The recovery of [stalled](#stalls) jobs failed; it runs again at its next interval.                                                                                                                                                                             |
-| `release`                      | Releasing claimed jobs failed: after `read_payloads`, or at [`runner.close`](#runnerclose).                                                                                                                                                                     |
-| `renew_leases`                 | Renewing the leases of running jobs failed or took too long.                                                                                                                                                                                                    |
-| `reply_job`                    | The database refused a reply job; a `reply_not_added` event comes too.                                                                                                                                                                                          |
-| `resume`                       | The unblock or the wake after [`lanes.resumeGlobally`](#sqlanelanespauseglobally-and-resumeglobally) failed.                                                                                                                                                    |
-| `run_job`                      | An unexpected error while running a job, outside the handler's own result.                                                                                                                                                                                      |
-| `schedule_defined_in_database` | A mounted schedule's lane and key belong to a database-defined schedule: the runner does not fire it.                                                                                                                                                           |
-| `schedule_fire`                | A runner failed to register or fire its schedules (a database error); it retries with a backoff. A job that sqlane refuses is a `schedule_job_not_added` event instead.                                                                                         |
-| `server_check`                 | The [server check](adapters.md#the-dialect-and-the-server-check) of `start()` could not run (the database is down) and runs again before the first claim; or it failed then, with a `ConfigError` or a `SchemaNotReadyError` (once; the runner claims nothing). |
-| `start_job`                    | Internal invariant: one claim returned a job twice; it runs once.                                                                                                                                                                                               |
-| `unblock`                      | Unblocking the jobs that waited on a key of a global limit failed.                                                                                                                                                                                              |
-| `write_result`                 | A runner failed to write a run's end (it retries for 10 minutes), or a `forwardReply` did not settle in time.                                                                                                                                                   |
+sqlane also logs each `error` event through its `logger`, at the level of the Log column. Most of these messages read
+`sqlane: <operation> failed`. An operation that runs again on its own needs you only when it keeps failing.
+
+| `operation`                    | Log     | When                                                                                                                                                                                                                                                            | What to do                                                                                                                  |
+| ------------------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `after_commit`                 | `warn`  | The work after the commit of a write failed: the wake, the hint or the unblock after an enqueue, a bulk jobs call, a schedules write, or a global pause or resume.                                                                                              | Nothing: runners find the jobs at their next poll. If it repeats, check the `hint`.                                         |
+| `backoff`                      | `warn`  | A [backoff function](#a-backoff-function) threw or returned a value that is not a duration; the job retries after the default backoff.                                                                                                                          | Fix the function: the `error` names the lane, the job and the value.                                                        |
+| `delete_expired_jobs`          | `error` | The deletion of [expired jobs](#retention) failed; it runs again at its next interval.                                                                                                                                                                          | If it repeats, check the database: finished jobs stay until a deletion succeeds.                                            |
+| `dispatch`                     | `error` | A claim turn of the runner failed; the next turn tries again.                                                                                                                                                                                                   | If it repeats, check the database and the queue's pool: this process starts no job.                                         |
+| `drain`                        | `error` | A claim round of [`drain()`](#runnerdrain) lost a race (a deadlock); the next round does the work again.                                                                                                                                                        | Nothing.                                                                                                                    |
+| `error_details`                | `warn`  | A `FatalJobError`'s `details` is not JSON or larger than 16 KiB; dropped.                                                                                                                                                                                       | Pass JSON details of at most 16 KiB.                                                                                        |
+| `failure_job`                  | `error` | The database refused the failure job of a failed job; a `failure_job_not_added` event comes too.                                                                                                                                                                | Read the `error`. The failed job keeps its `lastError`: add the failure job yourself if you need it.                        |
+| `fold_schedule_ends`           | `error` | Recording the ends of the jobs of schedules failed; it is tried again soon.                                                                                                                                                                                     | If it repeats, check the database: `lastJob` and `failedJobsInARow` lag.                                                    |
+| `hint_listen`                  | `error` | `Hint.subscribe` rejected at `start()`; the runner starts and polls.                                                                                                                                                                                            | Fix the hint service, then restart the process: until then, it finds jobs at each poll.                                     |
+| `hint_message`                 | `warn`  | Code that ran on a message of the [`hint`](#hint) threw.                                                                                                                                                                                                        | Report it as a bug, with the `error`.                                                                                       |
+| `hint_publish`                 | `warn`  | `Hint.publish` rejected.                                                                                                                                                                                                                                        | Check the hint service: other processes find the jobs at their next poll.                                                   |
+| `hint_unsubscribe`             | `warn`  | The unsubscribe function of the hint rejected.                                                                                                                                                                                                                  | Check your `Hint.subscribe`'s unsubscribe function.                                                                         |
+| `mark_timed_out`               | `error` | Writing the timeout of an attempt failed.                                                                                                                                                                                                                       | Nothing: the attempt still fails, but `stuck` does not count it.                                                            |
+| `progress_value`               | `warn`  | `setProgress()` got a value that is not JSON or too large; dropped.                                                                                                                                                                                             | Pass JSON within `maxProgressBytes`.                                                                                        |
+| `progress_write`               | `error` | A runner failed to write progress; it tries again at the next interval.                                                                                                                                                                                         | If it repeats, check the database.                                                                                          |
+| `read_payloads`                | `error` | Reading the payloads of claimed jobs failed; the jobs are released.                                                                                                                                                                                             | If it repeats, check the database.                                                                                          |
+| `recover_stale_jobs`           | `error` | The recovery of [stalled](#stalls) jobs failed; it runs again at its next interval.                                                                                                                                                                             | If it repeats, check the database: stalled jobs stay `running` until a recovery succeeds.                                   |
+| `release`                      | `error` | Releasing claimed jobs failed: after `read_payloads`, or at [`runner.close`](#runnerclose).                                                                                                                                                                     | Nothing: the jobs stall, and run again after their lease.                                                                   |
+| `renew_leases`                 | `error` | Renewing the leases of running jobs failed or took too long.                                                                                                                                                                                                    | See [`LeaseLostError` or `StalledError` in the logs](guides/troubleshooting.md#leaselosterror-or-stallederror-in-the-logs). |
+| `reply_job`                    | `warn`  | The database refused a reply job; a `reply_not_added` event comes too.                                                                                                                                                                                          | Read the `error`; the client gets no reply for this end.                                                                    |
+| `resume`                       | `warn`  | The unblock or the wake after [`lanes.resumeGlobally`](#sqlanelanespauseglobally-and-resumeglobally) failed.                                                                                                                                                    | Nothing: the stall recovery of a runner unblocks the jobs.                                                                  |
+| `run_job`                      | `error` | An unexpected error while running a job, outside the handler's own result.                                                                                                                                                                                      | Report it as a bug, with the `error`.                                                                                       |
+| `schedule_defined_in_database` | `error` | A mounted schedule's lane and key belong to a database-defined schedule: the runner does not fire it.                                                                                                                                                           | Remove one of the two: the `defineSchedule` from the mount, or the row with [`schedules.remove`](#sqlaneschedulesremove).   |
+| `schedule_fire`                | `error` | A runner failed to register or fire its schedules (a database error); it retries with a backoff. A job that sqlane refuses is a `schedule_job_not_added` event instead.                                                                                         | If it repeats, check the database. See [Schedules do not fire](guides/troubleshooting.md#schedules-do-not-fire).            |
+| `server_check`                 | `error` | The [server check](adapters.md#the-dialect-and-the-server-check) of `start()` could not run (the database is down) and runs again before the first claim; or it failed then, with a `ConfigError` or a `SchemaNotReadyError` (once; the runner claims nothing). | Page on it. See [Jobs stay pending and never run](guides/troubleshooting.md#jobs-stay-pending-and-never-run).               |
+| `start_job`                    | `error` | Internal invariant: one claim returned a job twice; it runs once.                                                                                                                                                                                               | Report it as a bug, with the `error`.                                                                                       |
+| `unblock`                      | `error` | Unblocking the jobs that waited on a key of a global limit failed.                                                                                                                                                                                              | Nothing: the stall recovery of a runner unblocks them. If it repeats, check the database.                                   |
+| `write_result`                 | `error` | A runner failed to write a run's end (it retries for 10 minutes), or a `forwardReply` did not settle in time.                                                                                                                                                   | Check the database. If the write never succeeds, the job stalls and runs again.                                             |
 
 **Notes**
 
