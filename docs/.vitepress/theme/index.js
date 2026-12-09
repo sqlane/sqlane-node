@@ -1,6 +1,12 @@
-// VitePress's default theme, with the version switcher beside the logo, and an outline that follows the reader
+// VitePress's default theme, with the version switcher beside the logo, an outline that follows the reader, code and
+// the install command in the home page's hero, a link to report a problem under each page, and the "Copy page" button
+// of vitepress-plugin-llms (config.js)
 import DefaultTheme from 'vitepress/theme';
+import CopyOrDownloadAsMarkdownButtons from 'vitepress-plugin-llms/vitepress-components/CopyOrDownloadAsMarkdownButtons.vue';
 import { defineComponent, h, onMounted, onUnmounted } from 'vue';
+import HeroCode from '../../snippets/hero.md';
+import InstallCommand from './install_command.vue';
+import ReportProblem from './report_problem.vue';
 import VersionSwitcher from './version_switcher.vue';
 // oxlint-disable-next-line import/no-unassigned-import -- a stylesheet: Vite adds it to the page
 import './custom.css';
@@ -45,7 +51,13 @@ const Layout = defineComponent({
     setup() {
         followOutline();
 
-        return () => h(DefaultTheme.Layout, null, { 'nav-bar-title-after': () => h(VersionSwitcher) });
+        return () => h(DefaultTheme.Layout, null, {
+            'nav-bar-title-after': () => h(VersionSwitcher),
+            // A Markdown file, so that Shiki colours the code as on the other pages; vp-doc gives it their style
+            'home-hero-image': () => h('div', { class: 'vp-doc sqlane-hero-code' }, h(HeroCode)),
+            'home-hero-actions-after': () => h(InstallCommand),
+            'doc-footer-before': () => h(ReportProblem),
+        });
     },
 });
 
@@ -53,4 +65,7 @@ const Layout = defineComponent({
 export default {
     extends: DefaultTheme,
     Layout,
+    enhanceApp({ app }) {
+        app.component('CopyOrDownloadAsMarkdownButtons', CopyOrDownloadAsMarkdownButtons);
+    },
 };

@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-**Status: not production-ready yet.**
+**Status: not production-ready yet** ([what this means](https://node.sqlane.com/#status)).
 
 [![npm](https://img.shields.io/npm/v/@sqlane/core)](https://www.npmjs.com/package/@sqlane/core)
 [![CI](https://github.com/sqlane/sqlane-node/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sqlane/sqlane-node/actions/workflows/ci.yml)
@@ -167,11 +167,8 @@ await orm.em.transactional(async (em) => {
 
 Most apps save their data, then push a job to a separate queue. A crash between the two loses the job; a rollback after
 the push leaves a job for data that never existed. sqlane stores each job as a row that you insert in your own
-transaction, so:
-
-- The job exists only if the transaction commits. A rollback removes it with your data.
-- Workers can't see the job before the commit, so it never starts before its data is visible.
-- A crash after the commit loses nothing: the job is in the database, and a worker runs it.
+transaction, so the job commits with your data, or not at all. The [docs home](https://node.sqlane.com/#why-sqlane)
+says what follows from that, and when sqlane is a good fit.
 
 ## Features
 

@@ -4,18 +4,24 @@
 // - SQLANE_DOCS_BASE: the path of this build, such as `/v12/`. Default `/`, for `pnpm dev`.
 // - SQLANE_DOCS_VERSIONS: the majors of the version switcher, newest first, as JSON: `[12, 11]`. Default: this major.
 // - SQLANE_DOCS_REF: the git tag or commit of this build, for links to the files of the repository. Default `main`.
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import footnote from 'markdown-it-footnote';
+import llmstxt, { copyOrDownloadAsMarkdownButtons } from 'vitepress-plugin-llms';
 import { describePage } from './describe_page.js';
 import monokaiAlt from './monokai_alt.js';
+
+/** @typedef {import('vitepress').DefaultTheme} DefaultTheme */
 
 const REPOSITORY = 'https://github.com/sqlane/sqlane-node';
 const SITE = 'https://node.sqlane.com';
 const SRC_DIR = fileURLToPath(new URL('..', import.meta.url));
-/** Markdown of docs/ that is not a page of the site: links to it go to GitHub */
-const NOT_PAGES = ['contributing/**', 'for_agents/**', 'README.md'];
+/**
+ * Markdown of docs/ that is not a page of the site: links to it go to GitHub. snippets/ holds parts of pages that the
+ * theme imports, such as the code of the home page's hero.
+ */
+const NOT_PAGES = ['contributing/**', 'for_agents/**', 'snippets/**', 'README.md'];
 
 const { version } = JSON.parse(readFileSync(resolve(SRC_DIR, '../package.json'), 'utf8'));
 const major = Number(version.split('.')[0]);
@@ -190,8 +196,46 @@ function footnotes(md) {
 }
 
 /**
- * @typedef {import('vitepress').DefaultTheme.Config & { sqlane: { major: number, versions: number[] } }} ThemeConfig
- * The default theme's config, with what the version switcher (theme/version_switcher.vue) shows
+ * The text of a page for the local search. The upgrade guides of older majors are left out: their headings name the
+ * same functions as the API reference, and outranked it ("enqueueMany", "prisma"). The guide to this major stays.
+ *
+ * @param {string} src The Markdown of the page.
+ * @param {{ relativePath: string }} env The page: its path in docs/, such as `migrations/9.md`.
+ * @param {import('vitepress').MarkdownRenderer} md
+ * @returns {string} Its HTML, or nothing to leave it out of the search.
+ */
+function searchText(src, env, md) {
+    const guide = /^migrations\/(\d+)\.md$/u.exec(env.relativePath);
+
+    return guide && Number(guide[1]) < major ? '' : md.render(src, env);
+}
+
+/** @returns {string[]} The upgrade guides to the majors before this one, such as `migrations/9.md` */
+function olderUpgradeGuides() {
+    return readdirSync(resolve(SRC_DIR, 'migrations'))
+        .filter(file => /^\d+\.md$/u.test(file) && Number.parseInt(file, 10) < major)
+        .map(file => `migrations/${file}`);
+}
+
+/**
+ * @param {DefaultTheme.SidebarItem[]} items
+ * @returns {DefaultTheme.SidebarItem[]} The items without the links to a section of a page (`/api#types`).
+ */
+function pageLinks(items) {
+    return items
+        .filter(item => !item.link?.includes('#'))
+        .map(({ items: children, ...item }) => {
+            const pages = children && pageLinks(children);
+
+            return pages?.length ? Object.assign(item, { items: pages }) : item;
+        });
+}
+
+/**
+ * @typedef {import('vitepress').DefaultTheme.Config & {
+ *     sqlane: { major: number, versions: number[], repository: string },
+ * }} ThemeConfig The default theme's config, with what the version switcher (theme/version_switcher.vue) shows, and
+ *     the repository, for the link that reports a problem with a page (theme/report_problem.vue)
  */
 
 /** @type {import('vitepress').UserConfig<ThemeConfig>} */
@@ -219,6 +263,8 @@ const config = {
             symbolLabels(md);
             codeBreaks(md);
             footnotes(md);
+            // "Copy page" under the title, with "View as Markdown" and "Open in ChatGPT / Claude"
+            md.use(copyOrDownloadAsMarkdownButtons);
         },
         anchor: { slugify: githubSlug },
     },
@@ -250,19 +296,39 @@ const config = {
         ];
     },
     sitemap: { hostname: `${SITE}${base}` },
+    vite: {
+        // The docs for coding agents, under the base of this build: llms.txt (the pages, in the order of the sidebar),
+        // llms-full.txt (all of them in one file, without the upgrade guides of older majors) and a Markdown copy of
+        // each page (`api.md`). The home page is in them: it says why sqlane and when it fits.
+        plugins: [
+            llmstxt({
+                title: 'sqlane',
+                ignoreFiles: NOT_PAGES,
+                ignoreFilesPerOutput: { llmsFullTxt: olderUpgradeGuides() },
+                excludeIndexPage: false,
+                // The sidebar without its links to sections (`/api#types`): llms.txt lists pages
+                sidebar: sidebar => sidebar && pageLinks(/** @type {DefaultTheme.SidebarItem[]} */ (sidebar)),
+            }),
+        ],
+    },
     themeConfig: {
         logo: { light: '/logo_light.svg', dark: '/logo_dark.svg', alt: 'sqlane' },
         siteTitle: false,
-        sqlane: { major, versions },
+        sqlane: { major, versions, repository: REPOSITORY },
         nav: [
             { text: 'Quick start', link: '/quick-start' },
             { text: 'API', link: '/api' },
             { text: 'Adapters', link: '/adapters' },
+            { text: `Upgrade to ${major}`, link: `/migrations/${major}` },
             {
                 text: 'More',
                 items: [
+                    { text: 'Features vs other libs', link: '/features-vs-other-libs' },
+                    { text: 'Performance vs other libs', link: '/performance-vs-other-libs' },
                     { text: 'Changelog', link: `${REPOSITORY}/blob/${ref}/CHANGELOG.md` },
                     { text: 'Contributing', link: `${REPOSITORY}/blob/${ref}/CONTRIBUTING.md` },
+                    // For coding agents: the pages as Markdown (vite.plugins)
+                    { text: 'llms.txt', link: '/llms.txt' },
                 ],
             },
         ],
@@ -278,7 +344,22 @@ const config = {
             {
                 text: 'Reference',
                 items: [
-                    { text: 'API', link: '/api' },
+                    {
+                        // The sections of the long API page, which the outline only shows one screen of
+                        text: 'API',
+                        link: '/api',
+                        collapsed: false,
+                        items: [
+                            { text: 'Definitions', link: '/api#definitions' },
+                            { text: 'sqlane instance', link: '/api#sqlane-instance' },
+                            { text: 'sqlane runner', link: '/api#sqlane-runner' },
+                            { text: 'Behavior', link: '/api#behavior' },
+                            { text: 'Types', link: '/api#types' },
+                            { text: 'Errors', link: '/api#errors' },
+                            { text: 'Events', link: '/api#events' },
+                            { text: 'Adapter factories', link: '/api#adapters' },
+                        ],
+                    },
                     { text: 'Adapters', link: '/adapters' },
                 ],
             },
@@ -294,8 +375,16 @@ const config = {
                     .map(to => ({ text: `${to - 1}.x → ${to}.0`, link: `/migrations/${to}` })),
             },
         ],
-        outline: { level: [2, 3] },
-        search: { provider: 'local' },
+        // Down to h4: the API page's entries such as Backoff, Timeout and the schedule sections
+        outline: { level: [2, 4] },
+        search: {
+            provider: 'local',
+            options: {
+                // A match in a heading ranks above one in the text, so that a search for a name lands on its entry
+                miniSearch: { searchOptions: { boost: { title: 4, titles: 2, text: 1 }, fuzzy: 0.2, prefix: true } },
+                _render: searchText,
+            },
+        },
         socialLinks: [
             { icon: 'github', link: REPOSITORY },
             { icon: 'npm', link: 'https://www.npmjs.com/package/@sqlane/core' },

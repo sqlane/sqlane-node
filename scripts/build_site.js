@@ -4,12 +4,22 @@
 // - /: a path without a listed major goes to the newest one, with its `#anchor`: /<page> and /latest/<page> are pages
 //   that send there (`/api` → `/v12/api`), one per page of the newest major, and 404.html sends the others (`/v9/api`).
 //   The domain is a setting of the repository (Pages), not a CNAME file: a deploy from a workflow ignores that file.
+//   /llms.txt and /llms-full.txt are the newest major's, for coding agents (docs/.vitepress/config.js).
 // Usage: node scripts/build_site.js [--working-tree] (`pnpm site:build`)
 // --working-tree builds this checkout, uncommitted changes included, as its own major instead of the tags: the check of
 // a pull request. It also checks the relative links of the pages (the links of the Markdown), which the tags are not
 // held to. To write the docs, `pnpm docs:dev` serves this checkout's docs with live reload.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+    copyFileSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -297,6 +307,22 @@ function writeRedirects(latest) {
     }
 }
 
+/**
+ * Copies the newest major's llms.txt and llms-full.txt to the root, where coding agents look for them. Their links name
+ * the major (`/v12/api.md`). A tag built before the files existed has none: nothing is copied.
+ *
+ * @param {number} latest The newest listed major.
+ */
+function copyLlmsFiles(latest) {
+    for (const file of ['llms.txt', 'llms-full.txt']) {
+        const from = join(OUT, `v${latest}`, file);
+
+        if (existsSync(from)) {
+            copyFileSync(from, join(OUT, file));
+        }
+    }
+}
+
 function main() {
     const workingTree = process.argv.includes('--working-tree');
     const majors = parseVersions(JSON.parse(readFileSync(join(ROOT, 'docs/versions.json'), 'utf8')));
@@ -339,6 +365,7 @@ function main() {
     writeFileSync(join(OUT, 'index.html'), redirectPage(`/v${majors[0]}/`));
     writeFileSync(join(OUT, '404.html'), notFoundPage(majors));
     writeRedirects(majors[0]);
+    copyLlmsFiles(majors[0]);
     writeFileSync(join(OUT, 'robots.txt'), `Sitemap: https://${DOMAIN}/v${majors[0]}/sitemap.xml\n`);
 }
 

@@ -29,6 +29,10 @@ sqlane works inside, and they do not need to.
 8. **Stable links.** Code and other docs link to headings in `api.md` (from `README.md`, `types/sqlane.d.ts`,
    `src/` and `docs/`). After you rename or remove a heading, run `grep -rn "api.md#" --exclude-dir=node_modules .`
    and update every link that broke.
+9. **Markdown that GitHub renders too.** The website renders the same files, and they also read on GitHub. A trap
+   that the reader must not miss is a GitHub alert: `> [!NOTE]`, `> [!IMPORTANT]` or `> [!WARNING]`; both render it as
+   a callout. A long aside goes in `<details>`. No VitePress containers (`:::`), includes, Vue or front matter: GitHub
+   shows them as text.
 
 ## General terms
 

@@ -7,6 +7,17 @@ each library's documentation and types. Versions are [at the bottom](#versions).
 
 ✅ yes · 🟠 partly, see the note · ❌ no
 
+## Which queue to choose
+
+A summary of the tables below, for sqlane and three other queues.
+
+| Choose          | When                                                                                                                                            |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| sqlane          | Your data is in PostgreSQL, MySQL or MariaDB, and a job must commit with it. Or you need concurrency or rate limits per key across the cluster. |
+| BullMQ          | You run Redis, and need priorities, parent/child workflows or a dashboard. Your jobs need not commit with your data.                            |
+| pg-boss         | Your data is in PostgreSQL only, and you need priorities, parent/child workflows, a dashboard or a crash-recovery time that you set.            |
+| Graphile Worker | Your data is in PostgreSQL only, and you want to add jobs with SQL from any client.                                                             |
+
 ## Storage
 
 | Storage    | sqlane | BullMQ | pg-boss | Graphile Worker | Boring Node Queue | River | Sidequest | Izi Queue |
