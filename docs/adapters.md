@@ -83,9 +83,9 @@ export async function orderReport(reportId: string) {
 
 > [!NOTE]
 > **Wake-up.** sqlane cannot see the commit of a mysql2 connection, and MySQL has no NOTIFY. After an enqueue in a
-> transaction, the workers of this process check the database a few times, so the job starts about 25 ms after the
-> commit. Workers in other processes need a [hint](api.md#hint), or they find the job at their next poll: every 5 s by
-> default.
+> transaction, the workers of this process check the database a few times, so the job starts
+> [soon after the commit](#wake-up-after-the-commit). Workers in other processes need a [hint](api.md#hint), or they
+> find the job at their next [poll](#wake-up-after-the-commit).
 
 **Caveats.**
 
@@ -142,8 +142,8 @@ export async function orderReport(reportId: string) {
 > **Wake-up.** With `{ notify: true }`, sqlane sends a PostgreSQL NOTIFY inside your transaction. PostgreSQL delivers
 > it at the commit, so workers in every process start the job within a few milliseconds. Without `notify`, the workers
 > of this process check the database a few times after the enqueue, because sqlane cannot see the commit of a pg
-> client. Workers in other processes then need a [hint](api.md#hint), or they find the job at their next poll: every
-> 5 s by default.
+> client. Workers in other processes then need a [hint](api.md#hint), or they find the job at their next
+> [poll](#wake-up-after-the-commit).
 
 **Caveats.**
 
@@ -209,7 +209,7 @@ export async function orderReport(reportId: string) {
 > **Wake-up.** With `{ notify: true }`, PostgreSQL wakes the workers of every process at the commit. Without `notify`,
 > the workers of this process check the database a few times after an enqueue in a transaction, because postgres.js
 > has no after-commit hook. Workers in other processes then need a [hint](api.md#hint), or they find the job at their
-> next poll: every 5 s by default.
+> next [poll](#wake-up-after-the-commit).
 
 **Caveats.**
 
@@ -283,7 +283,7 @@ const sqlane = createSqlane({ adapter: knexAdapter(queueDb, { dialect: 'mysql' }
 > **Wake-up.** sqlane waits for the commit of the outermost knex transaction, then wakes the workers of this process at
 > once. A nested transaction is a savepoint, and the outer transaction can still roll back, so sqlane ignores its end.
 > The adapter has no `notify` option, on PostgreSQL either. Workers in other processes need a [hint](api.md#hint), or
-> they find the job at their next poll: every 5 s by default.
+> they find the job at their next [poll](#wake-up-after-the-commit).
 
 **Caveats.**
 
@@ -366,7 +366,7 @@ const sqlane = createSqlane({ adapter: kyselyAdapter(queueDb, { dialect: 'mysql'
 > [!NOTE]
 > **Wake-up.** Kysely has no after-commit hook. After an enqueue in a transaction, the workers of this process check
 > the database a few times. The adapter has no `notify` option, on PostgreSQL either. Workers in other processes need a
-> [hint](api.md#hint), or they find the job at their next poll: every 5 s by default.
+> [hint](api.md#hint), or they find the job at their next [poll](#wake-up-after-the-commit).
 
 **Caveats.**
 
@@ -443,8 +443,8 @@ const sqlane = createSqlane({ adapter: drizzleAdapter(queueDb, { dialect: 'mysql
 > [!NOTE]
 > **Wake-up.** Drizzle has no after-commit hook. After an enqueue in a transaction, the workers of this process check
 > the database a few times. On PostgreSQL, `{ notify: true }` wakes the workers of every process at the commit. On
-> MySQL and MariaDB, workers in other processes need a [hint](api.md#hint), or they find the job at their next poll:
-> every 5 s by default.
+> MySQL and MariaDB, workers in other processes need a [hint](api.md#hint), or they find the job at their next
+> [poll](#wake-up-after-the-commit).
 
 **Caveats.**
 
@@ -512,8 +512,9 @@ export async function orderReport(reportId: string) {
 ```
 
 **MySQL and MariaDB.** Use the driver adapter `PrismaMariaDb` of `@prisma/adapter-mariadb`, and the provider `mysql`
-in your Prisma schema, on both databases. `PrismaMariaDb` takes an object, or a URL that starts with `mariadb://`: a
-`mysql://` URL fails. Only the clients change: the transaction code is the same.
+in your Prisma schema, on both databases. `PrismaMariaDb` takes a URL, or an object of the options of the mariadb
+driver. The example uses an object, so that it can pass driver options such as `connectionLimit`. Only the clients
+change: the transaction code is the same.
 
 ```ts
 import { PrismaMariaDb } from '@prisma/adapter-mariadb';
@@ -540,7 +541,7 @@ const sqlane = createSqlane({ adapter: prismaAdapter(queuePrisma, { dialect: 'my
 > **Wake-up.** Prisma has no after-commit hook. After an enqueue in a transaction, the workers of this process check
 > the database a few times. The adapter takes no `notify` option, on PostgreSQL either: `notify` throws a
 > `ConfigError`. In production, with workers in other processes, pass a [hint](api.md#hint), such as Redis. Without
-> one, the other processes find the job at their next poll: every 5 s by default.
+> one, the other processes find the job at their next [poll](#wake-up-after-the-commit).
 
 > [!IMPORTANT]
 > List the tables of sqlane as
@@ -656,7 +657,7 @@ const sqlane = createSqlane({ adapter: sequelizeAdapter(queueSequelize, { dialec
 > **Wake-up.** sqlane uses the `afterCommit` hook of the outermost transaction, so the workers of this process wake at
 > once after the commit. Sequelize also runs this hook when the `COMMIT` fails. In that case, the workers check the
 > database once and find nothing. The adapter has no `notify` option, on PostgreSQL either. Workers in other processes
-> need a [hint](api.md#hint), or they find the job at their next poll: every 5 s by default.
+> need a [hint](api.md#hint), or they find the job at their next [poll](#wake-up-after-the-commit).
 
 **CLS.** With CLS (`Sequelize.useCLS()`), `enqueue` follows the same rule as the queries of Sequelize. If you pass
 the instance while a CLS transaction runs, the job joins that transaction.
@@ -754,7 +755,7 @@ const sqlane = createSqlane({ adapter: typeOrmAdapter(queueDataSource, { dialect
 > [!NOTE]
 > **Wake-up.** The workers of this process wake at once after the commit of the outermost transaction. The release of a
 > savepoint does not count as a commit. The adapter has no `notify` option, on PostgreSQL either. Workers in other
-> processes need a [hint](api.md#hint), or they find the job at their next poll: every 5 s by default.
+> processes need a [hint](api.md#hint), or they find the job at their next [poll](#wake-up-after-the-commit).
 
 **Caveats.**
 
@@ -843,7 +844,7 @@ const sqlane = createSqlane({ adapter: mikroOrmAdapter(queueOrm.em, { dialect: '
 > **Wake-up.** The workers of this process wake at once after the commit of the outermost transaction. In MikroORM 7,
 > an enqueue in a nested transaction (a savepoint) cannot see the outer commit, so the workers check the database a few
 > times instead. The adapter has no `notify` option, on PostgreSQL either. Workers in other processes need a
-> [hint](api.md#hint), or they find the job at their next poll: every 5 s by default.
+> [hint](api.md#hint), or they find the job at their next [poll](#wake-up-after-the-commit).
 
 **Caveats.**
 
