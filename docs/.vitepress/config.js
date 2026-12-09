@@ -421,6 +421,8 @@ const config = {
             {
                 text: 'Learn',
                 items: [
+                    { text: 'How sqlane works', link: '/learn/how-sqlane-works' },
+                    { text: 'Lanes, enqueue and runners', link: '/learn/lanes-enqueue-and-runners' },
                     { text: 'Job lifecycle', link: '/learn/job-lifecycle' },
                     { text: 'Limits and fair share', link: '/learn/limits-and-fair-share' },
                     { text: 'Schedules', link: '/learn/schedules' },

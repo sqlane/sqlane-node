@@ -8,7 +8,7 @@ Go through this list before the first deploy, and again before each major upgrad
   must pass the [server check](../adapters.md#the-dialect-and-the-server-check); the default parameter group of Amazon
   RDS and Aurora does not.
 - **A pool of the queue's own,** with 2 or 3 connections, apart from your app's pool. See
-  [Two pools](../adapters.md#two-pools).
+  [Two pools](../learn/lanes_enqueue_and_runners.md#two-pools).
 - **Your app's pool sized for the handlers too.** A runner runs up to `localMaxConcurrency` handlers at once, and each
   may hold one of your app's connections. See
   [The pool runs out of connections](troubleshooting.md#the-pool-runs-out-of-connections).
@@ -16,7 +16,7 @@ Go through this list before the first deploy, and again before each major upgrad
   [adapter options](../api.md#adapters).
 - **A wake-up across processes.** `notify: true` on PostgreSQL with pg, postgres.js or Drizzle, or a
   [`hint`](../api.md#hint). Without one, a worker in another process starts a job up to `pollInterval` (5 s) after
-  the commit. See [Wake-up after the commit](../adapters.md#wake-up-after-the-commit).
+  the commit. See [Wake-up after the commit](../learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit).
 
 ## Schema and deploys
 

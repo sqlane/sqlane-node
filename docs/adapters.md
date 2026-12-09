@@ -5,9 +5,10 @@ An adapter connects sqlane to the database driver or ORM that your app already u
 
 Each library's section stands alone. It shows the code for each database that the library supports, says when the
 workers start a job after your commit, and lists the traps of that library. What all adapters share comes after the
-libraries: [two pools](#two-pools), [the dialect and the server check](#the-dialect-and-the-server-check),
-[what `enqueue` accepts](#what-enqueue-accepts), [wake-up after the commit](#wake-up-after-the-commit),
-[logs and plugins of your ORM](#logs-and-plugins-of-your-orm) and [MariaDB](#mariadb).
+libraries: [the dialect and the server check](#the-dialect-and-the-server-check),
+[logs and plugins of your ORM](#logs-and-plugins-of-your-orm) and [MariaDB](#mariadb). The queue's own pool, the
+connections that `enqueue` accepts and the wake-up after the commit are in
+[Lanes, enqueue and runners](learn/lanes_enqueue_and_runners.md).
 
 ## Pick your library
 
@@ -31,8 +32,9 @@ Each subpath exports its factory, its `<Lib>AdapterOptions`, its `<Lib>Connectio
 `Adapter` and `Executor`, also exported from `@sqlane/core`, are internal and may change in any release.
 
 **The examples.** Each example declares every name that it uses. It creates your app's pool or instance, the queue's
-own pool with 3 connections ([two pools](#two-pools)) and the sqlane instance. Then `orderReport` writes a report and
-enqueues its job in one transaction. `buildReport` is the lane of the job, and `reportId` is an id of your app.
+own pool with 3 connections ([two pools](learn/lanes_enqueue_and_runners.md#two-pools)) and the sqlane instance. Then
+`orderReport` writes a report and enqueues its job in one transaction. `buildReport` is the lane of the job, and
+`reportId` is an id of your app.
 
 Two steps do not depend on the library. Create the tables once, at deploy, with
 [`sqlane.schema.migrate()`](api.md#sqlaneschemamigrate). Run the jobs with a [runner](api.md#createrunner).
@@ -84,8 +86,9 @@ export async function orderReport(reportId: string) {
 > [!NOTE]
 > **Wake-up.** sqlane cannot see the commit of a mysql2 connection, and MySQL has no NOTIFY. After an enqueue in a
 > transaction, the workers of this process check the database a few times, so the job starts
-> [soon after the commit](#wake-up-after-the-commit). Workers in other processes need a [hint](api.md#hint), or they
-> find the job at their next [poll](#wake-up-after-the-commit).
+> [soon after the commit](learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit). Workers in other processes need
+> a [hint](api.md#hint), or they find the job at their next
+> [poll](learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit).
 
 **Caveats.**
 
@@ -143,7 +146,7 @@ export async function orderReport(reportId: string) {
 > it at the commit, so workers in every process start the job within a few milliseconds. Without `notify`, the workers
 > of this process check the database a few times after the enqueue, because sqlane cannot see the commit of a pg
 > client. Workers in other processes then need a [hint](api.md#hint), or they find the job at their next
-> [poll](#wake-up-after-the-commit).
+> [poll](learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit).
 
 **Caveats.**
 
@@ -209,7 +212,7 @@ export async function orderReport(reportId: string) {
 > **Wake-up.** With `{ notify: true }`, PostgreSQL wakes the workers of every process at the commit. Without `notify`,
 > the workers of this process check the database a few times after an enqueue in a transaction, because postgres.js
 > has no after-commit hook. Workers in other processes then need a [hint](api.md#hint), or they find the job at their
-> next [poll](#wake-up-after-the-commit).
+> next [poll](learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit).
 
 **Caveats.**
 
@@ -283,7 +286,7 @@ const sqlane = createSqlane({ adapter: knexAdapter(queueDb, { dialect: 'mysql' }
 > **Wake-up.** sqlane waits for the commit of the outermost knex transaction, then wakes the workers of this process at
 > once. A nested transaction is a savepoint, and the outer transaction can still roll back, so sqlane ignores its end.
 > The adapter has no `notify` option, on PostgreSQL either. Workers in other processes need a [hint](api.md#hint), or
-> they find the job at their next [poll](#wake-up-after-the-commit).
+> they find the job at their next [poll](learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit).
 
 **Caveats.**
 
@@ -366,7 +369,8 @@ const sqlane = createSqlane({ adapter: kyselyAdapter(queueDb, { dialect: 'mysql'
 > [!NOTE]
 > **Wake-up.** Kysely has no after-commit hook. After an enqueue in a transaction, the workers of this process check
 > the database a few times. The adapter has no `notify` option, on PostgreSQL either. Workers in other processes need a
-> [hint](api.md#hint), or they find the job at their next [poll](#wake-up-after-the-commit).
+> [hint](api.md#hint), or they find the job at their next
+> [poll](learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit).
 
 **Caveats.**
 
@@ -444,7 +448,7 @@ const sqlane = createSqlane({ adapter: drizzleAdapter(queueDb, { dialect: 'mysql
 > **Wake-up.** Drizzle has no after-commit hook. After an enqueue in a transaction, the workers of this process check
 > the database a few times. On PostgreSQL, `{ notify: true }` wakes the workers of every process at the commit. On
 > MySQL and MariaDB, workers in other processes need a [hint](api.md#hint), or they find the job at their next
-> [poll](#wake-up-after-the-commit).
+> [poll](learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit).
 
 **Caveats.**
 
@@ -541,7 +545,8 @@ const sqlane = createSqlane({ adapter: prismaAdapter(queuePrisma, { dialect: 'my
 > **Wake-up.** Prisma has no after-commit hook. After an enqueue in a transaction, the workers of this process check
 > the database a few times. The adapter takes no `notify` option, on PostgreSQL either: `notify` throws a
 > `ConfigError`. In production, with workers in other processes, pass a [hint](api.md#hint), such as Redis. Without
-> one, the other processes find the job at their next [poll](#wake-up-after-the-commit).
+> one, the other processes find the job at their next
+> [poll](learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit).
 
 > [!IMPORTANT]
 > List the tables of sqlane as
@@ -657,7 +662,8 @@ const sqlane = createSqlane({ adapter: sequelizeAdapter(queueSequelize, { dialec
 > **Wake-up.** sqlane uses the `afterCommit` hook of the outermost transaction, so the workers of this process wake at
 > once after the commit. Sequelize also runs this hook when the `COMMIT` fails. In that case, the workers check the
 > database once and find nothing. The adapter has no `notify` option, on PostgreSQL either. Workers in other processes
-> need a [hint](api.md#hint), or they find the job at their next [poll](#wake-up-after-the-commit).
+> need a [hint](api.md#hint), or they find the job at their next
+> [poll](learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit).
 
 **CLS.** With CLS (`Sequelize.useCLS()`), `enqueue` follows the same rule as the queries of Sequelize. If you pass
 the instance while a CLS transaction runs, the job joins that transaction.
@@ -755,7 +761,8 @@ const sqlane = createSqlane({ adapter: typeOrmAdapter(queueDataSource, { dialect
 > [!NOTE]
 > **Wake-up.** The workers of this process wake at once after the commit of the outermost transaction. The release of a
 > savepoint does not count as a commit. The adapter has no `notify` option, on PostgreSQL either. Workers in other
-> processes need a [hint](api.md#hint), or they find the job at their next [poll](#wake-up-after-the-commit).
+> processes need a [hint](api.md#hint), or they find the job at their next
+> [poll](learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit).
 
 **Caveats.**
 
@@ -844,7 +851,8 @@ const sqlane = createSqlane({ adapter: mikroOrmAdapter(queueOrm.em, { dialect: '
 > **Wake-up.** The workers of this process wake at once after the commit of the outermost transaction. In MikroORM 7,
 > an enqueue in a nested transaction (a savepoint) cannot see the outer commit, so the workers check the database a few
 > times instead. The adapter has no `notify` option, on PostgreSQL either. Workers in other processes need a
-> [hint](api.md#hint), or they find the job at their next [poll](#wake-up-after-the-commit).
+> [hint](api.md#hint), or they find the job at their next
+> [poll](learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit).
 
 **Caveats.**
 
@@ -862,37 +870,6 @@ through Kysely, which runs unnamed statements, so sqlane runs the queue's own SQ
 later, and the pool that MikroORM creates, not a Kysely instance or dialect of `driverOptions`. Their number, their
 memory, PgBouncer and `DISCARD ALL` are as for [Knex](#knex): the option is off by default for the same reason. On MySQL
 and MariaDB, `prepare` throws a `ConfigError`.
-
-## Two pools
-
-sqlane works with two kinds of connections.
-
-- **Your app's connection.** You pass it to `enqueue`. It is usually the transaction in which you write your business
-  data, so the job joins that transaction.
-- **The queue's own pool.** You pass it once to the adapter, when you create the sqlane instance. sqlane uses it to
-  find and claim jobs, to renew leases, to save results and to run `schema.migrate()`. A lease is the time for which a
-  process owns a running job.
-
-Give the queue a small pool of its own, with 2 or 3 connections. Then the queue and your app do not wait for each
-other's connections. With the `notify` option, the pg adapter, and the Drizzle adapter over node-postgres, also take
-their LISTEN connection from this pool. postgres.js opens a separate connection for LISTEN. Your handlers do not use
-the queue's pool. They open their own connections, usually from your app's pool.
-
-```js
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { Pool } from 'pg';
-import { createSqlane } from '@sqlane/core';
-import { drizzleAdapter } from '@sqlane/core/adapter-drizzle';
-
-// Your app's connection pool
-const db = drizzle({ client: new Pool({ connectionString: process.env.DATABASE_URL }) });
-// The queue's own pool
-const queueDb = drizzle({ client: new Pool({ connectionString: process.env.DATABASE_URL, max: 3 }) });
-
-const sqlane = createSqlane({ adapter: drizzleAdapter(queueDb, { dialect: 'postgres' }) });
-```
-
-`close()` never ends your pools. Close them yourself after `sqlane.close()`.
 
 ## The dialect and the server check
 
@@ -980,71 +957,17 @@ const adapter = mysql2Adapter(queuePool, { dialect: 'mysql', allowUnsupportedDbC
 The check reads the `sql_mode` of the one connection it runs on. If your pool sets another mode on some connections,
 for example in a `connection` event, the check does not see it.
 
-## What `enqueue` accepts
+## Pools, enqueue and wake-up
 
-`enqueue` takes a connection of the same library as the adapter, as its required `connection` param:
-`enqueue({ connection, lane, payload })`. `undefined` and `null` are an `InvalidParamsError`: to write on the queue's
-pool, pass that pool. There are two cases.
+These sections hold for every adapter, so they moved to
+[Lanes, enqueue and runners](learn/lanes_enqueue_and_runners.md):
 
-- **A transaction, or a connection in a transaction.** The job joins your transaction. It commits or rolls back with
-  your data.
-- **A pool, or an ORM instance outside a transaction.** sqlane runs the insert in a short transaction of its own and
-  commits it before `enqueue` returns. Use this case when the job does not belong to a business transaction.
-
-A raw driver connection, such as a mysql2 `PoolConnection` or a pg `PoolClient`, must be in a transaction when you pass
-it, to `enqueue` and to every other call that takes a `connection`. Outside a transaction it is not supported. sqlane
-cannot always detect a transaction on such a connection, so it trusts you. The section of each library lists what its
-adapter accepts.
-
-The bulk methods of `sqlane.jobs` (`retry`, `rerun`, `cancel`, `remove`) take the same connections as `connection`. A
-pool, or an ORM instance outside a transaction, runs them in a READ COMMITTED transaction of sqlane's own on it (each
-adapter's `poolTransaction`; on Prisma, with a 60 s timeout). A connection or a client must be in a transaction, and
-runs them in that transaction. The pauses of `sqlane.lanes`, and the writes of `sqlane.schedules`, take the same
-connections. With Sequelize and CLS, an instance inside a CLS transaction counts as that transaction. An adapter of
-your own without `poolTransaction` runs a pool as a caller's connection.
-
-## Wake-up after the commit
-
-A worker is a process whose runner has called `start()`. Each worker checks the database for due jobs at least once per poll
-interval, which is 5 seconds by default. This poll is the safety net, so a job always runs even if nothing wakes the
-worker. sqlane adds faster signals on top of it.
-
-**Workers in the same process.** sqlane wakes them in one of two ways.
-
-- If sqlane can see the commit of your transaction, the workers check the database right after the commit.
-- If sqlane cannot see the commit, the workers check the database a few times after the enqueue. These checks are
-  called re-probes. They come 20 ms, 50 ms, 100 ms, 200 ms, 500 ms, 1 s and 2 s after the enqueue, but only the steps
-  that are shorter than the poll interval. So the job usually starts about 25 ms after the commit.
-
-**Workers in other processes.** They need a message to know about a new job. You have two options.
-
-- A **hint** is a message over a publish/subscribe service that you provide, such as Redis. You pass it as the `hint` option of
-  `createSqlane`. The receivers then check the database a few times, as above. See [`Hint`](api.md#hint).
-- On PostgreSQL, **NOTIFY** does the same without any extra service. Set `{ notify: true }` on the pg, postgres.js or
-  Drizzle adapter. PostgreSQL delivers the message at the commit, so other processes start the job within a few
-  milliseconds. You cannot combine `notify` with the `hint` option.
-
-Without a hint or NOTIFY, other processes find the job at their next poll. A lost message never loses a job, because
-the job is in the database.
-
-This table shows when sqlane can see the commit of your transaction.
-
-| Library     | sqlane sees the commit of your transaction | `notify` option |
-| ----------- | ------------------------------------------ | --------------- |
-| mysql2      | No                                         | No              |
-| pg          | No                                         | Yes             |
-| postgres.js | No                                         | Yes             |
-| Knex        | Yes, the commit of the outermost one       | No              |
-| Kysely      | No                                         | No              |
-| Drizzle     | No                                         | Yes, PostgreSQL |
-| Prisma      | No                                         | No              |
-| Sequelize   | Yes, the commit of the outermost one       | No              |
-| TypeORM     | Yes, the commit of the outermost one       | No              |
-| MikroORM    | Yes, except for a nested one in MikroORM 7 | No              |
-
-An enqueue with a pool, or with an ORM instance outside a transaction, always wakes the workers at once, because its
-own transaction has committed when `enqueue` returns. The [design](design.md#wake-up-after-the-commit) explains the
-wake-up in detail.
+- <a id="two-pools"></a>[Two pools](learn/lanes_enqueue_and_runners.md#two-pools): the queue's own pool, apart from
+  your app's.
+- <a id="what-enqueue-accepts"></a>[What `enqueue` accepts](learn/lanes_enqueue_and_runners.md#what-enqueue-accepts):
+  a transaction, or a pool.
+- <a id="wake-up-after-the-commit"></a>[Wake-up after the commit](learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit):
+  when sqlane sees the commit of each library, NOTIFY and hints.
 
 ## Logs and plugins of your ORM
 

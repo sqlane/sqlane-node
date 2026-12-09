@@ -5,8 +5,8 @@ milliseconds after the commit. You deploy and scale the two apart.
 
 This guide assumes you know these sections:
 
-- [Two pools](../adapters.md#two-pools)
-- [Wake-up after the commit](../adapters.md#wake-up-after-the-commit)
+- [Two pools](../learn/lanes_enqueue_and_runners.md#two-pools)
+- [Wake-up after the commit](../learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit)
 - [Closing a runner](../learn/job_lifecycle.md#closing-a-runner)
 
 The code uses Drizzle on PostgreSQL, with `DATABASE_URL` in the environment.

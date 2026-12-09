@@ -1563,7 +1563,8 @@ MySQL files, changed where MariaDB differs. A change of the MySQL SQL must be ma
 
 ## Guarantees
 
-The table lists each guarantee and the mechanism that keeps it.
+The table lists each guarantee, with its exact conditions, and the mechanism that keeps it. For users,
+[How sqlane works](learn/how_sqlane_works.md#guarantees) lists them with the sections that explain them.
 
 | Guarantee                                                                                                                                                                                                                          | Mechanism                                                                                                                                                                                                                |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

@@ -3,7 +3,7 @@
 `@sqlane/core` is a job queue that lives in your own MySQL, MariaDB or PostgreSQL database, with no broker to run.
 You enqueue a job in the same transaction as your business change, so the job exists only if that change commits.
 This page lists every function, option, type, error and event. The Learn pages, from
-[Job lifecycle](learn/job_lifecycle.md) on, explain how jobs, limits and schedules behave;
+[How sqlane works](learn/how_sqlane_works.md) on, explain how jobs, limits and schedules behave;
 [the design document](design.md) explains how sqlane works inside.
 
 ```ts
@@ -1047,7 +1047,7 @@ are the call-level keys that are reserved for later releases: `jobs`, `mode` and
 - A pool, or an ORM instance outside a transaction: at once; sqlane commits the job in a short transaction of its own.
 
 It is required: `undefined` or `null` is an `InvalidParamsError` before any query. Every method that takes a
-`connection` takes these; see [What `enqueue` accepts](adapters.md#what-enqueue-accepts).
+`connection` takes these; see [What `enqueue` accepts](learn/lanes_enqueue_and_runners.md#what-enqueue-accepts).
 
 **`payload`** is required for every lane, typed or not: write `payload: {}` when there is nothing to send. It must
 survive `JSON.stringify`, without lone surrogates or NUL characters, within [`maxPayloadBytes`](#createsqlane). The
@@ -2995,6 +2995,8 @@ await sqlane.enqueue({
 How jobs, limits, schedules and replies behave is explained in the Learn pages. The sections that this page
 held moved there; their old links land here.
 
+- [How sqlane works](learn/how_sqlane_works.md) and [Lanes, enqueue and runners](learn/lanes_enqueue_and_runners.md):
+  the pieces, the path of a job, the guarantees, connections and wake-up.
 - <a id="job-lifecycle"></a>[Job lifecycle](learn/job_lifecycle.md): statuses, retries, timeouts, stalls and retention.
     - <a id="attempts-and-retries"></a>Attempts and retries:
       [Retry with backoff](learn/job_lifecycle.md#retry-with-backoff)
@@ -3808,9 +3810,9 @@ The default `sql_mode` has them all.
 **Notes**
 
 - **The queue's own pool.** Give the adapter 2 or 3 connections, apart from your app's pool; see
-  [Two pools](adapters.md#two-pools).
+  [Two pools](learn/lanes_enqueue_and_runners.md#two-pools).
 - **What `enqueue` takes.** See [`sqlane.enqueue`](#sqlaneenqueue) and
-  [`adapters.md`](adapters.md#what-enqueue-accepts).
+  [What `enqueue` accepts](learn/lanes_enqueue_and_runners.md#what-enqueue-accepts).
 - **`notify`.** Not together with a [`hint`](#hint): `createSqlane` throws `ConfigError`.
 - **`prepare`.** Set it to `false` behind a transaction-mode pooler without prepared statements, such as PgBouncer
   before 1.21.

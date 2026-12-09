@@ -125,8 +125,8 @@ finds it at its next poll, every `pollInterval` (5 s by default), unless a messa
 - Fix on MySQL and MariaDB, or with another adapter: a [`hint`](../api.md#hint), such as one over Redis.
 - With a hint already: look for `error` events with `operation` `hint_listen` or `hint_publish`.
 
-See [Wake-up after the commit](../adapters.md#wake-up-after-the-commit) for when sqlane sees the commit of your
-transaction.
+See [Wake-up after the commit](../learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit) for when sqlane sees
+the commit of your transaction.
 
 ## Jobs stay blocked
 
@@ -234,7 +234,7 @@ Your app's requests wait for a connection, or the workers emit `renew_leases` ev
 
 - **The queue shares your app's pool.** sqlane's claims, leases and results then wait behind your queries, and the
   reverse. Fix: give the adapter a pool of its own, with 2 or 3 connections. See
-  [Two pools](../adapters.md#two-pools).
+  [Two pools](../learn/lanes_enqueue_and_runners.md#two-pools).
 - **Handlers take your app's connections.** A runner runs up to `localMaxConcurrency` handlers at once, and each may
   hold a connection. Fix: size your app's pool for the handlers and the requests together, or lower
   `localMaxConcurrency`.

@@ -19,7 +19,7 @@ sqlane also runs on MySQL 8.4 and MariaDB 10.11 or later; see [supported version
 >   [Adapters](adapters.md#pick-your-library) shows them.
 > - **`notify`** works on PostgreSQL only, with the pg, postgres.js and Drizzle adapters. Elsewhere, leave it out.
 >   Workers in other processes then find a new job at their next poll, every 5 seconds by default, or at once with a
->   [hint](api.md#hint). See [wake-up after the commit](adapters.md#wake-up-after-the-commit).
+>   [hint](api.md#hint). See [wake-up after the commit](learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit).
 > - **MySQL and MariaDB** need strict mode in `sql_mode`. The default parameter group of Amazon RDS and Aurora MySQL
 >   fails this check: see [the server check](adapters.md#the-dialect-and-the-server-check).
 > - **Prisma** proposes to drop the sqlane tables unless you list them as external tables: see
@@ -93,9 +93,10 @@ export const orders = pgTable('orders', {
 ## 4. Create the sqlane instance
 
 Give sqlane a small pool of its own, with 2 or 3 connections, so that the queue and your app never wait for each other's
-connections ([two pools](adapters.md#two-pools)). [`createSqlane`](api.md#createsqlane) creates the sqlane instance over
-that pool, through [`drizzleAdapter`](adapters.md#drizzle). Create one instance per process, in `sqlane.ts`, and import
-it from the other files. With `notify: true`, PostgreSQL wakes the workers of every process at the commit.
+connections ([two pools](learn/lanes_enqueue_and_runners.md#two-pools)). [`createSqlane`](api.md#createsqlane) creates
+the sqlane instance over that pool, through [`drizzleAdapter`](adapters.md#drizzle). Create one instance per process, in
+`sqlane.ts`, and import it from the other files. With `notify: true`, PostgreSQL wakes the workers of every process at
+the commit.
 
 ```ts [sqlane.ts]
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -208,7 +209,7 @@ creates no runner.
 
 Pass the handler's [`signal`](api.md#the-handler-context) to the APIs that you call, such as `fetch`. It aborts when an
 attempt times out or the process shuts down, and the handler must stop then. A job runs at least once, and may run
-again after its handler did its work, so make the handler safe to run twice ([job lifecycle](api.md#job-lifecycle)).
+again after its handler did its work, so make the handler safe to run twice ([job lifecycle](learn/job_lifecycle.md)).
 
 ```ts [worker.ts]
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -310,7 +311,7 @@ You should see, after one run of `app.ts`:
 send_receipt: 0 pending, 0 running, 1 completed, 0 failed
 ```
 
-sqlane keeps a completed job for 1 hour by default, then deletes it ([retention](api.md#retention)).
+sqlane keeps a completed job for 1 hour by default, then deletes it ([retention](learn/job_lifecycle.md#retention)).
 
 ## The complete app
 
@@ -332,7 +333,7 @@ npm start
 ## Next steps
 
 - [Adapters](adapters.md): set up your own driver or ORM, on PostgreSQL, MySQL or MariaDB.
-- [Job lifecycle](api.md#job-lifecycle): retries, timeouts, stalls and retention.
-- [Concurrency and rate limits](api.md#concurrency-and-rate-limits): limit the jobs of a key across the cluster.
-- [Schedules](api.md#schedules): run jobs on a cron or an interval, defined in code or in your database.
+- [Job lifecycle](learn/job_lifecycle.md): retries, timeouts, stalls and retention.
+- [Concurrency and rate limits](learn/limits_and_fair_share.md): limit the jobs of a key across the cluster.
+- [Schedules](learn/schedules.md): run jobs on a cron or an interval, defined in code or in your database.
 - [API reference](api.md): every function, option, error and event.
