@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { defineRateLimit } from './define_rate_limit.js';
 import {
@@ -5,10 +7,12 @@ import {
     ConfigError,
     DrainTimeoutError,
     FatalJobError,
+    IgnoredJobsError,
     InvalidConcurrencyLimitError,
     InvalidParamsError,
     InvalidRateLimitError,
     InvalidResultError,
+    InvalidScheduleError,
     InvalidStateError,
     JobCancelledError,
     JobRemovedError,
@@ -210,11 +214,48 @@ test.each([
     expect(create).toThrow(`new RateLimitedError(): "message" must be a string, got ${type}`);
 });
 
-test('code and reason are own enumerable properties (readonly in the types only)', () => {
+test('code, docsUrl and reason are own enumerable properties (readonly in the types only)', () => {
     expect(Object.getOwnPropertyDescriptor(new ClosedError('m'), 'code'))
         .toStrictEqual({ value: 'CLOSED', writable: true, enumerable: true, configurable: true });
     expect(Object.keys(new SchemaNotReadyError('m', { reason: 'missing_migrations' })).toSorted())
-        .toStrictEqual(['code', 'name', 'reason']);
+        .toStrictEqual(['code', 'docsUrl', 'name', 'reason']);
+});
+
+// One error of each class but SqlaneError
+const EACH_ERROR = [
+    ...ERRORS.map(([ErrorClass]) => new ErrorClass('message')),
+    new SchemaNotReadyError('message', { reason: 'missing_migrations' }),
+    new IgnoredJobsError('message', { ignoredJobs: [] }),
+    new RetryJobError('message', { delay: '1s' }),
+    new RateLimitedError('message', { retryAfter: '1s' }),
+    new InvalidScheduleError('message', { invalidFields: [] }),
+    new ScheduleAlreadyExistsError('message', { schedules: [] }),
+    new ScheduleNotFoundError('message', { schedules: [] }),
+    new ScheduleDefinedInCodeError('message', { schedules: [] }),
+];
+
+test('EACH_ERROR has one error of each class of the root but SqlaneError', () => {
+    expect(EACH_ERROR.map(error => error.constructor.name).toSorted())
+        .toStrictEqual(ROOT_ERRORS.filter(name => name !== 'SqlaneError').toSorted());
+});
+
+// The anchors of docs/api.md: `<a id="lease_lost"></a>` before the cause of each class
+const API_DOCS = readFileSync(join(import.meta.dirname, '../docs/api.md'), 'utf8');
+const API_ANCHORS = new Set([...API_DOCS.matchAll(/<a id="([^"]+)"><\/a>/gu)].map(match => match[1]));
+
+test.each(EACH_ERROR.map(error => [error.name, error]))(
+    '%s links the anchor of its code in docs/api.md; the message stays as given',
+    (_, error) => {
+        const anchor = error.code.toLowerCase();
+
+        expect({ docsUrl: error.docsUrl, message: error.message })
+            .toStrictEqual({ docsUrl: `https://node.sqlane.com/api#${anchor}`, message: 'message' });
+        expect(API_ANCHORS).toContain(anchor);
+    },
+);
+
+test('a SqlaneError links the anchor of the code it is given', () => {
+    expect(new SqlaneError('LEASE_LOST', 'message').docsUrl).toBe('https://node.sqlane.com/api#lease_lost');
 });
 
 test.each([

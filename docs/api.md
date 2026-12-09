@@ -3360,11 +3360,12 @@ Each method lists the errors it throws. Other database and driver errors pass th
 
 The base class of all the classes below; it extends `Error`.
 
-| Field   | Type              | Description                                                                              |
-| ------- | ----------------- | ---------------------------------------------------------------------------------------- |
-| `code`  | `SqlaneErrorCode` | Such as `'CONFIG'`. Each class has its literal code, such as `ConfigError`'s `'CONFIG'`. |
-| `name`  | `string`          | Such as `'ConfigError'`.                                                                 |
-| `cause` | `unknown`         | The cause passed to the constructor, if any.                                             |
+| Field     | Type              | Description                                                                                                                 |
+| --------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `code`    | `SqlaneErrorCode` | Such as `'CONFIG'`. Each class has its literal code, such as `ConfigError`'s `'CONFIG'`.                                    |
+| `docsUrl` | `string`          | The entry of its class below, by its code: `'https://node.sqlane.com/api#lease_lost'` for `LEASE_LOST`. Not in the message. |
+| `name`    | `string`          | Such as `'ConfigError'`.                                                                                                    |
+| `cause`   | `unknown`         | The cause passed to the constructor, if any.                                                                                |
 
 `SqlaneErrorCode`, exported from `@sqlane/core`, is the union of the codes of the classes below. It may grow in a
 minor release: keep a `default` branch when you switch on it. The constructor of `SqlaneError` takes a
