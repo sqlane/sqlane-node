@@ -56,17 +56,29 @@ html:not(.dark) .vp-code span {
     color: var(--vp-c-text-2);
 }
 
-/* A wider column on wide screens, which the outline leaves room for: code and tables of the API page fit more often.
-   The selector outweighs the default theme's scoped one. */
+/* A wider column, so that code and the tables of the API page fit more often. The column is the room between the
+   sidebar and the outline, inside the layout's max width: 1440 px by default, which holds it at 784 px. Up to 1600 px
+   the layout takes the screen's width, so the column grows with the screen: 624 px at 1280, 784 at 1440, 860 from
+   about 1520. More at 1440 would take it from the outline or the sidebar. Not a plain 1600px: from 1440 px the
+   default theme centres the layout with (100vw - max width) / 2, which would be negative below 1600 and shrink the
+   sidebar. The navigation bar, the sidebar and the footer follow the same variable. The selector of the column
+   outweighs the default theme's scoped one. */
+:root {
+    --vp-layout-max-width: clamp(1440px, 100vw, 1600px);
+}
+
 @media (min-width: 1280px) {
     .VPDoc.has-aside .container .content .content-container {
         max-width: 860px;
     }
 }
 
-/* An identifier in a table cell stays on one line (`@sqlane/core/adapter-mysql2`): the table scrolls instead */
-.vp-doc td code {
-    white-space: nowrap;
+/* On wider screens, an identifier in a table cell stays on one line (`@sqlane/core/adapter-mysql2`): the table scrolls
+   instead. Not on narrow screens, where the code would take the width of the other columns. */
+@media (min-width: 641px) {
+    .vp-doc td code {
+        white-space: nowrap;
+    }
 }
 
 /* Long entries of the outline wrap, not cut with an ellipsis: `sqlane.lanes.pauseGlobally` */
@@ -93,10 +105,11 @@ html:not(.dark) .sqlane-chart .dark-only {
     font-size: 14px;
 }
 
-/* Narrow screens: tables scroll sideways (display: block in the default theme). Smaller text fits more columns; the
-   first column, the row's name, stays in view; a shadow at an edge shows that the table scrolls that way. The shadows
-   are backgrounds: the covers move with the content (local) and hide a shadow at the end it reaches, so a table that
-   fits shows none. The rows are transparent so that the shadows show; the stripes are a tint. */
+/* Narrow screens: tables scroll sideways (display: block in the default theme). Smaller text fits more columns; in a
+   table of 4 columns or more, such as an options table or a comparison, the first column, the row's name, stays in
+   view; a shadow at an edge shows that the table scrolls that way. The shadows are backgrounds: the covers move with
+   the content (local) and hide a shadow at the end it reaches, so a table that fits shows none. The rows are
+   transparent so that the shadows show; the stripes are a tint. */
 @media (max-width: 640px) {
     .vp-doc table {
         font-size: 13px;
@@ -122,20 +135,22 @@ html:not(.dark) .sqlane-chart .dark-only {
         background-color: var(--vp-c-default-soft);
     }
 
-    .vp-doc th:first-child,
-    .vp-doc td:first-child {
+    /* At most 40% of the screen, so that the other columns keep room: a long name wraps */
+    .vp-doc table:has(tr > :nth-child(4)) :is(th, td):first-child {
         position: sticky;
         left: 0;
         z-index: 1;
+        max-width: 40vw;
+        overflow-wrap: break-word;
         background-color: var(--vp-c-bg);
     }
 
     /* Opaque, so that the other columns pass under it: the tint of a striped row over the page colour */
-    .vp-doc tr:nth-child(2n) td:first-child {
+    .vp-doc table:has(tr > :nth-child(4)) tr:nth-child(2n) td:first-child {
         background: linear-gradient(var(--vp-c-default-soft), var(--vp-c-default-soft)) var(--vp-c-bg);
     }
 
-    .vp-doc th:first-child {
+    .vp-doc table:has(tr > :nth-child(4)) th:first-child {
         background-color: var(--vp-c-bg-soft);
     }
 }

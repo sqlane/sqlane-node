@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import footnote from 'markdown-it-footnote';
+import { describePage } from './describe_page.js';
 import monokaiAlt from './monokai_alt.js';
 
 const REPOSITORY = 'https://github.com/sqlane/sqlane-node';
@@ -188,44 +189,6 @@ function footnotes(md) {
     md.renderer.rules.footnote_caption = (tokens, index) => String(tokens[index].meta.id + 1);
 }
 
-/** The longest description of a page: what a search result shows */
-const DESCRIPTION_LENGTH = 160;
-
-/**
- * @param {string} markdown A page.
- * @returns {string | undefined} The text of its first paragraph, as the description of the page: its first sentences,
- * up to DESCRIPTION_LENGTH characters.
- */
-function describe(markdown) {
-    const paragraph = markdown
-        .split(/\n\s*\n/u)
-        .map(block => block.trim())
-        .find(block => block && !/^(?:#|<|```|\||>|[-*+] |\d+\. |!\[)/u.test(block));
-
-    if (!paragraph) {
-        return undefined;
-    }
-
-    const sentences = paragraph
-        .replaceAll(/\[([^\]]*)\]\([^)]*\)/gu, '$1')
-        .replaceAll(/[`*]/gu, '')
-        .replaceAll(/\s+/gu, ' ')
-        .split(/(?<=[.!?]) /u);
-    let description = sentences[0];
-
-    for (const sentence of sentences.slice(1)) {
-        if (`${description} ${sentence}`.length > DESCRIPTION_LENGTH) {
-            break;
-        }
-
-        description += ` ${sentence}`;
-    }
-
-    return description.length > DESCRIPTION_LENGTH
-        ? `${description.slice(0, DESCRIPTION_LENGTH - 1).replace(/\s+\S*$/u, '')}…`
-        : description;
-}
-
 /**
  * @typedef {import('vitepress').DefaultTheme.Config & { sqlane: { major: number, versions: number[] } }} ThemeConfig
  * The default theme's config, with what the version switcher (theme/version_switcher.vue) shows
@@ -266,7 +229,7 @@ const config = {
             return;
         }
 
-        const description = describe(readFileSync(resolve(siteConfig.srcDir, pageData.filePath), 'utf8'));
+        const description = describePage(readFileSync(resolve(siteConfig.srcDir, pageData.filePath), 'utf8'));
 
         return description ? { description } : undefined;
     },
