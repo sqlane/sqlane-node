@@ -1,0 +1,4 @@
+/* The logo is a wordmark: a little smaller than the default 24px icon height would make it look */
+.VPNavBarTitle .logo {
+    height: 26px;
+}

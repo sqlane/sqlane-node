@@ -1,0 +1,10 @@
+# Installed apart from the root package: the website's own dependencies (scripts/build_site.js installs them in each
+# version that it builds). Supply-chain guardrails as in bench/compare.
+saveExact: true
+strictDepBuilds: true
+minimumReleaseAge: 10080
+trustPolicy: no-downgrade
+blockExoticSubdeps: true
+# esbuild's install script only checks its platform binary, which comes as an optional dependency
+allowBuilds:
+  esbuild: false

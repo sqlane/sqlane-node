@@ -1,7 +1,7 @@
 <h1>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/logo_dark.svg">
-    <img alt="sqlane" height="48" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/logo_light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/public/logo_dark.svg">
+    <img alt="sqlane" height="48" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/public/logo_light.svg">
   </picture>
 </h1>
 
@@ -9,7 +9,7 @@
 
 [![npm](https://img.shields.io/npm/v/@sqlane/core)](https://www.npmjs.com/package/@sqlane/core)
 [![CI](https://github.com/sqlane/sqlane-node/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sqlane/sqlane-node/actions/workflows/ci.yml)
-[![Node.js](https://img.shields.io/node/v/@sqlane/core)](https://github.com/sqlane/sqlane-node/blob/main/docs/design.md#supported-versions)
+[![Node.js](https://img.shields.io/node/v/@sqlane/core)](https://node.sqlane.com/design#supported-versions)
 [![License: MIT](https://img.shields.io/npm/l/@sqlane/core)](https://github.com/sqlane/sqlane-node/blob/main/LICENSE)
 
 **Background jobs that commit with your data.**
@@ -25,11 +25,11 @@ npm install @sqlane/core
 Node.js 22.12+ · ESM · TypeScript types · zero dependencies · npm provenance
 
 [Getting started](https://github.com/sqlane/sqlane-node/blob/main/README.md#getting-started) ·
-[Adapters](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md) ·
-[API](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md) ·
-[Features vs other libs](https://github.com/sqlane/sqlane-node/blob/main/docs/features_vs_other_libs.md) ·
-[Performance vs other libs](https://github.com/sqlane/sqlane-node/blob/main/docs/performance_vs_other_libs.md) ·
-[Design](https://github.com/sqlane/sqlane-node/blob/main/docs/design.md)
+[Adapters](https://node.sqlane.com/adapters) ·
+[API](https://node.sqlane.com/api) ·
+[Features vs other libs](https://node.sqlane.com/features-vs-other-libs) ·
+[Performance vs other libs](https://node.sqlane.com/performance-vs-other-libs) ·
+[Design](https://node.sqlane.com/design)
 
 ```ts
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -64,7 +64,7 @@ await db.transaction(async (tx) => {
 Each adapter takes the queue's own pool or instance and the database as `dialect`: `'postgres'`, `'mysql'` or
 `'mariadb'`. Pass your transaction to `enqueue` as `connection`.
 
-[pg](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md#pg)
+[pg](https://node.sqlane.com/adapters#pg)
 
 ```ts
 import { pgAdapter } from '@sqlane/core/adapter-pg';
@@ -74,7 +74,7 @@ const adapter = pgAdapter(queuePool, { dialect: 'postgres' });
 await sqlane.enqueue({ connection: client, lane: sendReceipt, payload: { orderId } });
 ```
 
-[postgres.js](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md#postgresjs)
+[postgres.js](https://node.sqlane.com/adapters#postgresjs)
 
 ```ts
 import { postgresJsAdapter } from '@sqlane/core/adapter-postgres-js';
@@ -85,7 +85,7 @@ await sql.begin(async (tx) => {
 });
 ```
 
-[mysql2](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md#mysql2)
+[mysql2](https://node.sqlane.com/adapters#mysql2)
 
 ```ts
 import { mysql2Adapter } from '@sqlane/core/adapter-mysql2';
@@ -95,7 +95,7 @@ const adapter = mysql2Adapter(queuePool, { dialect: 'mysql' }); // or 'mariadb'
 await sqlane.enqueue({ connection, lane: sendReceipt, payload: { orderId } });
 ```
 
-[Knex](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md#knex)
+[Knex](https://node.sqlane.com/adapters#knex)
 
 ```ts
 import { knexAdapter } from '@sqlane/core/adapter-knex';
@@ -106,7 +106,7 @@ await knex.transaction(async (trx) => {
 });
 ```
 
-[Kysely](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md#kysely)
+[Kysely](https://node.sqlane.com/adapters#kysely)
 
 ```ts
 import { kyselyAdapter } from '@sqlane/core/adapter-kysely';
@@ -117,7 +117,7 @@ await db.transaction().execute(async (trx) => {
 });
 ```
 
-[Prisma](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md#prisma)
+[Prisma](https://node.sqlane.com/adapters#prisma)
 
 ```ts
 import { prismaAdapter } from '@sqlane/core/adapter-prisma';
@@ -128,7 +128,7 @@ await prisma.$transaction(async (tx) => {
 });
 ```
 
-[Sequelize](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md#sequelize)
+[Sequelize](https://node.sqlane.com/adapters#sequelize)
 
 ```ts
 import { sequelizeAdapter } from '@sqlane/core/adapter-sequelize';
@@ -139,7 +139,7 @@ await sequelize.transaction(async (t) => {
 });
 ```
 
-[TypeORM](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md#typeorm)
+[TypeORM](https://node.sqlane.com/adapters#typeorm)
 
 ```ts
 import { typeOrmAdapter } from '@sqlane/core/adapter-typeorm';
@@ -150,7 +150,7 @@ await dataSource.transaction(async (manager) => {
 });
 ```
 
-[MikroORM](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md#mikroorm)
+[MikroORM](https://node.sqlane.com/adapters#mikroorm)
 
 ```ts
 import { mikroOrmAdapter } from '@sqlane/core/adapter-mikro-orm';
@@ -175,59 +175,59 @@ transaction, so:
 
 ## Features
 
-- **[PostgreSQL, MySQL and MariaDB](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md#the-dialect-and-the-server-check).**
+- **[PostgreSQL, MySQL and MariaDB](https://node.sqlane.com/adapters#the-dialect-and-the-server-check).**
   PostgreSQL 15+, MySQL 8.4+, MariaDB 10.11+. The same API on all three.
-- **[Atomic enqueue](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneenqueue).** Enqueue in your own
+- **[Atomic enqueue](https://node.sqlane.com/api#sqlaneenqueue).** Enqueue in your own
   transaction: commit → the job runs, rollback → it's gone.
-  [`enqueueMany`](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneenqueuemany) adds a batch at once.
-- **[Schedules in code or in your database](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#schedules).**
+  [`enqueueMany`](https://node.sqlane.com/api#sqlaneenqueuemany) adds a batch at once.
+- **[Schedules in code or in your database](https://node.sqlane.com/api#schedules).**
   A cron in a time zone, or an interval. Define them in code, or create, change and pause them at run time in your own
   transaction, such as a digest per user:
   `sqlane.schedules.create({ connection: tx, schedule: { lane: sendDigest, key, timing: { cron: '0 8 * * *', timeZone }, payload } })`.
   One job per scheduled time across the cluster, catch-up after an outage, jitter, labels to pause or remove a
   tenant's schedules at once, and each schedule's last job, failures in a row and missing runners.
-- **[Rate limits, global or local](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#defineratelimit).** "100
+- **[Rate limits, global or local](https://node.sqlane.com/api#defineratelimit).** "100
   calls a second to the mail API", per key, across the cluster or per process. A job over the limit waits without
   using an attempt. A handler that gets a 429 throws
-  [`RateLimitedError`](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#how-a-handler-ends) to
+  [`RateLimitedError`](https://node.sqlane.com/api#how-a-handler-ends) to
   pause the key for every job. For APIs that charge points, a job can cost several units of a limit.
-- **[Concurrency limits, global or local](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#defineconcurrencylimit).**
+- **[Concurrency limits, global or local](https://node.sqlane.com/api#defineconcurrencylimit).**
   "One sync per order at a time": a job takes several keys, each with its own max, across processes and lanes.
   Local limits cap jobs per process. A flood on one key never blocks the others.
-- **[Several limits on one job](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#defineratelimit).**
+- **[Several limits on one job](https://node.sqlane.com/api#defineratelimit).**
   Concurrency and rate limits together, each with its own `max`, `per` and `burst`: "5000 calls an hour per token, 10
   a second overall, and 2 at once per repo". Up to 10 global keys per job, plus local limits.
-- **[Your driver or ORM](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md).** mysql2, pg, postgres.js,
+- **[Your driver or ORM](https://node.sqlane.com/adapters).** mysql2, pg, postgres.js,
   Knex, Kysely, Drizzle, Prisma, Sequelize, TypeORM and MikroORM.
-- **[Idle lanes cost nothing](https://github.com/sqlane/sqlane-node/blob/main/docs/design.md#dispatcher-one-loop-per-process).**
+- **[Idle lanes cost nothing](https://node.sqlane.com/design#dispatcher-one-loop-per-process).**
   One query per poll covers all lanes, so 1000 idle lanes cost about what one does.
-- **[Fair share across lanes](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#how-a-runner-shares-localmaxconcurrency).**
+- **[Fair share across lanes](https://node.sqlane.com/api#how-a-runner-shares-localmaxconcurrency).**
   A backlog of one lane never starves the others; weights tune the shares.
-- **[Fair groups within a lane](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#fair-groups).**
+- **[Fair groups within a lane](https://node.sqlane.com/api#fair-groups).**
   One lane for every tenant: in each runner, a tenant with a big backlog never starves the others.
-- **[Wake-up within milliseconds](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md#wake-up-after-the-commit).**
-  NOTIFY on PostgreSQL, or any pub/sub such as Redis as a [hint](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#hint);
+- **[Wake-up within milliseconds](https://node.sqlane.com/adapters#wake-up-after-the-commit).**
+  NOTIFY on PostgreSQL, or any pub/sub such as Redis as a [hint](https://node.sqlane.com/api#hint);
   polling as the fallback.
-- **[Failure jobs](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#failedjobpayload).** A job of your choice
+- **[Failure jobs](https://node.sqlane.com/api#failedjobpayload).** A job of your choice
   runs when another fails for good.
-- **[Replies and progress](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#replies-and-progress).** A job
+- **[Replies and progress](https://node.sqlane.com/api#replies-and-progress).** A job
   reports its result or error to a reply lane of the client's, in the transaction that ends it; pipelines hand the
   reply on, and handlers report progress.
-- **[Graceful shutdown](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#runnerclose).** Running jobs get a
+- **[Graceful shutdown](https://node.sqlane.com/api#runnerclose).** Running jobs get a
   deadline; the unfinished ones go back to the queue without using an attempt.
-- **And the basics:** [retries with backoff](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#backoff),
-  delayed jobs and deduplication by `dedupeKey` ([enqueue](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneenqueue)),
-  timeouts that abort the handler ([defineLane](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#definelane)),
-  [crash recovery](https://github.com/sqlane/sqlane-node/blob/main/docs/design.md#leases-and-stalls),
-  [typed payloads](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#typed-payloads-and-results),
-  [events](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#events) and
-  [stats](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlanelanesstats), and
-  [migrations by version](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschemamigrate), with rollback
+- **And the basics:** [retries with backoff](https://node.sqlane.com/api#backoff),
+  delayed jobs and deduplication by `dedupeKey` ([enqueue](https://node.sqlane.com/api#sqlaneenqueue)),
+  timeouts that abort the handler ([defineLane](https://node.sqlane.com/api#definelane)),
+  [crash recovery](https://node.sqlane.com/design#leases-and-stalls),
+  [typed payloads](https://node.sqlane.com/api#typed-payloads-and-results),
+  [events](https://node.sqlane.com/api#events) and
+  [stats](https://node.sqlane.com/api#sqlanelanesstats), and
+  [migrations by version](https://node.sqlane.com/api#sqlaneschemamigrate), with rollback
   and schema checks.
 
 How sqlane compares with BullMQ, pg-boss and 5 more:
-[features](https://github.com/sqlane/sqlane-node/blob/main/docs/features_vs_other_libs.md) ·
-[performance](https://github.com/sqlane/sqlane-node/blob/main/docs/performance_vs_other_libs.md).
+[features](https://node.sqlane.com/features-vs-other-libs) ·
+[performance](https://node.sqlane.com/performance-vs-other-libs).
 
 ## Performance
 
@@ -250,12 +250,12 @@ pg-boss and River, so their rates are lower bounds.
 
 <!-- /generated:readme -->
 
-[Charts, method and conditions →](https://github.com/sqlane/sqlane-node/blob/main/docs/performance_vs_other_libs.md)
+[Charts, method and conditions →](https://node.sqlane.com/performance-vs-other-libs)
 
 ## Getting started
 
 The steps below build the example above into an app: Drizzle on PostgreSQL. With another library, only the adapter and
-the transaction code change ([adapters](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md)).
+the transaction code change ([adapters](https://node.sqlane.com/adapters)).
 
 **0. Install.** sqlane has no dependencies: it runs over the driver or ORM that your app already has.
 
@@ -281,7 +281,7 @@ export const sendReceipt = defineLane<{ orderId: number }>({
 **2. Create the instance and the tables.** Give sqlane a small pool of its own, with 2–3 connections, so the queue and
 your app never wait for each other's connections. `schema.migrate()` creates the `sqlane_*` tables and is safe to run
 from several processes at once. To run it from your own migration tool, pin a version in each migration file: see
-[`schema.migrate`](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschemamigrate).
+[`schema.migrate`](https://node.sqlane.com/api#sqlaneschemamigrate).
 
 ```ts
 // sqlane.ts
@@ -304,7 +304,7 @@ await sqlane.schema.migrate();
 
 **3. Enqueue in your transaction.** Pass your transaction to `enqueue` as `connection`: the job commits or rolls back
 with the order. The job settings sit beside `payload`: a `dedupeKey` deduplicates, and `delay` runs the job later
-([job settings](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneenqueue)).
+([job settings](https://node.sqlane.com/api#sqlaneenqueue)).
 
 ```ts
 // orders.ts
@@ -329,7 +329,7 @@ export async function placeOrder(total: number) {
 **4. Handle jobs, start the runner, close on shutdown.** The runner of a process (`createRunner`) runs the handlers
 that it mounts; a process that only enqueues creates none. Pass the handler's `signal` to APIs that accept
 one, such as `fetch`: it aborts on a timeout or a shutdown. A handler must stop when it aborts: one that runs on past its lease can
-exceed a concurrency limit ([guarantees](https://github.com/sqlane/sqlane-node/blob/main/docs/design.md#guarantees)).
+exceed a concurrency limit ([guarantees](https://node.sqlane.com/design#guarantees)).
 
 ```ts
 // worker.ts
@@ -353,30 +353,32 @@ process.once('SIGTERM', () => sqlane.close({ deadline: '30s' })); // stops the r
 
 ## Documentation
 
-- The [API reference](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md) describes every function and option.
-- The [adapters page](https://github.com/sqlane/sqlane-node/blob/main/docs/adapters.md) explains each driver and ORM.
-- The [feature comparison](https://github.com/sqlane/sqlane-node/blob/main/docs/features_vs_other_libs.md) puts sqlane
+The docs are at [node.sqlane.com](https://node.sqlane.com), with a version switcher for each major.
+
+- The [API reference](https://node.sqlane.com/api) describes every function and option.
+- The [adapters page](https://node.sqlane.com/adapters) explains each driver and ORM.
+- The [feature comparison](https://node.sqlane.com/features-vs-other-libs) puts sqlane
   next to other queues, and the
-  [performance comparison](https://github.com/sqlane/sqlane-node/blob/main/docs/performance_vs_other_libs.md) measures
+  [performance comparison](https://node.sqlane.com/performance-vs-other-libs) measures
   their cost.
-- The [design](https://github.com/sqlane/sqlane-node/blob/main/docs/design.md) explains how sqlane works inside.
+- The [design](https://node.sqlane.com/design) explains how sqlane works inside.
 - The [examples folder](https://github.com/sqlane/sqlane-node/tree/main/examples) has more examples.
 - The [changelog](https://github.com/sqlane/sqlane-node/blob/main/CHANGELOG.md) lists what changed in each version. The
   migration guides show how to upgrade your code to a new major version:
-    - [11.x → 12.0](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/12.md)
-    - [10.x → 11.0](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/11.md)
-    - [9.x → 10.0](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/10.md)
-    - [8.x → 9.0](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/9.md)
-    - [7.x → 8.0](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/8.md)
-    - [6.x → 7.0](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/7.md)
-    - [5.x → 6.0](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/6.md)
-    - [4.x → 5.0](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/5.md)
+    - [11.x → 12.0](https://node.sqlane.com/migrations/12)
+    - [10.x → 11.0](https://node.sqlane.com/migrations/11)
+    - [9.x → 10.0](https://node.sqlane.com/migrations/10)
+    - [8.x → 9.0](https://node.sqlane.com/migrations/9)
+    - [7.x → 8.0](https://node.sqlane.com/migrations/8)
+    - [6.x → 7.0](https://node.sqlane.com/migrations/7)
+    - [5.x → 6.0](https://node.sqlane.com/migrations/6)
+    - [4.x → 5.0](https://node.sqlane.com/migrations/5)
 - The [contributing guide](https://github.com/sqlane/sqlane-node/blob/main/CONTRIBUTING.md) explains the project setup.
 
 ## Versioning
 
 sqlane follows [semantic versioning](https://semver.org). Until sqlane sees production use, major versions may come
-often; each one ships a migration guide. New [event](https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#events)
+often; each one ships a migration guide. New [event](https://node.sqlane.com/api#events)
 types may come in minor versions, so handle unknown types in a `default` branch.
 
 ## Support and contributing

@@ -251,6 +251,12 @@ export default defineConfig({
             rules: { 'no-console': 'off', 'node/no-top-level-await': 'off' },
         },
         {
+            // The website: VitePress loads the default export of its config and theme, and the build reads its env
+            // (scripts/build_site.js passes the base path and the versions)
+            files: ['docs/.vitepress/**'],
+            rules: { 'import/no-default-export': 'off', 'node/no-process-env': 'off' },
+        },
+        {
             // A jscodeshift transform: jscodeshift loads its default export
             files: ['scripts/codemod_11.js'],
             rules: { 'import/no-default-export': 'off' },

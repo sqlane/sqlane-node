@@ -7,3 +7,8 @@ coverage/
 
 # Claude Code: local settings and agent worktrees
 .claude/
+
+# The website: VitePress's cache and build (docs/), and the site of every version (scripts/build_site.js)
+docs/.vitepress/cache/
+docs/.vitepress/dist/
+site/

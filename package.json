@@ -100,6 +100,8 @@
         "bench:statements:update": "node bench/regression/snapshot.mjs --update",
         "bench:vs-other-libs": "pnpm --dir bench/compare install --frozen-lockfile && node bench/compare/run.mjs",
         "bench:generate-docs": "node bench/generate_docs.mjs",
+        "docs:dev": "pnpm --dir docs install --frozen-lockfile && pnpm --dir docs dev",
+        "site:build": "node scripts/build_site.js",
         "changeset": "changeset",
         "changeset:version": "changeset version && oxfmt --no-error-on-unmatched-pattern CHANGELOG.md",
         "prisma:generate": "prisma generate --schema test/prisma/mysql/schema.prisma && prisma generate --schema test/prisma/postgres/schema.prisma",
