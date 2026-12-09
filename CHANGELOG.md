@@ -1,5 +1,13 @@
 # @sqlane/core
 
+## 12.0.1
+
+### Patch Changes
+
+- [#188](https://github.com/sqlane/sqlane-node/pull/188) [`536d697`](https://github.com/sqlane/sqlane-node/commit/536d6971ae84e485974bb5b0269eff734bc8d495) - The docs have a website: [node.sqlane.com](https://node.sqlane.com), with a version switcher for each major. The
+  README links to it, and the README of each published version links to the docs of its own major, such as
+  `https://node.sqlane.com/v12/api`.
+
 ## 12.0.0
 
 ### Major Changes
