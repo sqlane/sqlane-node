@@ -101,6 +101,7 @@
         "bench:vs-other-libs": "pnpm --dir bench/compare install --frozen-lockfile && node bench/compare/run.mjs",
         "bench:generate-docs": "node bench/generate_docs.mjs",
         "docs:dev": "pnpm --dir docs install --frozen-lockfile && pnpm --dir docs dev",
+        "docs:logo": "pnpm --dir docs install --frozen-lockfile && pnpm --dir docs logo",
         "site:build": "node scripts/build_site.js",
         "changeset": "changeset",
         "changeset:version": "changeset version && oxfmt --no-error-on-unmatched-pattern CHANGELOG.md",

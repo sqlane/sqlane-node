@@ -52,6 +52,7 @@ hk install --global --mise   # Git hooks, also for GUI Git clients: lint, format
 | `pnpm build:types`         | Generate `types/` from the JSDoc of `src/`, and from `src/sqlane.ts`                                                    |
 | `pnpm check`               | Run all hook checks on all files (`hk check --all`)                                                                     |
 | `pnpm docs:dev`            | Serve the website of this checkout's docs, with live reload                                                             |
+| `pnpm docs:logo <font>`    | Regenerate the logo and favicon from a font file: Monaspace Xenon Medium (`docs/scripts/generate_logo.js`)              |
 | `pnpm site:build`          | Build the website of every major in `docs/versions.json` from its tag into `site/`, and check its links                 |
 | `pnpm bench:statements`    | Check the statements of the hot paths on each database ([benchmarks](docs/contributing/benchmarks.md))                  |
 | `pnpm bench:regression`    | Compare the CPU cost and statements of the working tree with `main`                                                     |
