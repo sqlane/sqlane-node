@@ -14,6 +14,10 @@ This guide assumes you know these sections:
 The code uses Drizzle on PostgreSQL. Your app provides the modules of the first imports: a Drizzle instance `db`, its
 tables, and your sqlane instance.
 
+**Conventions.** The examples use names that they do not define: `db` is your app's Drizzle database, `tx` a
+transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
+[The examples' vocabulary](../check/global.d.ts) declares each of them.
+
 ## Build a schedule from each row
 
 Define the lanes, and one function per kind of schedule that turns a row into a schedule:
@@ -23,19 +27,22 @@ import { defineLane } from '@sqlane/core';
 import { notificationSettings, reportConfigs } from './schema.js';
 
 export const sendDigest = defineLane<{ userId: number }>({ name: 'send_digest' });
-export const buildReport = defineLane<{ reportConfigId: number; format: 'pdf' | 'csv'; recipients: string[] }>({
-    name: 'build_report',
-});
+type ReportPayload = { reportConfigId: number; format: 'pdf' | 'csv'; recipients: string[] };
+export const buildReport = defineLane<ReportPayload>({ name: 'build_report' });
 
 // weekday_mask: bit 0 = Sunday … bit 6 = Saturday, to a cron day-of-week list such as '1,3,5'
-const maskToCronDays = (mask: number) => [0, 1, 2, 3, 4, 5, 6].filter((day) => mask & (1 << day)).join(',') || '*';
+const maskToCronDays = (mask: number) =>
+    [0, 1, 2, 3, 4, 5, 6].filter((day) => mask & (1 << day)).join(',') || '*';
 
-// Each write states every setting that the app owns: upsert keeps a setting that a write omits, so a sync never
-// leaves an old value behind.
+// Each write states every setting that the app owns: upsert keeps a setting that a write omits,
+// so a sync never leaves an old value behind.
 export const toDigest = (row: typeof notificationSettings.$inferSelect) => ({
     lane: sendDigest,
     key: `user-${row.userId}`,
-    timing: { cron: `${row.minute} ${row.hour} * * ${maskToCronDays(row.weekdayMask)}`, timeZone: row.timeZone },
+    timing: {
+        cron: `${row.minute} ${row.hour} * * ${maskToCronDays(row.weekdayMask)}`,
+        timeZone: row.timeZone,
+    },
     payload: { userId: row.userId },
     labels: { tenant: String(row.tenantId), kind: 'digest' },
     catchUp: 'latest',
@@ -95,9 +102,13 @@ runner.mount([
     defineHandler({
         lane: sendDigest,
         // The scheduled time, also when the job runs late
-        handler: ({ payload, job, signal }) => sendDigestEmail(payload.userId, job.schedule?.scheduledAt, signal),
+        handler: ({ payload, job, signal }) =>
+            sendDigestEmail(payload.userId, job.schedule?.scheduledAt, signal),
     }),
-    defineHandler({ lane: buildReport, handler: ({ payload, signal }) => renderReport(payload, signal) }),
+    defineHandler({
+        lane: buildReport,
+        handler: ({ payload, signal }) => renderReport(payload, signal),
+    }),
 ]);
 ```
 
@@ -108,10 +119,15 @@ runner.mount([
 Change the schedules in the transaction that changes their owner:
 
 ```ts
-// A tenant closes its account: every schedule of the tenant, of any lane; their waiting jobs cancelled
+// A tenant closes its account: every schedule of the tenant, of any lane; their waiting jobs
+// cancelled
 await db.transaction(async (tx) => {
     await tx.delete(tenants).where(eq(tenants.id, 812));
-    await sqlane.schedules.remove({ connection: tx, matching: { labels: { tenant: '812' } }, cancelWaitingJobs: true });
+    await sqlane.schedules.remove({
+        connection: tx,
+        matching: { labels: { tenant: '812' } },
+        cancelWaitingJobs: true,
+    });
 });
 
 // A user deletes a report config that may have no schedule
@@ -124,18 +140,30 @@ await db.transaction(async (tx) => {
     });
 });
 
-// A payment fails: pause every schedule of the tenant with the change of the subscription; resume on payment
+// A payment fails: pause every schedule of the tenant with the change of the subscription; resume
+// on payment
 await db.transaction(async (tx) => {
-    await tx.update(subscriptions).set({ status: 'past_due' }).where(eq(subscriptions.tenantId, 812));
-    await sqlane.schedules.pause({ connection: tx, matching: { labels: { tenant: '812' } }, reason: 'past_due' });
+    await tx.update(subscriptions).set({ status: 'past_due' })
+        .where(eq(subscriptions.tenantId, 812));
+    await sqlane.schedules.pause({
+        connection: tx,
+        matching: { labels: { tenant: '812' } },
+        reason: 'past_due',
+    });
 });
 
 // A schedule created while the tenant is past due: created and paused in one transaction
 await db.transaction(async (tx) => {
-    const [tenant] = await tx.select().from(subscriptions).where(eq(subscriptions.tenantId, 812)).for('share');
-    const [config] = await tx.insert(reportConfigs)
-        .values({ tenantId: 812, hour: 7, weekday: 1, timeZone: 'America/Chicago', format: 'pdf', recipients: [] })
-        .returning();
+    const [tenant] = await tx.select().from(subscriptions)
+        .where(eq(subscriptions.tenantId, 812)).for('share');
+    const [config] = await tx.insert(reportConfigs).values({
+        tenantId: 812,
+        hour: 7,
+        weekday: 1,
+        timeZone: 'America/Chicago',
+        format: 'pdf',
+        recipients: [],
+    }).returning();
     const schedule = toReport(config);
     await sqlane.schedules.create({ connection: tx, schedule });
     if (tenant.status === 'past_due') {
@@ -159,7 +187,8 @@ schedules stay untouched, and memory stays at one page.
 
 ```ts
 export async function syncDigests() {
-    // 1. Upsert the enabled rows and remove the disabled ones: 1000 rows per transaction, the rows locked
+    // 1. Upsert the enabled rows and remove the disabled ones: 1000 rows per transaction, the rows
+    //    locked
     let afterUserId = 0;
     for (;;) {
         const rows = await db.transaction(async (tx) => {
@@ -168,11 +197,17 @@ export async function syncDigests() {
                 .orderBy(asc(notificationSettings.userId)).limit(1000).for('share');
             const enabled = page.filter((row) => row.enabled);
             const disabled = page.filter((row) => !row.enabled);
-            if (enabled.length) await sqlane.schedules.upsertMany({ connection: tx, schedules: enabled.map(toDigest) });
+            if (enabled.length) {
+                const schedules = enabled.map(toDigest);
+                await sqlane.schedules.upsertMany({ connection: tx, schedules });
+            }
             if (disabled.length) {
                 await sqlane.schedules.remove({
                     connection: tx,
-                    schedules: disabled.map((row) => ({ lane: sendDigest, key: `user-${row.userId}` })),
+                    schedules: disabled.map((row) => ({
+                        lane: sendDigest,
+                        key: `user-${row.userId}`,
+                    })),
                     ifNotFound: 'report',
                 });
             }
@@ -182,8 +217,9 @@ export async function syncDigests() {
         afterUserId = rows.at(-1)!.userId;
     }
 
-    // 2. Orphans: digests whose row is gone. Page the lane's database-defined schedules, and remove those without a
-    //    row, checked under a lock: a user who enables the digest at that moment keeps it.
+    // 2. Orphans: digests whose row is gone. Page the lane's database-defined schedules, and remove
+    //    those without a row, checked under a lock: a user who enables the digest at that moment
+    //    keeps it.
     let params: ScheduleListParams<typeof sendDigest> = {
         filter: { lane: sendDigest, definedIn: 'database' },
         pageSize: 1000,
@@ -194,9 +230,12 @@ export async function syncDigests() {
         const digests = page.schedules.filter((schedule) => /^user-\d+$/.test(schedule.key));
         await db.transaction(async (tx) => {
             const userIds = digests.map((schedule) => Number(schedule.key.slice('user-'.length)));
-            const alive = new Set(userIds.length === 0 ? [] : (await tx.select({ userId: notificationSettings.userId })
-                .from(notificationSettings).where(inArray(notificationSettings.userId, userIds)).for('share'))
-                .map((row) => `user-${row.userId}`));
+            const rows = userIds.length === 0 ? [] : await tx
+                .select({ userId: notificationSettings.userId })
+                .from(notificationSettings)
+                .where(inArray(notificationSettings.userId, userIds))
+                .for('share');
+            const alive = new Set(rows.map((row) => `user-${row.userId}`));
             const orphans = digests.filter((schedule) => !alive.has(schedule.key));
             if (orphans.length) {
                 await sqlane.schedules.remove({
@@ -227,7 +266,7 @@ export async function syncDigests() {
 <details>
 <summary>schedules.ts</summary>
 
-```ts
+```ts [schedules.ts]
 import { defineLane, type ScheduleListParams } from '@sqlane/core';
 import { asc, eq, gt, inArray } from 'drizzle-orm';
 import { db } from './db.js';
@@ -235,19 +274,22 @@ import { notificationSettings, reportConfigs, subscriptions, tenants } from './s
 import { sqlane } from './queue.js';
 
 export const sendDigest = defineLane<{ userId: number }>({ name: 'send_digest' });
-export const buildReport = defineLane<{ reportConfigId: number; format: 'pdf' | 'csv'; recipients: string[] }>({
-    name: 'build_report',
-});
+type ReportPayload = { reportConfigId: number; format: 'pdf' | 'csv'; recipients: string[] };
+export const buildReport = defineLane<ReportPayload>({ name: 'build_report' });
 
 // weekday_mask: bit 0 = Sunday … bit 6 = Saturday, to a cron day-of-week list such as '1,3,5'
-const maskToCronDays = (mask: number) => [0, 1, 2, 3, 4, 5, 6].filter((day) => mask & (1 << day)).join(',') || '*';
+const maskToCronDays = (mask: number) =>
+    [0, 1, 2, 3, 4, 5, 6].filter((day) => mask & (1 << day)).join(',') || '*';
 
-// Each write states every setting that the app owns: upsert keeps a setting that a write omits, so a sync never
-// leaves an old value behind.
+// Each write states every setting that the app owns: upsert keeps a setting that a write omits,
+// so a sync never leaves an old value behind.
 export const toDigest = (row: typeof notificationSettings.$inferSelect) => ({
     lane: sendDigest,
     key: `user-${row.userId}`,
-    timing: { cron: `${row.minute} ${row.hour} * * ${maskToCronDays(row.weekdayMask)}`, timeZone: row.timeZone },
+    timing: {
+        cron: `${row.minute} ${row.hour} * * ${maskToCronDays(row.weekdayMask)}`,
+        timeZone: row.timeZone,
+    },
     payload: { userId: row.userId },
     labels: { tenant: String(row.tenantId), kind: 'digest' },
     catchUp: 'latest',
@@ -280,7 +322,8 @@ export async function saveDigestSetting(setting: typeof notificationSettings.$in
     });
 }
 
-// A tenant closes its account: every schedule of the tenant, of any lane; their waiting jobs cancelled
+// A tenant closes its account: every schedule of the tenant, of any lane; their waiting jobs
+// cancelled
 export async function closeTenant(tenantId: number) {
     await db.transaction(async (tx) => {
         await tx.delete(tenants).where(eq(tenants.id, tenantId));
@@ -304,12 +347,17 @@ export async function deleteReportConfig(id: number) {
     });
 }
 
-// A payment fails: pause every schedule of the tenant with the change of the subscription. The payment resumes them
+// A payment fails: pause every schedule of the tenant with the change of the subscription. The
+// payment resumes them
 export async function setPastDue(tenantId: number, pastDue: boolean) {
     await db.transaction(async (tx) => {
         await tx.update(subscriptions).set({ status: pastDue ? 'past_due' : 'active' })
             .where(eq(subscriptions.tenantId, tenantId));
-        const params = { connection: tx, matching: { labels: { tenant: String(tenantId) } }, reason: 'past_due' };
+        const params = {
+            connection: tx,
+            matching: { labels: { tenant: String(tenantId) } },
+            reason: 'past_due',
+        };
         await (pastDue ? sqlane.schedules.pause(params) : sqlane.schedules.resume(params));
     });
 }
@@ -317,8 +365,8 @@ export async function setPastDue(tenantId: number, pastDue: boolean) {
 // A schedule created while the tenant is past due: created and paused in one transaction
 export async function createReportConfig(values: typeof reportConfigs.$inferInsert) {
     await db.transaction(async (tx) => {
-        const [tenant] = await tx.select().from(subscriptions).where(eq(subscriptions.tenantId, values.tenantId))
-            .for('share');
+        const [tenant] = await tx.select().from(subscriptions)
+            .where(eq(subscriptions.tenantId, values.tenantId)).for('share');
         const [config] = await tx.insert(reportConfigs).values(values).returning();
         const schedule = toReport(config);
         await sqlane.schedules.create({ connection: tx, schedule });
@@ -333,7 +381,8 @@ export async function createReportConfig(values: typeof reportConfigs.$inferInse
 }
 
 export async function syncDigests() {
-    // 1. Upsert the enabled rows and remove the disabled ones: 1000 rows per transaction, the rows locked
+    // 1. Upsert the enabled rows and remove the disabled ones: 1000 rows per transaction, the rows
+    //    locked
     let afterUserId = 0;
     for (;;) {
         const rows = await db.transaction(async (tx) => {
@@ -342,11 +391,17 @@ export async function syncDigests() {
                 .orderBy(asc(notificationSettings.userId)).limit(1000).for('share');
             const enabled = page.filter((row) => row.enabled);
             const disabled = page.filter((row) => !row.enabled);
-            if (enabled.length) await sqlane.schedules.upsertMany({ connection: tx, schedules: enabled.map(toDigest) });
+            if (enabled.length) {
+                const schedules = enabled.map(toDigest);
+                await sqlane.schedules.upsertMany({ connection: tx, schedules });
+            }
             if (disabled.length) {
                 await sqlane.schedules.remove({
                     connection: tx,
-                    schedules: disabled.map((row) => ({ lane: sendDigest, key: `user-${row.userId}` })),
+                    schedules: disabled.map((row) => ({
+                        lane: sendDigest,
+                        key: `user-${row.userId}`,
+                    })),
                     ifNotFound: 'report',
                 });
             }
@@ -356,8 +411,9 @@ export async function syncDigests() {
         afterUserId = rows.at(-1)!.userId;
     }
 
-    // 2. Orphans: digests whose row is gone. Page the lane's database-defined schedules, and remove those without a
-    //    row, checked under a lock: a user who enables the digest at that moment keeps it.
+    // 2. Orphans: digests whose row is gone. Page the lane's database-defined schedules, and remove
+    //    those without a row, checked under a lock: a user who enables the digest at that moment
+    //    keeps it.
     let params: ScheduleListParams<typeof sendDigest> = {
         filter: { lane: sendDigest, definedIn: 'database' },
         pageSize: 1000,
@@ -368,9 +424,12 @@ export async function syncDigests() {
         const digests = page.schedules.filter((schedule) => /^user-\d+$/.test(schedule.key));
         await db.transaction(async (tx) => {
             const userIds = digests.map((schedule) => Number(schedule.key.slice('user-'.length)));
-            const alive = new Set(userIds.length === 0 ? [] : (await tx.select({ userId: notificationSettings.userId })
-                .from(notificationSettings).where(inArray(notificationSettings.userId, userIds)).for('share'))
-                .map((row) => `user-${row.userId}`));
+            const rows = userIds.length === 0 ? [] : await tx
+                .select({ userId: notificationSettings.userId })
+                .from(notificationSettings)
+                .where(inArray(notificationSettings.userId, userIds))
+                .for('share');
+            const alive = new Set(rows.map((row) => `user-${row.userId}`));
             const orphans = digests.filter((schedule) => !alive.has(schedule.key));
             if (orphans.length) {
                 await sqlane.schedules.remove({

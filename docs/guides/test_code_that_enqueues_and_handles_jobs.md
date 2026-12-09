@@ -11,6 +11,10 @@ This guide assumes you know these sections:
 
 The tests use Vitest. They run against a test database of their own: point `DATABASE_URL` at it.
 
+**Conventions.** The examples use names that they do not define: `db` is your app's Drizzle database, `tx` a
+transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
+[The examples' vocabulary](../check/global.d.ts) declares each of them.
+
 ## Migrate before the tests, drop after
 
 Create sqlane's tables once before the tests, and drop them after:

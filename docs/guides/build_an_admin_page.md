@@ -12,6 +12,10 @@ This guide assumes you know these sections:
 The code uses Express. Your app provides the modules of the first imports: a Drizzle instance `db`, an Express `app`,
 your sqlane instance, and your lane definitions. Put the routes behind your app's admin login.
 
+**Conventions.** The examples use names that they do not define: `db` is your app's Drizzle database, `tx` a
+transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
+[The examples' vocabulary](../check/global.d.ts) declares each of them.
+
 ## List the jobs of a lane
 
 [`jobs.list`](../api.md#sqlanejobslist) returns the jobs of one lane, newest first, one page at a time:
@@ -20,9 +24,11 @@ your sqlane instance, and your lane definitions. Put the routes behind your app'
 const statuses: readonly JobStatus[] = ['pending', 'blocked', 'running', 'completed', 'failed'];
 
 app.get('/admin/jobs', async (req, res) => {
-    const { lane, status, cursor } = req.query;
+    const { lane, status, cursor } = req.query as Partial<Record<string, string>>;
     if (!lane) return res.status(400).json({ error: 'lane is required' });
-    if (status && !statuses.includes(status as JobStatus)) return res.status(400).json({ error: 'unknown status' });
+    if (status && !statuses.includes(status as JobStatus)) {
+        return res.status(400).json({ error: 'unknown status' });
+    }
     const page = await sqlane.jobs.list({
         filter: { lane, status: status as JobStatus | undefined },
         pageSize: 50,
@@ -50,8 +56,10 @@ app.get('/admin/jobs/:id', async (req, res) => {
 a waiting job. Each reports an id that it did not change, with the reason:
 
 ```ts
-// One id: no ignored job means that it changed. Else 404 for a job that is gone, 409 for a status that the call does
-// not change, such as a running job
+import type { Response } from 'express';
+
+// One id: no ignored job means that it changed. Else 404 for a job that is gone, 409 for a status
+// that the call does not change, such as a running job
 function sendResult(res: Response, { ignoredJobs: [ignored] }: BulkResult) {
     if (!ignored) return res.sendStatus(204);
     return res.status(ignored.reason === 'not_found' ? 404 : 409).json(ignored);
@@ -72,7 +80,10 @@ After a fix, retry the failed jobs of a lane in batches of 1000, each in its own
 
 ```ts
 app.post('/admin/lanes/:lane/retry-failed', async (req, res) => {
-    const { affectedCount } = await sqlane.jobs.retry({ mode: 'batches', matching: { lane: req.params.lane } });
+    const { affectedCount } = await sqlane.jobs.retry({
+        mode: 'batches',
+        matching: { lane: req.params.lane },
+    });
     res.json({ affectedCount });
 });
 ```
@@ -83,24 +94,26 @@ app.post('/admin/lanes/:lane/retry-failed', async (req, res) => {
 
 ```ts
 app.get('/admin/schedules', async (req, res) => {
+    const query = req.query as Partial<Record<string, string>>;
     const page = await sqlane.schedules.list({
         filter: {
-            lane: req.query.lane || undefined,
-            labels: req.query.tenant ? { tenant: String(req.query.tenant) } : undefined,
-            paused: req.query.paused === undefined ? undefined : req.query.paused === 'true',
-            minFailedJobsInARow: req.query.lastFailed ? 1 : undefined,
+            lane: query.lane || undefined,
+            labels: query.tenant ? { tenant: query.tenant } : undefined,
+            paused: query.paused === undefined ? undefined : query.paused === 'true',
+            minFailedJobsInARow: query.lastFailed ? 1 : undefined,
         },
         // Sorted by the next run, for a screen; 'laneAndKey' for exports and bulk actions
         orderBy: 'nextScheduledAt',
         pageSize: 50,
-        cursor: req.query.cursor ?? null,
+        cursor: query.cursor ?? null,
     });
     res.json(page);
 });
 
 app.get('/admin/schedules/:lane/:key', async (req, res) => {
     // Link each schedule with encodeURIComponent: a key may hold '/', '?' or '#'
-    const schedule = await sqlane.schedules.get({ schedule: { lane: req.params.lane, key: req.params.key } });
+    const { lane, key } = req.params;
+    const schedule = await sqlane.schedules.get({ schedule: { lane, key } });
     schedule ? res.json(schedule) : res.sendStatus(404);
 });
 ```
@@ -117,7 +130,8 @@ app.post('/admin/schedules/:lane/:key/run-now', async (req, res) => {
     const lane = lanesByName.get(req.params.lane);
     if (!lane) return res.status(404).json({ error: 'lane not defined in this release' });
     try {
-        const { id } = await sqlane.schedules.runNow({ connection: db, schedule: { lane, key: req.params.key } });
+        const schedule = { lane, key: req.params.key };
+        const { id } = await sqlane.schedules.runNow({ connection: db, schedule });
         res.json({ jobId: id }); // the next scheduled time still runs
     } catch (error) {
         if (error instanceof ScheduleNotFoundError) return res.sendStatus(404);
@@ -142,9 +156,11 @@ import { sqlane } from './queue.js';
 const statuses: readonly JobStatus[] = ['pending', 'blocked', 'running', 'completed', 'failed'];
 
 app.get('/admin/jobs', async (req, res) => {
-    const { lane, status, cursor } = req.query;
+    const { lane, status, cursor } = req.query as Partial<Record<string, string>>;
     if (!lane) return res.status(400).json({ error: 'lane is required' });
-    if (status && !statuses.includes(status as JobStatus)) return res.status(400).json({ error: 'unknown status' });
+    if (status && !statuses.includes(status as JobStatus)) {
+        return res.status(400).json({ error: 'unknown status' });
+    }
     const page = await sqlane.jobs.list({
         filter: { lane, status: status as JobStatus | undefined },
         pageSize: 50,
@@ -159,8 +175,8 @@ app.get('/admin/jobs/:id', async (req, res) => {
     job ? res.json(job) : res.sendStatus(404);
 });
 
-// One id: no ignored job means that it changed. Else 404 for a job that is gone, 409 for a status that the call does
-// not change, such as a running job
+// One id: no ignored job means that it changed. Else 404 for a job that is gone, 409 for a status
+// that the call does not change, such as a running job
 function sendResult(res: Response, { ignoredJobs: [ignored] }: BulkResult) {
     if (!ignored) return res.sendStatus(204);
     return res.status(ignored.reason === 'not_found' ? 404 : 409).json(ignored);
@@ -175,29 +191,34 @@ app.post('/admin/jobs/:id/cancel', async (req, res) => {
 });
 
 app.post('/admin/lanes/:lane/retry-failed', async (req, res) => {
-    const { affectedCount } = await sqlane.jobs.retry({ mode: 'batches', matching: { lane: req.params.lane } });
+    const { affectedCount } = await sqlane.jobs.retry({
+        mode: 'batches',
+        matching: { lane: req.params.lane },
+    });
     res.json({ affectedCount });
 });
 
 app.get('/admin/schedules', async (req, res) => {
+    const query = req.query as Partial<Record<string, string>>;
     const page = await sqlane.schedules.list({
         filter: {
-            lane: req.query.lane || undefined,
-            labels: req.query.tenant ? { tenant: String(req.query.tenant) } : undefined,
-            paused: req.query.paused === undefined ? undefined : req.query.paused === 'true',
-            minFailedJobsInARow: req.query.lastFailed ? 1 : undefined,
+            lane: query.lane || undefined,
+            labels: query.tenant ? { tenant: query.tenant } : undefined,
+            paused: query.paused === undefined ? undefined : query.paused === 'true',
+            minFailedJobsInARow: query.lastFailed ? 1 : undefined,
         },
         // Sorted by the next run, for a screen; 'laneAndKey' for exports and bulk actions
         orderBy: 'nextScheduledAt',
         pageSize: 50,
-        cursor: req.query.cursor ?? null,
+        cursor: query.cursor ?? null,
     });
     res.json(page);
 });
 
 app.get('/admin/schedules/:lane/:key', async (req, res) => {
     // Link each schedule with encodeURIComponent: a key may hold '/', '?' or '#'
-    const schedule = await sqlane.schedules.get({ schedule: { lane: req.params.lane, key: req.params.key } });
+    const { lane, key } = req.params;
+    const schedule = await sqlane.schedules.get({ schedule: { lane, key } });
     schedule ? res.json(schedule) : res.sendStatus(404);
 });
 
@@ -207,7 +228,8 @@ app.post('/admin/schedules/:lane/:key/run-now', async (req, res) => {
     const lane = lanesByName.get(req.params.lane);
     if (!lane) return res.status(404).json({ error: 'lane not defined in this release' });
     try {
-        const { id } = await sqlane.schedules.runNow({ connection: db, schedule: { lane, key: req.params.key } });
+        const schedule = { lane, key: req.params.key };
+        const { id } = await sqlane.schedules.runNow({ connection: db, schedule });
         res.json({ jobId: id }); // the next scheduled time still runs
     } catch (error) {
         if (error instanceof ScheduleNotFoundError) return res.sendStatus(404);

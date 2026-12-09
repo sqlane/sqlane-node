@@ -31,6 +31,8 @@ Node.js 22.12+ · ESM · TypeScript types · zero dependencies · npm provenance
 [Performance vs other libs](https://node.sqlane.com/performance-vs-other-libs) ·
 [Design](https://node.sqlane.com/design)
 
+<!-- embed: examples/hello_world.ts#readme -->
+
 ```ts
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
@@ -45,17 +47,25 @@ const queueDb = drizzle({ client: new Pool({ connectionString: url, max: 3 }) })
 const sendReceipt = defineLane<{ orderId: number }>({ name: 'send_receipt' });
 const sqlane = createSqlane({ adapter: drizzleAdapter(queueDb, { dialect: 'postgres' }) });
 await sqlane.schema.migrate(); // creates the sqlane_* tables
-
-// Worker: runs the job after the commit, in this process or another
 const runner = createRunner({ sqlane });
-runner.mount([defineHandler({ lane: sendReceipt, handler: ({ payload }) => sendReceiptEmail(payload.orderId) })]);
-await runner.start();
 
-// Producer: the order and its job commit together, or not at all
+// The order and its job commit together, or not at all
 await db.transaction(async (tx) => {
-    const [order] = await tx.insert(orders).values({ total: 42 }).returning();
-    await sqlane.enqueue({ connection: tx, lane: sendReceipt, payload: { orderId: order.id } });
+    const [order] = await tx.insert(orders)
+        .values({ total: 42 }).returning();
+    await sqlane.enqueue({
+        connection: tx,
+        lane: sendReceipt,
+        payload: { orderId: order.id },
+    });
 });
+
+// After the commit, a worker runs the job
+runner.mount([defineHandler({
+    lane: sendReceipt,
+    handler: ({ payload }) => emailReceipt(payload.orderId),
+})]);
+await runner.start();
 ```
 
 <details>
@@ -76,6 +86,8 @@ await sqlane.enqueue({ connection: client, lane: sendReceipt, payload: { orderId
 
 [postgres.js](https://node.sqlane.com/adapters#postgresjs)
 
+<!-- check: prelude=postgres_js -->
+
 ```ts
 import { postgresJsAdapter } from '@sqlane/core/adapter-postgres-js';
 
@@ -87,6 +99,8 @@ await sql.begin(async (tx) => {
 
 [mysql2](https://node.sqlane.com/adapters#mysql2)
 
+<!-- check: prelude=mysql2 -->
+
 ```ts
 import { mysql2Adapter } from '@sqlane/core/adapter-mysql2';
 
@@ -96,6 +110,8 @@ await sqlane.enqueue({ connection, lane: sendReceipt, payload: { orderId } });
 ```
 
 [Knex](https://node.sqlane.com/adapters#knex)
+
+<!-- check: prelude=knex -->
 
 ```ts
 import { knexAdapter } from '@sqlane/core/adapter-knex';
@@ -108,6 +124,8 @@ await knex.transaction(async (trx) => {
 
 [Kysely](https://node.sqlane.com/adapters#kysely)
 
+<!-- check: prelude=kysely -->
+
 ```ts
 import { kyselyAdapter } from '@sqlane/core/adapter-kysely';
 
@@ -118,6 +136,8 @@ await db.transaction().execute(async (trx) => {
 ```
 
 [Prisma](https://node.sqlane.com/adapters#prisma)
+
+<!-- check: prelude=prisma -->
 
 ```ts
 import { prismaAdapter } from '@sqlane/core/adapter-prisma';
@@ -130,6 +150,8 @@ await prisma.$transaction(async (tx) => {
 
 [Sequelize](https://node.sqlane.com/adapters#sequelize)
 
+<!-- check: prelude=sequelize -->
+
 ```ts
 import { sequelizeAdapter } from '@sqlane/core/adapter-sequelize';
 
@@ -141,6 +163,8 @@ await sequelize.transaction(async (t) => {
 
 [TypeORM](https://node.sqlane.com/adapters#typeorm)
 
+<!-- check: prelude=typeorm -->
+
 ```ts
 import { typeOrmAdapter } from '@sqlane/core/adapter-typeorm';
 
@@ -151,6 +175,8 @@ await dataSource.transaction(async (manager) => {
 ```
 
 [MikroORM](https://node.sqlane.com/adapters#mikroorm)
+
+<!-- check: prelude=mikro_orm -->
 
 ```ts
 import { mikroOrmAdapter } from '@sqlane/core/adapter-mikro-orm';

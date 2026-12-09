@@ -1,6 +1,8 @@
 <!-- The code beside the title of the website's home page (docs/.vitepress/theme/index.js). At most 60 columns: it fits
 the hero's right half. The quick start builds it into an app. -->
 
+<!-- embed: examples/hello_world.ts#hero -->
+
 ```ts
 // The order and its job commit together, or not at all
 await db.transaction(async (tx) => {

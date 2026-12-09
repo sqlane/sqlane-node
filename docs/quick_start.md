@@ -29,6 +29,8 @@ sqlane also runs on MySQL 8.4 and MariaDB 10.11 or later; see [supported version
 
 Create a folder for the app, and save `compose.yaml` in it. It runs PostgreSQL 18 in Docker.
 
+<!-- embed: examples/quick_start/compose.yaml -->
+
 ```yaml [compose.yaml]
 services:
   postgres:
@@ -68,6 +70,8 @@ npm install --save-dev tsx @types/node @types/pg
 These two files are the usual Drizzle setup, and your own app has them already. `db.ts` creates your app's pool, and
 `schema.ts` declares the `orders` table.
 
+<!-- embed: examples/quick_start/db.ts -->
+
 ```ts [db.ts]
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
@@ -80,6 +84,8 @@ export const databaseUrl = process.env.DATABASE_URL
 export const pool = new Pool({ connectionString: databaseUrl });
 export const db = drizzle({ client: pool });
 ```
+
+<!-- embed: examples/quick_start/schema.ts -->
 
 ```ts [schema.ts]
 import { integer, pgTable, serial } from 'drizzle-orm/pg-core';
@@ -97,6 +103,8 @@ connections ([two pools](learn/lanes_enqueue_and_runners.md#two-pools)). [`creat
 the sqlane instance over that pool, through [`drizzleAdapter`](adapters.md#drizzle). Create one instance per process, in
 `sqlane.ts`, and import it from the other files. With `notify: true`, PostgreSQL wakes the workers of every process at
 the commit.
+
+<!-- embed: examples/quick_start/sqlane.ts -->
 
 ```ts [sqlane.ts]
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -120,6 +128,8 @@ export const sqlane = createSqlane({
 [`sqlane.schema.migrate`](api.md#sqlaneschemamigrate) creates the `sqlane_*` tables, and updates them after an upgrade.
 Run it at deploy, before the new version of your app runs jobs. `migrate.ts` also creates the `orders` table, which
 your own migration tool creates in your app.
+
+<!-- embed: examples/quick_start/migrate.ts -->
 
 ```ts [migrate.ts]
 import { sql } from 'drizzle-orm';
@@ -162,6 +172,8 @@ A lane is a named kind of job, such as `send_receipt`. [`defineLane`](api.md#def
 of its jobs: here, up to 5 attempts of 1 minute each. The type parameter types the payload, in `enqueue` and in the
 handler. Producers and workers both import the lane, so keep the definitions in a module of their own: `jobs.ts`.
 
+<!-- embed: examples/quick_start/jobs.ts -->
+
 ```ts [jobs.ts]
 import { defineLane } from '@sqlane/core';
 
@@ -178,6 +190,8 @@ export const sendReceipt = defineLane<{ orderId: number }>({
 [`sqlane.enqueue`](api.md#sqlaneenqueue) as `connection`. The job then commits with the order, or rolls back with it,
 and no worker sees it before the commit. A `dedupeKey` gives the job a fixed id, so a second enqueue with the same key
 adds nothing. Other job settings, such as `delay`, sit beside `payload`.
+
+<!-- embed: examples/quick_start/orders.ts -->
 
 ```ts [orders.ts]
 import { db } from './db.js';
@@ -211,6 +225,8 @@ Pass the handler's [`signal`](api.md#the-handler-context) to the APIs that you c
 attempt times out or the process shuts down, and the handler must stop then. A job runs at least once, and may run
 again after its handler did its work, so make the handler safe to run twice ([job lifecycle](learn/job_lifecycle.md)).
 
+<!-- embed: examples/quick_start/worker.ts -->
+
 ```ts [worker.ts]
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createRunner, defineHandler } from '@sqlane/core';
@@ -241,6 +257,8 @@ async function sendReceiptEmail(orderId: number, signal: AbortSignal) {
 jobs. The app then reads the job with [`sqlane.jobs.get`](api.md#sqlanejobsget) until it has run, and stops with
 [`sqlane.close`](api.md#sqlaneclose). In your app, a worker runs until your platform stops it: the `SIGTERM` line gives
 its running jobs up to 30 seconds to finish. `sqlane.close` leaves your pools open, so `app.ts` ends them.
+
+<!-- embed: examples/quick_start/app.ts -->
 
 ```ts [app.ts]
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -286,6 +304,8 @@ Each run places a new order, with the next number.
 
 [`sqlane.lanes.stats`](api.md#sqlanelanesstats) counts the jobs of each lane by status. It reads the database, so it
 works in any process, with or without a runner. Use it for dashboards and alerts. `stats.ts` prints the counts.
+
+<!-- embed: examples/quick_start/stats.ts -->
 
 ```ts [stats.ts]
 import { pool } from './db.js';

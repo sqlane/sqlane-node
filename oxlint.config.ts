@@ -273,6 +273,11 @@ export default defineConfig({
             },
         },
         {
+            // The start of the code blocks that name them (scripts/check_doc_blocks.js): the names are used there
+            files: ['docs/check/preludes/**'],
+            rules: { 'no-unused-vars': 'off' },
+        },
+        {
             // An app: it prints, reads its env, awaits at the top level and waits for a job in a loop
             files: ['examples/**', 'test/package_smoke/**'],
             rules: {

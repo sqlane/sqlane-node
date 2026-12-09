@@ -11,6 +11,10 @@ This guide assumes you know these sections:
 
 Your app provides the modules of the first imports: your sqlane instance, a pager and a metrics client.
 
+**Conventions.** The examples use names that they do not define: `db` is your app's Drizzle database, `tx` a
+transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
+[The examples' vocabulary](../check/global.d.ts) declares each of them.
+
 ## What to alert on
 
 Start from these thresholds, then tune them to your lanes. Poll the calls about once a minute: each one reads every
@@ -45,18 +49,24 @@ export const onEvent = (event: SqlaneEvent) => {
         case 'failed':
             metrics.increment('sqlane_failed', { lane: event.lane });
             // A schedule's job failed twice in a row
-            if (event.schedule && (event.failedJobsInARow ?? 0) >= 2) page(`${event.lane}/${event.schedule.key} failed`, event.error);
+            if (event.schedule && (event.failedJobsInARow ?? 0) >= 2) {
+                page(`${event.lane}/${event.schedule.key} failed`, event.error);
+            }
             break;
         case 'stalled':
         case 'lease_lost':
             metrics.increment(`sqlane_${event.type}`, { lane: event.lane });
             break;
         case 'schedule_job_not_added':
-            if (event.failedTriesInARow === 1) page(`${event.lane}/${event.scheduleKey} cannot add its job`, event.error);
+            if (event.failedTriesInARow === 1) {
+                page(`${event.lane}/${event.scheduleKey} cannot add its job`, event.error);
+            }
             break;
         case 'error':
             metrics.increment('sqlane_error', { operation: event.operation });
-            if (event.operation === 'server_check') page('sqlane: the server check failed', event.error);
+            if (event.operation === 'server_check') {
+                page('sqlane: the server check failed', event.error);
+            }
             break;
         default:
             break;
@@ -82,7 +92,12 @@ import { sqlane } from './queue.js';
 const fiveMinutes = 5 * 60_000;
 
 export const opsWatch = defineLane({ name: 'ops_watch', timeout: '1m' });
-export const opsWatchEveryMinute = defineSchedule({ lane: opsWatch, key: 'every-minute', timing: { every: '1m' }, payload: {} });
+export const opsWatchEveryMinute = defineSchedule({
+    lane: opsWatch,
+    key: 'every-minute',
+    timing: { every: '1m' },
+    payload: {},
+});
 export const opsWatchHandler = defineHandler({
     lane: opsWatch,
     handler: async () => {
@@ -91,16 +106,27 @@ export const opsWatchHandler = defineHandler({
         for (const row of lanes) {
             metrics.gauge('sqlane_stuck', row.stuck, { lane: row.lane });
             metrics.gauge('sqlane_failed_kept', row.failed, { lane: row.lane });
-            if (!row.pausedGlobally && (row.oldestDueAgeMs ?? 0) > fiveMinutes) page(`${row.lane}: due jobs wait`, row);
+            if (!row.pausedGlobally && (row.oldestDueAgeMs ?? 0) > fiveMinutes) {
+                page(`${row.lane}: due jobs wait`, row);
+            }
         }
 
         // The limit key whose jobs have been blocked the longest
         const [worst] = (await sqlane.jobs.keyStats({ top: 1 })).keys;
-        if (worst && (worst.oldestBlockedAgeMs ?? 0) > fiveMinutes) page(`${worst.limit}: jobs blocked`, worst);
+        if (worst && (worst.oldestBlockedAgeMs ?? 0) > fiveMinutes) {
+            page(`${worst.limit}: jobs blocked`, worst);
+        }
 
         // Schedules overdue for over 1 hour, including those that no runner fires
-        const { schedules } = await sqlane.schedules.list({ filter: { minOverdue: '1h' }, pageSize: 50 });
-        if (schedules.length) page('overdue schedules', schedules.map((s) => `${s.lane}/${s.key}: ${s.firingProblem?.reason ?? 'behind'}`));
+        const { schedules } = await sqlane.schedules.list({
+            filter: { minOverdue: '1h' },
+            pageSize: 50,
+        });
+        if (schedules.length) {
+            const reasons = schedules.map((s) =>
+                `${s.lane}/${s.key}: ${s.firingProblem?.reason ?? 'behind'}`);
+            page('overdue schedules', reasons);
+        }
     },
 });
 ```
@@ -119,7 +145,8 @@ A page names a job. Find the schedule that added it:
 ```ts
 export async function scheduleOfJob(jobId: string) {
     const job = await sqlane.jobs.get({ jobId });
-    return job?.schedule ? sqlane.schedules.get({ schedule: { lane: job.lane, key: job.schedule.key } }) : null;
+    if (!job?.schedule) return null;
+    return sqlane.schedules.get({ schedule: { lane: job.lane, key: job.schedule.key } });
 }
 ```
 
@@ -142,18 +169,24 @@ export const onEvent = (event: SqlaneEvent) => {
         case 'failed':
             metrics.increment('sqlane_failed', { lane: event.lane });
             // A schedule's job failed twice in a row
-            if (event.schedule && (event.failedJobsInARow ?? 0) >= 2) page(`${event.lane}/${event.schedule.key} failed`, event.error);
+            if (event.schedule && (event.failedJobsInARow ?? 0) >= 2) {
+                page(`${event.lane}/${event.schedule.key} failed`, event.error);
+            }
             break;
         case 'stalled':
         case 'lease_lost':
             metrics.increment(`sqlane_${event.type}`, { lane: event.lane });
             break;
         case 'schedule_job_not_added':
-            if (event.failedTriesInARow === 1) page(`${event.lane}/${event.scheduleKey} cannot add its job`, event.error);
+            if (event.failedTriesInARow === 1) {
+                page(`${event.lane}/${event.scheduleKey} cannot add its job`, event.error);
+            }
             break;
         case 'error':
             metrics.increment('sqlane_error', { operation: event.operation });
-            if (event.operation === 'server_check') page('sqlane: the server check failed', event.error);
+            if (event.operation === 'server_check') {
+                page('sqlane: the server check failed', event.error);
+            }
             break;
         default:
             break;
@@ -176,7 +209,12 @@ const fiveMinutes = 5 * 60_000;
 
 // Mount opsWatchHandler and opsWatchEveryMinute in your workers
 export const opsWatch = defineLane({ name: 'ops_watch', timeout: '1m' });
-export const opsWatchEveryMinute = defineSchedule({ lane: opsWatch, key: 'every-minute', timing: { every: '1m' }, payload: {} });
+export const opsWatchEveryMinute = defineSchedule({
+    lane: opsWatch,
+    key: 'every-minute',
+    timing: { every: '1m' },
+    payload: {},
+});
 export const opsWatchHandler = defineHandler({
     lane: opsWatch,
     handler: async () => {
@@ -185,23 +223,35 @@ export const opsWatchHandler = defineHandler({
         for (const row of lanes) {
             metrics.gauge('sqlane_stuck', row.stuck, { lane: row.lane });
             metrics.gauge('sqlane_failed_kept', row.failed, { lane: row.lane });
-            if (!row.pausedGlobally && (row.oldestDueAgeMs ?? 0) > fiveMinutes) page(`${row.lane}: due jobs wait`, row);
+            if (!row.pausedGlobally && (row.oldestDueAgeMs ?? 0) > fiveMinutes) {
+                page(`${row.lane}: due jobs wait`, row);
+            }
         }
 
         // The limit key whose jobs have been blocked the longest
         const [worst] = (await sqlane.jobs.keyStats({ top: 1 })).keys;
-        if (worst && (worst.oldestBlockedAgeMs ?? 0) > fiveMinutes) page(`${worst.limit}: jobs blocked`, worst);
+        if (worst && (worst.oldestBlockedAgeMs ?? 0) > fiveMinutes) {
+            page(`${worst.limit}: jobs blocked`, worst);
+        }
 
         // Schedules overdue for over 1 hour, including those that no runner fires
-        const { schedules } = await sqlane.schedules.list({ filter: { minOverdue: '1h' }, pageSize: 50 });
-        if (schedules.length) page('overdue schedules', schedules.map((s) => `${s.lane}/${s.key}: ${s.firingProblem?.reason ?? 'behind'}`));
+        const { schedules } = await sqlane.schedules.list({
+            filter: { minOverdue: '1h' },
+            pageSize: 50,
+        });
+        if (schedules.length) {
+            const reasons = schedules.map((s) =>
+                `${s.lane}/${s.key}: ${s.firingProblem?.reason ?? 'behind'}`);
+            page('overdue schedules', reasons);
+        }
     },
 });
 
 // A page names a job: the schedule that added it
 export async function scheduleOfJob(jobId: string) {
     const job = await sqlane.jobs.get({ jobId });
-    return job?.schedule ? sqlane.schedules.get({ schedule: { lane: job.lane, key: job.schedule.key } }) : null;
+    if (!job?.schedule) return null;
+    return sqlane.schedules.get({ schedule: { lane: job.lane, key: job.schedule.key } });
 }
 ```
 

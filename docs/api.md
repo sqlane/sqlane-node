@@ -39,6 +39,10 @@ runner.mount([
 await runner.start();
 ```
 
+**Conventions.** The examples use names that they do not define: `db` is your app's Drizzle database, `tx` a
+transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
+[The examples' vocabulary](check/global.d.ts) declares each of them.
+
 ## Glossary
 
 sqlane's own words, such as lane, limit key and slot, are in the [glossary](learn/glossary.md). Other terms are
@@ -47,6 +51,8 @@ explained where they first appear.
 ## Durations
 
 A `Duration` is a length of time, such as `timeout`: a number of milliseconds or a string.
+
+<!-- check: signature -->
 
 ```ts
 type Duration = string | number;
@@ -93,6 +99,8 @@ module load: producers import the lane, and the worker mounts the handler with [
 ### `defineLane`
 
 Defines a lane and the options of its jobs.
+
+<!-- check: signature -->
 
 ```ts
 defineLane<P = any, R = unknown>(options: LaneOptions<P>): LaneDefinition<P, R>
@@ -211,6 +219,8 @@ export const sendEmail = defineLane<{ to: string }>({
 
 `backoff` may be a function that returns the wait, from the attempt that failed.
 
+<!-- check: signature -->
+
 ```ts
 type BackoffFunction<P = any> = (context: BackoffContext<P>) => Duration;
 ```
@@ -303,7 +313,8 @@ export const fetchFeedHandler = defineHandler({
         if (response.status === 503 && retryAfter !== null && /^\d+$/.test(retryAfter)) {
             throw new RetryJobError('The feed asks to wait', { delay: `${retryAfter}s` });
         }
-        if (!response.ok) throw new Error(`The feed answered ${response.status}`); // the lane's backoff
+        // The lane's backoff
+        if (!response.ok) throw new Error(`The feed answered ${response.status}`);
     },
 });
 ```
@@ -315,7 +326,9 @@ what the handler returns: the result that a [reply](learn/replies_and_progress.m
 
 ```ts
 const buildReport = defineLane<{ reportId: string }>({ name: 'build_report' });
-const renderInvoice = defineLane<{ invoiceId: string }, { pdfUrl: string }>({ name: 'billing.render_invoice' });
+const renderInvoice = defineLane<{ invoiceId: string }, { pdfUrl: string }>({
+    name: 'billing.render_invoice',
+});
 ```
 
 In JavaScript, use JSDoc:
@@ -343,12 +356,15 @@ export const buildReport = defineLane({ name: 'build_report' });
 
 Defines how a process runs the jobs of a lane: the function to call, and the lane's settings in this process.
 
+<!-- check: signature -->
+
 ```ts
 defineHandler<J extends LaneDefinition>(options: HandlerOptions<J>): LaneHandler<HandlerPayload<J>>
 
 type HandlerOptions<J extends LaneDefinition = LaneDefinition> =
     { lane: J, handler: Handler<HandlerPayload<J>, HandlerResult<J>> } & HandlerSettings;
-type Handler<P = any, R = any> = (context: HandlerContext<P, R>) => HandlerReturn<R> | Promise<HandlerReturn<R>>;
+type Handler<P = any, R = any> =
+    (context: HandlerContext<P, R>) => HandlerReturn<R> | Promise<HandlerReturn<R>>;
 ```
 
 | Option                   | Type                                                                | Default  | Description                                                                                                                                     |
@@ -484,11 +500,14 @@ ends; otherwise it ignores it. The value must survive `JSON.stringify`, as a pay
 **`FatalJobError`.** Throw it when a retry cannot help. `details` carries structured data, such as the invalid
 fields, to `lastError`, the failure job and the reply.
 
+<!-- check: signature -->
+
 ```ts
 class FatalJobError extends SqlaneError {
     readonly code: 'FATAL_JOB';
     readonly details: unknown;
-    constructor(message: string, options?: FatalJobErrorOptions); // ErrorOptions & { details?: unknown }
+    /** FatalJobErrorOptions: ErrorOptions & { details?: unknown } */
+    constructor(message: string, options?: FatalJobErrorOptions);
 }
 ```
 
@@ -498,19 +517,28 @@ class FatalJobError extends SqlaneError {
 **`RetryJobError`.** Throw it when you know how long to wait. It uses an attempt. sqlane waits the `delay` as is,
 without jitter; an invalid `delay` falls back to the [backoff](#backoff), a backoff function included.
 
+<!-- check: signature -->
+
 ```ts
 class RetryJobError extends SqlaneError {
     readonly code: 'RETRY_JOB';
     readonly delay: Duration;
-    constructor(message: string, options: RetryJobErrorOptions); // ErrorOptions & { delay: Duration }
+    /** RetryJobErrorOptions: ErrorOptions & { delay: Duration } */
+    constructor(message: string, options: RetryJobErrorOptions);
 }
 ```
 
 **`RateLimitedError`.** Throw it when the other side limits your rate, such as with an HTTP 429. On the job's rate
 limits, it uses no attempt.
 
+<!-- check: signature -->
+
 ```ts
-type RateLimitedErrorOptions = { retryAfter: Duration; limit?: RateLimit | RateLimitKey; cause?: unknown };
+type RateLimitedErrorOptions = {
+    retryAfter: Duration;
+    limit?: RateLimit | RateLimitKey;
+    cause?: unknown;
+};
 
 class RateLimitedError extends SqlaneError {
     readonly code: 'RATE_LIMITED';
@@ -543,14 +571,24 @@ message names the key and the wait, such as `Rate limited on erp_api: retry afte
 
 ```ts
 const erpApi = defineRateLimit({ name: 'erp_api', max: 100, per: '1m' });
-export const syncOrder = defineLane<{ orderId: number }>({ name: 'sync_order', globalRateLimits: () => [erpApi] });
+export const syncOrder = defineLane<{ orderId: number }>({
+    name: 'sync_order',
+    globalRateLimits: () => [erpApi],
+});
 
 export const syncOrderHandler = defineHandler({
     lane: syncOrder,
     handler: async ({ payload, signal }) => {
-        const response = await fetch(`${erpUrl}/orders/${payload.orderId}`, { method: 'PUT', signal });
-        if (response.status === 404) throw new FatalJobError(`Order ${payload.orderId} is not in the ERP`);
-        if (response.status === 429) throw new RateLimitedError('ERP returned 429', { retryAfter: '1m' });
+        const response = await fetch(`${erpUrl}/orders/${payload.orderId}`, {
+            method: 'PUT',
+            signal,
+        });
+        if (response.status === 404) {
+            throw new FatalJobError(`Order ${payload.orderId} is not in the ERP`);
+        }
+        if (response.status === 429) {
+            throw new RateLimitedError('ERP returned 429', { retryAfter: '1m' });
+        }
         if (response.status === 503) throw new RetryJobError('ERP is down', { delay: '1m' });
         if (!response.ok) throw new Error(`ERP answered ${response.status}`);
     },
@@ -561,6 +599,8 @@ export const syncOrderHandler = defineHandler({
 
 Sets the progress of this run, such as a percentage, for [`jobs.get`](#sqlanejobsget) and
 [`jobs.list`](#sqlanejobslist) to show.
+
+<!-- check: signature -->
 
 ```ts
 setProgress<V>(value: V & NoInfer<Jsonable<V>>): void
@@ -591,7 +631,9 @@ setProgress<V>(value: V & NoInfer<Jsonable<V>>): void
 defineHandler({
     lane: renderInvoice,
     handler: async ({ payload, setProgress }) => {
-        const pdfUrl = await renderPdf(payload.invoiceId, { onProgress: percent => setProgress({ percent }) });
+        const pdfUrl = await renderPdf(payload.invoiceId, {
+            onProgress: percent => setProgress({ percent }),
+        });
         return { pdfUrl };
     },
 });
@@ -602,8 +644,12 @@ defineHandler({
 Enqueues the next step of a pipeline and moves this job's reply address to it: the next step replies, this job does
 not.
 
+<!-- check: signature -->
+
 ```ts
-forwardReply<J extends LaneDefinition<any, R>>(params: ForwardReplyParams<J>): Promise<ForwardedReply<R>>
+forwardReply<J extends LaneDefinition<any, R>, P = JsonValue>(
+    params: ForwardReplyParams<J, P>,
+): Promise<ForwardedReply<R>>
 ```
 
 | Parameter        | Type              | Description                                                                                              |
@@ -660,14 +706,16 @@ Other database errors reject too; sqlane first retries a deadlock or a serializa
 **Example**
 
 ```ts
-const parseFile = defineLane<{ fileUrl: string }, { importedCount: number }>({ name: 'import.parse_file' });
-const loadRows = defineLane<{ rows: string[] }, { importedCount: number }>({ name: 'import.load_rows' });
+type Imported = { importedCount: number };
+const parseFile = defineLane<{ fileUrl: string }, Imported>({ name: 'import.parse_file' });
+const loadRows = defineLane<{ rows: string[] }, Imported>({ name: 'import.load_rows' });
 
 defineHandler({
     lane: parseFile,
     handler: async ({ payload, forwardReply }) => {
         const rows = await parse(payload.fileUrl);
-        return forwardReply({ lane: loadRows, payload: { rows } }); // a retry finds the same next job
+        // A retry finds the same next job
+        return forwardReply({ lane: loadRows, payload: { rows } });
     },
 });
 ```
@@ -675,6 +723,8 @@ defineHandler({
 ### `defineConcurrencyLimit`
 
 Defines a concurrency limit: the most jobs that run at once under one limit key.
+
+<!-- check: signature -->
 
 ```ts
 defineConcurrencyLimit(options: { name: string, max: number }): ConcurrencyLimit
@@ -723,6 +773,8 @@ export const syncCustomer = defineLane<{ customerId: number }>({
 ### `defineRateLimit`
 
 Defines a rate limit: the most job starts in a period, such as 5000 per hour.
+
+<!-- check: signature -->
 
 ```ts
 defineRateLimit(options: { name: string, max: number, per: Duration, burst?: number }): RateLimit
@@ -778,8 +830,12 @@ export const syncRepo = defineLane<{ tokenId: string, repo: string }>({
 Defines a code-defined schedule: a timing that adds a job to a lane at each scheduled time. Mount it in a runner to
 fire it.
 
+<!-- check: signature -->
+
 ```ts
-defineSchedule<J extends LaneDefinition, P = JsonValue>(options: ScheduleOptions<J, P>): ScheduleDefinition<HandlerPayload<J>>
+defineSchedule<J extends LaneDefinition, P = JsonValue>(
+    options: ScheduleOptions<J, P>,
+): ScheduleDefinition<HandlerPayload<J>>
 
 type ScheduleOptions<J extends LaneDefinition = LaneDefinition, P = JsonValue> =
     { lane: J, key: string, timing: ScheduleTiming } & ScheduleSettings & PayloadField<J, P>;
@@ -845,13 +901,16 @@ export const nightlyReport = defineSchedule({
     payload: { reportId: 'nightly' },
 });
 
-runner.mount([buildReportHandler, nightlyReport]); // in the worker
+// in the worker
+runner.mount([defineHandler({ lane: buildReport, handler: buildReportHandler }), nightlyReport]);
 ```
 
 ### `defineDatabaseScheduleFiring`
 
 Makes a runner fire the database-defined schedules of a lane, without a handler of it: their jobs wait for the
 runners that handle the lane. Code-defined schedules fire where they are mounted.
+
+<!-- check: signature -->
 
 ```ts
 defineDatabaseScheduleFiring<J extends LaneDefinition>(
@@ -882,12 +941,15 @@ option is unknown. A lane alone, `defineDatabaseScheduleFiring(lane)`, throws `C
 ```ts
 import { defineDatabaseScheduleFiring } from '@sqlane/core';
 
-schedulerRunner.mount([defineDatabaseScheduleFiring({ lane: buildReport })]); // a service that stays up
+// A service that stays up
+schedulerRunner.mount([defineDatabaseScheduleFiring({ lane: buildReport })]);
 ```
 
 ### `nextScheduledTimes`
 
 The next scheduled times of a timing, for display or to check user input. No database.
+
+<!-- check: signature -->
 
 ```ts
 nextScheduledTimes(params: NextScheduledTimesParams): Date[]
@@ -917,8 +979,10 @@ nextScheduledTimes({ timing: { cron: '30 2 * * *', timeZone: 'Europe/Berlin' }, 
 The wait that a backoff rule gives after an attempt, with its jitter. For a
 [backoff function](#a-backoff-function) that keeps a built-in curve for some errors. No database.
 
+<!-- check: signature -->
+
 ```ts
-backoffDelay(params: { rule, attempt }): number
+backoffDelay(params: BackoffDelayParams): number
 ```
 
 | Param     | Type                                                                         | Default  | Description                                                   |
@@ -937,7 +1001,8 @@ the job retries after the default backoff.
 
 ```ts
 backoffDelay({ rule: { type: 'list', delays: ['10s', '1m'], jitter: 0 }, attempt: 3 }); // 60000
-backoffDelay({ rule: { type: 'exponential', delay: '5s', maxDelay: '1h' }, attempt: 2 }); // 8000 to 10000
+// 8000 to 10000
+backoffDelay({ rule: { type: 'exponential', delay: '5s', maxDelay: '1h' }, attempt: 2 });
 ```
 
 ## sqlane instance
@@ -951,6 +1016,8 @@ needs no runner, so a web process or a script uses it alone. It works before
 ### `createSqlane`
 
 Creates the sqlane instance over your database. It connects, migrates and starts nothing.
+
+<!-- check: signature -->
 
 ```ts
 createSqlane<C>(options: SqlaneOptions<C>): Sqlane<C>
@@ -1012,6 +1079,9 @@ as a `maxProgressBytes` above `maxPayloadBytes`; `hint` lacks `publish` and `sub
 **Example**
 
 ```ts
+import { Pool } from 'pg';
+import pino from 'pino';
+
 export const sqlane = createSqlane({
     adapter: pgAdapter(new Pool({ max: 3 }), { dialect: 'postgres', notify: true }),
     defaults: { timeout: '10m' },
@@ -1023,8 +1093,12 @@ export const sqlane = createSqlane({
 
 Adds one job to a lane, in your transaction or in a short transaction of its own.
 
+<!-- check: signature -->
+
 ```ts
-sqlane.enqueue(params: EnqueueParams): Promise<EnqueueResult>
+sqlane.enqueue<J extends LaneDefinition, P = JsonValue, Correlation = any, V = Correlation>(
+    params: EnqueueParams<C, J, P, Correlation, V>,
+): Promise<EnqueueResult>
 ```
 
 | Parameter        | Type                                                  | Description                                                                         |
@@ -1130,15 +1204,20 @@ const { id, created } = await sqlane.enqueue({
 });
 await client.query('COMMIT');
 
-await sqlane.enqueue({ connection: pool, lane: nightlyCleanup, payload: {} }); // no payload type: still required
+// No payload type: still required
+await sqlane.enqueue({ connection: pool, lane: nightlyCleanup, payload: {} });
 ```
 
 ### `sqlane.enqueueMany`
 
 Adds many jobs of one lane in one call, in your transaction or in a short transaction of its own.
 
+<!-- check: signature -->
+
 ```ts
-sqlane.enqueueMany(params: EnqueueManyParams): Promise<EnqueueResult[]>
+sqlane.enqueueMany<J extends LaneDefinition, P = JsonValue, Correlation = any, V = Correlation>(
+    params: EnqueueManyParams<C, J, P, Correlation, V>,
+): Promise<EnqueueResult[]>
 ```
 
 | Parameter    | Type                                                  | Description                                                                                                       |
@@ -1175,9 +1254,13 @@ its index: `enqueueMany("send_email"): jobs[3]: …`.
 
 ```ts
 const results = await sqlane.enqueueMany({
-    connection: trx,
+    connection: tx,
     lane: syncUser,
-    jobs: users.map(user => ({ payload: { userId: user.id }, dedupeKey: `user-${user.id}`, maxAttempts: 5 })),
+    jobs: newUsers.map(user => ({
+        payload: { userId: user.id },
+        dedupeKey: `user-${user.id}`,
+        maxAttempts: 5,
+    })),
 });
 const added = results.filter(result => result.created).length;
 ```
@@ -1185,6 +1268,8 @@ const added = results.filter(result => result.created).length;
 ### `sqlane.jobs.get`
 
 Reads one job by its id, with its payload.
+
+<!-- check: signature -->
 
 ```ts
 sqlane.jobs.get<P = any>(params: JobGetParams): Promise<JobRecord<P> | null>
@@ -1217,15 +1302,19 @@ Other database and driver errors pass through. See [Errors](#errors).
 **Example**
 
 ```ts
-const job = await sqlane.jobs.get<{ reportId: string }>({ jobId: reportJobId });
+const job = await sqlane.jobs.get<{ reportId: string }>({ jobId });
 ```
 
 ### `sqlane.jobs.list`
 
 Lists the jobs of one lane, or of one reply lane across all lanes, newest first, one page at a time.
 
+<!-- check: signature -->
+
 ```ts
-sqlane.jobs.list<J extends LaneDefinition | string>(params: JobListParams<J>): Promise<JobPage<HandlerPayload<J>>>
+sqlane.jobs.list<J extends LaneDefinition | string>(
+    params: JobListParams<J>,
+): Promise<JobPage<HandlerPayload<J>>>
 ```
 
 `JobListParams`:
@@ -1300,7 +1389,9 @@ column or index of sqlane is missing. Other database and driver errors pass thro
 
 ```ts
 // The steps of this client's requests that run now, with their progress
-const { jobs } = await sqlane.jobs.list({ filter: { replyLane: invoiceRendered, status: 'running' } });
+const { jobs } = await sqlane.jobs.list({
+    filter: { replyLane: invoiceRendered, status: 'running' },
+});
 
 // The failed reports with their payloads, 50 at a time
 let params: JobListParams<typeof buildReport> = {
@@ -1320,6 +1411,8 @@ for (;;) {
 
 `retry` runs failed jobs again, `rerun` runs completed jobs again, `cancel` fails waiting jobs, and `remove` deletes
 jobs, many per call. They share parameters, result and transaction rules. See [Job lifecycle](learn/job_lifecycle.md).
+
+<!-- check: signature -->
 
 ```ts
 sqlane.jobs.retry(params: RetryParams): Promise<BulkResult>
@@ -1452,6 +1545,8 @@ try {
 
 Runs `failed` jobs again: each becomes `pending` and may start now, keeping its id, `enqueuedAt` and payload.
 
+<!-- check: signature -->
+
 ```ts
 sqlane.jobs.retry(params: RetryParams): Promise<BulkResult>
 ```
@@ -1487,6 +1582,8 @@ await sqlane.jobs.retry({ mode: 'batches', matching: { lane: sendEmail }, budget
 
 Runs `completed` jobs again: each becomes `pending` and may start now, keeping its id, `enqueuedAt` and payload.
 
+<!-- check: signature -->
+
 ```ts
 sqlane.jobs.rerun(params: BulkParams): Promise<BulkResult>
 ```
@@ -1515,6 +1612,8 @@ await sqlane.jobs.rerun({ connection: appPool, jobIds: [jobId] });
 
 Cancels `pending` and `blocked` jobs: each becomes `failed` at once, without running again.
 
+<!-- check: signature -->
+
 ```ts
 sqlane.jobs.cancel(params: BulkParams): Promise<BulkResult>
 ```
@@ -1541,6 +1640,8 @@ await sqlane.jobs.cancel({ connection: appPool, matching: { lane: sendEmail } })
 
 Deletes jobs and their payloads, in any status but `running`.
 
+<!-- check: signature -->
+
 ```ts
 sqlane.jobs.remove(params: BulkParams): Promise<BulkResult>
 ```
@@ -1565,6 +1666,8 @@ await sqlane.jobs.remove({ connection: appPool, jobIds: [`send_email:welcome-${u
 
 Lists the global limit keys where jobs wait, worst first, for alerts on blocked jobs or full concurrency limit keys;
 all of them, or the keys of one limit.
+
+<!-- check: signature -->
 
 ```ts
 sqlane.jobs.keyStats(params?: JobKeyStatsParams): Promise<JobKeyStatsResult>
@@ -1662,15 +1765,20 @@ column or index of sqlane is missing.
 
 ```ts
 const [worst] = (await sqlane.jobs.keyStats({ top: 10 })).keys;
-if ((worst?.oldestBlockedAgeMs ?? 0) > 5 * 60_000) console.error('sqlane: jobs blocked > 5 min', worst);
+if ((worst?.oldestBlockedAgeMs ?? 0) > 5 * 60_000) {
+    console.error('sqlane: jobs blocked > 5 min', worst);
+}
 
-// The 10 customers with the oldest blocked syncs; limit: 'sync_per_customer', type: 'concurrency' does the same
+// The 10 customers with the oldest blocked syncs; limit: 'sync_per_customer', type: 'concurrency'
+// does the same
 const { keys, truncated } = await sqlane.jobs.keyStats({ limit: perCustomer, top: 10 });
 ```
 
 ### `sqlane.lanes.stats`
 
 Counts the jobs of each lane by status, for dashboards and alerts.
+
+<!-- check: signature -->
 
 ```ts
 sqlane.lanes.stats(): Promise<LaneStatsResult>
@@ -1721,6 +1829,8 @@ for (const row of lanes) {
 
 Counts the jobs of each [fair group](learn/limits_and_fair_share.md#fair-groups) of one lane, worst first.
 
+<!-- check: signature -->
+
 ```ts
 sqlane.lanes.fairGroupStats(params: LaneFairGroupStatsParams): Promise<LaneFairGroupStatsResult>
 ```
@@ -1766,6 +1876,8 @@ const late = fairGroups.filter(group => (group.oldestDueAgeMs ?? 0) > 10 * 60_00
 
 Stops every process from starting jobs of a lane, until you resume it; the pause holds across restarts and deploys.
 
+<!-- check: signature -->
+
 ```ts
 sqlane.lanes.pauseGlobally(params: LanePauseParams): Promise<void>
 sqlane.lanes.resumeGlobally(params: LanePauseParams): Promise<void>
@@ -1805,7 +1917,8 @@ Other errors from the database or the driver pass through unchanged.
 **Example**
 
 ```ts
-await sqlane.lanes.pauseGlobally({ connection: appPool, lane: sendEmail }); // the mail provider is down
+// The mail provider is down
+await sqlane.lanes.pauseGlobally({ connection: appPool, lane: sendEmail });
 await sqlane.lanes.resumeGlobally({ connection: appPool, lane: sendEmail });
 ```
 
@@ -1814,14 +1927,15 @@ await sqlane.lanes.resumeGlobally({ connection: appPool, lane: sendEmail });
 Creates database-defined schedules: your app writes them at run time, such as a digest a user sets up. A runner that
 mounts a handler of the lane, or [`defineDatabaseScheduleFiring`](#definedatabaseschedulefiring), fires them.
 
-```ts
-sqlane.schedules.create(params: ScheduleCreateParams): Promise<ScheduleWriteResult>
-sqlane.schedules.createMany(params: ScheduleCreateManyParams): Promise<ScheduleWriteResult[]>
+<!-- check: signature -->
 
-type ScheduleCreateParams<C, J, P> = { connection: C, schedule: ScheduleOptions<J, P>, ifExists?: 'throw' | 'keep' };
-type ScheduleCreateManyParams<C, J, P> = {
-    connection: C, schedules: readonly ScheduleOptions<J, P>[], ifExists?: 'throw' | 'keep', ifInvalid?: 'throw' | 'report',
-};
+```ts
+sqlane.schedules.create<J extends LaneDefinition, P = JsonValue>(
+    params: ScheduleCreateParams<C, J, P>,
+): Promise<ScheduleWriteResult>
+sqlane.schedules.createMany<J extends LaneDefinition, P = JsonValue>(
+    params: ScheduleCreateManyParams<C, J, P>,
+): Promise<ScheduleWriteResult[]>
 ```
 
 | Parameter    | Type                                                  | Default   | Description                                                                                                                                                                               |
@@ -1900,12 +2014,15 @@ await db.transaction(async (tx) => {
 
 Creates each database-defined schedule, or changes the given fields of the stored one.
 
-```ts
-sqlane.schedules.upsert(params: ScheduleUpsertParams): Promise<ScheduleWriteResult>
-sqlane.schedules.upsertMany(params: ScheduleUpsertManyParams): Promise<ScheduleWriteResult[]>
+<!-- check: signature -->
 
-type ScheduleUpsertParams<C, J, P> = { connection: C, schedule: ScheduleOptions<J, P> };
-type ScheduleUpsertManyParams<C, J, P> = { connection: C, schedules: readonly ScheduleOptions<J, P>[], ifInvalid?: 'throw' | 'report' };
+```ts
+sqlane.schedules.upsert<J extends LaneDefinition, P = JsonValue>(
+    params: ScheduleUpsertParams<C, J, P>,
+): Promise<ScheduleWriteResult>
+sqlane.schedules.upsertMany<J extends LaneDefinition, P = JsonValue>(
+    params: ScheduleUpsertManyParams<C, J, P>,
+): Promise<ScheduleWriteResult[]>
 ```
 
 The parameters of [`create`](#sqlaneschedulescreate-and-createmany), without `ifExists`.
@@ -1927,6 +2044,8 @@ also `'defined_in_code'` and, with `ifInvalid: 'report'`, `'invalid'`.
 ### `sqlane.schedules.update` and `updateMany`
 
 Changes the given fields of database-defined schedules.
+
+<!-- check: signature -->
 
 ```ts
 sqlane.schedules.update(params: ScheduleUpdateParams): Promise<ScheduleWriteResult>
@@ -1966,7 +2085,11 @@ that conflicts with a stored field, such as an `every` below the stored `jitter`
 ```ts
 await sqlane.schedules.update({
     connection: tx,
-    schedule: { lane: sendDigest, key: `user:${userId}`, timing: { cron: '30 18 * * *', timeZone: user.timeZone } },
+    schedule: {
+        lane: sendDigest,
+        key: `user:${userId}`,
+        timing: { cron: '30 18 * * *', timeZone: user.timeZone },
+    },
 });
 ```
 
@@ -1997,6 +2120,8 @@ such as `'timing.timeZone'`. More outcomes may come in a minor version.
 
 Reads one schedule stored in the database. No runner is needed.
 
+<!-- check: signature -->
+
 ```ts
 sqlane.schedules.get(params: ScheduleGetParams): Promise<ScheduleRecord | null>
 ```
@@ -2014,6 +2139,8 @@ Other errors from the database or the driver pass through unchanged.
 
 Lists the schedules stored in the database, from all processes, one page at a time: by lane then key, or by next
 scheduled time.
+
+<!-- check: signature -->
 
 ```ts
 sqlane.schedules.list<L extends LaneDefinition | string = string>(
@@ -2127,7 +2254,9 @@ good adds one; a cancelled or removed job, and a run-now job, never count. It se
 let params: ScheduleListParams = { filter: { minFailedJobsInARow: 1 } };
 for (;;) {
     const page = await sqlane.schedules.list(params);
-    for (const schedule of page.schedules) console.log(schedule.lane, schedule.key, schedule.failedJobsInARow);
+    for (const schedule of page.schedules) {
+        console.log(schedule.lane, schedule.key, schedule.failedJobsInARow);
+    }
     if (page.nextCursor === null) break;
     params = { ...params, cursor: page.nextCursor };
 }
@@ -2137,6 +2266,8 @@ for (;;) {
 
 Adds a reason to the pauses of schedules, and removes one. A schedule is paused while it has a reason: no process
 fires it.
+
+<!-- check: signature -->
 
 ```ts
 sqlane.schedules.pause(params: SchedulePauseParams): Promise<ScheduleBulkResult>
@@ -2178,16 +2309,27 @@ and your transaction stays usable. Other errors from the database or the driver 
 
 ```ts
 await db.transaction(async (tx) => {
-    await tx.update(subscriptions).set({ status: 'past_due' }).where(eq(subscriptions.tenantId, 812));
-    await sqlane.schedules.pause({ connection: tx, matching: { labels: { tenant: '812' } }, reason: 'billing' });
+    await tx.update(subscriptions).set({ status: 'past_due' })
+        .where(eq(subscriptions.tenantId, 812));
+    await sqlane.schedules.pause({
+        connection: tx,
+        matching: { labels: { tenant: '812' } },
+        reason: 'billing',
+    });
 });
 // Ops, during an incident
-await sqlane.schedules.pause({ mode: 'batches', matching: { lane: buildReport }, reason: 'incident' });
+await sqlane.schedules.pause({
+    mode: 'batches',
+    matching: { lane: buildReport },
+    reason: 'incident',
+});
 ```
 
 ### `sqlane.schedules.remove`
 
 Deletes schedules: their rows, pauses and labels.
+
+<!-- check: signature -->
 
 ```ts
 sqlane.schedules.remove(params: ScheduleRemoveParams): Promise<ScheduleRemoveResult>
@@ -2221,7 +2363,11 @@ The parameters of [`pause`](#sqlaneschedulespause-and-resume), without `reason`,
 ```ts
 await db.transaction(async (tx) => {
     await tx.delete(tenants).where(eq(tenants.id, 812));
-    await sqlane.schedules.remove({ connection: tx, matching: { labels: { tenant: '812' } }, cancelWaitingJobs: true });
+    await sqlane.schedules.remove({
+        connection: tx,
+        matching: { labels: { tenant: '812' } },
+        cancelWaitingJobs: true,
+    });
 });
 ```
 
@@ -2229,13 +2375,16 @@ await db.transaction(async (tx) => {
 
 Adds one job of a schedule now, with its stored payload.
 
-```ts
-sqlane.schedules.runNow(params: ScheduleRunNowParams): Promise<EnqueueResult>
+<!-- check: signature -->
 
-type ScheduleRunNowParams<C, J> = { connection: C, schedule: { lane: J, key: string } | ScheduleDefinition };
+```ts
+sqlane.schedules.runNow<J extends LaneDefinition>(
+    params: ScheduleRunNowParams<C, J>,
+): Promise<EnqueueResult>
 ```
 
-`schedule.lane` must be a lane definition: the job takes its options. An admin UI that has lane names keeps a map of
+`params` holds `connection`, as in `create`, and `schedule`: `{ lane, key }`, or the code-defined schedule that
+[`defineSchedule`](#defineschedule) returns. `schedule.lane` must be a lane definition: the job takes its options. An admin UI that has lane names keeps a map of
 its lane definitions.
 
 **Returns** an [`EnqueueResult`](#enqueueresult), `{ id, created: true }`: `id` is
@@ -2260,8 +2409,10 @@ Other errors from the database, the driver or the lane's functions pass through 
 Moves the database-defined schedules of a lane to another, keeping their keys, timings, payloads, labels, pauses,
 next times and history.
 
+<!-- check: signature -->
+
 ```ts
-sqlane.schedules.moveToLane(params: { connection, mode?, from, to }): Promise<MoveToLaneResult>
+sqlane.schedules.moveToLane(params: MoveToLaneParams<C>): Promise<MoveToLaneResult>
 ```
 
 | Parameter    | Type                      | Default    | Description                                            |
@@ -2286,6 +2437,8 @@ database's duplicate key error. Other errors from the database or the driver pas
 ### `sqlane.schema.migrate`
 
 Creates or updates the tables of sqlane: it applies the missing migrations, in order.
+
+<!-- check: signature -->
 
 ```ts
 sqlane.schema.migrate(params?: SchemaMigrateParams): Promise<SchemaMigrateResult>
@@ -2333,7 +2486,8 @@ import { knexAdapter } from '@sqlane/core/adapter-knex';
 
 export const config = { transaction: false };
 
-const sqlaneOf = (knex: Knex) => createSqlane({ adapter: knexAdapter(knex, { dialect: 'postgres' }) });
+const sqlaneOf = (knex: Knex) =>
+    createSqlane({ adapter: knexAdapter(knex, { dialect: 'postgres' }) });
 
 export async function up(knex: Knex) {
     await sqlaneOf(knex).schema.migrate({ targetVersion: '12.0.0' });
@@ -2347,6 +2501,8 @@ export async function down(knex: Knex) {
 ### `sqlane.schema.rollback`
 
 Takes the tables back to an older sqlane version: it reverts the migrations tagged above that version, newest first.
+
+<!-- check: signature -->
 
 ```ts
 sqlane.schema.rollback(params: SchemaRollbackParams): Promise<SchemaRollbackResult>
@@ -2394,6 +2550,8 @@ const { reverted } = await sqlane.schema.rollback({ targetVersion: '11.0.0', loc
 
 Drops every table of sqlane under the table prefix, with all its data.
 
+<!-- check: signature -->
+
 ```ts
 sqlane.schema.drop(params?: SchemaDropParams): Promise<SchemaDropResult>
 ```
@@ -2435,6 +2593,8 @@ afterAll(async () => {
 
 Tells which migrations are missing from the database, by the records that [`migrate`](#sqlaneschemamigrate) keeps.
 
+<!-- check: signature -->
+
 ```ts
 sqlane.schema.getMigrationStatus(): Promise<MigrationStatus>
 ```
@@ -2463,7 +2623,9 @@ sqlane.schema.getMigrationStatus(): Promise<MigrationStatus>
 ```ts
 const status = await sqlane.schema.getMigrationStatus();
 if (!status.ok) throw new Error(`Missing sqlane migrations: ${status.missingRequired.join(', ')}`);
-if (status.unknownApplied.length > 0) logger.info({ unknownApplied: status.unknownApplied }, 'newer sqlane schema');
+if (status.unknownApplied.length > 0) {
+    logger.info({ unknownApplied: status.unknownApplied }, 'newer sqlane schema');
+}
 ```
 
 #### A database that a newer version migrated
@@ -2483,6 +2645,8 @@ any later minor: a runner keeps running on a database that a newer process migra
 ### `sqlane.schema.findSchemaProblems`
 
 Checks that the tables, columns and indexes this version needs exist in the database, as they really are.
+
+<!-- check: signature -->
 
 ```ts
 sqlane.schema.findSchemaProblems(): Promise<SchemaProblems>
@@ -2529,13 +2693,16 @@ app.get('/ready', async (req, res) => {
         sqlane.schema.findSchemaProblems(),
     ]);
     const ready = status.ok && schema.ok;
-    res.status(ready ? 200 : 503).json({ missing: status.missingRequired, problems: schema.problems });
+    res.status(ready ? 200 : 503)
+        .json({ missing: status.missingRequired, problems: schema.problems });
 });
 ```
 
 ### `sqlane.close`
 
 Closes the runner of this process, if any, then stops waking the other processes.
+
+<!-- check: signature -->
 
 ```ts
 sqlane.close(params?: CloseParams): Promise<void>
@@ -2577,6 +2744,8 @@ All runner methods are synchronous, except `start`, `drain` and `close`.
 ### `createRunner`
 
 Creates the runner of this process for a sqlane instance.
+
+<!-- check: signature -->
 
 ```ts
 createRunner(options: RunnerOptions): Runner
@@ -2624,6 +2793,8 @@ export const runner = createRunner({ sqlane, localMaxConcurrency: 20 });
 
 Adds handlers and schedules to this runner.
 
+<!-- check: signature -->
+
 ```ts
 runner.mount(parts: readonly (LaneHandler | ScheduleDefinition | DatabaseScheduleFiring)[]): Mount
 ```
@@ -2665,13 +2836,20 @@ runner.mount([
             await mailer.send(payload.to, { signal });
         },
     }),
-    defineSchedule({ lane: buildReport, key: 'hourly', timing: { cron: '0 * * * *' }, payload: { reportId: 'hourly' } }),
+    defineSchedule({
+        lane: buildReport,
+        key: 'hourly',
+        timing: { cron: '0 * * * *' },
+        payload: { reportId: 'hourly' },
+    }),
 ]);
 ```
 
 #### `Mount.unmount`
 
 Removes all the parts of one `runner.mount()` call from this runner, at once.
+
+<!-- check: signature -->
 
 ```ts
 mount.unmount(): void
@@ -2697,6 +2875,8 @@ emailMount = runner.mount([makeEmailHandler(nextConfig)]);
 ### `runner.start`
 
 Starts claiming jobs and firing mounted schedules in this process.
+
+<!-- check: signature -->
 
 ```ts
 runner.start(): Promise<void>
@@ -2737,13 +2917,17 @@ runner.start(): Promise<void>
 await sqlane.schema.migrate();
 
 const runner = createRunner({ sqlane });
-runner.mount([defineHandler({ lane: sendEmail, handler: ({ payload }) => mailer.send(payload.to) })]);
+runner.mount([
+    defineHandler({ lane: sendEmail, handler: ({ payload }) => mailer.send(payload.to) }),
+]);
 await runner.start();
 ```
 
 ### `runner.drain`
 
 Runs the due jobs of the mounted lanes until none is left, without `start()`: for tests and scripts.
+
+<!-- check: signature -->
 
 ```ts
 runner.drain(params?: RunnerDrainParams): Promise<DrainResult>
@@ -2787,11 +2971,20 @@ runner.drain(params?: RunnerDrainParams): Promise<DrainResult>
 beforeAll(() => sqlane.schema.migrate());
 
 test('sends the email', async () => {
-    runner.mount([defineHandler({ lane: sendEmail, handler: ({ payload }) => { sent.push(payload.to); } })]);
-    await sqlane.enqueue({ connection: queuePool, lane: sendEmail, payload: { to: 'ana@example.com' } });
+    const sent: string[] = [];
+    runner.mount([defineHandler({
+        lane: sendEmail,
+        handler: ({ payload }) => { sent.push(payload.to); },
+    })]);
+    await sqlane.enqueue({
+        connection: queuePool,
+        lane: sendEmail,
+        payload: { to: 'ana@example.com' },
+    });
 
     const { completed } = await runner.drain();
-    assert.equal(completed, 1);
+    expect(completed).toBe(1);
+    expect(sent).toEqual(['ana@example.com']);
 });
 ```
 
@@ -2801,6 +2994,8 @@ For the teardown, see [`schema.drop`](#sqlaneschemadrop).
 
 Stops the runner of this process. It claims no more jobs and gives the running handlers time to finish before it stops
 them.
+
+<!-- check: signature -->
 
 ```ts
 runner.close(params?: CloseParams): Promise<void>
@@ -2849,6 +3044,8 @@ process.once('SIGTERM', async () => {
 
 Stops or restarts the claims of one lane in this runner only.
 
+<!-- check: signature -->
+
 ```ts
 runner.pauseLocally(params: RunnerPauseParams): void
 runner.resumeLocally(params: RunnerPauseParams): void
@@ -2884,6 +3081,8 @@ mailer.once('healthy', () => runner.resumeLocally({ lane: sendEmail }));
 ### `runner.getLaneStatus` and `getScheduleStatus`
 
 Return what this runner does with a lane, or with a schedule.
+
+<!-- check: signature -->
 
 ```ts
 runner.getLaneStatus(params: RunnerGetLaneStatusParams): RunnerLaneStatus
@@ -2929,7 +3128,9 @@ one object: `getLaneStatus(): takes one object: getLaneStatus({ lane })`.
 app.get('/health/jobs', (req, res) => {
     res.json({
         email: runner.getLaneStatus({ lane: sendEmail }),
-        nightly: runner.getScheduleStatus({ schedule: { lane: buildReport, key: 'nightly' } }).mounted,
+        nightly: runner.getScheduleStatus({
+            schedule: { lane: buildReport, key: 'nightly' },
+        }).mounted,
     });
 });
 ```
@@ -2978,11 +3179,11 @@ const sqlane = createSqlane({ adapter, defaults: { timeout: '10m' } });
 const sendEmail = defineLane<{ to: string }>({ name: 'send_email', maxAttempts: 5 });
 
 // maxAttempts 5 (lane), maxStalls 2 (built-in), timeout '10m' (defaults)
-await sqlane.enqueue({ connection: trx, lane: sendEmail, payload: { to: 'ada@example.com' } });
+await sqlane.enqueue({ connection: tx, lane: sendEmail, payload: { to: 'ada@example.com' } });
 
 // This job only
 await sqlane.enqueue({
-    connection: trx,
+    connection: tx,
     lane: sendEmail,
     payload: { to: 'ada@example.com' },
     maxAttempts: 1,
@@ -3044,6 +3245,8 @@ held moved there; their old links land here.
 
 What [`enqueue`](#sqlaneenqueue) returns, and [`enqueueMany`](#sqlaneenqueuemany) for each job, and
 [`schedules.runNow`](#sqlaneschedulesrunnow). Exported from `@sqlane/core`.
+
+<!-- check: signature -->
 
 ```ts
 type EnqueueResult = { id: string; created: boolean };
@@ -3119,6 +3322,8 @@ contain `:`; a limit name may not. Both arrays are sorted by the full limit key,
 
 **`replyTo`.**
 
+<!-- check: fields of JobRecord -->
+
 ```ts
 replyTo: {
     type: 'lane';
@@ -3143,6 +3348,8 @@ A job that forwarded keeps its `replyTo`, with `forwardedToJobId` set; it no lon
 value as sqlane reads it back: a string, number, boolean, `null`, array or plain object of them.
 
 **`BlockedOn`** (exported from `@sqlane/core`).
+
+<!-- check: signature -->
 
 ```ts
 type BlockedOn =
@@ -3172,7 +3379,9 @@ type BlockedOn =
 **Example.** Why each job waits:
 
 ```ts
-const { jobs } = await sqlane.jobs.list({ filter: { lane: sendEmail, status: ['blocked', 'pending'] } });
+const { jobs } = await sqlane.jobs.list({
+    filter: { lane: sendEmail, status: ['blocked', 'pending'] },
+});
 
 for (const job of jobs) {
     const stalled = job.lastError?.name === 'StalledError';
@@ -3190,6 +3399,8 @@ for (const job of jobs) {
 
 The payload of a reply job. A reply lane is `defineLane<ReplyPayload<R, Correlation>>(…)`, with the `R` of the lane
 it gets replies from and the type of your `correlation`.
+
+<!-- check: signature -->
 
 ```ts
 type ReplyPayload<R = any, Correlation = null> = {
@@ -3227,6 +3438,8 @@ untyped `R`.
 The payload of a failure job: when a job fails for good and its lane has a `failureLane`, sqlane adds a job with this
 payload to that lane.
 
+<!-- check: signature -->
+
 ```ts
 type FailedJobPayload = {
     job: { id: string; lane: string; payload: any; attempt: number; maxAttempts: number };
@@ -3260,13 +3473,17 @@ type FailedJobPayload = {
 import { defineHandler, defineLane, type FailedJobPayload } from '@sqlane/core';
 
 export const buildReportFailed = defineLane<FailedJobPayload>({ name: 'build_report_failed' });
-export const buildReport = defineLane<{ reportId: string }>({ name: 'build_report', failureLane: buildReportFailed });
+export const buildReport = defineLane<{ reportId: string }>({
+    name: 'build_report',
+    failureLane: buildReportFailed,
+});
 
 export const reportFailure = defineHandler({
     lane: buildReportFailed,
     handler: async ({ payload: { job, error } }) => {
         const { reportId } = job.payload as { reportId: string };
-        console.error(`report ${reportId} (job ${job.id}) failed at attempt ${job.attempt}: ${error.message}`);
+        const failure = `failed at attempt ${job.attempt}: ${error.message}`;
+        console.error(`report ${reportId} (job ${job.id}) ${failure}`);
     },
 });
 ```
@@ -3276,10 +3493,12 @@ export const reportFailure = defineHandler({
 A `Hint` lets sqlane wake the other processes as soon as a lane has work, not at their next poll (`pollInterval`,
 default `'5s'`). Write it over a pub/sub service such as Redis, and pass it as the optional `createSqlane({ hint })`.
 
+<!-- check: signature -->
+
 ```ts
 type Hint = {
-    publish: (channel: string, message: string) => Promise<void>;
-    subscribe: (channel: string, onMessage: (message: string) => void) => Promise<() => Promise<void>>;
+    publish(channel: string, message: string): Promise<void>;
+    subscribe(channel: string, onMessage: (message: string) => void): Promise<() => Promise<void>>;
 };
 ```
 
@@ -3392,17 +3611,20 @@ The options of the constructors are exported as `<Class>Options`: `SchemaNotRead
 **Example.** Map errors to HTTP statuses:
 
 ```ts
-try {
-    await sqlane.enqueue({ connection: pool, lane: buildExport, payload: req.body });
-} catch (error) {
-    if (!(error instanceof SqlaneError)) throw error;
-    switch (error.code) {
-        case 'PAYLOAD_TOO_LARGE': return res.status(413).end();
-        case 'INVALID_PARAMS': return res.status(400).end();
-        case 'SCHEMA_NOT_READY': return res.status(503).end();
-        default: throw error;
+app.post('/exports', async (req, res) => {
+    try {
+        await sqlane.enqueue({ connection: pool, lane: buildExport, payload: req.body });
+    } catch (error) {
+        if (!(error instanceof SqlaneError)) throw error;
+        switch (error.code) {
+            case 'PAYLOAD_TOO_LARGE': return res.status(413).end();
+            case 'INVALID_PARAMS': return res.status(400).end();
+            case 'SCHEMA_NOT_READY': return res.status(503).end();
+            default: throw error;
+        }
     }
-}
+    res.status(202).end();
+});
 ```
 
 ### `ConfigError`
@@ -3640,6 +3862,8 @@ for. See [How a handler ends](#how-a-handler-ends).
 
 sqlane reports what happens to jobs and schedules through the `onEvent` option of [`createSqlane`](#createsqlane).
 
+<!-- check: fields of SqlaneOptions<C> -->
+
 ```ts
 onEvent?: (event: SqlaneEvent) => void
 ```
@@ -3750,7 +3974,9 @@ sqlane also logs each `error` event through its `logger`, at the level of the Lo
 const sqlane = createSqlane({
     adapter,
     onEvent: (event: SqlaneEvent) => {
-        if (event.type === 'completed' && event.durationMs > 10_000) console.warn(`slow job ${event.jobId}`);
+        if (event.type === 'completed' && event.durationMs > 10_000) {
+            console.warn(`slow job ${event.jobId}`);
+        }
         if (event.type === 'lease_lost') console.error(`lost the lease of job ${event.jobId}`);
     },
 });
@@ -3761,18 +3987,18 @@ const sqlane = createSqlane({
 An adapter connects sqlane to your database library. Create one over the queue's own pool and pass it as
 `createSqlane({ adapter })`. [`adapters.md`](adapters.md) has the details and an example for each library.
 
-| Library     | Import                             | Factory                                | Takes                                              |
-| ----------- | ---------------------------------- | -------------------------------------- | -------------------------------------------------- |
-| mysql2      | `@sqlane/core/adapter-mysql2`      | `mysql2Adapter(pool, options)`         | A `mysql2/promise` `Pool` (MySQL, MariaDB).        |
-| pg          | `@sqlane/core/adapter-pg`          | `pgAdapter(pool, options)`             | A `pg` `Pool`.                                     |
-| postgres.js | `@sqlane/core/adapter-postgres-js` | `postgresJsAdapter(sql, options)`      | The `sql` from `postgres(…)`.                      |
-| Knex        | `@sqlane/core/adapter-knex`        | `knexAdapter(knex, options)`           | Knex with the `mysql2`, `mariadb` or `pg` client.  |
-| Kysely      | `@sqlane/core/adapter-kysely`      | `kyselyAdapter(db, options)`           | A `Kysely` instance.                               |
-| Drizzle     | `@sqlane/core/adapter-drizzle`     | `drizzleAdapter(db, options)`          | Drizzle over mysql2, node-postgres or postgres.js. |
-| Prisma      | `@sqlane/core/adapter-prisma`      | `prismaAdapter(prisma, options)`       | A Prisma client.                                   |
-| Sequelize   | `@sqlane/core/adapter-sequelize`   | `sequelizeAdapter(sequelize, options)` | A Sequelize instance.                              |
-| TypeORM     | `@sqlane/core/adapter-typeorm`     | `typeOrmAdapter(dataSource, options)`  | An initialized `DataSource`.                       |
-| MikroORM    | `@sqlane/core/adapter-mikro-orm`   | `mikroOrmAdapter(em, options)`         | The `EntityManager` of a MikroORM instance.        |
+| Library     | Import                             | Factory                                                     | Takes                                              |
+| ----------- | ---------------------------------- | ----------------------------------------------------------- | -------------------------------------------------- |
+| mysql2      | `@sqlane/core/adapter-mysql2`      | [`mysql2Adapter(pool, options)`](#mysql2adapter)            | A `mysql2/promise` `Pool` (MySQL, MariaDB).        |
+| pg          | `@sqlane/core/adapter-pg`          | [`pgAdapter(pool, options)`](#pgadapter)                    | A `pg` `Pool`.                                     |
+| postgres.js | `@sqlane/core/adapter-postgres-js` | [`postgresJsAdapter(sql, options)`](#postgresjsadapter)     | The `sql` from `postgres(…)`.                      |
+| Knex        | `@sqlane/core/adapter-knex`        | [`knexAdapter(knex, options)`](#knexadapter)                | Knex with the `mysql2`, `mariadb` or `pg` client.  |
+| Kysely      | `@sqlane/core/adapter-kysely`      | [`kyselyAdapter(db, options)`](#kyselyadapter)              | A `Kysely` instance.                               |
+| Drizzle     | `@sqlane/core/adapter-drizzle`     | [`drizzleAdapter(db, options)`](#drizzleadapter)            | Drizzle over mysql2, node-postgres or postgres.js. |
+| Prisma      | `@sqlane/core/adapter-prisma`      | [`prismaAdapter(prisma, options)`](#prismaadapter)          | A Prisma client.                                   |
+| Sequelize   | `@sqlane/core/adapter-sequelize`   | [`sequelizeAdapter(sequelize, options)`](#sequelizeadapter) | A Sequelize instance.                              |
+| TypeORM     | `@sqlane/core/adapter-typeorm`     | [`typeOrmAdapter(dataSource, options)`](#typeormadapter)    | An initialized `DataSource`.                       |
+| MikroORM    | `@sqlane/core/adapter-mikro-orm`   | [`mikroOrmAdapter(em, options)`](#mikroormadapter)          | The `EntityManager` of a MikroORM instance.        |
 
 Knex, Kysely, Drizzle and the ORMs support all three databases. sqlane runs on MySQL 8.4+, MariaDB 10.11+ and
 PostgreSQL 15+; [`adapters.md`](adapters.md) lists the supported library versions.
@@ -3826,6 +4052,158 @@ import { Pool } from 'pg';
 import { createSqlane } from '@sqlane/core';
 import { pgAdapter } from '@sqlane/core/adapter-pg';
 
-const queuePool = new Pool({ connectionString: process.env.DATABASE_URL, max: 3 }); // the queue's own pool
-const sqlane = createSqlane({ adapter: pgAdapter(queuePool, { dialect: 'postgres', notify: true }) });
+// The queue's own pool
+const queuePool = new Pool({ connectionString: process.env.DATABASE_URL, max: 3 });
+const sqlane = createSqlane({
+    adapter: pgAdapter(queuePool, { dialect: 'postgres', notify: true }),
+});
 ```
+
+### `mysql2Adapter`
+
+<!-- check: signature -->
+
+```ts
+import type { Pool } from 'mysql2/promise';
+import type { Mysql2AdapterOptions, Mysql2Connection } from '@sqlane/core/adapter-mysql2';
+
+mysql2Adapter(pool: Pool, options: Mysql2AdapterOptions): Adapter<Mysql2Connection>
+```
+
+A `mysql2/promise` pool, on MySQL or MariaDB. `enqueue` takes a pool or a connection. See [mysql2](adapters.md#mysql2).
+
+### `pgAdapter`
+
+<!-- check: signature -->
+
+```ts
+import type { Pool } from 'pg';
+import type { PgAdapterOptions, PgConnection } from '@sqlane/core/adapter-pg';
+
+pgAdapter(pool: Pool, options: PgAdapterOptions): Adapter<PgConnection>
+```
+
+A `pg` pool. `enqueue` takes a pool, a pool client or a client. See [pg](adapters.md#pg).
+
+### `postgresJsAdapter`
+
+<!-- check: signature -->
+
+```ts
+import type {
+    PostgresJsAdapterOptions,
+    PostgresJsConnection,
+    PostgresJsSql,
+} from '@sqlane/core/adapter-postgres-js';
+
+postgresJsAdapter(
+    sql: PostgresJsSql,
+    options: PostgresJsAdapterOptions,
+): Adapter<PostgresJsConnection>
+```
+
+The `sql` of `postgres(…)`. `enqueue` takes it, or the `sql` of `sql.begin`. See [postgres.js](adapters.md#postgresjs).
+
+### `knexAdapter`
+
+<!-- check: signature -->
+
+```ts
+import type { Knex, KnexAdapterOptions, KnexConnection } from '@sqlane/core/adapter-knex';
+
+knexAdapter(knex: Knex, options: KnexAdapterOptions): Adapter<KnexConnection>
+```
+
+Knex with the `mysql2`, `mariadb` or `pg` client. `enqueue` takes it, or a transaction. See [Knex](adapters.md#knex).
+
+### `kyselyAdapter`
+
+<!-- check: signature -->
+
+```ts
+import type { Kysely, KyselyAdapterOptions, KyselyConnection } from '@sqlane/core/adapter-kysely';
+
+kyselyAdapter(db: Kysely, options: KyselyAdapterOptions): Adapter<KyselyConnection>
+```
+
+A `Kysely` instance. `enqueue` takes it, or a transaction. See [Kysely](adapters.md#kysely).
+
+### `drizzleAdapter`
+
+<!-- check: signature -->
+
+```ts
+import type {
+    DrizzleAdapterOptions,
+    DrizzleConnection,
+    DrizzleDatabase,
+} from '@sqlane/core/adapter-drizzle';
+
+drizzleAdapter(db: DrizzleDatabase, options: DrizzleAdapterOptions): Adapter<DrizzleConnection>
+```
+
+Drizzle over mysql2, node-postgres or postgres.js. `enqueue` takes the database, or a transaction. See [Drizzle](adapters.md#drizzle).
+
+### `prismaAdapter`
+
+<!-- check: signature -->
+
+```ts
+import type {
+    PrismaAdapterOptions,
+    PrismaClientLike,
+    PrismaConnection,
+} from '@sqlane/core/adapter-prisma';
+
+prismaAdapter(prisma: PrismaClientLike, options: PrismaAdapterOptions): Adapter<PrismaConnection>
+```
+
+A Prisma client. `enqueue` takes a client, or the client of an interactive transaction. See [Prisma](adapters.md#prisma).
+
+### `sequelizeAdapter`
+
+<!-- check: signature -->
+
+```ts
+import type {
+    SequelizeAdapterOptions,
+    SequelizeConnection,
+    SequelizeLike,
+} from '@sqlane/core/adapter-sequelize';
+
+sequelizeAdapter(
+    sequelize: SequelizeLike,
+    options: SequelizeAdapterOptions,
+): Adapter<SequelizeConnection>
+```
+
+A Sequelize instance. `enqueue` takes it, or a transaction. See [Sequelize](adapters.md#sequelize).
+
+### `typeOrmAdapter`
+
+<!-- check: signature -->
+
+```ts
+import type { DataSource } from 'typeorm';
+import type { TypeOrmAdapterOptions, TypeOrmConnection } from '@sqlane/core/adapter-typeorm';
+
+typeOrmAdapter(dataSource: DataSource, options: TypeOrmAdapterOptions): Adapter<TypeOrmConnection>
+```
+
+An initialized `DataSource`. `enqueue` takes it, or the `EntityManager` of a transaction. See [TypeORM](adapters.md#typeorm).
+
+### `mikroOrmAdapter`
+
+<!-- check: signature -->
+
+```ts
+import type {
+    EntityManagerLike,
+    MikroOrmAdapterOptions,
+    MikroOrmConnection,
+} from '@sqlane/core/adapter-mikro-orm';
+
+mikroOrmAdapter(em: EntityManagerLike, options: MikroOrmAdapterOptions): Adapter<MikroOrmConnection>
+```
+
+The `EntityManager` of a MikroORM instance. `enqueue` takes it, or the one of a transaction. See [MikroORM](adapters.md#mikroorm).

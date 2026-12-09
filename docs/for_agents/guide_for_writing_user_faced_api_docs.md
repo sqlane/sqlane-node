@@ -25,11 +25,15 @@ not know how sqlane works inside, and they do not need to.
 6. **Short, direct sentences.** One idea per sentence, at most about 25 words. Use active voice and the present
    tense, and make the actor the subject: "`enqueue` rejects with `PayloadTooLargeError` when …".
 7. **Verified against the code.** Check every option, default, field, error and event name against `src/` and
-   `types/sqlane.d.ts`, not against older doc text. Every example uses the current API exactly and would pass a
-   typecheck.
+   `types/sqlane.d.ts`, not against older doc text. Every example uses the current API exactly:
+   `node scripts/check_doc_blocks.js` type-checks each code block, checks each signature block against the real
+   export, and keeps each line within 100 columns. An example may use the names of
+   [`docs/check/global.d.ts`](../check/global.d.ts) without defining them. Every runtime export has a heading of its
+   own: `node scripts/check_api_exports.js` checks it.
 8. **Stable links.** Code and other docs link to headings in `api.md` (from `README.md`, `types/sqlane.d.ts`,
    `src/` and `docs/`). After you rename or remove a heading, run `grep -rn "api.md#" --exclude-dir=node_modules .`
-   and update every link that broke.
+   and update every link that broke. An anchor of [`docs/check/anchors.txt`](../check/anchors.txt) stays: keep it
+   with `<a id="old-anchor"></a>`, as `node scripts/build_site.js --working-tree` checks.
 9. **Markdown that GitHub renders too.** The website renders the same files, and they also read on GitHub. A trap
    that the reader must not miss is a GitHub alert: `> [!NOTE]`, `> [!IMPORTANT]` or `> [!WARNING]`; both render it as
    a callout. A long aside goes in `<details>`. No VitePress containers (`:::`), includes, Vue or front matter: GitHub

@@ -3,6 +3,10 @@
 A job can run twice, wait for a retry, stall or fail. This page follows a job from its enqueue until sqlane deletes
 it. The options it names are in the [API reference](../api.md).
 
+**Conventions.** The examples use names that they do not define: `db` is your app's Drizzle database, `tx` a
+transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
+[The examples' vocabulary](../check/global.d.ts) declares each of them.
+
 ## Job states
 
 A job's `status` says where it is in its life. Most changes made by a runner emit an [event](../api.md#events);

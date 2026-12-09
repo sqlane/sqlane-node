@@ -11,6 +11,10 @@ This guide assumes you know these sections:
 
 The code uses Drizzle on PostgreSQL, with `DATABASE_URL` in the environment.
 
+**Conventions.** The examples use names that they do not define: `db` is your app's Drizzle database, `tx` a
+transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
+[The examples' vocabulary](../check/global.d.ts) declares each of them.
+
 ## Share the lane definitions
 
 Both processes import the lanes. Keep them in a module without handler code, so the web process never loads the
@@ -20,7 +24,11 @@ handlers' dependencies:
 // jobs.ts
 import { defineLane, defineSchedule } from '@sqlane/core';
 
-export const buildReport = defineLane<{ reportId: string }>({ name: 'build_report', maxAttempts: 5, timeout: '5m' });
+export const buildReport = defineLane<{ reportId: string }>({
+    name: 'build_report',
+    maxAttempts: 5,
+    timeout: '5m',
+});
 export const nightlyReport = defineLane({ name: 'nightly_report', timeout: '10m' });
 
 // At 03:00 in Berlin, every day
@@ -98,7 +106,8 @@ export const handlers = [
     defineHandler({
         lane: buildReport,
         handler: async ({ payload, signal }) => {
-            await fetch(`https://reports.example.com/${payload.reportId}`, { method: 'POST', signal });
+            const url = `https://reports.example.com/${payload.reportId}`;
+            await fetch(url, { method: 'POST', signal });
         },
     }),
     defineHandler({
@@ -106,7 +115,8 @@ export const handlers = [
         handler: async ({ job, signal }) => {
             // The scheduled time, also when the job runs late. A job added by hand has none
             const day = job.schedule?.scheduledAt ?? new Date();
-            await fetch(`https://reports.example.com/nightly?day=${day.toISOString()}`, { method: 'POST', signal });
+            const url = `https://reports.example.com/nightly?day=${day.toISOString()}`;
+            await fetch(url, { method: 'POST', signal });
         },
     }),
 ];
@@ -127,7 +137,8 @@ runner.mount([...handlers, nightly]);
 await runner.start();
 
 process.once('SIGTERM', async () => {
-    // Handlers that do not finish by the deadline are released: no attempt is used. Closes the runner too.
+    // Handlers that do not finish by the deadline are released: no attempt is used. Closes the
+    // runner too.
     await sqlane.close({ deadline: '30s', mode: 'release', exitsBy: '35s' });
     await Promise.all([appPool.end(), queuePool.end()]);
 });

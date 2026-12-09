@@ -5,6 +5,10 @@ A job can report its end to the one who enqueued it: give it a reply address wit
 transaction as the end. The client runs that lane's handler, so a result arrives as a job, with retries, and never gets
 lost.
 
+**Conventions.** The examples use names that they do not define: `db` is your app's Drizzle database, `tx` a
+transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
+[The examples' vocabulary](../check/global.d.ts) declares each of them.
+
 ## Set up a reply lane
 
 The service declares its result type `R` on its lane. The client defines a reply lane of
@@ -12,12 +16,16 @@ The service declares its result type `R` on its lane. The client defines a reply
 
 ```ts
 // Service: a lane definition that clients import
-export const renderInvoice = defineLane<{ invoiceId: string }, { pdfUrl: string }>({ name: 'billing.render_invoice' });
+export const renderInvoice = defineLane<{ invoiceId: string }, { pdfUrl: string }>({
+    name: 'billing.render_invoice',
+});
 
 defineHandler({
     lane: renderInvoice,
     handler: async ({ payload, setProgress }) => {
-        const pdfUrl = await renderPdf(payload.invoiceId, { onProgress: percent => setProgress({ percent }) });
+        const pdfUrl = await renderPdf(payload.invoiceId, {
+            onProgress: percent => setProgress({ percent }),
+        });
         return { pdfUrl };
     },
 });
@@ -32,7 +40,8 @@ const { id } = await services.enqueue({
     lane: renderInvoice,
     payload: { invoiceId },
     dedupeKey: `shop:${orderId}`,
-    replyTo: { lane: invoiceRendered, correlation: { orderId } }, // required: the correlation type is not nullable
+    // Required: the correlation type is not nullable
+    replyTo: { lane: invoiceRendered, correlation: { orderId } },
 });
 
 defineHandler({
@@ -102,10 +111,13 @@ the job runs.
 
 ```ts
 // Every running step
-const { jobs } = await services.jobs.list({ filter: { replyLane: invoiceRendered, status: 'running' } });
+const { jobs } = await services.jobs.list({
+    filter: { replyLane: invoiceRendered, status: 'running' },
+});
 for (const job of jobs) {
     if (job.progress) showProgress(job.replyTo?.correlation, job.progress.value);
 }
 
-await services.jobs.cancel({ connection: servicesPool, matching: { replyLane: invoiceRendered } }); // every waiting job
+// Every waiting job
+await services.jobs.cancel({ connection: servicesPool, matching: { replyLane: invoiceRendered } });
 ```

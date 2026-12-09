@@ -7,6 +7,10 @@ the database, so any process of the app can run them, such as a REPL or an admin
 tables, for when you cannot run code. The tables may change in any release, so each query is for this version: CI
 runs every query of this page on each supported database. Replace `sqlane_` with your `tablePrefix`.
 
+**Conventions.** The examples use names that they do not define: `db` is your app's Drizzle database, `tx` a
+transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
+[The examples' vocabulary](../check/global.d.ts) declares each of them.
+
 ## Start here
 
 Count the jobs of each lane:
@@ -31,8 +35,13 @@ Find the lane, then the first row of this table that matches it:
 The failed jobs of a lane, newest first:
 
 ```ts
-const { jobs } = await sqlane.jobs.list({ filter: { lane: 'send_email', status: 'failed' }, pageSize: 10 });
-for (const job of jobs) console.log(job.id, job.attemptsMade, job.stalls, job.lastError?.name, job.lastError?.message);
+const { jobs } = await sqlane.jobs.list({
+    filter: { lane: 'send_email', status: 'failed' },
+    pageSize: 10,
+});
+for (const job of jobs) {
+    console.log(job.id, job.attemptsMade, job.stalls, job.lastError?.name, job.lastError?.message);
+}
 ```
 
 A `lastError.name` of a sqlane class has its cause and fix in [Errors](../api.md#errors). `StalledError` is in
@@ -221,7 +230,8 @@ The running jobs of each process, and the end of their leases:
 <!-- sql: postgres, mysql -->
 
 ```sql
-SELECT locked_by, lane, COUNT(*) AS running, MIN(started_at) AS oldest_start, MIN(locked_until) AS first_lease_end
+SELECT locked_by, lane, COUNT(*) AS running, MIN(started_at) AS oldest_start,
+    MIN(locked_until) AS first_lease_end
 FROM sqlane_jobs
 WHERE status = 'running'
 GROUP BY locked_by, lane

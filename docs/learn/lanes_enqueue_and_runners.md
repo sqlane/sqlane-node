@@ -4,8 +4,9 @@ A job needs three things: a lane that names its kind, an enqueue that adds it in
 runs it. This page explains each, the connections they use, how a worker learns of a new job, and how to pause, drain
 and close a runner. The options of each call are in the [API reference](../api.md).
 
-In the examples, `db` is your app's Drizzle instance and `tx` a transaction of it. `users` is a table of yours and
-`user` a row of it, `mailer` is your mail client, `sqlane` the sqlane instance, and `queuePool` the queue's own pool.
+**Conventions.** The examples use names that they do not define: `db` is your app's Drizzle database, `tx` a
+transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
+[The examples' vocabulary](../check/global.d.ts) declares each of them.
 
 ## Lanes
 
@@ -16,7 +17,11 @@ options of its jobs, such as `maxAttempts` and `timeout`. Its type parameter typ
 // jobs.ts
 import { defineLane } from '@sqlane/core';
 
-export const sendEmail = defineLane<{ to: string }>({ name: 'send_email', maxAttempts: 5, timeout: '1m' });
+export const sendEmail = defineLane<{ to: string }>({
+    name: 'send_email',
+    maxAttempts: 5,
+    timeout: '1m',
+});
 ```
 
 - **One module for both sides.** A definition needs no database. Producers import it to enqueue, and workers import it
@@ -144,7 +149,8 @@ import { drizzleAdapter } from '@sqlane/core/adapter-drizzle';
 // Your app's connection pool
 const db = drizzle({ client: new Pool({ connectionString: process.env.DATABASE_URL }) });
 // The queue's own pool
-const queueDb = drizzle({ client: new Pool({ connectionString: process.env.DATABASE_URL, max: 3 }) });
+const queuePool = new Pool({ connectionString: process.env.DATABASE_URL, max: 3 });
+const queueDb = drizzle({ client: queuePool });
 
 const sqlane = createSqlane({ adapter: drizzleAdapter(queueDb, { dialect: 'postgres' }) });
 ```

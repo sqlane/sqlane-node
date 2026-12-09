@@ -10,6 +10,10 @@ libraries: [the dialect and the server check](#the-dialect-and-the-server-check)
 connections that `enqueue` accepts and the wake-up after the commit are in
 [Lanes, enqueue and runners](learn/lanes_enqueue_and_runners.md).
 
+**Conventions.** The examples use names that they do not define: `db` is your app's Drizzle database, `tx` a
+transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
+[The examples' vocabulary](check/global.d.ts) declares each of them.
+
 ## Pick your library
 
 | Library                    | Import                             | Versions                      | MySQL | MariaDB | PostgreSQL |
@@ -671,7 +675,8 @@ the instance while a CLS transaction runs, the job joins that transaction.
 ```ts
 import { createNamespace } from 'cls-hooked';
 import { Sequelize } from 'sequelize';
-import { buildReport, sqlane } from './sqlane.js'; // your lane and your sqlane instance
+import { buildReport } from './jobs.js'; // your lane
+import { sqlane } from './sqlane.js'; // your sqlane instance
 import { Report, sequelize } from './models.js'; // your app's instance and its model
 
 Sequelize.useCLS(createNamespace('app')); // You set it on the class, so all instances share it.
@@ -915,8 +920,11 @@ registers and fires no schedule.
 sqlane then logs a warning once per instance, through the `logger` of `createSqlane`. It still checks the database.
 sqlane is not tested on these versions.
 
-```js
-const adapter = mysql2Adapter(queuePool, { dialect: 'mysql', allowUnsupportedDbVersion: true }); // MySQL 8.0
+<!-- check: prelude=mysql2 -->
+
+```ts
+// MySQL 8.0
+const adapter = mysql2Adapter(queuePool, { dialect: 'mysql', allowUnsupportedDbVersion: true });
 ```
 
 <a id="sql-mode"></a>**The `sql_mode` of MySQL and MariaDB.** Without strict mode, the database stores a bad value with a warning instead
@@ -950,8 +958,13 @@ warning. If your app is not ready, pass `allowUnsupportedDbConfiguration: true` 
 values on the client, with backslashes. With this flag, a quote in a value breaks the SQL, and a crafted value can
 inject SQL.
 
-```js
-const adapter = mysql2Adapter(queuePool, { dialect: 'mysql', allowUnsupportedDbConfiguration: true });
+<!-- check: prelude=mysql2 -->
+
+```ts
+const adapter = mysql2Adapter(queuePool, {
+    dialect: 'mysql',
+    allowUnsupportedDbConfiguration: true,
+});
 ```
 
 The check reads the `sql_mode` of the one connection it runs on. If your pool sets another mode on some connections,

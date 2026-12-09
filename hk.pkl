@@ -66,6 +66,29 @@ steps {
         glob = List("README.md", "docs/**/*.md", "scripts/check_terms.js")
         check = "node scripts/check_terms.js"
     }
+    // The code blocks of the docs: each type-checks against the package's types (docs/check/ holds the names they
+    // use), fits 100 columns, and stays a copy of the file it embeds. `node scripts/check_doc_blocks.js --fix` copies
+    // the embedded files again.
+    ["doc_blocks"] {
+        glob = List(
+            "README.md",
+            "docs/**/*.md",
+            "docs/check/**",
+            "examples/**",
+            "types/**",
+            "scripts/check_doc_blocks.js",
+            "package.json",
+            "tsconfig.json"
+        )
+        check = "node scripts/check_doc_blocks.js"
+        // ls-lint walks node_modules for its globs: not while this step rewrites its files there
+        depends = List("types", "ls_lint")
+    }
+    // Every runtime export of the package has a heading of its own in docs/api.md
+    ["api_exports"] {
+        glob = List("src/**/*.js", "package.json", "docs/api.md", "scripts/check_api_exports.js")
+        check = "node scripts/check_api_exports.js"
+    }
     // File and folder names: snake_case, with the exceptions in .ls-lint.yml
     ["ls_lint"] = Builtins.ls_lint
     ["check_merge_conflict"] = Builtins.check_merge_conflict

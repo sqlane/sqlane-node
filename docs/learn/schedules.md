@@ -6,6 +6,10 @@ A schedule adds a job to its lane at each scheduled time, with a stored payload:
 This page explains how schedules fire, what their jobs carry, and how to change them safely. The calls and their
 options are in the [API reference](../api.md#sqlaneschedulescreate-and-createmany).
 
+**Conventions.** The examples use names that they do not define: `db` is your app's Drizzle database, `tx` a
+transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
+[The examples' vocabulary](../check/global.d.ts) declares each of them.
+
 ## Code-defined or database-defined
 
 A lane has at most one schedule per key, of either kind:
@@ -21,11 +25,16 @@ runner.
 **Example.** A digest that each user sets up, and a nightly cleanup in code:
 
 ```ts
-import { createRunner, createSqlane, defineHandler, defineLane, defineSchedule } from '@sqlane/core';
+import { createRunner, defineHandler, defineLane, defineSchedule } from '@sqlane/core';
 
 export const sendDigest = defineLane<{ userId: number }>({ name: 'send_digest' });
 export const purgeSessions = defineLane({ name: 'purge_sessions' });
-export const purgeNightly = defineSchedule({ lane: purgeSessions, key: 'nightly', timing: { cron: '0 3 * * *' }, payload: {} });
+export const purgeNightly = defineSchedule({
+    lane: purgeSessions,
+    key: 'nightly',
+    timing: { cron: '0 3 * * *' },
+    payload: {},
+});
 
 // Web process: the schedule commits with the user, or not at all
 await db.transaction(async (tx) => {
@@ -45,7 +54,11 @@ await db.transaction(async (tx) => {
 // Worker: the handler of send_digest fires its database-defined schedules; purgeNightly is mounted
 const runner = createRunner({ sqlane });
 runner.mount([
-    defineHandler({ lane: sendDigest, handler: async ({ payload, job }) => sendDigestEmail(payload.userId, job.schedule?.scheduledAt) }),
+    defineHandler({
+        lane: sendDigest,
+        handler: async ({ payload, job }) =>
+            sendDigestEmail(payload.userId, job.schedule?.scheduledAt),
+    }),
     defineHandler({ lane: purgeSessions, handler: async () => purgeExpiredSessions() }),
     purgeNightly,
 ]);
@@ -53,7 +66,10 @@ await runner.start();
 
 // Later, from any process
 const digest = { lane: sendDigest, key: 'user-48213' };
-await sqlane.schedules.update({ connection: db, schedule: { ...digest, timing: { cron: '30 18 * * *', timeZone: 'Asia/Kolkata' } } });
+await sqlane.schedules.update({
+    connection: db,
+    schedule: { ...digest, timing: { cron: '30 18 * * *', timeZone: 'Asia/Kolkata' } },
+});
 await sqlane.schedules.pause({ connection: db, schedule: digest, reason: 'holiday' });
 await sqlane.schedules.remove({ connection: db, schedule: digest });
 ```
@@ -319,7 +335,8 @@ a second job for a time that already had one.
 
     ```ts
     await db.transaction(async (tx) => {
-        const [config] = await tx.select().from(reportConfigs).where(eq(reportConfigs.id, 77)).for('update');
+        const [config] = await tx.select().from(reportConfigs)
+            .where(eq(reportConfigs.id, 77)).for('update');
         await sqlane.schedules.update({ connection: tx, schedule: { ...toReport(config) } });
     });
     ```

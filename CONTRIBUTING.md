@@ -13,7 +13,8 @@ bench/      the benchmarks: regression/ (sqlane alone), compare/ (with other que
 docs/       user docs: api, adapters, design, learn/ (how sqlane works, lanes, job lifecycle, limits, schedules, replies,
             glossary), guides/ (troubleshooting, production checklist, one task per page), features and performance vs
             other libs, performance results, migrations; also the website node.sqlane.com (VitePress: docs/.vitepress,
-            its own package.json)
+            its own package.json); docs/check: the names that the code blocks use, which `scripts/check_doc_blocks.js`
+            type-checks, and the anchors that must stay
 docs/contributing/  maintainer docs: benchmarks, releasing
 scripts/    CI scripts
 ```

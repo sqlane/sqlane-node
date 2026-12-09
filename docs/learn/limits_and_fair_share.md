@@ -4,6 +4,10 @@ One busy lane, one large tenant or one strict API can hold up the rest of your j
 it: concurrency and rate limits, the share of a runner between lanes, and fair groups inside a lane. The last section
 helps you choose between fair groups and keyed limits.
 
+**Conventions.** The examples use names that they do not define: `db` is your app's Drizzle database, `tx` a
+transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
+[The examples' vocabulary](../check/global.d.ts) declares each of them.
+
 ## Local or global limits
 
 A concurrency limit caps how many jobs run at once; a rate limit, how many start per period. See
@@ -41,9 +45,9 @@ than 10 concurrency limit keys reject the enqueue with `InvalidConcurrencyLimitE
 
 **Example.** One sync per customer at a time, and at most 5000 GitHub calls per hour per token:
 
-```ts
+```ts [sync_customer.ts]
 const perCustomer = defineConcurrencyLimit({ name: 'sync_per_customer', max: 1 });
-const githubApi = defineRateLimit({ name: 'github_api', max: 5000, per: '1h' });
+export const githubApi = defineRateLimit({ name: 'github_api', max: 5000, per: '1h' });
 
 export const syncCustomer = defineLane<{ customerId: number, tokenId: string }>({
     name: 'sync_customer',
@@ -97,7 +101,19 @@ The jobs that wait meanwhile are `blocked` on a global limit, and `pending` on a
 A handler throws `RateLimitedError` when the other side limits the rate, such as on HTTP 429:
 
 ```ts
-throw new RateLimitedError({ limit: githubApi.key(payload.tokenId), retryAfter: '30s', cause: error });
+import { githubApi, syncCustomer } from './sync_customer.js';
+
+export const syncCustomerHandler = defineHandler({
+    lane: syncCustomer,
+    handler: async ({ payload, signal }) => {
+        const url = `https://api.github.com/user?customer=${payload.customerId}`;
+        const response = await fetch(url, { signal });
+        if (response.status === 429) {
+            const limit = githubApi.key(payload.tokenId);
+            throw new RateLimitedError({ limit, retryAfter: '30s' });
+        }
+    },
+});
 ```
 
 On a global limit key the job becomes `blocked`; on a local limit, `pending`. Neither uses an attempt. See
