@@ -15,3 +15,7 @@ npm install
 npm run migrate
 npm start
 ```
+
+This command gets the app of `main`, which may use an API that is not on npm yet. For the app of a release, add its
+tag to the path: `npx degit sqlane/sqlane-node/examples/quick_start#v12.0.1 sqlane-quick-start`. The quick start on
+the website gets the app of the release that it documents.

@@ -92,10 +92,10 @@ export const orders = pgTable('orders', {
 
 ## 4. Create the sqlane instance
 
-Give sqlane a small pool of its own, with 2 or 3 connections, so that the queue and your app never wait for each
-other's connections ([two pools](adapters.md#two-pools)). [`createSqlane`](api.md#createsqlane) creates the sqlane
-instance over that pool, through [`drizzleAdapter`](adapters.md#drizzle). Create one instance per process, and share
-it. With `notify: true`, PostgreSQL wakes the workers of every process at the commit.
+Give sqlane a small pool of its own, with 2 or 3 connections, so that the queue and your app never wait for each other's
+connections ([two pools](adapters.md#two-pools)). [`createSqlane`](api.md#createsqlane) creates the sqlane instance over
+that pool, through [`drizzleAdapter`](adapters.md#drizzle). Create one instance per process, in `sqlane.ts`, and import
+it from the other files. With `notify: true`, PostgreSQL wakes the workers of every process at the commit.
 
 ```ts [sqlane.ts]
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -159,7 +159,7 @@ is not up: run step 1 again.
 
 A lane is a named kind of job, such as `send_receipt`. [`defineLane`](api.md#definelane) defines it, with the options
 of its jobs: here, up to 5 attempts of 1 minute each. The type parameter types the payload, in `enqueue` and in the
-handler. Producers and workers both import the lane, so keep the definitions in a module of their own.
+handler. Producers and workers both import the lane, so keep the definitions in a module of their own: `jobs.ts`.
 
 ```ts [jobs.ts]
 import { defineLane } from '@sqlane/core';
@@ -173,9 +173,10 @@ export const sendReceipt = defineLane<{ orderId: number }>({
 
 ## 7. Enqueue in your transaction
 
-Pass your transaction to [`sqlane.enqueue`](api.md#sqlaneenqueue) as `connection`. The job then commits with the
-order, or rolls back with it, and no worker sees it before the commit. A `dedupeKey` gives the job a fixed id, so a
-second enqueue with the same key adds nothing. Other job settings, such as `delay`, sit beside `payload`.
+`orders.ts` saves an order and its job in one transaction. Pass your transaction to
+[`sqlane.enqueue`](api.md#sqlaneenqueue) as `connection`. The job then commits with the order, or rolls back with it,
+and no worker sees it before the commit. A `dedupeKey` gives the job a fixed id, so a second enqueue with the same key
+adds nothing. Other job settings, such as `delay`, sit beside `payload`.
 
 ```ts [orders.ts]
 import { db } from './db.js';
@@ -200,10 +201,10 @@ export async function placeOrder(total: number) {
 
 ## 8. Handle the jobs
 
-The runner of a process runs the jobs of the lanes that it mounts. [`createRunner`](api.md#createrunner) creates it,
-and [`runner.mount`](api.md#runnermount) adds the handler that [`defineHandler`](api.md#definehandler) defines.
-`localMaxConcurrency` caps the jobs that run at the same time in this process. A process that only enqueues creates no
-runner.
+The runner of a process runs the jobs of the lanes that it mounts. In `worker.ts`, [`createRunner`](api.md#createrunner)
+creates it, and [`runner.mount`](api.md#runnermount) adds the handler that [`defineHandler`](api.md#definehandler)
+defines. `localMaxConcurrency` caps the jobs that run at the same time in this process. A process that only enqueues
+creates no runner.
 
 Pass the handler's [`signal`](api.md#the-handler-context) to the APIs that you call, such as `fetch`. It aborts when an
 attempt times out or the process shuts down, and the handler must stop then. A job runs at least once, and may run
@@ -283,7 +284,7 @@ Each run places a new order, with the next number.
 ## 10. Check the queue
 
 [`sqlane.lanes.stats`](api.md#sqlanelanesstats) counts the jobs of each lane by status. It reads the database, so it
-works in any process, with or without a runner. Use it for dashboards and alerts.
+works in any process, with or without a runner. Use it for dashboards and alerts. `stats.ts` prints the counts.
 
 ```ts [stats.ts]
 import { pool } from './db.js';
