@@ -10,7 +10,6 @@ import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import footnote from 'markdown-it-footnote';
 import llmstxt, { copyOrDownloadAsMarkdownButtons } from 'vitepress-plugin-llms';
-import { withMermaid } from 'vitepress-plugin-mermaid';
 import { describePage } from './describe_page.js';
 import monokaiAlt from './monokai_alt.js';
 
@@ -291,6 +290,21 @@ function codeTitles(md) {
 }
 
 /**
+ * Draws a code block of language `mermaid` as a diagram, as GitHub does: theme/mermaid_diagram.vue, which shows the
+ * source until mermaid has loaded.
+ *
+ * @param {import('vitepress').MarkdownRenderer} md
+ */
+function mermaidDiagrams(md) {
+    const fence = md.renderer.rules.fence;
+
+    md.renderer.rules.fence = (tokens, index, ...rest) =>
+        tokens[index].info.trim() === 'mermaid'
+            ? `<MermaidDiagram graph="${encodeURIComponent(tokens[index].content)}" />\n`
+            : (fence?.(tokens, index, ...rest) ?? '');
+}
+
+/**
  * @typedef {import('vitepress').DefaultTheme.Config & {
  *     sqlane: { major: number, versions: number[], repository: string },
  * }} ThemeConfig The default theme's config, with what the version switcher (theme/version_switcher.vue) shows, and
@@ -324,6 +338,7 @@ const config = {
             footnotes(md);
             pinnedDegit(md);
             codeTitles(md);
+            mermaidDiagrams(md);
             // "Copy page" under the title, with "View as Markdown" and "Open in ChatGPT / Claude"
             md.use(copyOrDownloadAsMarkdownButtons);
         },
@@ -472,5 +487,4 @@ const config = {
     },
 };
 
-// ```mermaid blocks render as diagrams, as on GitHub
-export default withMermaid(config);
+export default config;

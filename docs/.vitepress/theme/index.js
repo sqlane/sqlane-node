@@ -1,9 +1,9 @@
 // VitePress's default theme, with the version switcher beside the logo, an outline that follows the reader, code and
-// the install command in the home page's hero, a link to report a problem under each page, and the "Copy page" button
-// of vitepress-plugin-llms (config.js)
+// the install command in the home page's hero, a link to report a problem under each page, the "Copy page" button of
+// vitepress-plugin-llms (config.js), and the diagrams of ```mermaid blocks
 import DefaultTheme from 'vitepress/theme';
 import CopyOrDownloadAsMarkdownButtons from 'vitepress-plugin-llms/vitepress-components/CopyOrDownloadAsMarkdownButtons.vue';
-import { defineComponent, h, onMounted, onUnmounted } from 'vue';
+import { defineAsyncComponent, defineComponent, h, onMounted, onUnmounted } from 'vue';
 import HeroCode from '../../snippets/hero.md';
 import InstallCommand from './install_command.vue';
 import ReportProblem from './report_problem.vue';
@@ -67,5 +67,8 @@ export default {
     Layout,
     enhanceApp({ app }) {
         app.component('CopyOrDownloadAsMarkdownButtons', CopyOrDownloadAsMarkdownButtons);
+        // Async: VitePress preloads on every page what the theme imports, even with import(), but not the imports of
+        // those. So the small component is preloaded, and mermaid, which it imports, loads only where a diagram is.
+        app.component('MermaidDiagram', defineAsyncComponent(() => import('./mermaid_diagram.vue')));
     },
 };
