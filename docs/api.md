@@ -2,7 +2,9 @@
 
 `@sqlane/core` is a job queue that lives in your own MySQL, MariaDB or PostgreSQL database, with no broker to run.
 You enqueue a job in the same transaction as your business change, so the job exists only if that change commits.
-This page lists every function, option, type, error and event; [the design document](design.md) explains how sqlane works inside.
+This page lists every function, option, type, error and event. The Learn pages, from
+[Job lifecycle](learn/job_lifecycle.md) on, explain how jobs, limits and schedules behave;
+[the design document](design.md) explains how sqlane works inside.
 
 ```ts
 import { Pool } from 'pg';
@@ -125,12 +127,13 @@ too: `defineLane(): takes one object: defineLane({ name, … })`.
   copied into the job at enqueue, from the producer's definition. `backoff`, `timeout` and `failureLane` are read when
   the job runs or fails, from the runner's definition. See [Where job options come from](#where-job-options-come-from).
 - **`retention`.** `0` deletes the job at the next cleanup. An omitted field keeps its default.
-- **`timeout`** aborts the `signal` with `JobTimeoutError`; see [Timeout](#timeout). A lane with
+- **`timeout`** aborts the `signal` with `JobTimeoutError`; see [Timeout](learn/job_lifecycle.md#timeout). A lane with
   `globalConcurrencyLimits` needs one, here or in `createSqlane({ defaults })`, or `runner.mount()` throws
   `ConfigError`.
 - **Limit and group functions** are synchronous and run at enqueue; an enqueue option of the same name replaces their
   result. An invalid fair group name rejects the enqueue with `InvalidParamsError`. See
-  [Concurrency and rate limits](#concurrency-and-rate-limits) and [Fair groups](#fair-groups).
+  [Concurrency and rate limits](learn/limits_and_fair_share.md) and
+  [Fair groups](learn/limits_and_fair_share.md#fair-groups).
 - **`failureLane`** gets a job with a [`FailedJobPayload`](#failedjobpayload).
 
 **Example**
@@ -306,7 +309,7 @@ export const fetchFeedHandler = defineHandler({
 #### Typed payloads and results
 
 `P` types the payload in `enqueue`, `enqueueMany`, `defineSchedule`, the lane's functions and the handler. `R` types
-what the handler returns: the result that a [reply](#replies-and-progress) carries.
+what the handler returns: the result that a [reply](learn/replies_and_progress.md) carries.
 
 ```ts
 const buildReport = defineLane<{ reportId: string }>({ name: 'build_report' });
@@ -346,13 +349,13 @@ type HandlerOptions<J extends LaneDefinition = LaneDefinition> =
 type Handler<P = any, R = any> = (context: HandlerContext<P, R>) => HandlerReturn<R> | Promise<HandlerReturn<R>>;
 ```
 
-| Option                   | Type                                                                | Default  | Description                                                                                                       |
-| ------------------------ | ------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
-| `lane`                   | a lane definition                                                   | required | The lane whose jobs this handler runs, as [`defineLane`](#definelane) returns it.                                 |
-| `handler`                | `Handler`                                                           | required | Runs one attempt of a job; it receives [the handler context](#the-handler-context).                               |
-| `fairShareWeight`        | integer, 1–1000                                                     | `1`      | The lane's share of the runner's capacity; see [`localMaxConcurrency`](#how-a-runner-shares-localmaxconcurrency). |
-| `localConcurrencyLimits` | array of [`defineConcurrencyLimit`](#defineconcurrencylimit) values | none     | A job starts only while each has room in this runner.                                                             |
-| `localRateLimits`        | array of [`defineRateLimit`](#defineratelimit) values               | none     | Limits how often this runner starts the lane's jobs.                                                              |
+| Option                   | Type                                                                | Default  | Description                                                                                                                                     |
+| ------------------------ | ------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lane`                   | a lane definition                                                   | required | The lane whose jobs this handler runs, as [`defineLane`](#definelane) returns it.                                                               |
+| `handler`                | `Handler`                                                           | required | Runs one attempt of a job; it receives [the handler context](#the-handler-context).                                                             |
+| `fairShareWeight`        | integer, 1–1000                                                     | `1`      | The lane's share of the runner's capacity; see [`localMaxConcurrency`](learn/limits_and_fair_share.md#how-a-runner-shares-localmaxconcurrency). |
+| `localConcurrencyLimits` | array of [`defineConcurrencyLimit`](#defineconcurrencylimit) values | none     | A job starts only while each has room in this runner.                                                                                           |
+| `localRateLimits`        | array of [`defineRateLimit`](#defineratelimit) values               | none     | Limits how often this runner starts the lane's jobs.                                                                                            |
 
 The last three are the lane's settings in each process that mounts this handler: `HandlerSettings`. TypeScript types
 the payload and the result of `handler` from `lane`, in either key order. A wrapper generic over the lane passes its
@@ -374,12 +377,12 @@ or `localRateLimits` holds a `key()` or `cost()` result. A positional call `defi
   from the payload by the lane's callback.
 - **What `handler` returns.** `HandlerReturn<R>` is the lane's `R`, JSON-compatible, or a
   [`ForwardedReply<R>`](#forwardreply); any value on a lane without `R`. It matters only for a job that holds a
-  [reply address](#replies-and-progress).
+  [reply address](learn/replies_and_progress.md).
 - **A handler written apart** from `defineHandler` can be typed as `Handler<P, R>`. A bare `Handler<P>` accepts every
   handler of `P`.
-- **Local limits** count in one runner; see [Concurrency and rate limits](#concurrency-and-rate-limits).
+- **Local limits** count in one runner; see [Concurrency and rate limits](learn/limits_and_fair_share.md).
 - **Make `handler` idempotent.** A job runs at least once, and may run again after its work is done; see
-  [Job lifecycle](#job-lifecycle).
+  [Job lifecycle](learn/job_lifecycle.md#make-a-handler-safe-to-run-twice).
 
 **Example.** At most 4 ERP calls at once per worker process:
 
@@ -409,18 +412,18 @@ The handler's argument, one per attempt.
 
 **`job`** is a `JobInfo`:
 
-| Field                     | Type                             | Description                                                                  |
-| ------------------------- | -------------------------------- | ---------------------------------------------------------------------------- |
-| `id`                      | `string`                         | The job id.                                                                  |
-| `lane`                    | `string`                         | The lane name.                                                               |
-| `attempt`                 | `number`                         | The current attempt, 1 for the first run.                                    |
-| `maxAttempts`             | `number`                         | Fixed at enqueue; a `one_more` retry raises it.                              |
-| `enqueuedAt`              | `Date`                           | When the job was enqueued.                                                   |
-| `globalConcurrencyLimits` | `readonly JobConcurrencyLimit[]` | Global concurrency limit keys and maxes, in lock order (by `<limit>:<key>`). |
-| `schedule`                | `JobSchedule \| null`            | The schedule that added the job; else `null`. See below.                     |
-| `runAt`                   | `Date`                           | When the job may start; jobs start in this order.                            |
-| `startedAt`               | `Date`                           | When this attempt started, by the database clock.                            |
-| `fairGroup`               | `string \| null`                 | The job's [fair group](#fair-groups), or `null`.                             |
+| Field                     | Type                             | Description                                                                    |
+| ------------------------- | -------------------------------- | ------------------------------------------------------------------------------ |
+| `id`                      | `string`                         | The job id.                                                                    |
+| `lane`                    | `string`                         | The lane name.                                                                 |
+| `attempt`                 | `number`                         | The current attempt, 1 for the first run.                                      |
+| `maxAttempts`             | `number`                         | Fixed at enqueue; a `one_more` retry raises it.                                |
+| `enqueuedAt`              | `Date`                           | When the job was enqueued.                                                     |
+| `globalConcurrencyLimits` | `readonly JobConcurrencyLimit[]` | Global concurrency limit keys and maxes, in lock order (by `<limit>:<key>`).   |
+| `schedule`                | `JobSchedule \| null`            | The schedule that added the job; else `null`. See below.                       |
+| `runAt`                   | `Date`                           | When the job may start; jobs start in this order.                              |
+| `startedAt`               | `Date`                           | When this attempt started, by the database clock.                              |
+| `fairGroup`               | `string \| null`                 | The job's [fair group](learn/limits_and_fair_share.md#fair-groups), or `null`. |
 
 **`job.globalConcurrencyLimits`**: `{ limit, key, max }` each, as in
 [`JobRecord`](#jobrecord-and-joberror): `order.key(42)` is `{ limit: 'order', key: '42', max }`, `order` itself
@@ -431,11 +434,11 @@ The handler's argument, one per attempt.
 
 **`signal`** aborts with one of these `reason`s:
 
-| `signal.reason`   | When                                                     |
-| ----------------- | -------------------------------------------------------- |
-| `JobTimeoutError` | The attempt ran past `timeout`; see [Timeout](#timeout). |
-| `LeaseLostError`  | The runner lost the job's [lease](#stalls).              |
-| `ShutdownError`   | [`runner.close`](#runnerclose) reached its deadline.     |
+| `signal.reason`   | When                                                                           |
+| ----------------- | ------------------------------------------------------------------------------ |
+| `JobTimeoutError` | The attempt ran past `timeout`; see [Timeout](learn/job_lifecycle.md#timeout). |
+| `LeaseLostError`  | The runner lost the job's [lease](learn/job_lifecycle.md#leases-and-stalls).   |
+| `ShutdownError`   | [`runner.close`](#runnerclose) reached its deadline.                           |
 
 **Notes**
 
@@ -468,13 +471,13 @@ How your handler returns or throws tells sqlane what to do with the job.
 | throws `RateLimitedError` | The job waits for its rate limit, without using an attempt; see below.                    |
 | throws any other error    | The attempt fails; the job retries after its [backoff](#backoff) while attempts are left. |
 
-See [Job lifecycle](#job-lifecycle) for statuses and events.
+See [Job lifecycle](learn/job_lifecycle.md#job-states) for statuses and events.
 
-**The returned value.** sqlane reads it only when the job holds a [reply address](#replies-and-progress) as it ends;
-otherwise it ignores it. The value must survive `JSON.stringify`, as a payload does, within `maxPayloadBytes`.
+**The returned value.** sqlane reads it only when the job holds a [reply address](learn/replies_and_progress.md) as it
+ends; otherwise it ignores it. The value must survive `JSON.stringify`, as a payload does, within `maxPayloadBytes`.
 `undefined` becomes `null`. An invalid value still completes the job: its reply is an `error` with an
-`InvalidResultError`, which also becomes the job's `lastError`, and sqlane logs a warning. No failure job is added.
-A `ForwardedReply` that this run did not make is invalid too.
+`InvalidResultError`, which also becomes the job's `lastError`, and sqlane logs a warning. No failure job is added. A
+`ForwardedReply` that this run did not make is invalid too.
 
 **`FatalJobError`.** Throw it when a retry cannot help. `details` carries structured data, such as the invalid
 fields, to `lastError`, the failure job and the reply.
@@ -524,7 +527,7 @@ class RateLimitedError extends SqlaneError {
 
 A `limit` that is not one of the job's rate limits, or a job with no rate limits at all, makes it act as a
 `RetryJobError` with a `delay` of `retryAfter`: it then uses an attempt, and the backoff is not used.
-For what the pause does, see [Concurrency and rate limits](#concurrency-and-rate-limits). Without a `message`, the
+For what the pause does, see [Concurrency and rate limits](learn/limits_and_fair_share.md). Without a `message`, the
 message names the key and the wait, such as `Rate limited on erp_api: retry after 60000 ms`. The constructor throws
 `InvalidRateLimitError` when an option is invalid or unknown.
 
@@ -648,7 +651,7 @@ Other database errors reject too; sqlane first retries a deadlock or a serializa
   connections. Size the pool for the forwards that the runner's handlers make at once.
 - **The run's end waits.** The runner writes the run's end only after a pending call settles. When the call does not
   settle within 10 minutes of the handler's end, the runner gives the run up (an `error` event, operation
-  `write_result`): the job [stalls](#stalls) and runs again.
+  `write_result`): the job [stalls](learn/job_lifecycle.md#leases-and-stalls) and runs again.
 - **The reply.** The next job's reply keeps `requestJob` and `correlation`, and its `replyNumber` goes on from this
   job's. `jobs.get` shows the move in this job's `replyTo.forwardedToJobId`.
 
@@ -696,7 +699,7 @@ one limit key for all its jobs.
 **Notes**
 
 - **Local or global.** `localConcurrencyLimits` takes the limit only, not `key()` results. See
-  [Concurrency and rate limits](#concurrency-and-rate-limits).
+  [Concurrency and rate limits](learn/limits_and_fair_share.md).
 - **A global limit key** is `name`, or `<name>:<value>` with `key()`: at most 255 printable ASCII characters, no space
   at either end.
 
@@ -749,7 +752,7 @@ integer, such as an API token) gets its own quota, and `key` is `String(value)`.
 **Notes**
 
 - **Local or global.** `localRateLimits` takes the limit only; each start costs 1. For spacing and `burst`, see
-  [Concurrency and rate limits](#concurrency-and-rate-limits).
+  [Concurrency and rate limits](learn/limits_and_fair_share.md).
 - **A global limit key** has the same rules as a concurrency limit key. A rate limit and a concurrency limit never
   share a limit key, even with the same name.
 
@@ -780,17 +783,18 @@ type ScheduleOptions<J extends LaneDefinition = LaneDefinition, P = JsonValue> =
 | --------- | ------------------------------------ | ---------- | ------------------------------------------------------------------------------------ |
 | `lane`    | a lane definition                    | required   | The lane of the jobs, as [`defineLane`](#definelane) returns it.                     |
 | `key`     | `string`                             | required   | Names the schedule within its lane: 1–64 printable ASCII characters; case-sensitive. |
-| `timing`  | `{ cron, timeZone? }` \| `{ every }` | required   | When it fires; see [Schedules](#schedules).                                          |
+| `timing`  | `{ cron, timeZone? }` \| `{ every }` | required   | When it fires; see [Schedules](learn/schedules.md).                                  |
 | `payload` | JSON value                           | required   | The payload of every job: the lane's payload type; `{}` for none.                    |
 | `labels`  | `Record<string, string>`             | `{}`       | Up to 16 names with string values.                                                   |
 | `catchUp` | `'latest'` \| `'none'`               | `'latest'` | Times that passed while no runner fired it: one job for the latest, or none.         |
 | `overlap` | `'allow'` \| `'prevent'`             | `'allow'`  | `'prevent'`: a time adds no job while a job of the schedule is unfinished.           |
 | `jitter`  | [`Duration`](#durations) \| `null`   | none       | The most delay after each scheduled time, up to `'1d'` and up to `every`.            |
 
-**`timing`**: `{ cron: string, timeZone?: string }` reads a 5-field cron on the wall clock of `timeZone` (an IANA
-name, default `'UTC'`); `{ every: Duration }` is an interval from `'1s'` to `'1d'`, counted from 1970-01-01 00:00 UTC.
-See [Timing](#timing), [Cron syntax](#cron-syntax), [catch-up](#on-time-late-and-catch-up), [overlap](#overlap) and
-[jitter](#jitter).
+**`timing`**: `{ cron: string, timeZone?: string }` reads a 5-field cron on the wall clock of `timeZone` (an IANA name,
+default `'UTC'`); `{ every: Duration }` is an interval from `'1s'` to `'1d'`, counted from 1970-01-01 00:00 UTC. See
+[Timing](learn/schedules.md#timing-cron-or-interval), [Cron syntax](learn/schedules.md#cron-syntax),
+[catch-up](learn/schedules.md#on-time-late-and-catch-up), [overlap](learn/schedules.md#overlap) and
+[jitter](learn/schedules.md#jitter).
 
 `ScheduleOptions` is the literal of a schedule in code and in the database alike: the same object goes to
 `defineSchedule` and to [`sqlane.schedules.create`](#sqlaneschedulescreate-and-createmany) or
@@ -956,7 +960,7 @@ createSqlane<C>(options: SqlaneOptions<C>): Sqlane<C>
 | `onEvent`          | `(event: SqlaneEvent) => void`  | none                         | Receives every [event](#events) of the runners and of this instance.                                                    |
 | `pollInterval`     | [`Duration`](#durations) > 0    | `'5s'`                       | How often a started runner looks for jobs when nothing wakes it; for database-defined schedules, at least every minute. |
 | `maxPayloadBytes`  | integer ≥ 1                     | `262144`                     | Largest payload, in UTF-8 bytes of its JSON text (256 KiB).                                                             |
-| `cleanup`          | `boolean`                       | `true`                       | Lets started runners delete jobs whose [retention](#retention) has ended, with their payloads.                          |
+| `cleanup`          | `boolean`                       | `true`                       | Lets started runners delete jobs whose [retention](learn/job_lifecycle.md#retention) has ended, with their payloads.    |
 | `progressInterval` | [`Duration`](#durations) > 0    | `'5s'`                       | How often a runner writes the [progress](#setprogress) of its jobs.                                                     |
 | `maxProgressBytes` | integer, 1 to `maxPayloadBytes` | `min(4096, maxPayloadBytes)` | Largest progress value, in UTF-8 bytes of its JSON text.                                                                |
 
@@ -1046,17 +1050,17 @@ handler gets a JSON round trip: a `Date` arrives as a string. A typed lane, such
 
 **Job settings.** All optional.
 
-| Setting                   | Type                             | Description                                                                     |
-| ------------------------- | -------------------------------- | ------------------------------------------------------------------------------- |
-| `dedupeKey`               | `string`                         | Gives the job a fixed id, so a second enqueue with it adds nothing.             |
-| `delay`                   | [Duration](#durations)           | How long the job waits before it may start; default `0`.                        |
-| `runAt`                   | `Date`                           | When the job may start; not together with `delay`.                              |
-| `maxAttempts`             | integer ≥ 1                      | The most times the job runs before it fails.                                    |
-| `maxStalls`               | integer ≥ 0                      | The most stalls the job survives before it fails.                               |
-| `retention`               | `{ completed?, failed? }`        | How long the finished job is kept, merged field by field with the lane's.       |
-| `globalConcurrencyLimits` | array of limits or limit keys    | Replaces the lane's global concurrency limits; `[]` clears them.                |
-| `globalRateLimits`        | array of limits or limit keys    | Replaces the lane's global rate limits; `[]` clears them.                       |
-| `replyTo`                 | `{ lane, correlation? } \| null` | Where the job's end is sent: see [Replies and progress](#replies-and-progress). |
+| Setting                   | Type                             | Description                                                                             |
+| ------------------------- | -------------------------------- | --------------------------------------------------------------------------------------- |
+| `dedupeKey`               | `string`                         | Gives the job a fixed id, so a second enqueue with it adds nothing.                     |
+| `delay`                   | [Duration](#durations)           | How long the job waits before it may start; default `0`.                                |
+| `runAt`                   | `Date`                           | When the job may start; not together with `delay`.                                      |
+| `maxAttempts`             | integer ≥ 1                      | The most times the job runs before it fails.                                            |
+| `maxStalls`               | integer ≥ 0                      | The most stalls the job survives before it fails.                                       |
+| `retention`               | `{ completed?, failed? }`        | How long the finished job is kept, merged field by field with the lane's.               |
+| `globalConcurrencyLimits` | array of limits or limit keys    | Replaces the lane's global concurrency limits; `[]` clears them.                        |
+| `globalRateLimits`        | array of limits or limit keys    | Replaces the lane's global rate limits; `[]` clears them.                               |
+| `replyTo`                 | `{ lane, correlation? } \| null` | Where the job's end is sent: see [Replies and progress](learn/replies_and_progress.md). |
 
 An omitted setting comes from [the lane or `defaults`](#where-job-options-come-from). `backoff`, `timeout`,
 `failureLane` and `fairGroup` are lane settings only.
@@ -1098,7 +1102,8 @@ Other errors from the database, the driver or the lane's `fairGroup` function pa
   TypeScript requires it unless the reply lane's correlation type allows `null`.
 - **`delay`** counts from the database clock.
 - **Global limits.** On a lane with a `fairGroup`, only `[]` is allowed. See
-  [Concurrency and rate limits](#concurrency-and-rate-limits) and [Fair groups](#fair-groups).
+  [Concurrency and rate limits](learn/limits_and_fair_share.md) and
+  [Fair groups](learn/limits_and_fair_share.md#fair-groups).
 - **Waking runners.** A new job wakes the lane's runners: in this process at once, in others through [`hint`](#hint)
   or PostgreSQL `notify`, else at their next poll. After `sqlane.close()`, other processes are not woken.
 - **A generic wrapper.** A function generic over the lane that takes an `EnqueueParams<C, J>` passes it to `enqueue`
@@ -1228,12 +1233,12 @@ sqlane.jobs.list<J extends LaneDefinition | string>(params: JobListParams<J>): P
 
 **Filter**
 
-| Field         | Type                                                | Default                      | Description                                                            |
-| ------------- | --------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------------- |
-| `lane`        | a lane definition or a lane name                    | required, unless `replyLane` | The lane whose jobs `list` returns.                                    |
-| `replyLane`   | a lane definition or a lane name                    | none                         | Keeps only jobs whose reply address has this lane.                     |
-| `status`      | [`JobStatus`](#job-lifecycle) or a list of statuses | every status                 | Keeps only jobs with one of these statuses.                            |
-| `scheduleKey` | `string`                                            | none                         | With `lane`: keeps only the jobs of the lane's schedule with this key. |
+| Field         | Type                                                                   | Default                      | Description                                                            |
+| ------------- | ---------------------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------------- |
+| `lane`        | a lane definition or a lane name                                       | required, unless `replyLane` | The lane whose jobs `list` returns.                                    |
+| `replyLane`   | a lane definition or a lane name                                       | none                         | Keeps only jobs whose reply address has this lane.                     |
+| `status`      | [`JobStatus`](learn/job_lifecycle.md#job-states) or a list of statuses | every status                 | Keeps only jobs with one of these statuses.                            |
+| `scheduleKey` | `string`                                                               | none                         | With `lane`: keeps only the jobs of the lane's schedule with this key. |
 
 **Returns** a page:
 
@@ -1262,7 +1267,7 @@ column or index of sqlane is missing. Other database and driver errors pass thro
 **Notes**
 
 - **Order.** By `enqueuedAt`, then id in descending byte order; no two jobs tie.
-- **Which jobs.** Finished ones too, until cleanup deletes them ([Retention](#retention)).
+- **Which jobs.** Finished ones too, until cleanup deletes them ([Retention](learn/job_lifecycle.md#retention)).
 - **Typed payloads.** A lane definition gives `payload` the lane's type; a lane name, or no `lane`, gives `any`.
 - **`replyLane`** matches `JobRecord.replyTo.lane`, also after the job forwarded its address. Without `lane`, a client
   finds its jobs in the lanes of a service's pipeline, which it does not know.
@@ -1308,7 +1313,7 @@ for (;;) {
 ### `sqlane.jobs.retry`, `rerun`, `cancel` and `remove`
 
 `retry` runs failed jobs again, `rerun` runs completed jobs again, `cancel` fails waiting jobs, and `remove` deletes
-jobs, many per call. They share parameters, result and transaction rules. See [Job lifecycle](#job-lifecycle).
+jobs, many per call. They share parameters, result and transaction rules. See [Job lifecycle](learn/job_lifecycle.md).
 
 ```ts
 sqlane.jobs.retry(params: RetryParams): Promise<BulkResult>
@@ -1414,8 +1419,8 @@ reply (below). In your transaction, `cancel` emits no event, and neither emits t
 other work runs after your commit when the adapter can tell, else at once. A failure here never rejects the call:
 sqlane emits an `error` event with the operation `after_commit` or `unblock`.
 
-**Replies.** `cancel`, and `remove` of a `pending` or `blocked` job, add the [reply](#replies-and-progress) of each
-job that holds a reply address, in the call's transaction. When the database refuses a reply job, the job is still
+**Replies.** `cancel`, and `remove` of a `pending` or `blocked` job, add the [reply](learn/replies_and_progress.md) of
+each job that holds a reply address, in the call's transaction. When the database refuses a reply job, the job is still
 cancelled or removed and counts as affected. sqlane logs a warning at once; the `reply_not_added` and `error`
 [events](#events) follow the `cancelled` rule above.
 
@@ -1463,7 +1468,7 @@ The new maximums stay: a later `'reset'` does not restore the enqueue's values.
   [`rerun`](#sqlanejobsrerun). A failed job without a payload is skipped, reported as `'no_payload'` with `jobIds`.
 - `finishedAt`, `expiresAt` and `blockedOn` become `null`; `lastError` stays until the next error.
 - `runAt` is now, or later while an earlier run still keeps a slot of a global concurrency limit key (after a
-  [stall](#stalls) or a [release on close](#closing-a-runner)).
+  [stall](learn/job_lifecycle.md#leases-and-stalls) or a [release on close](learn/job_lifecycle.md#closing-a-runner)).
 - An earlier [failure job](#failedjobpayload) stays; a new final failure adds another. `retry` emits no event.
 
 **Example**
@@ -1489,10 +1494,10 @@ Parameters and result: see [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobs
 - `attemptsMade` and `stalls` go back to 0. `finishedAt`, `expiresAt` and `blockedOn` become `null`; `lastError` stays
   until the next error.
 - `runAt` is now, or later while an earlier run still keeps a slot of a global concurrency limit key (after a
-  [stall](#stalls) or a [release on close](#closing-a-runner)).
+  [stall](learn/job_lifecycle.md#leases-and-stalls) or a [release on close](learn/job_lifecycle.md#closing-a-runner)).
 - A completed job without a payload is skipped, reported as `'no_payload'` with `jobIds`.
-- The job runs again with its lane's handler, so make handlers idempotent; see [Job lifecycle](#job-lifecycle).
-  `rerun` emits no event.
+- The job runs again with its lane's handler, so make handlers idempotent; see
+  [Job lifecycle](learn/job_lifecycle.md#make-a-handler-safe-to-run-twice). `rerun` emits no event.
 
 **Example**
 
@@ -1512,7 +1517,8 @@ Parameters and result: see [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobs
 
 **Notes**
 
-- `finishedAt` becomes now, `blockedOn` `null`, `expiresAt` now plus the `failed` [retention](#retention).
+- `finishedAt` becomes now, `blockedOn` `null`, `expiresAt` now plus the `failed`
+  [retention](learn/job_lifecycle.md#retention).
 - `lastError` becomes `{ name: 'JobCancelledError', message: 'Cancelled by jobs.cancel()', code: 'JOB_CANCELLED' }`,
   without a stack. A handler may throw the same error, so only a `cancelled` [event](#events) proves a cancel; a
   cancel in your transaction emits none.
@@ -1583,8 +1589,9 @@ sqlane.jobs.keyStats(params?: JobKeyStatsParams): Promise<JobKeyStatsResult>
 | `keys`      | `KeyStats[]` | The matching limit keys, worst first, at most `top`.                   |
 | `truncated` | `boolean`    | `true` when more limit keys matched than `top`; there is no next page. |
 
-**Concurrency entries.** A limit key has `max` slots, each held while a job runs in it. After a [stall](#stalls) or
-a [release on close](#closing-a-runner), a slot lingers a while, as the old handler may still run.
+**Concurrency entries.** A limit key has `max` slots, each held while a job runs in it. After a
+[stall](learn/job_lifecycle.md#leases-and-stalls) or a [release on close](learn/job_lifecycle.md#closing-a-runner), a
+slot lingers a while, as the old handler may still run.
 
 | Field                | Type             | Description                                                                                     |
 | -------------------- | ---------------- | ----------------------------------------------------------------------------------------------- |
@@ -1685,7 +1692,8 @@ migrated. Other errors from the database pass through unchanged.
 **Notes**
 
 - **No runner needed.** `stats` reads the database, so it covers every lane.
-- **`failed` and `completed`** count a job until cleanup, a little after its [retention](#retention).
+- **`failed` and `completed`** count a job until cleanup, a little after its
+  [retention](learn/job_lifecycle.md#retention).
 - **`blocked`** jobs do not count in `oldestDueAgeMs`. When `blocked` grows, see
   [`jobs.keyStats`](#sqlanejobskeystats).
 - **Paused lanes.** Their `due` and `oldestDueAgeMs` keep growing: skip them in alerts.
@@ -1705,7 +1713,7 @@ for (const row of lanes) {
 
 ### `sqlane.lanes.fairGroupStats`
 
-Counts the jobs of each [fair group](#fair-groups) of one lane, worst first.
+Counts the jobs of each [fair group](learn/limits_and_fair_share.md#fair-groups) of one lane, worst first.
 
 ```ts
 sqlane.lanes.fairGroupStats(params: LaneFairGroupStatsParams): Promise<LaneFairGroupStatsResult>
@@ -1841,7 +1849,7 @@ the database, so a schedule moves between them by copy and paste.
 | `key`     | `string`                               | required   | 1–64 printable ASCII characters, no space at either end; case-sensitive.                                                                                                                                            |
 | `timing`  | `{ cron, timeZone? }` \| `{ every }`   | required   | As in [`defineSchedule`](#defineschedule), but `every` counts from the write that set it.                                                                                                                           |
 | `payload` | the lane's payload type                | required   | Must survive `JSON.stringify`, within `maxPayloadBytes`; `{}` for a lane without a payload type. With a lane definition, the write also runs the lane's `fairGroup` and limit functions on it, as an enqueue would. |
-| `labels`  | `Record<string, string>`               | `{}`       | Up to 16 ([Labels](#labels)). Replaced whole when given, kept when omitted; compared regardless of order.                                                                                                           |
+| `labels`  | `Record<string, string>`               | `{}`       | Up to 16 ([Labels](learn/schedules.md#labels)). Replaced whole when given, kept when omitted; compared regardless of order.                                                                                         |
 | `catchUp` | `'latest'` \| `'none'`                 | `'latest'` | Times that passed while no runner fired it: one job for the latest, if at most 1 day old, or none.                                                                                                                  |
 | `overlap` | `'allow'` \| `'prevent'`               | `'allow'`  | `'prevent'`: a time adds no job while a job of the schedule is unfinished.                                                                                                                                          |
 | `jitter`  | [`Duration`](#durations) \| `null`     | none       | A fixed delay per key after each scheduled time, at most `every` and at most `'1d'`.                                                                                                                                |
@@ -2071,7 +2079,17 @@ unchanged.
 | `firingProblem`    | `FiringProblem \| null`   | Why runners do not add its jobs now; `null` while they can, and while paused. See below.                                                      |
 | `createdAt`        | `Date`                    | When its row was created.                                                                                                                     |
 
-`timing` is a [`StoredScheduleTiming`](#timing).
+`timing` is a **`StoredScheduleTiming`**, the timing as a record gives it back:
+
+| Field       | Type             | Set for                                                       |
+| ----------- | ---------------- | ------------------------------------------------------------- |
+| `cron`      | `string \| null` | A cron, in one spelling: `MON-FRI` is `1-5`.                  |
+| `timeZone`  | `string \| null` | A cron.                                                       |
+| `every`     | `number \| null` | An interval, in milliseconds.                                 |
+| `everyFrom` | `Date \| null`   | An interval: the scheduled times are `everyFrom + n × every`. |
+
+`cron` and `every` both `null`: a timing that a later version of sqlane wrote, or a code-defined schedule whose
+definition no runner has stored yet. Show it as unknown.
 
 **`lastJob`.** `status` is live while the job exists; after its cleanup, the status it ended with, with its
 `finishedAt` and `error`; `'removed'`: deleted unfinished (`jobs.remove`, `schedules.remove` with
@@ -2587,7 +2605,7 @@ The message of a positional call names the object form:
 - **One runner per sqlane instance**, even after [`runner.close`](#runnerclose). To run jobs again, create a new
   instance.
 - **`localMaxConcurrency`** caps all lanes together: see
-  [How a runner shares `localMaxConcurrency`](#how-a-runner-shares-localmaxconcurrency).
+  [How a runner shares `localMaxConcurrency`](learn/limits_and_fair_share.md#how-a-runner-shares-localmaxconcurrency).
 - The runner uses the instance's `pollInterval` and `cleanup`.
 
 **Example**
@@ -2627,7 +2645,7 @@ runner.mount(parts: readonly (LaneHandler | ScheduleDefinition | DatabaseSchedul
 **Notes**
 
 - **Any time.** After [`runner.start()`](#runnerstart), new parts take effect at once.
-- **Schedules.** A mounted schedule fires here even without a handler of its lane. See [Schedules](#schedules).
+- **Schedules.** A mounted schedule fires here even without a handler of its lane. See [Schedules](learn/schedules.md).
 - **The handler** runs outside any transaction; see [How a handler ends](#how-a-handler-ends). Its options apply to
   this runner only.
 
@@ -2681,8 +2699,10 @@ runner.start(): Promise<void>
 **Returns** a promise that resolves once started. Then the runner:
 
 - claims and runs the due jobs of the mounted lanes that no pause holds;
-- renews the leases of its running jobs, and makes stalled jobs of any process pending again (see [Stalls](#stalls));
-- deletes the jobs whose retention has ended, unless `createSqlane({ cleanup: false })` (see [Retention](#retention));
+- renews the leases of its running jobs, and makes stalled jobs of any process pending again (see
+  [Stalls](learn/job_lifecycle.md#leases-and-stalls));
+- deletes the jobs whose retention has ended, unless `createSqlane({ cleanup: false })` (see
+  [Retention](learn/job_lifecycle.md#retention));
 - stores its mounted schedules, and fires those that are not paused, with the database-defined schedules of the
   lanes it handles or fires.
 
@@ -2801,7 +2821,8 @@ call and are ignored. A failed release write emits an `error` [event](#events).
   ignores its later result.
 - **`mode: 'release'`.** Each unfinished job goes back to pending without using an attempt (event `released`). It can
   run again only 2 seconds after `exitsBy`.
-- **`mode: 'abandon'`.** sqlane writes nothing; the job stalls when its lease runs out (see [Stalls](#stalls)).
+- **`mode: 'abandon'`.** sqlane writes nothing; the job stalls when its lease runs out (see
+  [Stalls](learn/job_lifecycle.md#leases-and-stalls)).
 - **Set `exitsBy`** to your platform's `SIGTERM` grace period.
 - **A second call** returns the same promise and ignores its options.
 - **After close.** `start()` and `drain()` reject with `ClosedError` (code `CLOSED`), and `mount()` throws it.
@@ -2875,7 +2896,7 @@ runner.getScheduleStatus(params: RunnerGetScheduleStatusParams): RunnerScheduleS
 | `mounted`                | `boolean` | A handler of the lane is mounted in this runner.                                                                                  |
 | `pausedLocally`          | `boolean` | [`runner.pauseLocally`](#runnerpauselocally-and-resumelocally) holds the lane.                                                    |
 | `running`                | `number`  | The lane's jobs that run in this runner, by any of its handlers.                                                                  |
-| `claimsByFairGroup`      | `boolean` | This runner claims the lane by [fair group](#fair-groups) now.                                                                    |
+| `claimsByFairGroup`      | `boolean` | This runner claims the lane by [fair group](learn/limits_and_fair_share.md#fair-groups) now.                                      |
 | `firesDatabaseSchedules` | `boolean` | This runner fires the lane's database-defined schedules: a handler or a [firing](#definedatabaseschedulefiring) of it is mounted. |
 
 For a schedule, a `RunnerScheduleStatus`: `{ mounted }`, `true` when the schedule is mounted here.
@@ -2907,120 +2928,7 @@ app.get('/health/jobs', (req, res) => {
 });
 ```
 
-## Behavior
-
-### Job lifecycle
-
-A job's `status` says where it is in its life. Most changes made by a runner emit an [event](#events); `jobs.retry`,
-`jobs.rerun`, `jobs.remove`, and `jobs.cancel` inside your transaction emit none.
-
-**Delivery.** A job runs at least once, and may run again after its handler did its work (after a stall, a release or
-a lost lease): make handlers idempotent, for example with a unique key in your own table.
-
-| `status`    | Meaning                                                                     |
-| ----------- | --------------------------------------------------------------------------- |
-| `pending`   | Waits for its run time, then for a runner to claim it.                      |
-| `blocked`   | Due, but waits for a full global concurrency limit key or rate limit quota. |
-| `running`   | A runner claimed it and runs its handler. `startedAt` is set.               |
-| `completed` | The handler returned. `finishedAt` is set.                                  |
-| `failed`    | Failed for good, or cancelled by `jobs.cancel`. `finishedAt` is set.        |
-
-A blocked job's `JobRecord.blockedOn` says what it waits for. There is no `cancelled` status: a cancelled job is
-`failed`, with `JobCancelledError` as its `lastError`.
-
-```text
-             enqueue
-                │
-                ▼
-   ┌──────► pending ◄──────► blocked
-   │            │ claim         ▲
-   │            ▼               │ RateLimitedError (global)
-   │  backoff, release, stall,  │
-   │  RateLimitedError (local)  │
-   └──────── running ───────────┘
-                │
-                ├───────► completed
-                │             │
-                │             └──► pending   (jobs.rerun)
-                ▼
-              failed ◄─── cancel (pending or blocked)
-                │
-                └──► pending   (jobs.retry)
-```
-
-#### Attempts and retries
-
-- `JobRecord.attemptsMade` counts the finished attempts; in the handler, `job.attempt` is the current one, from 1.
-- The lane's `maxAttempts` (default 3, fixed at enqueue) sets the number of attempts.
-- By [how the handler ends](#how-a-handler-ends):
-
-| The handler                                        | The job becomes                                 | Event                                   |
-| -------------------------------------------------- | ----------------------------------------------- | --------------------------------------- |
-| returns                                            | `completed`                                     | `completed`                             |
-| throws, with attempts left                         | `pending`, after its [backoff](#backoff)        | `retried`                               |
-| throws `RetryJobError`, with attempts left         | `pending`, after the error's `delay`            | `retried`                               |
-| throws with no attempts left, or `FatalJobError`   | `failed`; sqlane logs the error                 | `failed`                                |
-| throws `RateLimitedError` on the job's rate limits | `blocked` (a global limit) or `pending` (local) | `rate_limited`                          |
-| passes its `timeout`                               | as a throw: `pending` or `failed`               | `timed_out`, then `retried` or `failed` |
-
-- A `RateLimitedError` on the job's rate limits (all, without `limit`) uses no attempt. With another `limit`, or on a
-  job without rate limits, it acts as a `RetryJobError` with `delay: retryAfter`, and uses an attempt.
-- A job past `maxStalls` fails without running; see [Stalls](#stalls).
-- When a job fails for good, sqlane adds a failure job with a [`FailedJobPayload`](#failedjobpayload) to the lane's
-  `failureLane`, if any, in the same transaction.
-- A job that holds a reply address adds a reply job each time it completes or fails for good; see
-  [Replies and progress](#replies-and-progress).
-
-#### Timeout
-
-- The lane's `timeout` limits one attempt (no default: no limit). At the timeout, sqlane aborts the handler's
-  `signal` with a `JobTimeoutError`. Event: `timed_out`.
-- Until the handler settles, the job is stuck: it stays `running` with `JobRecord.stuck` `true`, for at most about
-  one more lease, and keeps its limit keys. Then the attempt fails, even if the handler returned.
-
-#### Stalls
-
-- A running job holds a lease, a hold on the job with an expiry, that its runner renews while the handler runs.
-  When a renewal fails in time, sqlane aborts the `signal` with a
-  `LeaseLostError` (event: `lease_lost`), and this runner writes no result.
-- A stall happens when the runner stops renewing: the process exited or hung, the lease was lost, or
-  `mode: 'abandon'` on close.
-- Another runner then makes the job `pending`, after a delay that grows with each stall, and adds 1 to
-  `JobRecord.stalls`, not to `attemptsMade`. Event: `stalled`.
-- The lane's `maxStalls` (default 2, fixed at enqueue) sets how many stalls a job survives. After more, the next
-  claim fails the job without running it, with a `StalledError`, and sqlane adds the failure job.
-
-#### Closing a runner
-
-At the deadline of [`runner.close`](#runnerclose), each unfinished handler's `signal` aborts with a `ShutdownError`.
-`mode: 'release'` (default) makes the job `pending`, using no attempt (event: `released`); it can run again 2 seconds
-after `exitsBy`, so the old handler cannot overlap it. `'abandon'` lets it stall.
-
-#### Cancel, retry, rerun and remove
-
-`jobs.cancel`, `jobs.retry`, `jobs.rerun` and `jobs.remove` never change a `running` job; see
-[`sqlane.jobs.retry`, `rerun`, `cancel` and `remove`](#sqlanejobsretry-rerun-cancel-and-remove).
-
-#### Retention
-
-- sqlane keeps a finished job for the lane's `retention` (default `completed: '1h'`, `failed: '30d'`, cancelled
-  jobs included), until `JobRecord.expiresAt`; then a started runner deletes it. The payload lives as long as its
-  job: a completed or failed job keeps it until then, and the job and its payload are deleted together.
-- With large payloads, a shorter `completed` retention frees the space sooner. It also shortens the time in which a
-  dedupe key adds no new job, and in which [`jobs.rerun`](#sqlanejobsrerun) can run the job again.
-- `createSqlane({ cleanup: false })` turns deletion off.
-- A finished job keeps its dedupe key until sqlane deletes it.
-- Deleting a job also deletes its reply address and progress, and adds no reply.
-
-#### Example
-
-```ts
-const job = await sqlane.jobs.get({ jobId });
-
-if (job?.status === 'failed') console.log(job.attemptsMade, job.stalls, job.lastError?.name);
-```
-
-### Where job options come from
+## Where job options come from
 
 For each option, the leftmost column that sets it wins:
 
@@ -3048,7 +2956,7 @@ For each option, the leftmost column that sets it wins:
   `{ type: 'exponential', delay: '5s', maxDelay: '1h', jitter: 0.2 }`; see [Backoff](#backoff).
 - **Global limits replace.** An enqueue option replaces what the lane's function returns, and `[]` clears it. On a
   lane with a `fairGroup`, the only enqueue value allowed is `[]`. See
-  [Concurrency and rate limits](#concurrency-and-rate-limits).
+  [Concurrency and rate limits](learn/limits_and_fair_share.md).
 - **Handler options.** Only [`defineHandler`](#definehandler) sets `fairShareWeight`, `localConcurrencyLimits` and
   `localRateLimits`, for the runner that mounts it.
 - **A lane with `globalConcurrencyLimits` needs a `timeout`**, in its definition or in `defaults`. Without one,
@@ -3076,950 +2984,51 @@ await sqlane.enqueue({
 });
 ```
 
-### Concurrency and rate limits
-
-A concurrency limit caps how many jobs run at once; a rate limit, how many start per period. See
-[`defineConcurrencyLimit`](#defineconcurrencylimit) and [`defineRateLimit`](#defineratelimit).
-
-**Local or global.** A limit counts in one runner or in all processes:
-
-| Scope            | Local                                                        | Global                                                                 |
-| ---------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| Declared in      | `defineHandler`: `localConcurrencyLimits`, `localRateLimits` | `defineLane` or enqueue: `globalConcurrencyLimits`, `globalRateLimits` |
-| Counted by       | each runner, in memory                                       | all processes, in the database                                         |
-| Limit keys       | none: one count per limit name                               | one count per limit key                                                |
-| A job that waits | stays `pending`                                              | becomes `blocked`                                                      |
-
-- A job starts only when every one of its limits, local and global, has room.
-- **Local.** Lanes of one runner that list the same limit share one count. Each runner counts apart: 3 runners with a
-  local limit of 50 starts per second may start 150 per second in all. Same-name local limits with different settings
-  in one runner make `runner.mount()` throw `ConfigError`.
-- **Global.** sqlane calls the lane's limit functions at enqueue. Each returned limit is one limit key;
-  `limit.key(value)` gives one per value, such as `perCustomer.key(42)`.
-
-**Blocked jobs.** A due job becomes `blocked` when one of its global limit keys has no room or quota left.
-`JobRecord.blockedOn` names that limit key: its `limit` and `key`, `{ type: 'concurrency', limit: 'order', key: '42' }`
-for `order.key(42)`.
-
-- Waiting uses no attempt. The job becomes `pending` when its limit key has room again.
-- It keeps its `runAt`: blocked jobs of one limit key leave in `runAt` order, and on a rate limit key a new job waits
-  behind an older blocked one. [`sqlane.jobs.keyStats`](#sqlanejobskeystats) shows the limit keys with blocked jobs.
-
-**Settings fixed at enqueue.** sqlane copies each global limit key with its `max` (and `per`, `burst` and `cost` for a
-rate limit) into the job, so a changed limit applies only to later enqueues. A local limit comes from the running
-runner's handler.
-
-**At most 10 limit keys per job**, global concurrency and rate together. The same limit key twice counts once. More
-than 10 concurrency limit keys reject the enqueue with `InvalidConcurrencyLimitError`; more than 10 in all, with
-`InvalidRateLimitError`.
-
-**The spacing of starts.** A rate limit starts one job every `per / max`. After a quiet time, up to `burst` jobs may
-start at once. Any period of length `per` sees at most `max + burst − 1` starts.
-
-| Limit                               | Starts                                                                                |
-| ----------------------------------- | ------------------------------------------------------------------------------------- |
-| `{ max: 10, per: '1s' }`            | One every 100 ms.                                                                     |
-| `{ max: 10, per: '1s', burst: 10 }` | Up to 10 at once after a quiet time, then one every 100 ms; at most 19 in one second. |
-
-A job with cost `n` takes the quota of `n` starts. Every start takes quota, also a retry or a run after a stall, and a
-run that fails at once gets nothing back.
-
-**`RateLimitedError`.** A handler throws it when the other side limits the rate, such as on HTTP 429:
-
-```ts
-throw new RateLimitedError({ limit: githubApi.key(payload.tokenId), retryAfter: '30s', cause: error });
-```
-
-On a global limit key the job becomes `blocked`; on a local limit, `pending`. Neither uses an attempt. See
-[How a handler ends](#how-a-handler-ends) for the options and other cases.
-
-**After a stall or a close.** A stalled run keeps its concurrency slot for about one more lease; after
-`runner.close({ mode: 'release' })`, until `exitsBy`. The next job of that limit key may wait. `jobs.keyStats` shows
-these slots as `lingering`.
-
-**Example.** One sync per customer at a time, and at most 5000 GitHub calls per hour per token:
-
-```ts
-const perCustomer = defineConcurrencyLimit({ name: 'sync_per_customer', max: 1 });
-const githubApi = defineRateLimit({ name: 'github_api', max: 5000, per: '1h' });
-
-export const syncCustomer = defineLane<{ customerId: number, tokenId: string }>({
-    name: 'sync_customer',
-    timeout: '10m',
-    globalConcurrencyLimits: ({ payload }) => [perCustomer.key(payload.customerId)],
-    globalRateLimits: ({ payload }) => [githubApi.key(payload.tokenId)],
-});
-```
-
-### How a runner shares `localMaxConcurrency`
-
-A runner runs at most `localMaxConcurrency` handlers at once (default 10), shared between lanes by each handler's
-`fairShareWeight`, so a busy lane cannot starve the others.
-
-**Rules**
-
-- **The lowest share first.** The next job to start comes from the lane with the lowest
-  `running / fairShareWeight`, where `running` counts the lane's jobs that run in this runner.
-- **`fairShareWeight`.** A [`defineHandler`](#definehandler) option: an integer from 1 to 1000, default 1.
-- **Ties.** Lanes with the same share take turns, in the order you mounted their handlers.
-- **Only lanes that can start a job** take part: with a due job and room under every local limit of the handler.
-- **No memory.** A lane that waited does not catch up later with extra capacity.
-- **Within a lane.** Jobs start in order of their run time, or by group with a `fairGroup`: see
-  [Fair groups](#fair-groups).
-- **Per runner; no preemption.** Other processes do not count. A running job always finishes; shares even out as
-  handlers end.
-
-With more due jobs than `localMaxConcurrency`, the running jobs settle in proportion to the weights:
-
-| `localMaxConcurrency` | Lane A weight | Lane B weight | A runs | B runs |
-| --------------------- | ------------- | ------------- | ------ | ------ |
-| 8                     | 1             | 1             | 4      | 4      |
-| 8                     | 3             | 1             | 6      | 2      |
-| 12                    | 5             | 1             | 10     | 2      |
-| 8 (B has 1 due job)   | 3             | 1             | 7      | 1      |
-
-Capacity that a lane cannot use goes to the other lanes, as in the last row.
-[`runner.getLaneStatus({ lane })`](#runnergetlanestatus-and-getschedulestatus) shows `running`.
-
-**Example.** Payments get five times the capacity of reports, and reports still progress:
-
-```ts
-const runner = createRunner({ sqlane, localMaxConcurrency: 12 });
-
-runner.mount([
-    defineHandler({ lane: chargeCard, handler: chargeCardHandler, fairShareWeight: 5 }),
-    defineHandler({ lane: buildReport, handler: buildReportHandler }),
-]);
-```
-
-With both lanes busy, 10 payments and 2 reports run.
-
-### Fair groups
-
-A fair group splits one lane between its users, such as tenants, so one large backlog does not delay the others.
-
-**Rules**
-
-- **Setting the group.** The lane's [`fairGroup`](#definelane) function returns each job's group at enqueue.
-  `null` or `undefined` means no group; the jobs without a group form one group together.
-- **Group names.** 1 to 255 printable ASCII characters, with no space at either end.
-- **Sharing inside a lane.** The lane's next job in a runner comes from the due group with the fewest jobs
-  running in this runner. Within a group, jobs start in order of their run time.
-- **Ties.** Tied groups take turns in byte order of name, the no-group jobs last, starting after the last winner.
-- **Sharing between lanes.** A lane with 50 groups still gets one share, by its `fairShareWeight`. See
-  [How a runner shares `localMaxConcurrency`](#how-a-runner-shares-localmaxconcurrency).
-- **Per runner; no preemption.** Each runner counts its own running jobs. A group alone can use the lane's whole
-  share; counts even out as jobs end.
-- **Fixed at enqueue.** A job keeps its group through retries and stalls. Groups belong to one lane.
-- **No global limits.** A lane with `fairGroup` cannot have `globalConcurrencyLimits` or `globalRateLimits`:
-  `defineLane` throws `ConfigError`.
-- **Dedupe keys** are unique per lane, not per group: include the group when two groups may share a value.
-
-`JobRecord.fairGroup` and the [events](#events) carry the group.
-[`runner.getLaneStatus({ lane })`](#runnergetlanestatus-and-getschedulestatus) shows `claimsByFairGroup: true`;
-[`lanes.fairGroupStats`](#sqlanelanesfairgroupstats) shows each group's backlog.
-
-**Example.** A tenant with 100,000 due emails does not hold back a tenant with 2:
-
-```ts
-export const sendEmail = defineLane<{ tenantId: string, to: string }>({
-    name: 'send_email',
-    fairGroup: ({ payload }) => payload.tenantId,
-});
-```
-
-### Schedules
-
-A schedule adds a job to its lane at each scheduled time, with a stored payload: for
-`timing: { cron: '0 8 * * *', timeZone: 'Asia/Kolkata' }`, 08:00 Kolkata time each day. A lane has at most one
-schedule per key, of either kind:
-
-| Kind             | Defined with                                                                        | Changed by                                | Fired by the started runners that mount                                                   |
-| ---------------- | ----------------------------------------------------------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------- |
-| code-defined     | [`defineSchedule`](#defineschedule)                                                 | a deploy                                  | the schedule definition                                                                   |
-| database-defined | [`sqlane.schedules.create`](#sqlaneschedulescreate-and-createmany) and other writes | your app at run time, in its transactions | a handler of its lane, or [`defineDatabaseScheduleFiring`](#definedatabaseschedulefiring) |
-
-Both kinds share the listing, the record type, the pauses and the rules below. No `sqlane.schedules` method needs a
-runner.
-
-**Example.** A digest that each user sets up, and a nightly cleanup in code:
-
-```ts
-import { createRunner, createSqlane, defineHandler, defineLane, defineSchedule } from '@sqlane/core';
-
-export const sendDigest = defineLane<{ userId: number }>({ name: 'send_digest' });
-export const purgeSessions = defineLane({ name: 'purge_sessions' });
-export const purgeNightly = defineSchedule({ lane: purgeSessions, key: 'nightly', timing: { cron: '0 3 * * *' }, payload: {} });
-
-// Web process: the schedule commits with the user, or not at all
-await db.transaction(async (tx) => {
-    await tx.insert(users).values({ id: 48213, email, timeZone: 'Asia/Kolkata' });
-    const { nextScheduledAt } = await sqlane.schedules.create({
-        connection: tx,
-        schedule: {
-            lane: sendDigest,
-            key: 'user-48213',
-            timing: { cron: '0 8 * * *', timeZone: 'Asia/Kolkata' },
-            payload: { userId: 48213 }, // typed by the lane
-            labels: { tenant: '812' },
-        },
-    });
-});
-
-// Worker: the handler of send_digest fires its database-defined schedules; purgeNightly is mounted
-const runner = createRunner({ sqlane });
-runner.mount([
-    defineHandler({ lane: sendDigest, handler: async ({ payload, job }) => sendDigestEmail(payload.userId, job.schedule?.scheduledAt) }),
-    defineHandler({ lane: purgeSessions, handler: async () => purgeExpiredSessions() }),
-    purgeNightly,
-]);
-await runner.start();
-
-// Later, from any process
-const digest = { lane: sendDigest, key: 'user-48213' };
-await sqlane.schedules.update({ connection: db, schedule: { ...digest, timing: { cron: '30 18 * * *', timeZone: 'Asia/Kolkata' } } });
-await sqlane.schedules.pause({ connection: db, schedule: digest, reason: 'holiday' });
-await sqlane.schedules.remove({ connection: db, schedule: digest });
-```
-
-#### The calls of `sqlane.schedules`
-
-| Method                      | Acts on                                                        | A named schedule that does not exist                                  |
-| --------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `create`, `createMany`      | database-defined                                               | created                                                               |
-| `upsert`, `upsertMany`      | database-defined                                               | created                                                               |
-| `update`, `updateMany`      | database-defined                                               | `ScheduleNotFoundError`, or `'not_found'` with `ifNotFound: 'report'` |
-| `pause`, `resume`, `remove` | both (`remove` of a code-defined one needs `allowCodeDefined`) | as `update`; `matching` selects what exists                           |
-| `runNow`                    | both                                                           | `ScheduleNotFoundError`                                               |
-| `moveToLane`                | database-defined                                               | nothing moved                                                         |
-| `get`, `list`               | both                                                           | `null`; not listed                                                    |
-
-- **One object of named parameters** per call, as the writes of `sqlane.jobs` and `sqlane.lanes`. An unknown
-  parameter, or an argument after the object, is an `InvalidParamsError`; `undefined` counts as absent.
-- **`connection` is required in every write.** A client in your transaction (Drizzle `tx`, Kysely `trx`, a `pg`
-  client after `BEGIN`): the write commits with it, and a rollback leaves no trace. A pool or an ORM instance outside a
-  transaction: sqlane's own short transaction. `mode: 'batches'` takes no `connection`: it runs on sqlane's own pool.
-- **A schedule is `{ lane, key }`** in every call, with a lane definition or a lane name. A schedule definition from
-  `defineSchedule` counts as its `{ lane, key }`. A lane definition types `payload`; a lane name gives `JsonValue`.
-- **Reads** (`get`, `list`) use sqlane's pool, outside your transactions: they see your writes after your commit.
-  Inside the transaction, use the write's result (`nextScheduledAt`).
-- **A refused call writes nothing**, and your transaction stays usable.
-
-#### Who fires what
-
-- Of all the started runners that fire a schedule, exactly one adds the job of each scheduled time. Without a started
-  runner, nothing fires.
-- **The lane and key name a schedule** in every process on the database: two services that mount schedules of one
-  lane need different keys.
-- **What a runner fires is what it mounts.** A process without a runner, such as a web process, creates, changes,
-  pauses and removes the schedules of any lane, and fires none.
-- **No restart.** A runner sees a new or changed database-defined schedule at its next poll, or at once when the
-  commit wakes it (PostgreSQL `notify`, or a [hint](#hint)).
-- **Job options** (attempts, retention, limits, fair group) come from the lane definition of the runner that adds the
-  job.
-- **A lane that no runner fires** keeps its schedules as they are: never deleted, never in the way of other
-  schedules. They show [`firingProblem`](#schedulerecord) `no_runner`.
-- **Lanes whose workers scale to zero.** Mount
-  [`defineDatabaseScheduleFiring({ lane })`](#definedatabaseschedulefiring) in a service that stays up: the jobs wait as
-  pending until a worker comes.
-
-#### Jobs added by a schedule
-
-A schedule's job is an ordinary job of its lane. The handler's `job`, [`JobRecord`](#jobrecord-and-joberror) and the
-job [events](#events) have `schedule`, a `JobSchedule`, or `null` for other jobs:
-
-| Field         | Type                              | Description                                                                            |
-| ------------- | --------------------------------- | -------------------------------------------------------------------------------------- |
-| `key`         | `string`                          | The schedule's key. Its lane is the job's lane.                                        |
-| `scheduledAt` | `Date`                            | The scheduled time the job is for, also when late; for `runNow`, the time of the call. |
-| `addedBy`     | `'scheduled_time'` \| `'run_now'` | Who added it.                                                                          |
-
-- **Payload.** The schedule's payload when the job was added. sqlane does not check it against the lane's type at run
-  time.
-- **Stale work.** A handler that must not do stale work compares `job.schedule.scheduledAt` with the clock.
-- **Job id** `<lane>:schedule:<key>:<scheduled time>`, such as `build_report:schedule:nightly:2026-11-11T02:00:00.000Z`.
-  [`sqlane.enqueue`](#sqlaneenqueue) rejects a dedupe key that starts with `schedule:`, with `InvalidParamsError`.
-- **A schedule's jobs**: `jobs.list({ filter: { lane, scheduleKey } })`. **A job's schedule**:
-  `sqlane.schedules.get({ schedule: { lane: job.lane, key: job.schedule.key } })`.
-- Each handled time emits a `schedule_fired` [event](#events), with `late` and `jobId`, in the process that handled it.
-
-#### Timing
-
-| Form                                  | Means                                                                                                              |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `{ cron: string, timeZone?: string }` | Wall-clock times: a 5-field cron, read on the clock of `timeZone` (default `'UTC'`). Daylight saving time applies. |
-| `{ every: Duration }`                 | Elapsed time: an interval from `'1s'` to `'1d'`. No time zone: daylight saving time never changes it.              |
-
-- **`every` of a database-defined schedule** counts from the write that set it: a monitor created at 10:03:12 with
-  `every: '1m'` gets its first job at 10:04:12, then one every minute. A write that changes `every` counts again from
-  that write; restating the same `every` keeps the count.
-- **`every` of a code-defined schedule** counts from 1970-01-01 00:00 UTC, the same in every process and release:
-  `'6h'` fires at 00:00, 06:00, 12:00 and 18:00 UTC. For a local time of day, use `cron`.
-- **One value.** A write that gives `timing` replaces it whole: to move a user to another zone, give the cron with the
-  new `timeZone`.
-- **`timeZone`** is an IANA name, case-insensitive, stored in IANA case: `asia/kolkata` as `Asia/Kolkata`. An alias
-  such as `US/Pacific` is stored as given and gives the times of `America/Los_Angeles`.
-
-**`StoredScheduleTiming`** is the timing as a [`ScheduleRecord`](#schedulerecord) gives it back:
-
-| Field       | Type             | Set for                                                       |
-| ----------- | ---------------- | ------------------------------------------------------------- |
-| `cron`      | `string \| null` | A cron, in one spelling: `MON-FRI` is `1-5`.                  |
-| `timeZone`  | `string \| null` | A cron.                                                       |
-| `every`     | `number \| null` | An interval, in milliseconds.                                 |
-| `everyFrom` | `Date \| null`   | An interval: the scheduled times are `everyFrom + n × every`. |
-
-`cron` and `every` both `null`: a timing that a later version of sqlane wrote, or a code-defined schedule whose
-definition no runner has stored yet. Show it as unknown.
-
-#### Cron syntax
-
-A cron expression has 5 fields, separated by spaces or tabs:
-
-| Field        | Values | Names                                 |
-| ------------ | ------ | ------------------------------------- |
-| minute       | 0–59   |                                       |
-| hour         | 0–23   |                                       |
-| day of month | 1–31   |                                       |
-| month        | 1–12   | `JAN`–`DEC`                           |
-| day of week  | 0–7    | `SUN`–`SAT`; both 0 and 7 mean Sunday |
-
-Each field is one item or a comma list of items, such as `0,30`. Names are case-insensitive.
-
-| Item    | Meaning                                 | Example in the minute field |
-| ------- | --------------------------------------- | --------------------------- |
-| `*`     | Every value.                            | every minute                |
-| `n`     | One value.                              | `5`: minute 5               |
-| `a-b`   | A range.                                | `0-10`                      |
-| `*/s`   | Every `s`-th value from the first one.  | `*/15`: 0, 15, 30, 45       |
-| `a-b/s` | Every `s`-th value of the range.        | `0-30/10`: 0, 10, 20, 30    |
-| `a/s`   | Every `s`-th value from `a` to the end. | `10/20`: 10, 30, 50         |
-
-- **Day of week steps.** `*` and `a/s` count over 0–6: `1/2` is Monday, Wednesday and Friday.
-- **Two day fields.** When both are restricted, a day matches if either one matches: `0 9 1 * MON` fires on the 1st
-  and on every Monday. A field that starts with `*`, such as `*/2`, is not restricted; then both must match.
-- **Macros** (case-insensitive): `@yearly` and `@annually` (`0 0 1 1 *`), `@monthly` (`0 0 1 * *`), `@weekly`
-  (`0 0 * * 0`), `@daily` and `@midnight` (`0 0 * * *`), `@hourly` (`0 * * * *`).
-- **Not supported**: a seconds field (use `every`), `L`, `W`, `#`, `?`, `H`, other macros such as `@reboot`, more
-  than 256 characters, and a cron that never fires in the next 50 years, such as `'0 0 30 2 *'`.
-
-#### Time zones and DST
-
-On a day when the clocks change:
-
-- A cron with an hour field of `*`, `0-23` or `*/1` follows elapsed time: no job in the skipped hour, two in a
-  repeated hour.
-- Any other cron fires once for each matching wall time: in the skipped hour, when the gap ends; in the repeated hour,
-  at its first pass.
-- `every` is elapsed time: daylight saving time never changes it.
-
-In `'Europe/Berlin'`, 2026: on 29 March, 02:00 jumps to 03:00; on 25 October, 03:00 goes back to 02:00.
-
-| `cron`       | 29 March                         | 25 October                            |
-| ------------ | -------------------------------- | ------------------------------------- |
-| `30 2 * * *` | Once, at 03:00 CEST (01:00 UTC). | Once, at the first 02:30 (00:30 UTC). |
-| `30 * * * *` | No 02:30 that day.               | Twice: at 00:30 UTC and 01:30 UTC.    |
-
-Zones with 30-minute shifts, such as `Australia/Lord_Howe`, follow the same rules.
-
-#### Labels
-
-`labels` are names with string values, such as `{ tenant: '812', plan: 'pro' }`. `list`, `pause`, `resume` and
-`remove` select by them, across lanes: every schedule of a tenant.
-
-- At most 16. A name has 1 to 64 characters: a letter, then letters, digits, `_`, `.` or `-`. A value has 1 to 128
-  characters, without control characters.
-- A write that gives `labels` replaces them all; `labels: {}` removes them all. A write without `labels` keeps them.
-
-#### First scheduled time
-
-The first scheduled time is the first one after the write, by the database clock at the write, not at the commit.
-`nextScheduledAt` in the write's result shows it inside your transaction. A time that passes before your commit gets
-its job right after the commit; it is late if that is over 1 minute after its due time. Schedules written in one call
-start together: give them a `jitter` to spread them.
-
-#### On time, late and catch-up
-
-The database clock decides. A schedule's **due time** is its scheduled time plus its [jitter](#jitter) offset. A job
-added more than 1 minute after its due time is **late**: `late: true` in `schedule_fired` and in `lastJob`, whatever
-the cause (a backlog, a transaction that held the schedule, runners down).
-
-- **No job is dropped for a backlog.** A runner adds each job at its due time, or as soon as it gets to it: 200,000
-  digests due at 08:00 take a while.
-- **Never a burst.** When several times of one schedule passed before a runner could add its job, the runner adds one
-  job, for the latest of them. Times at or before `lastScheduledAt`, or before the schedule was created or last
-  resumed, never get a job.
-- **Catch-up** decides only about the times that passed while no runner fired the schedule (none fired it from
-  1 minute after the time until the next runner): all down, scaled to zero, or none for the lane.
-
-    | `catchUp`            | When a runner fires the schedule again                                                                           |
-    | -------------------- | ---------------------------------------------------------------------------------------------------------------- |
-    | `'latest'` (default) | One job, at once, for the latest of those times, if it is at most 1 day old. It is late. Earlier ones never run. |
-    | `'none'`             | No job for them. The next job is at the next scheduled time.                                                     |
-
-| Timing              | No runner from                  | `'latest'`                                                                   | `'none'`                 |
-| ------------------- | ------------------------------- | ---------------------------------------------------------------------------- | ------------------------ |
-| `cron: '0 3 * * *'` | 02:00 to 09:00                  | One job at 09:00 for 03:00, late.                                            | Next: tomorrow 03:00.    |
-| `cron: '0 3 * * *'` | Monday 02:00 to Thursday 09:00  | One job at Thursday 09:00 for Thursday 03:00. Monday to Wednesday never run. | Next: Friday 03:00.      |
-| `cron: '0 3 * * *'` | Monday 02:00 to Thursday 02:00  | One job at Thursday 02:00 for Wednesday 03:00 (23 h old), late.              | Next: Thursday 03:00.    |
-| `cron: '0 3 * * 1'` | Monday 02:00 to Wednesday 09:00 | None: the latest missed time, Monday 03:00, is over 1 day old.               | Next: next Monday 03:00. |
-| `every: '1m'`       | 3 hours                         | One job for the latest minute.                                               | Next minute.             |
-
-#### Changes
-
-| A write changes                           | Next scheduled time                                                                       | Jobs already added                       | Pauses, history, `createdAt`                           |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------ |
-| `timing`                                  | The first time of the new timing after the write. Times of the old timing never run late. | Untouched: they keep their payload, run. | Kept                                                   |
-| `payload`, `labels`, `catchUp`, `overlap` | Unchanged                                                                                 | Untouched: they keep the old payload.    | Kept                                                   |
-| `jitter`                                  | Unchanged; its due time moves by the new offset                                           | Untouched                                | Kept                                                   |
-| nothing (equal values)                    | Unchanged. Nothing written: `'unchanged'`                                                 | Untouched                                | Kept                                                   |
-| `remove`, then `create` of the key        | A new schedule: the first time after the write                                            | Untouched                                | New: no pauses, `lastJob: null`, `failedJobsInARow: 0` |
-
-At 12:00, a daily 18:00 changed to 11:00 gets no job today: its next time is 11:00 tomorrow. Changed to 18:30, its
-next time is 18:30 today. A job of the old timing that is running finishes. A removed and created schedule never adds
-a second job for a time that already had one.
-
-#### Concurrent writers
-
-- **A runner and a write.** A runner that adds a job reads the payload under a lock of the schedule. If your
-  transaction wrote the schedule first, the runner tries again about 1 s later, until your commit or rollback: the job
-  gets what you committed. If the runner was first, your write waits a few milliseconds: that job has the old values, the
-  next one the new. A job never mixes the two. Keep the transactions that write schedules short: the job waits for
-  them.
-- **Two writes of one schedule.** The second waits for the first transaction. Two `create`s: the second throws
-  `ScheduleAlreadyExistsError` (or keeps the schedule), or creates it if the first rolled back. Two `upsert`s or
-  `update`s: both succeed, and the last commit wins.
-- **The last commit wins, also when it is stale.** `payload` is replaced whole, never merged, and sqlane compares no
-  versions. A nightly sync that read a user's settings before the user changed them writes the old values back. Build
-  each write from your own rows, read with a lock in the same transaction:
-
-    ```ts
-    await db.transaction(async (tx) => {
-        const [config] = await tx.select().from(reportConfigs).where(eq(reportConfigs.id, 77)).for('update');
-        await sqlane.schedules.update({ connection: tx, schedule: { ...toReport(config) } });
-    });
-    ```
-
-    Every writer of that schedule (a user's edit, a sync, a migration) then waits on your row. Do not build a payload
-    from `get()` and write it back: `get` reads outside your transaction, so an edit in between is lost.
-
-#### Pause and resume
-
-A paused schedule adds no job, has `nextScheduledAt: null` and is never overdue. Its pauses are a set of reasons: it
-stays paused until the last reason is resumed. A resume adds no backlog, whatever `catchUp` says: after a pause from
-Monday to Friday 10:00, a daily 08:00 schedule's next job is Saturday 08:00. A timing changed during a pause applies
-from the resume. The jobs that the schedule already added still run: to hold them, use
-[`lanes.pauseGlobally`](#sqlanelanespauseglobally-and-resumeglobally).
-
-#### Overlap
-
-- **`'allow'`** (the default): jobs of one schedule may run at once.
-- **`'prevent'`**: a scheduled time adds no job while a job of the schedule (a `runNow` job included) is `pending`
-  (also while it waits for a retry), `blocked` or `running`. The time counts as handled: its `schedule_fired` event has
-  `jobId: null`. A job cancelled, removed, completed or failed for good frees the schedule; a retry of a failed job
-  holds it again.
-- To queue the jobs instead, give the lane a global concurrency limit with a `max` of 1.
-
-#### Jitter
-
-Each job is added a fixed offset after its scheduled time: below `jitter`, set by the key, the same in every process
-and for every time of the schedule. Many schedules on the same times spread out; one schedule keeps a steady spacing.
-The offset is in whole seconds from a `jitter` of 1 second, and below the gap to the next scheduled time. `jitter` is
-at most `'1d'`, and at most `every`. 200,000 digests at `0 8 * * *` with `jitter: '10m'` add about 330 jobs per second
-instead of all at 08:00. `job.schedule.scheduledAt` and `nextScheduledAt` stay the scheduled time.
-
-#### Code-defined and database-defined together
-
-- **One listing.** `list()` returns both kinds; `definedIn` tells them apart.
-- **One key per lane.** `create` of a code-defined schedule's key throws `ScheduleAlreadyExistsError`
-  (`definedIn: 'code'`); `upsert` and `update` throw `ScheduleDefinedInCodeError`; `upsertMany` and `updateMany`
-  report `'defined_in_code'`; `moveToLane` skips it; `remove` needs `allowCodeDefined`. `pause`, `resume`, `runNow` and
-  `get` work on both kinds.
-- **The same lane and key in code and in data.** Whichever is stored first keeps it. A runner that mounts a
-  code-defined schedule whose lane and key belong to a database-defined one does not fire it, and emits an `error`
-  event (`'schedule_defined_in_database'`).
-- **A code-defined schedule is stored** when a started runner first mounts it: from then on `get`, `list`, `pause` and
-  `runNow` find it. Before, a pause finds nothing. Each runner fires its own mounted definition, and writes it to the
-  schedule when it differs: during a rolling deploy that changes it, the record shows the definition of the runner
-  that wrote last, and each scheduled time still adds one job. A new spelling of the same timing, such as `MON-FRI`
-  for `1-5`, is no change.
-- **Removed from code.** It stops firing; its row stays, with its pauses and history, and shows
-  `firingProblem: 'no_runner'` after 2 minutes, unless paused. A new `key` makes a new schedule. Pause it before the
-  deploy that drops it, and remove it after, with `allowCodeDefined: true`.
-
-#### Deploys
-
-- **Releases side by side.** A database-defined schedule fires in every runner that handles its lane, old release or
-  new, with that runner's lane definition and handler. If the old release's handler cannot take a new payload, use a
-  new lane, or create the schedules paused until the rollout is done (see
-  [Move a code-defined schedule to data](#recipes)).
-- **A lane renamed.** Mount handlers of both names, [`moveToLane`](#sqlaneschedulesmovetolane) after the rollout, and
-  drop the old handler once its jobs are done. **A lane deleted.** Its schedules show `no_runner`: remove them with
-  `matching: { lane: 'old_name' }`.
-- **A payload type changed.** sqlane neither checks nor changes stored payloads: rewrite them with `updateMany` from
-  your rows, and let the handlers default a missing field.
-- **A timing that a later version writes.** A runner leaves a schedule whose timing it cannot read to the runners of
-  the version that wrote it, and logs a warning. Its record shows the timing as unknown.
-
-#### Failures and visibility
-
-| What happened                     | Where you see it                                                             | Event                                            |
-| --------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------ |
-| The job ran and failed for good   | `lastJob.status: 'failed'`, `lastJob.error`, `failedJobsInARow`              | `failed`, with `schedule` and `failedJobsInARow` |
-| sqlane refused the schedule's job | `firingProblem.reason: 'job_not_added'`, with `error`; a growing `overdueMs` | `schedule_job_not_added`                         |
-| No runner fires the schedule      | `firingProblem.reason: 'no_runner'`; a growing `overdueMs`                   | none: poll `list`                                |
-| The runners are behind            | `overdueMs` over a few seconds; late jobs                                    | `schedule_fired` with `late: true`               |
-
-sqlane does not know which lanes your code defines: it sees which lanes the started runners fire. Two cases show
-`no_runner`:
-
-| Case                                                           | `lastRunnerSeenAt`                                  | What to do                                                                                                                          |
-| -------------------------------------------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| The lane's service is scaled to zero, or all its pods are down | Recent: minutes or hours ago                        | Nothing: when a runner comes back, `catchUp` decides. Or mount `defineDatabaseScheduleFiring({ lane })` in a service that stays up. |
-| No code handles the lane (renamed, deleted, a typo)            | `null`, or older than your longest planned downtime | `moveToLane`, or `remove` with `matching: { lane: 'old_name' }`.                                                                    |
-
-#### Bulk sizes
-
-| Call                                                      | Per call                  | Transaction                                                      |
-| --------------------------------------------------------- | ------------------------- | ---------------------------------------------------------------- |
-| `createMany`, `upsertMany`, `updateMany`                  | 1 to 1000 items, one lane | All or nothing: yours, or sqlane's own. A few statements in all. |
-| `pause`, `resume`, `remove` with `schedules`              | 1 to 1000                 | All or nothing.                                                  |
-| `pause`, `resume`, `remove` with `matching`; `moveToLane` | no limit                  | `'atomic'`: one; `'batches'`: one per 1000 schedules.            |
-| `list`                                                    | 1 to 1000 per page        | A read.                                                          |
-
-To write 52,000 schedules, loop over chunks of 1000, each in its own transaction (pass `db`) or all in yours. With a
-transaction per chunk, an error leaves the earlier chunks written: `upsertMany`, or `createMany` with
-`ifExists: 'keep'`, makes the loop safe to run again. With `matching`, `'atomic'` locks every match until its commit:
-use `'batches'` beyond about 10,000 schedules.
-
-#### The database clock
-
-The database clock decides when a time is due and what a write's first time is. A runner whose clock is over
-5 seconds off logs a warning, at most once every 10 minutes.
-
-#### Guarantees
-
-- Each scheduled time adds at most one job, across processes, restarts, deploys, moves and job cleanup. `runNow` adds
-  extra jobs, never the job of a scheduled time.
-- A scheduled time gets its job when a runner fires the schedule at or after it, unless a later time of the schedule
-  supersedes it, `overlap: 'prevent'` drops it, or it passed while no runner fired the schedule: then `catchUp`
-  decides.
-- Every write joins the transaction you pass: a rollback leaves no trace, and brings a removed schedule back with its
-  pauses and next scheduled time.
-- After the commit of a remove or a pause, no runner adds a job of those schedules, except one it was adding at that
-  moment: the remove or pause waits for it.
-- The schedules of a lane that no runner fires never block or delete other schedules.
-- The job then runs at least once, as every job does. See [Job lifecycle](#job-lifecycle).
-
-#### Limits
-
-- **`moveToLane` and the jobs already added.** They stay in the old lane, with their run. After the move,
-  `overlap: 'prevent'` sees only the jobs of the new lane, and the end of a job of the old lane changes neither
-  `lastJob` nor `failedJobsInARow` of the moved schedule: `lastJob` shows `'removed'` once that job is deleted.
-- **`moveToLane` and a `create` of the same key.** A key created in the target lane while the move runs fails the move
-  with the database's duplicate key error. Run the move again: it skips that key.
-- **MariaDB 11.8 and your REPEATABLE READ transaction.** A write of `sqlane.schedules` in your transaction fails with
-  `ER_CHECKREAD` (1020, "Record has changed since last read") when another transaction changed one of its schedules
-  after your transaction's first read. The most common cause is a runner: a fire of the schedule (its next time and
-  last scheduled time) or the end of its job (`lastJob`, `failedJobsInARow`) changes the row, with no other writer of
-  yours. A concurrent sync or edit does too. MariaDB 11.8 turns `innodb_snapshot_isolation` on by default, and it
-  checks only REPEATABLE READ. Run your transactions that write schedules in READ COMMITTED (sqlane's own
-  transactions on a pool always do), or retry the transaction, as after a deadlock.
-- **No start time, no timed resume.** A schedule's first time is the first of its timing after the write, and a pause
-  lasts until a `resume`. For "first run at 09:00" or "resume on 10 January", enqueue a job with `runAt` whose handler
-  creates or resumes the schedule.
-- **`list` cost.** A page reads about `limit` schedules, whatever the filter, at a million schedules, except where
-  [`list`](#sqlanescheduleslist) says otherwise.
-
-#### Recipes
-
-The recipes share these definitions. Your app provides the modules of the first lines: a Drizzle instance, its tables,
-your sqlane instance (created with the `onEvent` of [Alerting](#recipes)) and runner, an Express app and a pager.
-
-```ts
-import { defineHandler, defineLane, defineSchedule, ScheduleNotFoundError, type SqlaneEvent } from '@sqlane/core';
-import { and, asc, eq, gt, inArray } from 'drizzle-orm';
-import { db } from './db';
-import { notificationSettings, reportConfigs, subscriptions, tenants } from './schema';
-import { billingRunner, sqlane } from './queue';
-import { app } from './http';
-import { page } from './pager';
-
-// Items in arrays of at most `size`: the bulk calls take 1 to 1000
-const chunks = <T>(items: T[], size: number) =>
-    Array.from({ length: Math.ceil(items.length / size) }, (_, index) => items.slice(index * size, (index + 1) * size));
-
-export const sendDigest = defineLane<{ userId: number }>({ name: 'send_digest' });
-export const buildReport = defineLane<{ reportConfigId: number; format: 'pdf' | 'csv'; recipients: string[] }>({
-    name: 'build_report',
-});
-
-// weekday_mask: bit 0 = Sunday … bit 6 = Saturday, to a cron day-of-week list such as '1,3,5'
-const maskToCronDays = (mask: number) => [0, 1, 2, 3, 4, 5, 6].filter((day) => mask & (1 << day)).join(',') || '*';
-
-// One builder per kind of schedule. Each write states every setting that the app owns: upsert keeps a setting that
-// a write omits, so a sync never leaves an old value behind.
-export const toDigest = (row: typeof notificationSettings.$inferSelect) => ({
-    lane: sendDigest,
-    key: `user-${row.userId}`,
-    timing: { cron: `${row.minute} ${row.hour} * * ${maskToCronDays(row.weekdayMask)}`, timeZone: row.timeZone },
-    payload: { userId: row.userId },
-    labels: { tenant: String(row.tenantId), kind: 'digest' },
-    catchUp: 'latest',
-    overlap: 'allow',
-    jitter: null,
-}) as const;
-export const toReport = (config: typeof reportConfigs.$inferSelect) => ({
-    lane: buildReport,
-    key: `report-config-${config.id}`,
-    timing: { cron: `0 ${config.hour} * * ${config.weekday}`, timeZone: config.timeZone },
-    payload: { reportConfigId: config.id, format: config.format, recipients: config.recipients },
-    labels: { tenant: String(config.tenantId) },
-});
-```
-
-**Delete or pause with the owner.**
-
-```ts
-// A tenant closes its account: every schedule of the tenant, of any lane; their waiting jobs cancelled
-await db.transaction(async (tx) => {
-    await tx.delete(tenants).where(eq(tenants.id, 812));
-    await sqlane.schedules.remove({ connection: tx, matching: { labels: { tenant: '812' } }, cancelWaitingJobs: true });
-});
-
-// A user deletes a report config that may have no schedule
-await db.transaction(async (tx) => {
-    await tx.delete(reportConfigs).where(eq(reportConfigs.id, 17));
-    await sqlane.schedules.remove({
-        connection: tx,
-        schedule: { lane: buildReport, key: 'report-config-17' },
-        ifNotFound: 'report',
-    });
-});
-
-// A payment fails: pause every schedule of the tenant with the change of the subscription; resume on payment
-await db.transaction(async (tx) => {
-    await tx.update(subscriptions).set({ status: 'past_due' }).where(eq(subscriptions.tenantId, 812));
-    await sqlane.schedules.pause({ connection: tx, matching: { labels: { tenant: '812' } }, reason: 'past_due' });
-});
-
-// A schedule created while the tenant is past due: created and paused in one transaction
-await db.transaction(async (tx) => {
-    const [tenant] = await tx.select().from(subscriptions).where(eq(subscriptions.tenantId, 812)).for('share');
-    const [config] = await tx.insert(reportConfigs)
-        .values({ tenantId: 812, hour: 7, weekday: 1, timeZone: 'America/Chicago', format: 'pdf', recipients: [] })
-        .returning();
-    const schedule = toReport(config);
-    await sqlane.schedules.create({ connection: tx, schedule });
-    if (tenant.status === 'past_due') {
-        await sqlane.schedules.pause({
-            connection: tx,
-            schedule: { lane: schedule.lane, key: schedule.key },
-            reason: 'past_due',
-        });
-    }
-});
-```
-
-A pause with `matching` selects the schedules that exist when it runs: a schedule created later starts unpaused, as
-in the last transaction above. To clear a pause, resume each of its reasons.
-
-**Sync from a settings table.** Make each user's digest match `notification_settings`, and remove the digests whose
-row is gone or disabled. Pauses and unchanged schedules stay untouched, and memory stays at one page.
-
-```ts
-export async function syncDigests() {
-    // 1. Upsert the enabled rows and remove the disabled ones: 1000 rows per transaction, the rows locked
-    let afterUserId = 0;
-    for (;;) {
-        const rows = await db.transaction(async (tx) => {
-            const page = await tx.select().from(notificationSettings)
-                .where(gt(notificationSettings.userId, afterUserId))
-                .orderBy(asc(notificationSettings.userId)).limit(1000).for('share');
-            const enabled = page.filter((row) => row.enabled);
-            const disabled = page.filter((row) => !row.enabled);
-            if (enabled.length) await sqlane.schedules.upsertMany({ connection: tx, schedules: enabled.map(toDigest) });
-            if (disabled.length) {
-                await sqlane.schedules.remove({
-                    connection: tx,
-                    schedules: disabled.map((row) => ({ lane: sendDigest, key: `user-${row.userId}` })),
-                    ifNotFound: 'report',
-                });
-            }
-            return page;
-        });
-        if (rows.length === 0) break;
-        afterUserId = rows.at(-1)!.userId;
-    }
-
-    // 2. Orphans: digests whose row is gone. Page the lane's database-defined schedules, and remove those without a
-    //    row, checked under a lock: a user who enables the digest at that moment keeps it.
-    let params: ScheduleListParams<typeof sendDigest> = {
-        filter: { lane: sendDigest, definedIn: 'database' },
-        pageSize: 1000,
-    };
-    for (;;) {
-        const page = await sqlane.schedules.list(params);
-        // Only the keys that this sync writes: a schedule created by hand in this lane stays
-        const digests = page.schedules.filter((schedule) => /^user-\d+$/.test(schedule.key));
-        await db.transaction(async (tx) => {
-            const userIds = digests.map((schedule) => Number(schedule.key.slice('user-'.length)));
-            const alive = new Set(userIds.length === 0 ? [] : (await tx.select({ userId: notificationSettings.userId })
-                .from(notificationSettings).where(inArray(notificationSettings.userId, userIds)).for('share'))
-                .map((row) => `user-${row.userId}`));
-            const orphans = digests.filter((schedule) => !alive.has(schedule.key));
-            if (orphans.length) {
-                await sqlane.schedules.remove({
-                    connection: tx,
-                    schedules: orphans.map(({ lane, key }) => ({ lane, key })),
-                    ifNotFound: 'report',
-                });
-            }
-        });
-        if (page.nextCursor === null) break;
-        params = { ...params, cursor: page.nextCursor };
-    }
-}
-```
-
-- It touches only `send_digest`, and only database-defined schedules: reports and code-defined schedules are safe.
-- A user's edit locks the settings row `for('update')` and writes the schedule in the same transaction: the sync waits
-  for it, then reads the new row. Two syncs at once write the same values.
-- A remove while you page by `'laneAndKey'` never skips or repeats a schedule.
-- On MariaDB 11.8, run the sync's transactions in READ COMMITTED, or run one sync at a time and run a transaction
-  again when it fails with `ER_CHECKREAD`, as after a deadlock (see [Limits](#limits)). In REPEATABLE READ, two syncs
-  at once ran 884 of their 2000 transactions again at a million schedules
-  ([Benchmarks](contributing/benchmarks.md#scale)).
-- [Benchmarks](contributing/benchmarks.md#scale) has its cost at a million schedules.
-
-**Move a code-defined schedule to data.** A global hourly `sync_billing` becomes one schedule per tenant, during a
-rolling deploy, with no hour synced twice and none missed.
-
-```ts
-// The lane of the global hourly sync and its handler, already in production
-export const syncBilling = defineLane({ name: 'sync_billing' });
-export const syncBillingHandler = defineHandler({ lane: syncBilling, handler: () => syncAllTenants() }); // your code
-export const syncTenantBilling = defineLane<{ tenantId: number }>({ name: 'sync_tenant_billing' });
-export const syncTenantBillingHandler = defineHandler({ lane: syncTenantBilling, handler: ({ payload }) => syncTenant(payload.tenantId) });
-export const billingHourly = defineSchedule({ lane: syncBilling, key: 'hourly', timing: { cron: '0 * * * *' }, payload: {} });
-export const billingCutover = defineLane({ name: 'billing_cutover' });
-export const billingCutoverHandler = defineHandler({
-    lane: billingCutover,
-    handler: () => db.transaction(async (tx) => {
-        await sqlane.schedules.pause({ connection: tx, schedule: billingHourly, reason: 'replaced' });
-        await sqlane.schedules.resume({ connection: tx, matching: { lane: syncTenantBilling }, reason: 'cutover' });
-    }),
-});
-
-// Release N still mounts billingHourly, and adds the new lanes' handlers
-billingRunner.mount([syncBillingHandler, syncTenantBillingHandler, billingCutoverHandler, billingHourly]);
-
-// 1. During the rollout: create the schedules of the tenants, paused
-const allTenants = await db.select().from(tenants);
-for (const chunk of chunks(allTenants, 1000)) {
-    const schedules = chunk.map((tenant) => ({
-        lane: syncTenantBilling,
-        key: `tenant-${tenant.id}`,
-        timing: { cron: `${tenant.billingMinute} * * * *` },
-        payload: { tenantId: tenant.id },
-        labels: { tenant: String(tenant.id) },
-    }));
-    await db.transaction(async (tx) => {
-        await sqlane.schedules.createMany({ connection: tx, ifExists: 'keep', schedules });
-        await sqlane.schedules.pause({
-            connection: tx,
-            schedules: schedules.map(({ lane, key }) => ({ lane, key })),
-            reason: 'cutover',
-        });
-    });
-}
-
-// 2. After the rollout: switch in one transaction, at the end of an hour
-await sqlane.enqueue({ connection: db, lane: billingCutover, payload: {}, runAt: new Date('2026-12-07T10:59:30Z') });
-
-// 3. After release N+1, which no longer mounts billingHourly
-await sqlane.schedules.remove({ connection: db, schedule: billingHourly, allowCodeDefined: true });
-```
-
-10:00 ran once, globally; 11:00 does not run globally; each tenant's first job is at its minute in 11:xx, as a resume
-starts from the resume. Every runner, old release or new, obeys the pause of step 2.
-
-**Admin UI: list, inspect, run now.** `runNow` needs a lane definition, and `list` gives lane names: keep a map of
-your lanes.
-
-```ts
-export const lanesByName = new Map([sendDigest, buildReport].map((lane) => [lane.name, lane]));
-
-app.get('/admin/schedules', async (req, res) => {
-    const page = await sqlane.schedules.list({
-        filter: {
-            lane: req.query.lane || undefined,
-            labels: req.query.tenant ? { tenant: String(req.query.tenant) } : undefined,
-            paused: req.query.paused === undefined ? undefined : req.query.paused === 'true',
-            minFailedJobsInARow: req.query.lastFailed ? 1 : undefined,
-        },
-        // Sorted by the next run, for a screen; 'laneAndKey' for exports and bulk actions
-        orderBy: 'nextScheduledAt',
-        pageSize: 50,
-        cursor: req.query.cursor ?? null,
-    });
-    res.json(page);
-});
-
-app.get('/admin/schedules/:lane/:key', async (req, res) => {
-    // Link each schedule with encodeURIComponent: a key may hold '/', '?' or '#'
-    const schedule = await sqlane.schedules.get({ schedule: { lane: req.params.lane, key: req.params.key } });
-    schedule ? res.json(schedule) : res.sendStatus(404);
-});
-
-app.post('/admin/schedules/:lane/:key/run-now', async (req, res) => {
-    const lane = lanesByName.get(req.params.lane);
-    if (!lane) return res.status(404).json({ error: 'lane not defined in this release' });
-    try {
-        const { id } = await sqlane.schedules.runNow({ connection: db, schedule: { lane, key: req.params.key } });
-        res.json({ jobId: id }); // the next scheduled time still runs
-    } catch (error) {
-        if (error instanceof ScheduleNotFoundError) return res.sendStatus(404);
-        throw error;
-    }
-});
-```
-
-**Alerting.**
-
-```ts
-// "Failed twice in a row" and "cannot add its job": from the events, with no query. Pass it to createSqlane
-export const onEvent = (event: SqlaneEvent) => {
-    switch (event.type) {
-        case 'failed':
-            if (event.schedule && (event.failedJobsInARow ?? 0) >= 2) page(`${event.lane}/${event.schedule.key} failed`, event.error);
-            break;
-        case 'schedule_job_not_added':
-            if (event.failedTriesInARow === 1) page(`${event.lane}/${event.scheduleKey} cannot add its job`, event.error);
-            break;
-        default:
-            break;
-    }
-};
-
-// "Overdue for over 1 hour", no runner included, which has no event: a code-defined schedule polls
-export const opsWatch = defineLane({ name: 'ops_watch' });
-export const overdueWatch = defineSchedule({ lane: opsWatch, key: 'overdue', timing: { every: '1m' }, payload: {} });
-export const opsWatchHandler = defineHandler({
-    lane: opsWatch,
-    handler: async () => {
-        const { schedules } = await sqlane.schedules.list({ filter: { minOverdue: '1h' }, pageSize: 50 });
-        if (schedules.length) page('overdue schedules', schedules.map((s) => `${s.lane}/${s.key}: ${s.firingProblem?.reason ?? 'behind'}`));
-    },
-});
-
-// From a failed job to its schedule
-export async function scheduleOfJob(jobId: string) {
-    const job = await sqlane.jobs.get({ jobId });
-    return job?.schedule ? sqlane.schedules.get({ schedule: { lane: job.lane, key: job.schedule.key } }) : null;
-}
-```
-
-### Replies and progress
-
-A job can report its end to the one who enqueued it: give it a reply address with the `replyTo` option of
-[`enqueue`](#sqlaneenqueue). When the job ends, sqlane adds a reply job to the reply lane, in the same transaction as
-the end. The client runs that lane's handler, so a result arrives as a job, with retries, and never gets lost.
-
-**Setting up.** The service declares its result type `R` on its lane. The client defines a reply lane of
-[`ReplyPayload<R, Correlation>`](#replypayload), where `Correlation` is the type of its own data:
-
-```ts
-// Service: a lane definition that clients import
-export const renderInvoice = defineLane<{ invoiceId: string }, { pdfUrl: string }>({ name: 'billing.render_invoice' });
-
-defineHandler({
-    lane: renderInvoice,
-    handler: async ({ payload, setProgress }) => {
-        const pdfUrl = await renderPdf(payload.invoiceId, { onProgress: percent => setProgress({ percent }) });
-        return { pdfUrl };
-    },
-});
-
-// Client
-const invoiceRendered = defineLane<ReplyPayload<{ pdfUrl: string }, { orderId: number }>>({
-    name: 'shop.invoice_rendered',
-});
-
-const { id } = await services.enqueue({
-    connection: servicesPool,
-    lane: renderInvoice,
-    payload: { invoiceId },
-    dedupeKey: `shop:${orderId}`,
-    replyTo: { lane: invoiceRendered, correlation: { orderId } }, // required: the correlation type is not nullable
-});
-
-defineHandler({
-    lane: invoiceRendered,
-    handler: async ({ payload }) => {
-        const { correlation } = payload; // shared fields: read them before the switch
-        switch (payload.outcome) {
-            case 'result': return attachInvoice(correlation.orderId, payload.result.pdfUrl);
-            case 'error': return markFailed(correlation.orderId, payload.error.message);
-            default: return markFailed(correlation.orderId, 'unknown outcome');
-        }
-    },
-});
-```
-
-**When a job replies.** A job that holds a reply address adds one reply job each time it ends:
-
-| The job                                                  | Reply                                                            |
-| -------------------------------------------------------- | ---------------------------------------------------------------- |
-| completes                                                | `result`; `error` with `InvalidResultError` for an invalid value |
-| fails for good, for any cause                            | `error`; and a failure job, when the lane has a `failureLane`    |
-| is cancelled by `jobs.cancel`                            | `error` with `JobCancelledError`                                 |
-| is removed by `jobs.remove` while `pending` or `blocked` | `error` with `JobRemovedError`                                   |
-| is removed when finished, or cleaned up                  | none                                                             |
-| has forwarded its address                                | none: the next step replies                                      |
-
-**Rules**
-
-- **Any cause** of a final failure: no attempts left, `FatalJobError`, a stall past `maxStalls`, a missing payload.
-- **Again after `retry` and `rerun`.** They keep the address, so the next end replies again: a client may get `error`,
-  then `result`, for one `requestJob.id`.
-- **Order.** Reply jobs retry, so they may run out of order. Keep the reply with the highest `replyNumber` per
-  `requestJob.id`.
-- **Same transaction** as the one that ends the job, or as the call of `jobs.cancel` or `jobs.remove`, which may be
-  yours.
-- **A refused reply.** If the database refuses the reply job, the job still ends, with a warning, a `reply_not_added`
-  [event](#events) and an `error` event (operation `reply_job`); from `jobs.cancel` and `jobs.remove`, the events come
-  only after the commit of a transaction that sqlane owns.
-- **Same tables.** The reply job goes to the tables of the job's instance. Mount the reply lane's handler in a runner
-  on the same database and `tablePrefix`. A client of another database runs a second sqlane instance over the
-  service's tables; its business transaction is atomic with the enqueue only on that database.
-- **The reply job's options.** `maxAttempts`, `maxStalls` and `retention` come from the reply lane's definition and
-  the client instance's `defaults`, taken at the request's enqueue: the service's runner does not have the client's
-  definition. For the same reason, a reply lane may not have global limits or a fair group. `maxPayloadBytes` does
-  not apply to a reply job.
-- **`correlation`** comes back as the same JSON value. On PostgreSQL, the keys of an object may come back in another
-  order, as in a payload.
-
-**Pipelines.** A step that hands its work to another lane calls [`forwardReply`](#forwardreply): the reply address
-moves to the next job, in one transaction with its enqueue. The last step replies once, with the first job as
-`requestJob`, and `replyNumber` goes on across the steps.
-
-**Finding a client's jobs.** `jobs.list({ filter: { replyLane } })` lists the jobs that reply to a lane, in every
-lane of a service's pipeline; the bulk methods take the same filter as `matching`. `JobRecord.replyTo` shows a job's
-address.
-
-**Progress.** A handler calls [`setProgress`](#setprogress); `JobRecord.progress` shows the latest written value while
-the job runs.
-
-```ts
-// Every running step
-const { jobs } = await services.jobs.list({ filter: { replyLane: invoiceRendered, status: 'running' } });
-for (const job of jobs) {
-    if (job.progress) showProgress(job.replyTo?.correlation, job.progress.value);
-}
-
-await services.jobs.cancel({ connection: servicesPool, matching: { replyLane: invoiceRendered } }); // every waiting job
-```
+## Behavior
+
+How jobs, limits, schedules and replies behave is explained in the Learn pages. The sections that this page
+held moved there; their old links land here.
+
+- <a id="job-lifecycle"></a>[Job lifecycle](learn/job_lifecycle.md): statuses, retries, timeouts, stalls and retention.
+    - <a id="attempts-and-retries"></a>Attempts and retries:
+      [Retry with backoff](learn/job_lifecycle.md#retry-with-backoff)
+    - <a id="timeout"></a>[Timeout](learn/job_lifecycle.md#timeout)
+    - <a id="stalls"></a>Stalls: [Leases and stalls](learn/job_lifecycle.md#leases-and-stalls)
+    - <a id="closing-a-runner"></a>[Closing a runner](learn/job_lifecycle.md#closing-a-runner)
+    - <a id="cancel-retry-rerun-and-remove"></a>[Cancel, retry, rerun and remove](learn/job_lifecycle.md#cancel-retry-rerun-and-remove)
+    - <a id="retention"></a>[Retention](learn/job_lifecycle.md#retention)
+    - <a id="example"></a>Example:
+      [Watching the queue: stats and events](learn/job_lifecycle.md#watching-the-queue-stats-and-events)
+- <a id="concurrency-and-rate-limits"></a>[Limits and fair share](learn/limits_and_fair_share.md): concurrency and rate
+  limits, `fairShareWeight` and fair groups.
+    - <a id="how-a-runner-shares-localmaxconcurrency"></a>[How a runner shares `localMaxConcurrency`](learn/limits_and_fair_share.md#how-a-runner-shares-localmaxconcurrency)
+    - <a id="fair-groups"></a>[Fair groups](learn/limits_and_fair_share.md#fair-groups)
+- <a id="schedules"></a>[Schedules](learn/schedules.md): timing, catch-up, changes, deploys and guarantees.
+    - <a id="the-calls-of-sqlaneschedules"></a>[The calls of `sqlane.schedules`](learn/schedules.md#the-calls-of-sqlaneschedules)
+    - <a id="who-fires-what"></a>[Who fires what](learn/schedules.md#who-fires-what)
+    - <a id="jobs-added-by-a-schedule"></a>[Jobs added by a schedule](learn/schedules.md#jobs-added-by-a-schedule)
+    - <a id="timing"></a>Timing: [Timing: cron or interval](learn/schedules.md#timing-cron-or-interval)
+    - <a id="cron-syntax"></a>[Cron syntax](learn/schedules.md#cron-syntax)
+    - <a id="time-zones-and-dst"></a>Time zones and DST:
+      [Time zone (timezone) and daylight saving time](learn/schedules.md#time-zone-timezone-and-daylight-saving-time)
+    - <a id="labels"></a>[Labels](learn/schedules.md#labels)
+    - <a id="first-scheduled-time"></a>[First scheduled time](learn/schedules.md#first-scheduled-time)
+    - <a id="on-time-late-and-catch-up"></a>[On time, late and catch-up](learn/schedules.md#on-time-late-and-catch-up)
+    - <a id="changes"></a>Changes: [Change a schedule](learn/schedules.md#change-a-schedule)
+    - <a id="concurrent-writers"></a>[Concurrent writers](learn/schedules.md#concurrent-writers)
+    - <a id="pause-and-resume"></a>[Pause and resume](learn/schedules.md#pause-and-resume)
+    - <a id="overlap"></a>[Overlap](learn/schedules.md#overlap)
+    - <a id="jitter"></a>[Jitter](learn/schedules.md#jitter)
+    - <a id="code-defined-and-database-defined-together"></a>[Code-defined and database-defined together](learn/schedules.md#code-defined-and-database-defined-together)
+    - <a id="deploys"></a>[Deploys](learn/schedules.md#deploys)
+    - <a id="failures-and-visibility"></a>[Failures and visibility](learn/schedules.md#failures-and-visibility)
+    - <a id="bulk-sizes"></a>[Bulk sizes](learn/schedules.md#bulk-sizes)
+    - <a id="the-database-clock"></a>[The database clock](learn/schedules.md#the-database-clock)
+    - <a id="guarantees"></a>[Guarantees](learn/schedules.md#guarantees)
+    - <a id="limits"></a>[Limits](learn/schedules.md#limits)
+    - <a id="recipes"></a>[Recipes](learn/schedules.md#recipes)
+- <a id="replies-and-progress"></a>[Replies and progress](learn/replies_and_progress.md): reply lanes, pipelines and
+  progress.
 
 ## Types
 
@@ -4039,8 +3048,9 @@ type EnqueueResult = { id: string; created: boolean };
 
 **A dedupe hit.** When a job with the id exists, in any status, nothing is added and `created` is `false`; the call's
 settings, payload and `replyTo` are ignored, and the existing job keeps its own. The id is free again once the job is
-removed or cleaned up (see [Retention](#retention)). In `enqueueMany`, the first job with a dedupe key adds the job;
-later jobs with the same key get `created: false`. A `runNow` id has a new ULID, so its `created` is always `true`.
+removed or cleaned up (see [Retention](learn/job_lifecycle.md#retention)). In `enqueueMany`, the first job with a dedupe
+key adds the job; later jobs with the same key get `created: false`. A `runNow` id has a new ULID, so its `created` is
+always `true`.
 
 ### `JobRecord` and `JobError`
 
@@ -4053,7 +3063,7 @@ A `JobRecord` is a job as [`sqlane.jobs.get`](#sqlanejobsget) and [`sqlane.jobs.
 | ------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------- |
 | `id`                      | `string`                                        | The full job id.                                                        |
 | `lane`                    | `string`                                        | The name of the job's lane.                                             |
-| `status`                  | `JobStatus`                                     | See [Job lifecycle](#job-lifecycle).                                    |
+| `status`                  | `JobStatus`                                     | See [Job lifecycle](learn/job_lifecycle.md#job-states).                 |
 | `attemptsMade`            | `number`                                        | Finished attempts: each run that completes, is retried or fails adds 1. |
 | `maxAttempts`             | `number`                                        | The most attempts, fixed at enqueue.                                    |
 | `stalls`                  | `number`                                        | How often the job's lease ended while it ran.                           |
@@ -4078,10 +3088,10 @@ A `JobRecord` is a job as [`sqlane.jobs.get`](#sqlanejobsget) and [`sqlane.jobs.
 - **`status`.** `pending` excludes `blocked`; a cancelled job is `failed`. `JobStatus` gains members only in a major
   version.
 - **`attemptsMade`.** A stall, a release by `runner.close` and a wait for rate limit quota add none. See
-  [Attempts and retries](#attempts-and-retries).
+  [Attempts and retries](learn/job_lifecycle.md#retry-with-backoff).
 - **`runAt`.** A `blocked` job, or one waiting after a global `RateLimitedError`, keeps its `runAt`.
-- **`stuck`.** Its handler may still run; see [Timeout](#timeout).
-- **`expiresAt`.** The job stays readable until cleanup deletes it; see [Retention](#retention).
+- **`stuck`.** Its handler may still run; see [Timeout](learn/job_lifecycle.md#timeout).
+- **`expiresAt`.** The job stays readable until cleanup deletes it; see [Retention](learn/job_lifecycle.md#retention).
 - **`lastError`.** Written for a failed attempt, a stall, a global `RateLimitedError`, `jobs.cancel`, and a completion
   with an invalid result (a job with a reply address); kept if the job later completes.
 - **`progress`.** The latest value that the runner wrote, and `updatedAt`, the database time of that write. See
@@ -4202,7 +3212,7 @@ untyped `R`.
   `switch` a `default` branch.
 - **Through a pipeline,** `requestJob` and `correlation` stay those of the first job, and `replyNumber` goes on.
 - **The reply job's own id** is `job.id` in its handler; `requestJob.id` is the id of the request.
-- See [Replies and progress](#replies-and-progress) for when a job replies and an example.
+- See [Replies and progress](learn/replies_and_progress.md) for when a job replies and an example.
 
 ### `FailedJobPayload`
 
@@ -4227,8 +3237,8 @@ type FailedJobPayload = {
 
 **Notes**
 
-- **When.** See [Attempts and retries](#attempts-and-retries). [`jobs.cancel`](#sqlanejobscancel) adds no failure
-  job. A failure lane with its own `failureLane` makes [`defineLane`](#definelane) throw `ConfigError`.
+- **When.** See [Attempts and retries](learn/job_lifecycle.md#retry-with-backoff). [`jobs.cancel`](#sqlanejobscancel)
+  adds no failure job. A failure lane with its own `failureLane` makes [`defineLane`](#definelane) throw `ConfigError`.
 - **Same transaction** as the one that marks the job `failed`. If the database refuses the failure job, the job still
   fails, with `failure_job_not_added` and `error` [events](#events) and a warning.
 - **Which failure lane.** The one in the lane definition mounted in the failing runner.
@@ -4632,33 +3642,33 @@ below.
 **Common fields.** Every event but `error`, `schedule_fired` and `schedule_job_not_added` has these fields; those
 have only their own.
 
-| Field       | Type                  | Description                                                    |
-| ----------- | --------------------- | -------------------------------------------------------------- |
-| `jobId`     | `string`              | The job id.                                                    |
-| `lane`      | `string`              | The job's lane.                                                |
-| `attempt`   | `number`              | From 1; after a stall, that of the stalled run.                |
-| `fairGroup` | `string \| null`      | The [fair group](#fair-groups), or `null`; not on `cancelled`. |
-| `schedule`  | `JobSchedule \| null` | The schedule that added the job, as `job.schedule`, or `null`. |
+| Field       | Type                  | Description                                                                                  |
+| ----------- | --------------------- | -------------------------------------------------------------------------------------------- |
+| `jobId`     | `string`              | The job id.                                                                                  |
+| `lane`      | `string`              | The job's lane.                                                                              |
+| `attempt`   | `number`              | From 1; after a stall, that of the stalled run.                                              |
+| `fairGroup` | `string \| null`      | The [fair group](learn/limits_and_fair_share.md#fair-groups), or `null`; not on `cancelled`. |
+| `schedule`  | `JobSchedule \| null` | The schedule that added the job, as `job.schedule`, or `null`.                               |
 
 **Event types**
 
-| `type`                   | Other fields                                                       | When                                                                  |
-| ------------------------ | ------------------------------------------------------------------ | --------------------------------------------------------------------- |
-| `claimed`                | `runAt`, `enqueuedAt`, `startedAt` (`Date`)                        | The handler starts.                                                   |
-| `completed`              | `durationMs`                                                       | The handler returned.                                                 |
-| `retried`                | `durationMs`, `delayMs`, `error`                                   | The attempt failed; the job runs again after `delayMs`.               |
-| `failed`                 | `durationMs`, `error`, `failedJobsInARow`                          | The job failed for good.                                              |
-| `rate_limited`           | `durationMs`, `limit`, `key`, `scope`, `retryAt`, `error`          | The handler threw a `RateLimitedError`; the job waits.                |
-| `timed_out`              | `durationMs`                                                       | The attempt passed `timeout`; `signal` aborted.                       |
-| `stalled`                | none                                                               | The lease ran out; the job is pending again.                          |
-| `released`               | none                                                               | [`runner.close`](#runnerclose) in `'release'` mode gave the job back. |
-| `lease_lost`             | none                                                               | The lease was not renewed; `signal` aborted.                          |
-| `failure_job_not_added`  | `failureLane`, `error`                                             | The database refused the job's failure job.                           |
-| `reply_not_added`        | `replyLane`, `error`                                               | The database refused the job's [reply job](#replies-and-progress).    |
-| `cancelled`              | none                                                               | [`jobs.cancel`](#sqlanejobscancel) committed its own transaction.     |
-| `schedule_fired`         | `lane`, `scheduleKey`, `scheduledAt`, `late`, `jobId`              | This process handled a due scheduled time.                            |
-| `schedule_job_not_added` | `lane`, `scheduleKey`, `scheduledAt`, `failedTriesInARow`, `error` | sqlane refused the job of a scheduled time; this process tries again. |
-| `error`                  | `operation`, `error`                                               | An internal operation failed.                                         |
+| `type`                   | Other fields                                                       | When                                                                       |
+| ------------------------ | ------------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| `claimed`                | `runAt`, `enqueuedAt`, `startedAt` (`Date`)                        | The handler starts.                                                        |
+| `completed`              | `durationMs`                                                       | The handler returned.                                                      |
+| `retried`                | `durationMs`, `delayMs`, `error`                                   | The attempt failed; the job runs again after `delayMs`.                    |
+| `failed`                 | `durationMs`, `error`, `failedJobsInARow`                          | The job failed for good.                                                   |
+| `rate_limited`           | `durationMs`, `limit`, `key`, `scope`, `retryAt`, `error`          | The handler threw a `RateLimitedError`; the job waits.                     |
+| `timed_out`              | `durationMs`                                                       | The attempt passed `timeout`; `signal` aborted.                            |
+| `stalled`                | none                                                               | The lease ran out; the job is pending again.                               |
+| `released`               | none                                                               | [`runner.close`](#runnerclose) in `'release'` mode gave the job back.      |
+| `lease_lost`             | none                                                               | The lease was not renewed; `signal` aborted.                               |
+| `failure_job_not_added`  | `failureLane`, `error`                                             | The database refused the job's failure job.                                |
+| `reply_not_added`        | `replyLane`, `error`                                               | The database refused the job's [reply job](learn/replies_and_progress.md). |
+| `cancelled`              | none                                                               | [`jobs.cancel`](#sqlanejobscancel) committed its own transaction.          |
+| `schedule_fired`         | `lane`, `scheduleKey`, `scheduledAt`, `late`, `jobId`              | This process handled a due scheduled time.                                 |
+| `schedule_job_not_added` | `lane`, `scheduleKey`, `scheduledAt`, `failedTriesInARow`, `error` | sqlane refused the job of a scheduled time; this process tries again.      |
+| `error`                  | `operation`, `error`                                               | An internal operation failed.                                              |
 
 **Fields**
 
@@ -4685,7 +3695,7 @@ sqlane also logs each `error` event through its `logger`, at the level of the Lo
 | ------------------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `after_commit`                 | `warn`  | The work after the commit of a write failed: the wake, the hint or the unblock after an enqueue, a bulk jobs call, a schedules write, or a global pause or resume.                                                                                              | Nothing: runners find the jobs at their next poll. If it repeats, check the `hint`.                                         |
 | `backoff`                      | `warn`  | A [backoff function](#a-backoff-function) threw or returned a value that is not a duration; the job retries after the default backoff.                                                                                                                          | Fix the function: the `error` names the lane, the job and the value.                                                        |
-| `delete_expired_jobs`          | `error` | The deletion of [expired jobs](#retention) failed; it runs again at its next interval.                                                                                                                                                                          | If it repeats, check the database: finished jobs stay until a deletion succeeds.                                            |
+| `delete_expired_jobs`          | `error` | The deletion of [expired jobs](learn/job_lifecycle.md#retention) failed; it runs again at its next interval.                                                                                                                                                    | If it repeats, check the database: finished jobs stay until a deletion succeeds.                                            |
 | `dispatch`                     | `error` | A claim turn of the runner failed; the next turn tries again.                                                                                                                                                                                                   | If it repeats, check the database and the queue's pool: this process starts no job.                                         |
 | `drain`                        | `error` | A claim round of [`drain()`](#runnerdrain) lost a race (a deadlock); the next round does the work again.                                                                                                                                                        | Nothing.                                                                                                                    |
 | `error_details`                | `warn`  | A `FatalJobError`'s `details` is not JSON or larger than 16 KiB; dropped.                                                                                                                                                                                       | Pass JSON details of at most 16 KiB.                                                                                        |
@@ -4699,7 +3709,7 @@ sqlane also logs each `error` event through its `logger`, at the level of the Lo
 | `progress_value`               | `warn`  | `setProgress()` got a value that is not JSON or too large; dropped.                                                                                                                                                                                             | Pass JSON within `maxProgressBytes`.                                                                                        |
 | `progress_write`               | `error` | A runner failed to write progress; it tries again at the next interval.                                                                                                                                                                                         | If it repeats, check the database.                                                                                          |
 | `read_payloads`                | `error` | Reading the payloads of claimed jobs failed; the jobs are released.                                                                                                                                                                                             | If it repeats, check the database.                                                                                          |
-| `recover_stale_jobs`           | `error` | The recovery of [stalled](#stalls) jobs failed; it runs again at its next interval.                                                                                                                                                                             | If it repeats, check the database: stalled jobs stay `running` until a recovery succeeds.                                   |
+| `recover_stale_jobs`           | `error` | The recovery of [stalled](learn/job_lifecycle.md#leases-and-stalls) jobs failed; it runs again at its next interval.                                                                                                                                            | If it repeats, check the database: stalled jobs stay `running` until a recovery succeeds.                                   |
 | `release`                      | `error` | Releasing claimed jobs failed: after `read_payloads`, or at [`runner.close`](#runnerclose).                                                                                                                                                                     | Nothing: the jobs stall, and run again after their lease.                                                                   |
 | `renew_leases`                 | `error` | Renewing the leases of running jobs failed or took too long.                                                                                                                                                                                                    | See [`LeaseLostError` or `StalledError` in the logs](guides/troubleshooting.md#leaselosterror-or-stallederror-in-the-logs). |
 | `reply_job`                    | `warn`  | The database refused a reply job; a `reply_not_added` event comes too.                                                                                                                                                                                          | Read the `error`; the client gets no reply for this end.                                                                    |
@@ -4716,7 +3726,7 @@ sqlane also logs each `error` event through its `logger`, at the level of the Lo
 
 - **Keep `onEvent` fast.** sqlane calls it synchronously; if it throws, sqlane logs the error and goes on.
 - **Stalls.** A job past its `maxStalls` emits `claimed`, then `failed` with `durationMs` `0` and an `error` named
-  `'StalledError'`. See [Stalls](#stalls).
+  `'StalledError'`. See [Stalls](learn/job_lifecycle.md#leases-and-stalls).
 - **`rate_limited`** uses no attempt. **`cancelled`**: `attempt` is the attempt the job would have run next.
 - **`reply_not_added`** from `jobs.cancel` and `jobs.remove` follows the `cancelled` rule: only after the commit of a
   transaction that sqlane owns, with `attempt` as on `cancelled` and the job's `fairGroup`.

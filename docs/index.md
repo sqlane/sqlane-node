@@ -28,15 +28,15 @@ features:
     linkText: The adapters
   - title: Schedules in code or in your database
     details: Cron in a time zone, or an interval. One job per scheduled time across the cluster, with catch-up and jitter.
-    link: /api#schedules
+    link: /learn/schedules
     linkText: How schedules work
   - title: Concurrency and rate limits
     details: Per key, across the cluster or per process. Several limits on one job; a flood on one key never blocks the others.
-    link: /api#concurrency-and-rate-limits
+    link: /learn/limits-and-fair-share
     linkText: How limits work
   - title: Fair share
     details: A backlog of one lane or one tenant never starves the others; weights tune the shares.
-    link: /api#fair-groups
+    link: /learn/limits-and-fair-share#fair-groups
     linkText: How fair groups work
   - title: Cheap when idle
     details: One query per poll covers all lanes, and NOTIFY or any pub/sub wakes workers within milliseconds.
@@ -70,7 +70,7 @@ sqlane is not production-ready yet. That means:
 - A job must exist only if its data commits: a receipt for an order, a webhook for a payment.
 - You would rather not run Redis or another broker beside your database.
 - You call APIs with rate limits, or share workers between tenants: sqlane limits each key across the cluster, and
-  [fair groups](api.md#fair-groups) share a lane between tenants.
+  [fair groups](learn/limits_and_fair_share.md#fair-groups) share a lane between tenants.
 - Your users or tenants own schedules, which your app writes in its own transactions.
 
 ## Not a fit

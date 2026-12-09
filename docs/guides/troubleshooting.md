@@ -81,7 +81,7 @@ lanes. Long jobs of one lane can take every slot.
 
 - Check: `running` in `lanes.stats`, summed over the lanes, against `localMaxConcurrency` times the number of workers.
 - Fix: add workers, raise `localMaxConcurrency`, or set a `timeout` on the lane of the long jobs. See
-  [How a runner shares `localMaxConcurrency`](../api.md#how-a-runner-shares-localmaxconcurrency).
+  [How a runner shares `localMaxConcurrency`](../learn/limits_and_fair_share.md#how-a-runner-shares-localmaxconcurrency).
 
 The due jobs of each lane, and the paused lanes. On PostgreSQL:
 
@@ -194,8 +194,8 @@ Two jobs with the same payload are another case: the job was enqueued twice. The
 - Check: [`jobs.get({ jobId })`](../api.md#sqlanejobsget). `attemptsMade` above 1 means a retry, `stalls` above 0 a
   stall or a lost lease.
 - Fix: make the handler safe to run twice, for example with a unique key in your own table. See
-  [Job lifecycle](../api.md#job-lifecycle). For two jobs, pass a `dedupeKey` to [`enqueue`](../api.md#sqlaneenqueue):
-  one job per key, while sqlane keeps the job.
+  [Job lifecycle](../learn/job_lifecycle.md#make-a-handler-safe-to-run-twice). For two jobs, pass a `dedupeKey` to
+  [`enqueue`](../api.md#sqlaneenqueue): one job per key, while sqlane keeps the job.
 - For stalls and lost leases, see the next section.
 
 ## `LeaseLostError` or `StalledError` in the logs
@@ -364,12 +364,12 @@ const { schedules } = await sqlane.schedules.list({ filter: { minOverdue: '5m' }
 for (const s of schedules) console.log(s.lane, s.key, s.overdueMs, s.firingProblem);
 ```
 
-| You see                                         | Cause                                                                     | Fix                                                                                                                                            |
-| ----------------------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `firingProblem.reason: 'no_runner'`             | No started runner fires the schedule.                                     | Start a worker that mounts its lane's handler, or the code-defined schedule. See [Failures and visibility](../api.md#failures-and-visibility). |
-| `firingProblem.reason: 'job_not_added'`         | sqlane refuses the schedule's job; `error` says why.                      | Fix the cause, such as a payload over `maxPayloadBytes`, or a lane's `fairGroup` or limit function that throws.                                |
-| `overdueMs` that keeps growing, `late` jobs     | The runners are behind, or cannot fire.                                   | A few seconds is normal. Look for `error` events with `operation: 'schedule_fire'`.                                                            |
-| An `error` event `schedule_defined_in_database` | A database-defined schedule holds the lane and key of a code-defined one. | Remove one of the two.                                                                                                                         |
-| `paused: true`, in `schedules.get`              | The schedule is paused; `minOverdue` does not list it.                    | [`schedules.resume`](../api.md#sqlaneschedulespause-and-resume).                                                                               |
+| You see                                         | Cause                                                                     | Fix                                                                                                                                                        |
+| ----------------------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `firingProblem.reason: 'no_runner'`             | No started runner fires the schedule.                                     | Start a worker that mounts its lane's handler, or the code-defined schedule. See [Failures and visibility](../learn/schedules.md#failures-and-visibility). |
+| `firingProblem.reason: 'job_not_added'`         | sqlane refuses the schedule's job; `error` says why.                      | Fix the cause, such as a payload over `maxPayloadBytes`, or a lane's `fairGroup` or limit function that throws.                                            |
+| `overdueMs` that keeps growing, `late` jobs     | The runners are behind, or cannot fire.                                   | A few seconds is normal. Look for `error` events with `operation: 'schedule_fire'`.                                                                        |
+| An `error` event `schedule_defined_in_database` | A database-defined schedule holds the lane and key of a code-defined one. | Remove one of the two.                                                                                                                                     |
+| `paused: true`, in `schedules.get`              | The schedule is paused; `minOverdue` does not list it.                    | [`schedules.resume`](../api.md#sqlaneschedulespause-and-resume).                                                                                           |
 
 `runner.drain()` fires no schedule. In a test, enqueue a job of the schedule's lane instead.

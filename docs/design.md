@@ -516,19 +516,8 @@ sqlane follows semantic versioning, and its schema follows these rules.
 
 ## Job states
 
-```text
-┌─ RateLimitedError on a rate limit key ──────────────────────┐
-▼                                                             │
-blocked ◀─claim: a full key, no quota── pending ──claim──▶ running ──OK──▶ completed ──retention──▶ (deleted)
- │ └─ a slot frees, or its next start ────▶▲ │ ▲              │
- │                                         │ │ └── retry, stall,
- │                                         │ │     release ───┤
- │                                         │ │                └──no attempts left, fatal ───▶ failed (+ failure job) ──▶ …
- │                                         │ └── jobs.cancel ────────────────────────────────▶ failed (no failure job)
- └── jobs.cancel ──────────────────────────┼─────────────────────────────────────────────────▶ failed (no failure job)
-                                           ├── jobs.retry ◀──────────────────────────────── failed
-                                           └── jobs.rerun ◀──────────────────────────────── completed
-```
+The states and their changes are drawn in [Job states](learn/job_lifecycle.md#job-states). The notes below add what
+happens inside.
 
 `jobs.remove` deletes a job in any status but `running`.
 
@@ -633,7 +622,7 @@ one: a free slot raises the lowest share by `1 / weight`, and a finished job low
 dispatch, for two lanes with due jobs and room, `running_a / w_a − running_b / w_b ≤ 1 / w_a`: the running counts stay
 within one slot of the water-filling target at every moment, with no state but the counts and the pointer. The odd
 remainder slot goes by ties, not by time, so it favors long jobs (see
-[How free slots are shared](api.md#how-a-runner-shares-localmaxconcurrency)).
+[How free slots are shared](learn/limits_and_fair_share.md#how-a-runner-shares-localmaxconcurrency)).
 
 **Which lanes a claim requests.** A claim locks up to the free slots of each lane that it requests, so a claim of all
 1000 due lanes would lock thousands of rows to start a few jobs. A claim requests at most 4 lanes per free slot: the

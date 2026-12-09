@@ -28,7 +28,7 @@ Go through this list before the first deploy, and again before each major upgrad
   [A database that a newer version migrated](../api.md#a-database-that-a-newer-version-migrated).
 - **Old and new workers side by side.** During a rollout, both claim the jobs of a lane. Keep a payload change
   readable by both, or give the new payload a new lane. Schedules have their own rules: see
-  [Deploys](../api.md#deploys).
+  [Deploys](../learn/schedules.md#deploys).
 - **One major version at a time.** A major changes the API and the schema. Pin it in `package.json`, and read its
   upgrade guide before you move, such as [11.x → 12.0](../migrations/12.md).
 - **A schema rollback** only when no process of a newer version uses the tables. See
@@ -37,15 +37,15 @@ Go through this list before the first deploy, and again before each major upgrad
 ## Handlers and lanes
 
 - **Handlers safe to run twice.** sqlane runs a job at least once, and may run it again after its handler did its
-  work. See [Job lifecycle](../api.md#job-lifecycle).
+  work. See [Job lifecycle](../learn/job_lifecycle.md#make-a-handler-safe-to-run-twice).
 - **`signal` passed to the handler's I/O,** so that a timeout, a lost lease or a shutdown stops the handler. See
   [The handler context](../api.md#the-handler-context).
 - **A `timeout` on every lane,** in the lane or in `createSqlane({ defaults })`. Without one, an attempt may run
-  without end, and a hung handler keeps its slots. See [Timeout](../api.md#timeout).
+  without end, and a hung handler keeps its slots. See [Timeout](../learn/job_lifecycle.md#timeout).
 - **No CPU-heavy work on the event loop.** It delays the renewals of the leases. Move it to a worker thread or another
   process.
 - **A `retention` that fits your disk.** Failed jobs stay 30 days by default, with their payloads. See
-  [Retention](../api.md#retention).
+  [Retention](../learn/job_lifecycle.md#retention).
 
 ## Shutdown
 

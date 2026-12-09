@@ -10,6 +10,7 @@ import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import footnote from 'markdown-it-footnote';
 import llmstxt, { copyOrDownloadAsMarkdownButtons } from 'vitepress-plugin-llms';
+import { withMermaid } from 'vitepress-plugin-mermaid';
 import { describePage } from './describe_page.js';
 import monokaiAlt from './monokai_alt.js';
 
@@ -404,7 +405,13 @@ const config = {
             },
             {
                 text: 'Learn',
-                items: [{ text: 'Glossary', link: '/learn/glossary' }],
+                items: [
+                    { text: 'Job lifecycle', link: '/learn/job-lifecycle' },
+                    { text: 'Limits and fair share', link: '/learn/limits-and-fair-share' },
+                    { text: 'Schedules', link: '/learn/schedules' },
+                    { text: 'Replies and progress', link: '/learn/replies-and-progress' },
+                    { text: 'Glossary', link: '/learn/glossary' },
+                ],
             },
             {
                 text: 'Guides',
@@ -425,7 +432,6 @@ const config = {
                             { text: 'Definitions', link: '/api#definitions' },
                             { text: 'sqlane instance', link: '/api#sqlane-instance' },
                             { text: 'sqlane runner', link: '/api#sqlane-runner' },
-                            { text: 'Behavior', link: '/api#behavior' },
                             { text: 'Types', link: '/api#types' },
                             { text: 'Errors', link: '/api#errors' },
                             { text: 'Events', link: '/api#events' },
@@ -447,7 +453,7 @@ const config = {
                     .map(to => ({ text: `${to - 1}.x → ${to}.0`, link: `/migrations/${to}` })),
             },
         ],
-        // Down to h4: the API page's entries such as Backoff, Timeout and the schedule sections
+        // Down to h4: the API page's entries such as Backoff, The handler context and `sqlane.jobs.retry`
         outline: { level: [2, 4] },
         search: {
             provider: 'local',
@@ -466,4 +472,5 @@ const config = {
     },
 };
 
-export default config;
+// ```mermaid blocks render as diagrams, as on GitHub
+export default withMermaid(config);
