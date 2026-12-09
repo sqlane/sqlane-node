@@ -7,6 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import monokaiAlt from './monokai_alt.js';
 
 const REPOSITORY = 'https://github.com/sqlane/sqlane-node';
 const SRC_DIR = fileURLToPath(new URL('..', import.meta.url));
@@ -97,8 +98,13 @@ const config = {
     srcExclude: NOT_PAGES,
     // File names are snake_case (ls-lint); URLs are kebab-case
     rewrites: page => page.replaceAll('_', '-'),
-    head: [['meta', { name: 'theme-color', content: '#1f2328' }]],
+    head: [
+        ['meta', { name: 'theme-color', content: '#1f2328' }],
+        ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }],
+        ['link', { rel: 'apple-touch-icon', href: `${base}apple_touch_icon.png` }],
+    ],
     markdown: {
+        theme: { light: 'github-light', dark: monokaiAlt },
         config: repositoryLinks,
         anchor: { slugify: githubSlug },
     },

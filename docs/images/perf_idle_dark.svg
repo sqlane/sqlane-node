@@ -15,33 +15,33 @@
 <text x="667" y="411" font-size="12" fill="#9198a1">M/s</text>
 <text x="0" y="436" font-size="13" fill="#9198a1">*: enqueue after the COMMIT, not in the caller's transaction.</text>
 <text x="166" y="91" font-size="14" fill="#f0f6fc" text-anchor="end" font-weight="600">sqlane</text>
-<path d="M174,77H178.8A4,4 0 0 1 182.8,81V91A4,4 0 0 1 178.8,95H174Z" fill="#3987e5"/>
+<path d="M174,77H178.8A4,4 0 0 1 182.8,81V91A4,4 0 0 1 178.8,95H174Z" fill="#798ea5"/>
 <text x="188.8" y="91" font-size="14" fill="#f0f6fc" font-weight="600">0.3 M/s</text>
 <text x="166" y="127" font-size="14" fill="#f0f6fc" text-anchor="end">BullMQ (Redis)*</text>
-<path d="M174,113H259.0A4,4 0 0 1 263.0,117V127A4,4 0 0 1 259.0,131H174Z" fill="#3987e5"/>
+<path d="M174,113H259.0A4,4 0 0 1 263.0,117V127A4,4 0 0 1 259.0,131H174Z" fill="#798ea5"/>
 <text x="269.0" y="127" font-size="14" fill="#f0f6fc">2.8 M/s</text>
 <text x="166" y="163" font-size="14" fill="#f0f6fc" text-anchor="end">BullMQ (PostgreSQL)*</text>
-<path d="M174,149H193.8A4,4 0 0 1 197.8,153V163A4,4 0 0 1 193.8,167H174Z" fill="#3987e5"/>
+<path d="M174,149H193.8A4,4 0 0 1 197.8,153V163A4,4 0 0 1 193.8,167H174Z" fill="#798ea5"/>
 <text x="203.8" y="163" font-size="14" fill="#f0f6fc">0.8 M/s</text>
 <text x="166" y="199" font-size="14" fill="#f0f6fc" text-anchor="end">pg-boss</text>
-<rect x="174" y="185" width="471.0" height="18" fill="#3987e5"/>
+<rect x="174" y="185" width="471.0" height="18" fill="#798ea5"/>
 <path d="M629.0,205l6,-22" stroke="#0d1117" stroke-width="2.5"/>
 <path d="M636.0,205l6,-22" stroke="#0d1117" stroke-width="2.5"/>
 <text x="651.0" y="199" font-size="14" fill="#f0f6fc">346 M/s</text>
 <text x="166" y="235" font-size="14" fill="#f0f6fc" text-anchor="end">Graphile Worker</text>
-<path d="M174,221H208.1A4,4 0 0 1 212.1,225V235A4,4 0 0 1 208.1,239H174Z" fill="#3987e5"/>
+<path d="M174,221H208.1A4,4 0 0 1 212.1,225V235A4,4 0 0 1 208.1,239H174Z" fill="#798ea5"/>
 <text x="218.1" y="235" font-size="14" fill="#f0f6fc">1.2 M/s</text>
 <text x="166" y="271" font-size="14" fill="#f0f6fc" text-anchor="end">Boring Node Queue</text>
-<path d="M174,257H175.1A1.083405172471255,1.083405172471255 0 0 1 176.2,258.08340517247126V273.91659482752874A1.083405172471255,1.083405172471255 0 0 1 175.1,275H174Z" fill="#3987e5"/>
+<path d="M174,257H175.1A1.083405172471255,1.083405172471255 0 0 1 176.2,258.08340517247126V273.91659482752874A1.083405172471255,1.083405172471255 0 0 1 175.1,275H174Z" fill="#798ea5"/>
 <text x="182.2" y="271" font-size="14" fill="#f0f6fc">0.07 M/s</text>
 <text x="166" y="307" font-size="14" fill="#f0f6fc" text-anchor="end">River</text>
-<path d="M174,293H213.2A4,4 0 0 1 217.2,297V307A4,4 0 0 1 213.2,311H174Z" fill="#3987e5"/>
+<path d="M174,293H213.2A4,4 0 0 1 217.2,297V307A4,4 0 0 1 213.2,311H174Z" fill="#798ea5"/>
 <text x="223.2" y="307" font-size="14" fill="#f0f6fc">1.4 M/s</text>
 <text x="166" y="343" font-size="14" fill="#f0f6fc" text-anchor="end">Sidequest*</text>
-<path d="M174,329H217.1A4,4 0 0 1 221.1,333V343A4,4 0 0 1 217.1,347H174Z" fill="#3987e5"/>
+<path d="M174,329H217.1A4,4 0 0 1 221.1,333V343A4,4 0 0 1 217.1,347H174Z" fill="#798ea5"/>
 <text x="227.1" y="343" font-size="14" fill="#f0f6fc">1.5 M/s</text>
 <text x="166" y="379" font-size="14" fill="#f0f6fc" text-anchor="end">Izi Queue</text>
-<path d="M174,365H560.3A4,4 0 0 1 564.3,369V379A4,4 0 0 1 560.3,383H174Z" fill="#3987e5"/>
+<path d="M174,365H560.3A4,4 0 0 1 564.3,369V379A4,4 0 0 1 560.3,383H174Z" fill="#798ea5"/>
 <text x="570.3" y="379" font-size="14" fill="#f0f6fc">12.4 M/s</text>
 </g>
 </svg>

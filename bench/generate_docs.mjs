@@ -492,7 +492,8 @@ function day(iso) {
  * @property {string} [note] The note of a `*` track, AFTER_NOTE by default.
  */
 
-// Colors for GitHub's light (#ffffff) and dark (#0d1117) pages; the series pass the palette checks on both.
+// Colors for GitHub's light (#ffffff) and dark (#0d1117) pages; the series pass the palette checks on both. The first
+// series is the brand (docs/.vitepress/theme/custom.css): #405e7f, and its dark-mode tint.
 const THEMES = {
     light: {
         page: '#ffffff',
@@ -500,7 +501,7 @@ const THEMES = {
         muted: '#59636e',
         grid: '#e1e0d9',
         axis: '#c3c2b7',
-        series: ['#2a78d6', '#eb6834', '#1baf7a'],
+        series: ['#405e7f', '#eb6834', '#1baf7a'],
     },
     dark: {
         page: '#0d1117',
@@ -508,7 +509,7 @@ const THEMES = {
         muted: '#9198a1',
         grid: '#262c36',
         axis: '#3d444d',
-        series: ['#3987e5', '#d95926', '#199e70'],
+        series: ['#798ea5', '#d95926', '#199e70'],
     },
 };
 

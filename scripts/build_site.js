@@ -82,6 +82,7 @@ export function notFoundPage(majors) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Page not found | sqlane</title>
+<link rel="icon" type="image/svg+xml" href="/v${majors[0]}/favicon.svg">
 <script>
 (() => {
     const majors = ${JSON.stringify(majors)};
@@ -96,8 +97,10 @@ export function notFoundPage(majors) {
 })();
 </script>
 <style>
+/* The colours of the site: docs/.vitepress/theme/custom.css */
 body { font: 16px/1.6 system-ui, sans-serif; max-width: 40rem; margin: 20vh auto; padding: 0 1.5rem; color: #1f2328; }
-@media (prefers-color-scheme: dark) { body { background: #1b1b1f; color: #dfdfd6; } a { color: #a8b1ff; } }
+a { color: #405e7f; }
+@media (prefers-color-scheme: dark) { body { background: #21252b; color: #e2e2dc; } a { color: #8c9eb2; } }
 </style>
 </head>
 <body>
