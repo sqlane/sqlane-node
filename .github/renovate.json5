@@ -48,9 +48,9 @@
             minimumReleaseAge: '7 days',
         },
         {
-            // The package smoke test installs the published package: our own releases, proposed at once. CI fails on
-            // an old major (job package_smoke).
-            matchFileNames: ['test/package_smoke/package.json'],
+            // The package smoke test and the quick start app install the published package: our own releases,
+            // proposed at once. CI fails on an old major (jobs package_smoke and quick_start).
+            matchFileNames: ['test/package_smoke/package.json', 'examples/quick_start/package.json'],
             matchDepNames: ['@sqlane/core'],
             minimumReleaseAge: null,
             schedule: ['at any time'],

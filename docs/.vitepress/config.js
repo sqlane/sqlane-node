@@ -232,6 +232,41 @@ function pageLinks(items) {
 }
 
 /**
+ * Shows the file name of a code block, `` ```ts [jobs.ts] ``, as the one tab of a code group. VitePress shows such a
+ * title only inside a `::: code-group`, which GitHub does not render; GitHub shows the block and ignores the `[…]`.
+ *
+ * @param {import('vitepress').MarkdownRenderer} md
+ */
+function codeTitles(md) {
+    const fence = md.renderer.rules.fence;
+
+    if (!fence) {
+        return;
+    }
+
+    md.renderer.rules.fence = (...args) => {
+        const [tokens, idx, , env] = args;
+        const token = tokens[idx];
+        const title = /\[([^\]]+)\]/u.exec(token.info)?.[1];
+        const before = tokens.slice(0, idx);
+        const inGroup = before.filter(t => t.type === 'container_code-group_open').length
+            > before.filter(t => t.type === 'container_code-group_close').length;
+
+        if (!title || inGroup) {
+            return fence(...args);
+        }
+
+        env.sqlaneCodeTitles = (env.sqlaneCodeTitles ?? 0) + 1;
+        const id = `code-title-${env.sqlaneCodeTitles}`;
+        const label = md.utils.escapeHtml(title);
+
+        token.info = `${token.info} active`; // a code group shows only the block marked active
+        return `<div class="vp-code-group"><div class="tabs"><input type="radio" name="group-${id}" id="tab-${id}" checked>`
+            + `<label data-title="${label}" for="tab-${id}">${label}</label></div><div class="blocks">${fence(...args)}</div></div>`;
+    };
+}
+
+/**
  * @typedef {import('vitepress').DefaultTheme.Config & {
  *     sqlane: { major: number, versions: number[], repository: string },
  * }} ThemeConfig The default theme's config, with what the version switcher (theme/version_switcher.vue) shows, and
@@ -263,6 +298,7 @@ const config = {
             symbolLabels(md);
             codeBreaks(md);
             footnotes(md);
+            codeTitles(md);
             // "Copy page" under the title, with "View as Markdown" and "Open in ChatGPT / Claude"
             md.use(copyOrDownloadAsMarkdownButtons);
         },

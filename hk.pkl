@@ -13,8 +13,9 @@ steps {
     // JSDoc type check of the whole project (the builtin only matches *.ts)
     ["tsc"] = (Builtins.tsc) {
         glob = List("**/*.js", "**/*.mjs", "**/*.cjs", "**/*.ts", "tsconfig.json")
-        // A package of its own, with dependencies that CI does not install: see bench/compare/README.md
-        exclude = List("bench/compare/**")
+        // Packages of their own, with dependencies that this step does not install: see bench/compare/README.md. The
+        // quick start app is type-checked by its CI job (quick_start), over its own install
+        exclude = List("bench/compare/**", "examples/quick_start/**")
     }
     // The type tests of an app with exactOptionalPropertyTypes, against the declarations (types/)
     ["tsc_exact_optional"] {
