@@ -10,9 +10,10 @@ test/       integration tests (MySQL, MariaDB and PostgreSQL in Docker, testcont
 examples/   usage examples;
             examples/quick_start: the app of the quick start, installed and run as a reader would (CI job quick_start)
 bench/      the benchmarks: regression/ (sqlane alone), compare/ (with other queues)
-docs/       user docs: api, adapters, design, learn/ (job lifecycle, limits, schedules, replies, glossary), features
-            and performance vs other libs, performance results, migrations; also the website node.sqlane.com
-            (VitePress: docs/.vitepress, its own package.json)
+docs/       user docs: api, adapters, design, learn/ (job lifecycle, limits, schedules, replies, glossary), guides/
+            (troubleshooting, production checklist, one task per page), features and performance vs other libs,
+            performance results, migrations; also the website node.sqlane.com (VitePress: docs/.vitepress, its own
+            package.json)
 docs/contributing/  maintainer docs: benchmarks, releasing
 scripts/    CI scripts
 ```

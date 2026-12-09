@@ -3032,7 +3032,7 @@ held moved there; their old links land here.
     - <a id="the-database-clock"></a>[The database clock](learn/schedules.md#the-database-clock)
     - <a id="guarantees"></a>[Guarantees](learn/schedules.md#guarantees)
     - <a id="limits"></a>[Limits](learn/schedules.md#limits)
-    - <a id="recipes"></a>[Recipes](learn/schedules.md#recipes)
+    - <a id="recipes"></a>Recipes: [the guides for schedules](learn/schedules.md#guides)
 - <a id="replies-and-progress"></a>[Replies and progress](learn/replies_and_progress.md): reply lanes, pipelines and
   progress.
 

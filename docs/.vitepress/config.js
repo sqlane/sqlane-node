@@ -433,6 +433,21 @@ const config = {
                 items: [
                     { text: 'Troubleshooting', link: '/guides/troubleshooting' },
                     { text: 'Production checklist', link: '/guides/production-checklist' },
+                    { text: 'Run workers in a separate process', link: '/guides/run-workers-in-a-separate-process' },
+                    {
+                        text: 'Test code that enqueues and handles jobs',
+                        link: '/guides/test-code-that-enqueues-and-handles-jobs',
+                    },
+                    { text: 'Let users schedule their own jobs', link: '/guides/let-users-schedule-their-own-jobs' },
+                    {
+                        text: 'Move a code-defined schedule to the database',
+                        link: '/guides/move-a-code-defined-schedule-to-the-database',
+                    },
+                    { text: 'Build an admin page', link: '/guides/build-an-admin-page' },
+                    {
+                        text: 'Monitor queues and alert on stuck jobs',
+                        link: '/guides/monitor-queues-and-alert-on-stuck-jobs',
+                    },
                 ],
             },
             {

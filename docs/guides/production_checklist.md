@@ -57,20 +57,11 @@ Go through this list before the first deploy, and again before each major upgrad
 - **A `logger`** in [`createSqlane`](../api.md#createsqlane). Without one, sqlane writes no logs.
 - **An `onEvent`** that logs every `error` event. The [operation table](../api.md#events) says what to do about each.
   Keep it fast: sqlane calls it synchronously.
-- **Counts of the `failed`, `stalled` and `lease_lost` events** per lane, in your metrics.
+- **Counts of the `failed`, `stalled` and `lease_lost` events** per lane, in your metrics. See
+  [Count and page from the events](monitor_queues_and_alert_on_stuck_jobs.md#count-and-page-from-the-events).
 
 ## Alerts
 
-Start from these thresholds, then tune them to your lanes. Poll the calls about once a minute: each one reads every
-matching row.
-
-| Signal                                                                    | Alert when                             | Then see                                                                                            |
-| ------------------------------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `oldestDueAgeMs` of [`lanes.stats`](../api.md#sqlanelanesstats)           | Over 5 minutes, on a lane not paused   | [Jobs stay pending and never run](troubleshooting.md#jobs-stay-pending-and-never-run)               |
-| `stuck` of `lanes.stats`                                                  | Above 0 for 10 minutes                 | [Jobs are stuck past their timeout](troubleshooting.md#jobs-are-stuck-past-their-timeout)           |
-| `failed` of `lanes.stats`                                                 | Grows faster than usual                | [Start here](troubleshooting.md#start-here)                                                         |
-| `oldestBlockedAgeMs` of [`jobs.keyStats`](../api.md#sqlanejobskeystats)   | Over 5 minutes                         | [Jobs stay blocked](troubleshooting.md#jobs-stay-blocked)                                           |
-| [`schedules.list`](../api.md#sqlanescheduleslist) with `minOverdue: '1h'` | Any schedule                           | [Schedules do not fire](troubleshooting.md#schedules-do-not-fire)                                   |
-| An `error` event with `operation: 'server_check'`                         | Any                                    | [Jobs stay pending and never run](troubleshooting.md#jobs-stay-pending-and-never-run)               |
-| `lease_lost` events, or `error` events with `operation: 'renew_leases'`   | They repeat                            | [`LeaseLostError` or `StalledError`](troubleshooting.md#leaselosterror-or-stallederror-in-the-logs) |
-| A `schedule_job_not_added` event                                          | Its first try (`failedTriesInARow: 1`) | [Schedules do not fire](troubleshooting.md#schedules-do-not-fire)                                   |
+- **Alerts on the queue,** with the thresholds of
+  [What to alert on](monitor_queues_and_alert_on_stuck_jobs.md#what-to-alert-on): a lane that falls behind, stuck or
+  blocked jobs, failures, and schedules that do not fire.

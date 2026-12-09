@@ -124,9 +124,10 @@ the next `bench/run_linux.sh regression` run adds them.
 ## Scale
 
 **`pnpm test:scale`** (`test/scale/schedules_scale.test.js`) puts a million database-defined schedules in one table and
-checks what a large user meets: the "Re-sync from a settings table" recipe of the [API](../api.md) over a million
-settings rows (one page in memory, a few statements per 1000 rows, untouched rows keep their times and pauses, two syncs
-at once and a user's edit end correct), 52,000 monitors in chunks of `upsertMany`, the rows each filter and order of
+checks what a large user meets: the sync of
+[Let users schedule their own jobs](../guides/let_users_schedule_their_own_jobs.md#sync-the-schedules-from-the-settings-table)
+over a million settings rows (one page in memory, a few statements per 1000 rows, untouched rows keep their times and
+pauses, two syncs at once and a user's edit end correct), 52,000 monitors in chunks of `upsertMany`, the rows each filter and order of
 `schedules.list` reads, 200,000 schedules due at one time (every one gets its job, then the jobs run and their ends
 reach the rows), the same 200,000 with `jitter: '10m'` fired over 10 minutes, and `no_runner` over a lane that no
 runner fires. It is not part of `pnpm test`:
