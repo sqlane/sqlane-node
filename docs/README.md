@@ -6,6 +6,21 @@ version switcher and search; they also read as they are, here on GitHub.
 - [Home](index.md#why-sqlane): why sqlane, its status, and when it is a good fit
 - Get started
     - [Quick start](quick_start.md): an app that enqueues and runs a job
+- Learn: how sqlane behaves
+    - [How sqlane works](learn/how_sqlane_works.md): the pieces, the path of a job, the guarantees
+    - [Lanes, enqueue and runners](learn/lanes_enqueue_and_runners.md) ·
+      [Job lifecycle](learn/job_lifecycle.md) · [Limits and fair share](learn/limits_and_fair_share.md) ·
+      [Schedules](learn/schedules.md) · [Replies and progress](learn/replies_and_progress.md)
+    - [Glossary](learn/glossary.md): sqlane's own words
+- Guides: one task each
+    - [Troubleshooting](guides/troubleshooting.md): from a symptom to its cause and fix
+    - [Production checklist](guides/production_checklist.md): before the first deploy
+    - [Run workers in a separate process](guides/run_workers_in_a_separate_process.md) ·
+      [Test code that enqueues and handles jobs](guides/test_code_that_enqueues_and_handles_jobs.md) ·
+      [Let users schedule their own jobs](guides/let_users_schedule_their_own_jobs.md) ·
+      [Move a code-defined schedule to the database](guides/move_a_code_defined_schedule_to_the_database.md) ·
+      [Build an admin page](guides/build_an_admin_page.md) ·
+      [Monitor queues and alert on stuck jobs](guides/monitor_queues_and_alert_on_stuck_jobs.md)
 - Reference
     - [API](api.md): every function, option, type, error and event
     - [Adapters](adapters.md): each driver and ORM, the dialect and the server check
