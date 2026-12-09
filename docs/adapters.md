@@ -3,10 +3,11 @@
 An adapter connects sqlane to the database driver or ORM that your app already uses. Each adapter is a subpath of
 `@sqlane/core`, so you install no extra package. Find your library in the table, then read its section.
 
-What all adapters share comes after the libraries: [two pools](#two-pools),
-[the dialect and the server check](#the-dialect-and-the-server-check), [what `enqueue` accepts](#what-enqueue-accepts),
-[wake-up after the commit](#wake-up-after-the-commit), [logs and plugins of your ORM](#logs-and-plugins-of-your-orm)
-and [MariaDB](#mariadb).
+Each library's section stands alone. It shows the code for each database that the library supports, says when the
+workers start a job after your commit, and lists the traps of that library. What all adapters share comes after the
+libraries: [two pools](#two-pools), [the dialect and the server check](#the-dialect-and-the-server-check),
+[what `enqueue` accepts](#what-enqueue-accepts), [wake-up after the commit](#wake-up-after-the-commit),
+[logs and plugins of your ORM](#logs-and-plugins-of-your-orm) and [MariaDB](#mariadb).
 
 ## Pick your library
 
@@ -29,9 +30,12 @@ Each subpath exports its factory, its `<Lib>AdapterOptions`, its `<Lib>Connectio
 `allowUnsupportedDbConfiguration`, from `@sqlane/core`) and the adapter's own options.
 `Adapter` and `Executor`, also exported from `@sqlane/core`, are internal and may change in any release.
 
-In the examples below, `buildReport` is the lane definition of the [mysql2](#mysql2) example, and `reportId` is a
-string id of your app (a `dedupeKey` must be a string). `db`, `sql`, `prisma`, `sequelize`, `dataSource` and `orm` are your
-app's own instances, and `reports` and `Report` are your app's table and model.
+**The examples.** Each example declares every name that it uses. It creates your app's pool or instance, the queue's
+own pool with 3 connections ([two pools](#two-pools)) and the sqlane instance. Then `orderReport` writes a report and
+enqueues its job in one transaction. `buildReport` is the lane of the job, and `reportId` is an id of your app.
+
+Two steps do not depend on the library. Create the tables once, at deploy, with
+[`sqlane.schema.migrate()`](api.md#sqlaneschemamigrate). Run the jobs with a [runner](api.md#createrunner).
 
 ## mysql2
 
@@ -39,38 +43,34 @@ app's own instances, and `reports` and `Report` are your app's table and model.
 import { mysql2Adapter } from '@sqlane/core/adapter-mysql2';
 ```
 
-The adapter supports mysql2 3.11 and later, with its promise API. `mysql2Adapter(pool, { dialect })` takes the queue's
-own `Pool`, and `dialect` is `'mysql'` or `'mariadb'`.
+The adapter supports mysql2 3.11 and later, with its promise API, on MySQL and MariaDB.
+`mysql2Adapter(pool, { dialect })` takes the queue's own `Pool`. `dialect` is `'mysql'` or `'mariadb'`: the database
+of the server.
 
 `enqueue` accepts a `Connection` or a `PoolConnection` in a transaction, or a `Pool`.
 
-```js
+```ts
 import mysql from 'mysql2/promise';
-import { createRunner, createSqlane, defineHandler, defineLane } from '@sqlane/core';
+import { createSqlane, defineLane } from '@sqlane/core';
 import { mysql2Adapter } from '@sqlane/core/adapter-mysql2';
 
-// Shared by producers and workers
-export const buildReport = defineLane({
-    name: 'build_report',
-    maxAttempts: 5,
-    backoff: { type: 'exponential', delay: '5s', maxDelay: '1h' },
-    timeout: '5m',
-});
+// The lane of the job: the workers import it too
+export const buildReport = defineLane<{ reportId: string }>({ name: 'build_report' });
 
-const appPool = mysql.createPool({ uri: process.env.DATABASE_URL }); // your app's connection pool
-const queuePool = mysql.createPool({ uri: process.env.DATABASE_URL, connectionLimit: 3 }); // the queue's own pool
+const url = process.env.DATABASE_URL!;
+const appPool = mysql.createPool({ uri: url }); // your app's connection pool
+const queuePool = mysql.createPool({ uri: url, connectionLimit: 3 }); // the queue's own pool
+// On MariaDB: { dialect: 'mariadb' }
 const sqlane = createSqlane({ adapter: mysql2Adapter(queuePool, { dialect: 'mysql' }) });
 
-await sqlane.schema.migrate(); // creates or updates the sqlane_* tables
-
-// Producer: the report row and its job commit together, or neither does
-export async function orderReport(reportId) {
+// The report row and its job commit together, or neither does
+export async function orderReport(reportId: string) {
     const connection = await appPool.getConnection();
 
     try {
         await connection.beginTransaction();
         await connection.query('INSERT INTO reports (id) VALUES (?)', [reportId]);
-        await sqlane.enqueue({ connection, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
+        await sqlane.enqueue({ connection, lane: buildReport, payload: { reportId } });
         await connection.commit();
     } catch (error) {
         await connection.rollback();
@@ -79,27 +79,19 @@ export async function orderReport(reportId) {
         connection.release();
     }
 }
-
-// Worker: in the same process or in another one
-const runner = createRunner({ sqlane });
-
-runner.mount([defineHandler({
-    lane: buildReport,
-    handler: async ({ payload, signal }) => {
-        await generateReport(payload.reportId, { signal }); // your code: it stops when the signal aborts
-    },
-})]);
-await runner.start();
-
-process.once('SIGTERM', () => sqlane.close({ deadline: '30s' }));
 ```
 
-**Wake-up.** sqlane cannot see the commit of a mysql2 connection. After an enqueue in a transaction, the workers of this
-process check the database a few times, and the job starts about 25 ms after the commit. Other processes need a
-[hint](api.md#hint), or they find the job at their next poll.
+> [!NOTE]
+> **Wake-up.** sqlane cannot see the commit of a mysql2 connection, and MySQL has no NOTIFY. After an enqueue in a
+> transaction, the workers of this process check the database a few times, so the job starts about 25 ms after the
+> commit. Workers in other processes need a [hint](api.md#hint), or they find the job at their next poll: every 5 s by
+> default.
 
-**Caveats.** A connection that you pass to `enqueue` must be in a transaction. MySQL gives sqlane no safe way to check
-this.
+**Caveats.**
+
+- A connection that you pass to `enqueue` must be in a transaction. MySQL gives sqlane no safe way to check this.
+- The server needs a strict `sql_mode`, or `start()` and `schema.migrate()` reject with a `ConfigError`. The default
+  parameter group of Amazon RDS and Aurora MySQL fails this check: see [the `sql_mode`](#sql-mode).
 
 ## pg
 
@@ -107,46 +99,60 @@ this.
 import { pgAdapter } from '@sqlane/core/adapter-pg';
 ```
 
-The adapter supports pg (node-postgres) 8.13 and later. `pgAdapter(pool, { dialect: 'postgres', notify, prepare })`
-takes the queue's own `Pool`.
+The adapter supports pg (node-postgres) 8.13 and later, on PostgreSQL.
+`pgAdapter(pool, { dialect: 'postgres', notify, prepare })` takes the queue's own `Pool`.
 
 `enqueue` accepts a `Client` or a `PoolClient` in a transaction, or a `Pool`.
 
-```js
+```ts
 import { Pool } from 'pg';
-import { createSqlane } from '@sqlane/core';
+import { createSqlane, defineLane } from '@sqlane/core';
 import { pgAdapter } from '@sqlane/core/adapter-pg';
 
-const appPool = new Pool({ connectionString: process.env.DATABASE_URL }); // your app's connection pool
-const queuePool = new Pool({ connectionString: process.env.DATABASE_URL, max: 3 }); // the queue's own pool
+// The lane of the job: the workers import it too
+export const buildReport = defineLane<{ reportId: string }>({ name: 'build_report' });
+
+const url = process.env.DATABASE_URL!;
+const appPool = new Pool({ connectionString: url }); // your app's connection pool
+const queuePool = new Pool({ connectionString: url, max: 3 }); // the queue's own pool
+// notify: NOTIFY wakes the workers of every process at the commit
 const sqlane = createSqlane({
     adapter: pgAdapter(queuePool, { dialect: 'postgres', notify: true }),
 });
 
-const client = await appPool.connect();
+// The report row and its job commit together, or neither does
+export async function orderReport(reportId: string) {
+    const client = await appPool.connect();
 
-try {
-    await client.query('BEGIN');
-    await client.query('INSERT INTO reports (id) VALUES ($1)', [reportId]);
-    await sqlane.enqueue({ connection: client, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
-    await client.query('COMMIT');
-} catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-} finally {
-    client.release();
+    try {
+        await client.query('BEGIN');
+        await client.query('INSERT INTO reports (id) VALUES ($1)', [reportId]);
+        await sqlane.enqueue({ connection: client, lane: buildReport, payload: { reportId } });
+        await client.query('COMMIT');
+    } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+    } finally {
+        client.release();
+    }
 }
 ```
 
-**Wake-up.** sqlane cannot see the commit of a pg client, so the workers of this process check the database a few times
-after the enqueue. With `{ notify: true }`, sqlane sends a PostgreSQL NOTIFY inside your transaction. PostgreSQL
-delivers it at the commit, so workers in every process start the job within a few milliseconds.
+> [!NOTE]
+> **Wake-up.** With `{ notify: true }`, sqlane sends a PostgreSQL NOTIFY inside your transaction. PostgreSQL delivers
+> it at the commit, so workers in every process start the job within a few milliseconds. Without `notify`, the workers
+> of this process check the database a few times after the enqueue, because sqlane cannot see the commit of a pg
+> client. Workers in other processes then need a [hint](api.md#hint), or they find the job at their next poll: every
+> 5 s by default.
 
-**Caveats.** A client that you pass to `enqueue` must be in a transaction. With `notify`, sqlane keeps one connection of
-the queue's pool for LISTEN, so give that pool at least 2 connections. Each enqueue that adds a job calls `pg_notify`.
-PostgreSQL drops the duplicate notifications of a transaction, so it delivers one notification per transaction and job
-name. NOTIFY takes a global lock at the commit, so under a heavy write load it can limit the commit rate of the whole
-database.
+**Caveats.**
+
+- A client that you pass to `enqueue` must be in a transaction.
+- With `notify`, sqlane keeps one connection of the queue's pool for LISTEN, so give that pool at least 2 connections.
+- Each enqueue that adds a job calls `pg_notify`. PostgreSQL drops the duplicate notifications of a transaction, so it
+  delivers one notification per transaction and lane.
+- NOTIFY takes a global lock at the commit, so under a heavy write load it can limit the commit rate of the whole
+  database.
 
 **Prepared statements.** By default (`prepare: true`), sqlane runs its SQL as named prepared statements
 (`sqlane_<hash>`). Each connection parses and plans a statement once, and PostgreSQL then reuses a cached plan. sqlane
@@ -167,39 +173,53 @@ not exist". PgBouncer 1.22 and later, with `max_prepared_statements` set, handle
 import { postgresJsAdapter } from '@sqlane/core/adapter-postgres-js';
 ```
 
-The adapter supports postgres.js (the `postgres` package) 3.4 and later, including version 4.
+The adapter supports postgres.js (the `postgres` package) 3.4 and later, including version 4, on PostgreSQL.
 `postgresJsAdapter(sql, { dialect: 'postgres', notify })` takes the `sql` function that `postgres(…)` returns for the
 queue's own connection pool.
 
 `enqueue` accepts the `sql` of a transaction from `sql.begin(…)`, including a savepoint. It also accepts a reserved
 connection in a transaction, or the `sql` of `postgres(…)`.
 
-```js
+```ts
 import postgres from 'postgres';
-import { createSqlane } from '@sqlane/core';
+import { createSqlane, defineLane } from '@sqlane/core';
 import { postgresJsAdapter } from '@sqlane/core/adapter-postgres-js';
 
-const sql = postgres(process.env.DATABASE_URL); // your app's connection pool
-const queueSql = postgres(process.env.DATABASE_URL, { max: 3 }); // the queue's own pool, which must not transform results
+// The lane of the job: the workers import it too
+export const buildReport = defineLane<{ reportId: string }>({ name: 'build_report' });
 
-// With { notify: true }, NOTIFY wakes the workers at the commit. This also works after an enqueue in a transaction.
+const url = process.env.DATABASE_URL!;
+const sql = postgres(url); // your app's connection pool
+const queueSql = postgres(url, { max: 3 }); // the queue's own pool: it must not transform results
+// notify: NOTIFY wakes the workers of every process at the commit
 const sqlane = createSqlane({
     adapter: postgresJsAdapter(queueSql, { dialect: 'postgres', notify: true }),
 });
 
-await sql.begin(async (sql) => {
-    await sql`INSERT INTO reports ${sql({ id: reportId })}`;
-    await sqlane.enqueue({ connection: sql, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
-});
+// The report row and its job commit together, or neither does
+export async function orderReport(reportId: string) {
+    await sql.begin(async (tx) => {
+        await tx`INSERT INTO reports ${tx({ id: reportId })}`;
+        await sqlane.enqueue({ connection: tx, lane: buildReport, payload: { reportId } });
+    });
+}
 ```
 
-**Wake-up.** postgres.js has no after-commit hook, so the workers of this process check the database a few times after
-an enqueue in a transaction. With `{ notify: true }`, PostgreSQL wakes the workers of every process at the commit.
+> [!NOTE]
+> **Wake-up.** With `{ notify: true }`, PostgreSQL wakes the workers of every process at the commit. Without `notify`,
+> the workers of this process check the database a few times after an enqueue in a transaction, because postgres.js
+> has no after-commit hook. Workers in other processes then need a [hint](api.md#hint), or they find the job at their
+> next poll: every 5 s by default.
 
-**Caveats.** The queue's own `postgres(…)` must not transform results, because sqlane reads its own column names.
-`postgresJsAdapter` throws a `ConfigError` if it has a `transform` of columns, values or rows. Your app's `sql` can
-keep its transform. A reserved connection (`sql.reserve()`) must be in a transaction when you pass it. With `notify`, NOTIFY takes a global lock at the commit, so under a heavy write load it can limit the commit rate of the whole
-database.
+**Caveats.**
+
+- The queue's own `postgres(…)` must not transform results, because sqlane reads its own column names.
+  `postgresJsAdapter` throws a `ConfigError` if it has a `transform` of columns, values or rows. Your app's `sql` can
+  keep its transform.
+- A reserved connection (`sql.reserve()`) must be in a transaction when you pass it.
+- With `notify`, postgres.js opens a separate connection for LISTEN. NOTIFY takes a global lock at the commit, so under
+  a heavy write load it can limit the commit rate of the whole database.
+- The adapter takes no `prepare` option: `postgres({ prepare })` decides (below).
 
 **Prepared statements.** sqlane runs its SQL as named prepared statements, as postgres.js runs its tagged queries: each
 connection parses and plans a statement once. Their number and memory are those of the [pg adapter](#pg): about 55, and
@@ -220,26 +240,58 @@ the queue's own knex instance. The dialect must match the client ([dialect](#the
 
 `enqueue` accepts a knex instance or a knex transaction. The transaction can be nested.
 
-```js
+**PostgreSQL.** Use the `pg` client.
+
+```ts
+import knex from 'knex';
+import { createSqlane, defineLane } from '@sqlane/core';
+import { knexAdapter } from '@sqlane/core/adapter-knex';
+
+// The lane of the job: the workers import it too
+export const buildReport = defineLane<{ reportId: string }>({ name: 'build_report' });
+
+const url = process.env.DATABASE_URL!;
+const db = knex({ client: 'pg', connection: url }); // your app's
+const queueDb = knex({ client: 'pg', connection: url, pool: { max: 3 } }); // the queue's own
+const sqlane = createSqlane({ adapter: knexAdapter(queueDb, { dialect: 'postgres' }) });
+
+// The report row and its job commit together, or neither does
+export async function orderReport(reportId: string) {
+    await db.transaction(async (trx) => {
+        await trx('reports').insert({ id: reportId });
+        await sqlane.enqueue({ connection: trx, lane: buildReport, payload: { reportId } });
+    });
+}
+```
+
+**MySQL and MariaDB.** Use the `mysql2` client, or the `mariadb` client on MariaDB. Only the instances change: the
+transaction code is the same.
+
+```ts
 import knex from 'knex';
 import { createSqlane } from '@sqlane/core';
 import { knexAdapter } from '@sqlane/core/adapter-knex';
 
-const db = knex({ client: 'pg', connection: process.env.DATABASE_URL }); // your app's connection pool
-const queueDb = knex({ client: 'pg', connection: process.env.DATABASE_URL, pool: { max: 3 } }); // the queue's own pool
-const sqlane = createSqlane({ adapter: knexAdapter(queueDb, { dialect: 'postgres' }) });
-
-await db.transaction(async (trx) => {
-    await trx('reports').insert({ id: reportId });
-    await sqlane.enqueue({ connection: trx, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
-});
+const url = process.env.DATABASE_URL!;
+const db = knex({ client: 'mysql2', connection: url }); // your app's
+const queueDb = knex({ client: 'mysql2', connection: url, pool: { max: 3 } }); // the queue's own
+// On MariaDB: { dialect: 'mariadb' }, with the mysql2 or the mariadb client
+const sqlane = createSqlane({ adapter: knexAdapter(queueDb, { dialect: 'mysql' }) });
 ```
 
-**Wake-up.** sqlane waits for the commit of the outermost knex transaction, then wakes the workers at once. A nested
-transaction is a savepoint, and the outer transaction can still roll back, so sqlane ignores its end.
+> [!NOTE]
+> **Wake-up.** sqlane waits for the commit of the outermost knex transaction, then wakes the workers of this process at
+> once. A nested transaction is a savepoint, and the outer transaction can still roll back, so sqlane ignores its end.
+> The adapter has no `notify` option, on PostgreSQL either. Workers in other processes need a [hint](api.md#hint), or
+> they find the job at their next poll: every 5 s by default.
 
-**Caveats.** On PostgreSQL, knex also resolves a transaction when the server turned the `COMMIT` into a `ROLLBACK`.
-In that case, the workers check the database once and find nothing. This costs one query and is harmless.
+**Caveats.**
+
+- On PostgreSQL, knex also resolves a transaction when the server turned the `COMMIT` into a `ROLLBACK`. In that case,
+  the workers check the database once and find nothing. This costs one query and is harmless.
+- On MySQL and MariaDB, the server needs a strict `sql_mode`, or `start()` and `schema.migrate()` reject with a
+  `ConfigError`. The default parameter group of Amazon RDS and Aurora MySQL fails this check: see
+  [the `sql_mode`](#sql-mode).
 
 **Prepared statements.** With the `pg` client, `{ prepare: true }` runs sqlane's SQL as named prepared statements
 (`sqlane_<hash>`), on the queue's connections and on the connection of a transaction that you pass to `enqueue`. Each
@@ -257,35 +309,74 @@ with "prepared statement … does not exist". With the `mysql2` or `mariadb` cli
 import { kyselyAdapter } from '@sqlane/core/adapter-kysely';
 ```
 
-The adapter supports kysely 0.28 and 0.29, with a MySQL (also for MariaDB) or PostgreSQL dialect. It also works over postgres.js with
-`kysely-postgres-js`. `kyselyAdapter(db, { dialect })` takes the queue's own Kysely instance.
+The adapter supports kysely 0.28 and 0.29, with a MySQL (also for MariaDB) or PostgreSQL dialect. It also works over
+postgres.js with `kysely-postgres-js`. `kyselyAdapter(db, { dialect })` takes the queue's own Kysely instance. Kysely
+does not tell its database, so you pass it as `dialect`.
 
 `enqueue` accepts a Kysely instance or a Kysely transaction. The transaction can also be a controlled one, from
 `db.startTransaction()`.
 
-```js
+**PostgreSQL.** Use the `PostgresDialect` of Kysely, over pg.
+
+```ts
 import { Kysely, PostgresDialect } from 'kysely';
 import { Pool } from 'pg';
-import { createSqlane } from '@sqlane/core';
+import { createSqlane, defineLane } from '@sqlane/core';
 import { kyselyAdapter } from '@sqlane/core/adapter-kysely';
+import type { Database } from './database.js'; // the types of your tables, for Kysely
 
-// queueDb is the queue's own Kysely instance. Kysely does not expose its dialect, so you pass it.
-const queueDb = new Kysely({
-    dialect: new PostgresDialect({ pool: new Pool({ connectionString: process.env.DATABASE_URL, max: 3 }) }),
-});
+// The lane of the job: the workers import it too
+export const buildReport = defineLane<{ reportId: string }>({ name: 'build_report' });
+
+const url = process.env.DATABASE_URL!;
+const appPool = new Pool({ connectionString: url }); // your app's connection pool
+const queuePool = new Pool({ connectionString: url, max: 3 }); // the queue's own pool
+const db = new Kysely<Database>({ dialect: new PostgresDialect({ pool: appPool }) });
+const queueDb = new Kysely({ dialect: new PostgresDialect({ pool: queuePool }) });
 const sqlane = createSqlane({ adapter: kyselyAdapter(queueDb, { dialect: 'postgres' }) });
 
-await db.transaction().execute(async (trx) => {
-    await trx.insertInto('reports').values({ id: reportId }).execute();
-    await sqlane.enqueue({ connection: trx, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
-});
+// The report row and its job commit together, or neither does
+export async function orderReport(reportId: string) {
+    await db.transaction().execute(async (trx) => {
+        await trx.insertInto('reports').values({ id: reportId }).execute();
+        await sqlane.enqueue({ connection: trx, lane: buildReport, payload: { reportId } });
+    });
+}
 ```
 
-**Wake-up.** Kysely has no after-commit hook. After an enqueue in a transaction, the workers of this process check the
-database a few times. Other processes need a [hint](api.md#hint).
+**MySQL and MariaDB.** Use the `MysqlDialect` of Kysely. It takes a pool of the callback API of mysql2 (`mysql2`), not
+of its promise API (`mysql2/promise`). Only the instances change: the transaction code is the same.
 
-**Caveats.** sqlane runs its SQL without your Kysely plugins, so a `CamelCasePlugin` does not rename the columns that
-sqlane reads.
+```ts
+import { Kysely, MysqlDialect } from 'kysely';
+import { createPool } from 'mysql2';
+import { createSqlane } from '@sqlane/core';
+import { kyselyAdapter } from '@sqlane/core/adapter-kysely';
+import type { Database } from './database.js'; // the types of your tables, for Kysely
+
+const url = process.env.DATABASE_URL!;
+const appPool = createPool({ uri: url }); // your app's connection pool
+const queuePool = createPool({ uri: url, connectionLimit: 3 }); // the queue's own pool
+const db = new Kysely<Database>({ dialect: new MysqlDialect({ pool: appPool }) });
+const queueDb = new Kysely({ dialect: new MysqlDialect({ pool: queuePool }) });
+// On MariaDB: { dialect: 'mariadb' }
+const sqlane = createSqlane({ adapter: kyselyAdapter(queueDb, { dialect: 'mysql' }) });
+```
+
+> [!NOTE]
+> **Wake-up.** Kysely has no after-commit hook. After an enqueue in a transaction, the workers of this process check
+> the database a few times. The adapter has no `notify` option, on PostgreSQL either. Workers in other processes need a
+> [hint](api.md#hint), or they find the job at their next poll: every 5 s by default.
+
+**Caveats.**
+
+- sqlane runs its SQL without your Kysely plugins, so a `CamelCasePlugin` does not rename the columns that sqlane
+  reads.
+- The adapter cannot check `dialect` against Kysely. The server check of the first `start()` or `schema.migrate()`
+  catches a wrong one ([dialect](#the-dialect-and-the-server-check)).
+- On MySQL and MariaDB, the server needs a strict `sql_mode`, or `start()` and `schema.migrate()` reject with a
+  `ConfigError`. The default parameter group of Amazon RDS and Aurora MySQL fails this check: see
+  [the `sql_mode`](#sql-mode).
 
 **Prepared statements.** Kysely sends unnamed statements, and sqlane cannot name its own through it: on PostgreSQL, each
 run of a statement is parsed and planned again.
@@ -301,29 +392,71 @@ The adapter supports drizzle-orm 0.45 and 1.0 (release candidate), over mysql2, 
 
 `enqueue` accepts a Drizzle database or a Drizzle transaction. The transaction can be nested.
 
-```js
+**PostgreSQL.** Use Drizzle over node-postgres (`drizzle-orm/node-postgres`) or over postgres.js
+(`drizzle-orm/postgres-js`).
+
+```ts
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
+import { createSqlane, defineLane } from '@sqlane/core';
+import { drizzleAdapter } from '@sqlane/core/adapter-drizzle';
+import { reports } from './schema.js'; // your Drizzle table
+
+// The lane of the job: the workers import it too
+export const buildReport = defineLane<{ reportId: string }>({ name: 'build_report' });
+
+const url = process.env.DATABASE_URL!;
+const db = drizzle({ client: new Pool({ connectionString: url }) }); // your app's
+const queueDb = drizzle({ client: new Pool({ connectionString: url, max: 3 }) }); // the queue's own
+// notify: NOTIFY wakes the workers of every process at the commit
+const sqlane = createSqlane({
+    adapter: drizzleAdapter(queueDb, { dialect: 'postgres', notify: true }),
+});
+
+// The report row and its job commit together, or neither does
+export async function orderReport(reportId: string) {
+    await db.transaction(async (tx) => {
+        await tx.insert(reports).values({ id: reportId });
+        await sqlane.enqueue({ connection: tx, lane: buildReport, payload: { reportId } });
+    });
+}
+```
+
+**MySQL and MariaDB.** Use Drizzle over mysql2 (`drizzle-orm/mysql2`), and leave out `notify`. Only the instances
+change: the transaction code is the same.
+
+```ts
+import { drizzle } from 'drizzle-orm/mysql2';
+import mysql from 'mysql2/promise';
 import { createSqlane } from '@sqlane/core';
 import { drizzleAdapter } from '@sqlane/core/adapter-drizzle';
 
-// queueDb is the queue's own Drizzle database, and it must use a pool.
-const queueDb = drizzle({ client: new Pool({ connectionString: process.env.DATABASE_URL, max: 3 }) });
-// On PostgreSQL, you can also pass { notify: true }.
-const sqlane = createSqlane({ adapter: drizzleAdapter(queueDb, { dialect: 'postgres' }) });
-
-await db.transaction(async (tx) => {
-    await tx.insert(reports).values({ id: reportId });
-    await sqlane.enqueue({ connection: tx, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
-});
+const url = process.env.DATABASE_URL!;
+const appPool = mysql.createPool({ uri: url }); // your app's connection pool
+const queuePool = mysql.createPool({ uri: url, connectionLimit: 3 }); // the queue's own pool
+const db = drizzle({ client: appPool });
+const queueDb = drizzle({ client: queuePool });
+// On MariaDB: { dialect: 'mariadb' }
+const sqlane = createSqlane({ adapter: drizzleAdapter(queueDb, { dialect: 'mysql' }) });
 ```
 
-**Wake-up.** Drizzle has no after-commit hook. After an enqueue in a transaction, the workers of this process check the
-database a few times. On PostgreSQL, `{ notify: true }` wakes the workers of every process at the commit.
+> [!NOTE]
+> **Wake-up.** Drizzle has no after-commit hook. After an enqueue in a transaction, the workers of this process check
+> the database a few times. On PostgreSQL, `{ notify: true }` wakes the workers of every process at the commit. On
+> MySQL and MariaDB, workers in other processes need a [hint](api.md#hint), or they find the job at their next poll:
+> every 5 s by default.
 
-**Caveats.** The queue's Drizzle database must be over a pool, not over a single connection. `notify` is for
-PostgreSQL only, and the adapter throws a `ConfigError` if you set it on MySQL. NOTIFY takes a global lock at the
-commit, so under a heavy write load it can limit the commit rate of the whole database.
+**Caveats.**
+
+- The queue's Drizzle database must be over a pool, not over a single connection.
+- `notify` is for PostgreSQL only, and the adapter throws a `ConfigError` if you set it on MySQL or MariaDB.
+- With `notify` over node-postgres, sqlane keeps one connection of the queue's pool for LISTEN, so give that pool at
+  least 2 connections.
+- NOTIFY takes a global lock at the commit, so under a heavy write load it can limit the commit rate of the whole
+  database.
+- On MySQL and MariaDB, the server needs a strict `sql_mode`, or `start()` and `schema.migrate()` reject with a
+  `ConfigError`. The default parameter group of Amazon RDS and Aurora MySQL fails this check: see
+  [the `sql_mode`](#sql-mode).
 
 **Prepared statements.** Over node-postgres, sqlane always runs its SQL as named prepared statements, as the
 [pg adapter](#pg) does by default, also in the transactions that you pass to `enqueue`. `drizzleAdapter` has no option
@@ -343,33 +476,71 @@ the pg adapter apply: PgBouncer 1.21 or later needs `max_prepared_statements` of
 import { prismaAdapter } from '@sqlane/core/adapter-prisma';
 ```
 
-The adapter supports Prisma 7 on MySQL, MariaDB or PostgreSQL. On MySQL and MariaDB, Prisma 7 connects through its
-`@prisma/adapter-mariadb` driver adapter. sqlane is tested with it, and with
-`@prisma/adapter-pg` on PostgreSQL. `prismaAdapter(prisma, { dialect })` takes the queue's own Prisma client.
+The adapter supports Prisma 7 on MySQL, MariaDB or PostgreSQL. sqlane is tested with the driver adapter
+`@prisma/adapter-pg` on PostgreSQL, and with `@prisma/adapter-mariadb` on MySQL and MariaDB.
+`prismaAdapter(prisma, { dialect })` takes the queue's own Prisma client. Prisma does not tell its database, so you
+pass it as `dialect`.
 
 `enqueue` accepts a Prisma client, or the client of an interactive transaction from
 `prisma.$transaction(async (tx) => …)`.
 
-```js
-import { PrismaPg } from '@prisma/adapter-pg';
-import { createSqlane } from '@sqlane/core';
-import { prismaAdapter } from '@sqlane/core/adapter-prisma';
-// PrismaClient comes from the output folder of your Prisma generator.
-import { PrismaClient } from './generated/prisma/client.js';
+**PostgreSQL.** Use the driver adapter `PrismaPg` of `@prisma/adapter-pg`.
 
-// queuePrisma is the queue's own Prisma client, with a small pool.
-const queuePrisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL, max: 3 }) });
-// Prisma does not expose its provider, so you pass the dialect.
+```ts
+import { PrismaPg } from '@prisma/adapter-pg';
+import { createSqlane, defineLane } from '@sqlane/core';
+import { prismaAdapter } from '@sqlane/core/adapter-prisma';
+import { PrismaClient } from './generated/prisma/client.js'; // the output of your Prisma generator
+
+// The lane of the job: the workers import it too
+export const buildReport = defineLane<{ reportId: string }>({ name: 'build_report' });
+
+const url = process.env.DATABASE_URL!;
+// Your app's client
+const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+// The queue's own client, with a pool of 3 connections
+const queuePrisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url, max: 3 }) });
 const sqlane = createSqlane({ adapter: prismaAdapter(queuePrisma, { dialect: 'postgres' }) });
 
-await prisma.$transaction(async (tx) => {
-    await tx.report.create({ data: { id: reportId } });
-    await sqlane.enqueue({ connection: tx, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
-});
+// The report row and its job commit together, or neither does
+export async function orderReport(reportId: string) {
+    await prisma.$transaction(async (tx) => {
+        await tx.report.create({ data: { id: reportId } }); // Report: a model of your Prisma schema
+        await sqlane.enqueue({ connection: tx, lane: buildReport, payload: { reportId } });
+    });
+}
 ```
 
-**Wake-up.** Prisma has no after-commit hook. After an enqueue in a transaction, the workers of this process check the
-database a few times. Other processes need a [hint](api.md#hint).
+**MySQL and MariaDB.** Use the driver adapter `PrismaMariaDb` of `@prisma/adapter-mariadb`, and the provider `mysql`
+in your Prisma schema, on both databases. `PrismaMariaDb` takes an object, or a URL that starts with `mariadb://`: a
+`mysql://` URL fails. Only the clients change: the transaction code is the same.
+
+```ts
+import { PrismaMariaDb } from '@prisma/adapter-mariadb';
+import { createSqlane } from '@sqlane/core';
+import { prismaAdapter } from '@sqlane/core/adapter-prisma';
+import { PrismaClient } from './generated/prisma/client.js'; // the output of your Prisma generator
+
+const server = {
+    host: process.env.DATABASE_HOST,
+    user: process.env.DATABASE_USER,
+    password: process.env.DATABASE_PASSWORD,
+    database: process.env.DATABASE_NAME,
+};
+const prisma = new PrismaClient({ adapter: new PrismaMariaDb(server) }); // your app's client
+// The queue's own client, with a pool of 3 connections
+const queuePrisma = new PrismaClient({
+    adapter: new PrismaMariaDb({ ...server, connectionLimit: 3 }),
+});
+// On MariaDB: { dialect: 'mariadb' }
+const sqlane = createSqlane({ adapter: prismaAdapter(queuePrisma, { dialect: 'mysql' }) });
+```
+
+> [!NOTE]
+> **Wake-up.** Prisma has no after-commit hook. After an enqueue in a transaction, the workers of this process check
+> the database a few times. The adapter takes no `notify` option, on PostgreSQL either: `notify` throws a
+> `ConfigError`. In production, with workers in other processes, pass a [hint](api.md#hint), such as Redis. Without
+> one, the other processes find the job at their next poll: every 5 s by default.
 
 > [!IMPORTANT]
 > List the tables of sqlane as
@@ -377,41 +548,53 @@ database a few times. Other processes need a [hint](api.md#hint).
 > Migrate sees them as drift and proposes to drop them.
 
 With the tables listed, Prisma Migrate leaves them alone, and `sqlane.schema.migrate()` creates them. External tables
-are a Preview feature of Prisma, so they need the `externalTables` flag. This example is for PostgreSQL with the default
-`tablePrefix`, `sqlane_`:
+are a Preview feature of Prisma, so they need the `externalTables` flag. On PostgreSQL, list each name with its schema.
+On MySQL and MariaDB, list the names alone. This example uses the default `tablePrefix`, `sqlane_`:
 
 ```ts
 // prisma.config.ts
 import { defineConfig, env } from 'prisma/config';
+
+const sqlaneTables = [
+    'jobs',
+    'payloads',
+    'concurrency_slots',
+    'rate_limits',
+    'paused_lanes',
+    'replies',
+    'progress',
+    'schedules',
+    'schedule_labels',
+    'schedule_unfinished_jobs',
+    'schedule_job_ends',
+    'schedule_coverage',
+    'migrations',
+].map((name) => `sqlane_${name}`);
 
 export default defineConfig({
     schema: 'prisma/schema.prisma',
     datasource: { url: env('DATABASE_URL') },
     experimental: { externalTables: true },
     tables: {
-        external: [
-            'public.sqlane_jobs',
-            'public.sqlane_payloads',
-            'public.sqlane_concurrency_slots',
-            'public.sqlane_rate_limits',
-            'public.sqlane_paused_lanes',
-            'public.sqlane_replies',
-            'public.sqlane_progress',
-            'public.sqlane_schedules',
-            'public.sqlane_schedule_labels',
-            'public.sqlane_schedule_unfinished_jobs',
-            'public.sqlane_schedule_job_ends',
-            'public.sqlane_schedule_coverage',
-            'public.sqlane_migrations',
-        ],
+        // PostgreSQL. On MySQL and MariaDB: external: sqlaneTables
+        external: sqlaneTables.map((table) => `public.${table}`),
     },
 });
 ```
 
-On MySQL and MariaDB, list the names without the schema: `'sqlane_jobs'`, and so on. With another `tablePrefix`, the
-names start with it. A new version of sqlane can add a table: its migration guide and the changelog then say so.
+With another `tablePrefix`, the names start with it. A new version of sqlane can add a table: its migration guide and
+the changelog then say so.
 
-Prisma has no connection outside a transaction, so `schema.migrate()` runs in one transaction.
+**Caveats.**
+
+- Prisma has no connection outside a transaction, so `schema.migrate()` runs in one transaction.
+- On MySQL without TLS, the mariadb driver can fail to log in with MySQL's default authentication,
+  `caching_sha2_password`. Its option `allowPublicKeyRetrieval: true` lets it log in.
+- The adapter cannot check `dialect` against Prisma. The server check of the first `start()` or `schema.migrate()`
+  catches a wrong one ([dialect](#the-dialect-and-the-server-check)).
+- On MySQL and MariaDB, the server needs a strict `sql_mode`, or `start()` and `schema.migrate()` reject with a
+  `ConfigError`. The default parameter group of Amazon RDS and Aurora MySQL fails this check: see
+  [the `sql_mode`](#sql-mode).
 
 **Prepared statements.** sqlane runs its SQL through Prisma's raw queries and has no option for them. On PostgreSQL,
 `@prisma/adapter-pg` sends unnamed statements unless you give it a `statementNameGenerator`, which then names sqlane's
@@ -429,43 +612,83 @@ dialect of Sequelize ([dialect](#the-dialect-and-the-server-check)).
 
 `enqueue` accepts a Sequelize instance or a Sequelize transaction. The transaction can be nested.
 
-```js
+**PostgreSQL.** Use the `postgres` dialect of Sequelize. The protocol of a URL sets the dialect of Sequelize:
+`postgres://`.
+
+```ts
+import { Sequelize } from 'sequelize';
+import { createSqlane, defineLane } from '@sqlane/core';
+import { sequelizeAdapter } from '@sqlane/core/adapter-sequelize';
+import { Report, sequelize } from './models.js'; // your app's instance and its model
+
+// The lane of the job: the workers import it too
+export const buildReport = defineLane<{ reportId: string }>({ name: 'build_report' });
+
+// The queue's own instance, with a pool of 3 connections
+const queueSequelize = new Sequelize(process.env.DATABASE_URL!, { pool: { max: 3 } });
+const sqlane = createSqlane({ adapter: sequelizeAdapter(queueSequelize, { dialect: 'postgres' }) });
+
+// The report row and its job commit together, or neither does
+export async function orderReport(reportId: string) {
+    await sequelize.transaction(async (t) => {
+        await Report.create({ id: reportId }, { transaction: t });
+        await sqlane.enqueue({ connection: t, lane: buildReport, payload: { reportId } });
+    });
+}
+```
+
+**MySQL and MariaDB.** Use the `mysql` dialect of Sequelize (`mysql://`), which runs on mysql2. On MariaDB, you can
+also use its `mariadb` dialect (`mariadb://`), and then pass `dialect: 'mariadb'` to the adapter. Only the queue's
+instance changes: the transaction code is the same.
+
+```ts
+import { Sequelize } from 'sequelize';
 import { createSqlane } from '@sqlane/core';
 import { sequelizeAdapter } from '@sqlane/core/adapter-sequelize';
 
-// queueSequelize is the queue's own Sequelize instance.
-const sqlane = createSqlane({ adapter: sequelizeAdapter(queueSequelize, { dialect: 'postgres' }) });
-
-await sequelize.transaction(async (t) => {
-    await Report.create({ id: reportId }, { transaction: t });
-    await sqlane.enqueue({ connection: t, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
-});
+// The queue's own instance, with a pool of 3 connections: a mysql:// URL
+const queueSequelize = new Sequelize(process.env.DATABASE_URL!, { pool: { max: 3 } });
+// On MariaDB: { dialect: 'mariadb' }
+const sqlane = createSqlane({ adapter: sequelizeAdapter(queueSequelize, { dialect: 'mysql' }) });
 ```
 
-**Wake-up.** sqlane uses the `afterCommit` hook of the outermost transaction, so the workers wake at once after the
-commit. Sequelize also runs this hook when the `COMMIT` fails. In that case, the workers check the database once and
-find nothing.
+> [!NOTE]
+> **Wake-up.** sqlane uses the `afterCommit` hook of the outermost transaction, so the workers of this process wake at
+> once after the commit. Sequelize also runs this hook when the `COMMIT` fails. In that case, the workers check the
+> database once and find nothing. The adapter has no `notify` option, on PostgreSQL either. Workers in other processes
+> need a [hint](api.md#hint), or they find the job at their next poll: every 5 s by default.
 
-**Caveats.** With CLS (`Sequelize.useCLS()`), `enqueue` follows the same rule as the queries of Sequelize. If you pass
+**CLS.** With CLS (`Sequelize.useCLS()`), `enqueue` follows the same rule as the queries of Sequelize. If you pass
 the instance while a CLS transaction runs, the job joins that transaction.
 
-```js
+```ts
 import { createNamespace } from 'cls-hooked';
+import { Sequelize } from 'sequelize';
+import { buildReport, sqlane } from './sqlane.js'; // your lane and your sqlane instance
+import { Report, sequelize } from './models.js'; // your app's instance and its model
 
 Sequelize.useCLS(createNamespace('app')); // You set it on the class, so all instances share it.
 
-await sequelize.transaction(async () => {
-    await Report.create({ id: reportId }); // This query runs in the CLS transaction.
-    // This job joins the CLS transaction, so it commits or rolls back with the report.
-    await sqlane.enqueue({ connection: sequelize, lane: buildReport, payload: { reportId } });
-});
+export async function orderReport(reportId: string) {
+    await sequelize.transaction(async () => {
+        await Report.create({ id: reportId }); // This query runs in the CLS transaction.
+        // This job joins the CLS transaction, so it commits or rolls back with the report.
+        await sqlane.enqueue({ connection: sequelize, lane: buildReport, payload: { reportId } });
+    });
+}
 
 // Outside a CLS transaction, sqlane uses a transaction of its own.
-await sqlane.enqueue({ connection: sequelize, lane: buildReport, payload: { reportId } });
+export async function rebuildReport(reportId: string) {
+    await sqlane.enqueue({ connection: sequelize, lane: buildReport, payload: { reportId } });
+}
 ```
 
 A CLS transaction belongs to one Sequelize instance. The queue has its own instance, so always pass your app's
 instance, or its transaction, to `enqueue`.
+
+**Caveats.** On MySQL and MariaDB, the server needs a strict `sql_mode`, or `start()` and `schema.migrate()` reject
+with a `ConfigError`. The default parameter group of Amazon RDS and Aurora MySQL fails this check: see
+[the `sql_mode`](#sql-mode).
 
 **Prepared statements.** With the `postgres` dialect, `{ prepare: true }` runs sqlane's SQL as named prepared statements
 (`sqlane_<hash>`), on the queue's connections and on the connection of a transaction that you pass to `enqueue`. Their
@@ -485,24 +708,61 @@ must match the type of the `DataSource` ([dialect](#the-dialect-and-the-server-c
 `enqueue` accepts the `EntityManager` of a transaction, a `QueryRunner` in a transaction, or a `DataSource`. An
 `EntityManager` outside a transaction gets a transaction of its own.
 
-```js
-import { createSqlane } from '@sqlane/core';
-import { typeOrmAdapter } from '@sqlane/core/adapter-typeorm';
+**PostgreSQL.** Use a `DataSource` of the type `postgres`.
 
-// queueDataSource must be initialized.
+```ts
+import { DataSource } from 'typeorm';
+import { createSqlane, defineLane } from '@sqlane/core';
+import { typeOrmAdapter } from '@sqlane/core/adapter-typeorm';
+import { Report } from './entities.js'; // your entity of the reports table
+
+// The lane of the job: the workers import it too
+export const buildReport = defineLane<{ reportId: string }>({ name: 'build_report' });
+
+const url = process.env.DATABASE_URL!;
+const dataSource = new DataSource({ type: 'postgres', url, entities: [Report] }); // your app's
+const queueDataSource = new DataSource({ type: 'postgres', url, poolSize: 3 }); // the queue's own
+await Promise.all([dataSource.initialize(), queueDataSource.initialize()]);
 const sqlane = createSqlane({ adapter: typeOrmAdapter(queueDataSource, { dialect: 'postgres' }) });
 
-await dataSource.transaction(async (manager) => {
-    await manager.save(Report, { id: reportId });
-    await sqlane.enqueue({ connection: manager, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
-});
+// The report row and its job commit together, or neither does
+export async function orderReport(reportId: string) {
+    await dataSource.transaction(async (manager) => {
+        await manager.save(Report, { id: reportId });
+        await sqlane.enqueue({ connection: manager, lane: buildReport, payload: { reportId } });
+    });
+}
 ```
 
-**Wake-up.** The workers wake at once after the commit of the outermost transaction. The release of a savepoint does
-not count as a commit.
+**MySQL and MariaDB.** Use a `DataSource` of the type `mysql`. On MariaDB, you can also use the type `mariadb`, and
+then pass `dialect: 'mariadb'` to the adapter. Only the data sources change: the transaction code is the same.
 
-**Caveats.** To see the commit, the adapter adds a subscriber to the `DataSource` of your transaction, for its
-`afterTransactionCommit` event. It adds this subscriber once per `DataSource`.
+```ts
+import { DataSource } from 'typeorm';
+import { createSqlane } from '@sqlane/core';
+import { typeOrmAdapter } from '@sqlane/core/adapter-typeorm';
+import { Report } from './entities.js'; // your entity of the reports table
+
+const url = process.env.DATABASE_URL!;
+const dataSource = new DataSource({ type: 'mysql', url, entities: [Report] }); // your app's
+const queueDataSource = new DataSource({ type: 'mysql', url, poolSize: 3 }); // the queue's own
+await Promise.all([dataSource.initialize(), queueDataSource.initialize()]);
+// On MariaDB: { dialect: 'mariadb' }
+const sqlane = createSqlane({ adapter: typeOrmAdapter(queueDataSource, { dialect: 'mysql' }) });
+```
+
+> [!NOTE]
+> **Wake-up.** The workers of this process wake at once after the commit of the outermost transaction. The release of a
+> savepoint does not count as a commit. The adapter has no `notify` option, on PostgreSQL either. Workers in other
+> processes need a [hint](api.md#hint), or they find the job at their next poll: every 5 s by default.
+
+**Caveats.**
+
+- To see the commit, the adapter adds a subscriber to the `DataSource` of your transaction, for its
+  `afterTransactionCommit` event. It adds this subscriber once per `DataSource`.
+- On MySQL and MariaDB, the server needs a strict `sql_mode`, or `start()` and `schema.migrate()` reject with a
+  `ConfigError`. The default parameter group of Amazon RDS and Aurora MySQL fails this check: see
+  [the `sql_mode`](#sql-mode).
 
 **Prepared statements.** TypeORM sends unnamed statements, and sqlane cannot name its own through it: on PostgreSQL,
 each run of a statement is parsed and planned again.
@@ -514,7 +774,8 @@ import { mikroOrmAdapter } from '@sqlane/core/adapter-mikro-orm';
 ```
 
 The adapter supports MikroORM 6 and 7, with `@mikro-orm/mysql`, `@mikro-orm/mariadb` or `@mikro-orm/postgresql`.
-`mikroOrmAdapter(em, { dialect, prepare })` takes the `EntityManager` of the queue's own MikroORM instance.
+`mikroOrmAdapter(em, { dialect, prepare })` takes the `EntityManager` of the queue's own MikroORM instance. The dialect
+must match its driver ([dialect](#the-dialect-and-the-server-check)).
 
 `enqueue` accepts an `EntityManager`. If it is in a transaction, the job joins that transaction. Otherwise, the enqueue
 runs in a transaction of its own.
@@ -524,25 +785,74 @@ runs in a transaction of its own.
 otherwise: `mikroOrmAdapter: "connection" must be a MikroORM EntityManager`. Pass `em`, a fork, or the `em` of
 `em.transactional()`.
 
-```js
-import { createSqlane } from '@sqlane/core';
-import { mikroOrmAdapter } from '@sqlane/core/adapter-mikro-orm';
+**PostgreSQL.** Use `MikroORM` of `@mikro-orm/postgresql`.
 
-// queueOrm is the queue's own MikroORM instance. The dialect must match its driver.
+```ts
+import { MikroORM } from '@mikro-orm/postgresql';
+import { createSqlane, defineLane } from '@sqlane/core';
+import { mikroOrmAdapter } from '@sqlane/core/adapter-mikro-orm';
+import { Report } from './entities.js'; // your entity of the reports table
+
+// The lane of the job: the workers import it too
+export const buildReport = defineLane<{ reportId: string }>({ name: 'build_report' });
+
+const url = process.env.DATABASE_URL!;
+const orm = await MikroORM.init({ clientUrl: url, entities: [Report] }); // your app's instance
+// The queue's own instance: a pool of 3 connections, and no entities
+const queueOrm = await MikroORM.init({
+    clientUrl: url,
+    entities: [],
+    discovery: { warnWhenNoEntities: false },
+    pool: { max: 3 },
+});
 const sqlane = createSqlane({ adapter: mikroOrmAdapter(queueOrm.em, { dialect: 'postgres' }) });
 
-await orm.em.transactional(async (em) => {
-    em.persist(em.create(Report, { id: reportId }));
-    await sqlane.enqueue({ connection: em, lane: buildReport, payload: { reportId }, dedupeKey: reportId });
-});
+// The report row and its job commit together, or neither does
+export async function orderReport(reportId: string) {
+    await orm.em.transactional(async (em) => {
+        em.persist(em.create(Report, { id: reportId }));
+        await sqlane.enqueue({ connection: em, lane: buildReport, payload: { reportId } });
+    });
+}
 ```
 
-**Wake-up.** The workers wake at once after the commit of the outermost transaction. In MikroORM 7, an enqueue in a
-nested transaction (a savepoint) cannot see the outer commit, so the workers check the database a few times instead.
+**MySQL and MariaDB.** Use `MikroORM` of `@mikro-orm/mysql`. On MariaDB, you can also use `@mikro-orm/mariadb`, and
+then pass `dialect: 'mariadb'` to the adapter. Only the import and the dialect change: the transaction code is the
+same.
 
-**Caveats.** Inside `em.transactional()`, the global `EntityManager` refers to the current transaction, as it does
-for MikroORM's own queries. So `sqlane.enqueue({ connection: orm.em, … })` there commits or rolls back with that transaction. `em.begin()` and
-`em.commit()` on a fork work too.
+```ts
+import { MikroORM } from '@mikro-orm/mysql';
+import { createSqlane } from '@sqlane/core';
+import { mikroOrmAdapter } from '@sqlane/core/adapter-mikro-orm';
+import { Report } from './entities.js'; // your entity of the reports table
+
+const url = process.env.DATABASE_URL!;
+const orm = await MikroORM.init({ clientUrl: url, entities: [Report] }); // your app's instance
+// The queue's own instance: a pool of 3 connections, and no entities
+const queueOrm = await MikroORM.init({
+    clientUrl: url,
+    entities: [],
+    discovery: { warnWhenNoEntities: false },
+    pool: { max: 3 },
+});
+// On MariaDB: { dialect: 'mariadb' }
+const sqlane = createSqlane({ adapter: mikroOrmAdapter(queueOrm.em, { dialect: 'mysql' }) });
+```
+
+> [!NOTE]
+> **Wake-up.** The workers of this process wake at once after the commit of the outermost transaction. In MikroORM 7,
+> an enqueue in a nested transaction (a savepoint) cannot see the outer commit, so the workers check the database a few
+> times instead. The adapter has no `notify` option, on PostgreSQL either. Workers in other processes need a
+> [hint](api.md#hint), or they find the job at their next poll: every 5 s by default.
+
+**Caveats.**
+
+- Inside `em.transactional()`, the global `EntityManager` refers to the current transaction, as it does for MikroORM's
+  own queries. So `sqlane.enqueue({ connection: orm.em, … })` there commits or rolls back with that transaction.
+  `em.begin()` and `em.commit()` on a fork work too.
+- On MySQL and MariaDB, the server needs a strict `sql_mode`, or `start()` and `schema.migrate()` reject with a
+  `ConfigError`. The default parameter group of Amazon RDS and Aurora MySQL fails this check: see
+  [the `sql_mode`](#sql-mode).
 
 **Prepared statements.** With `@mikro-orm/postgresql`, `{ prepare: true }` runs sqlane's SQL as named prepared
 statements (`sqlane_<hash>`). In MikroORM 6, this covers all of sqlane's SQL, through knex. MikroORM 7 sends its SQL
@@ -631,7 +941,7 @@ sqlane is not tested on these versions.
 const adapter = mysql2Adapter(queuePool, { dialect: 'mysql', allowUnsupportedDbVersion: true }); // MySQL 8.0
 ```
 
-**The `sql_mode` of MySQL and MariaDB.** Without strict mode, the database stores a bad value with a warning instead
+<a id="sql-mode"></a>**The `sql_mode` of MySQL and MariaDB.** Without strict mode, the database stores a bad value with a warning instead
 of an error: it truncates a string, or stores a zero date. sqlane needs the flags of each database's default mode:
 
 | Database | Required flags                                                                                                |
@@ -682,8 +992,8 @@ pool, pass that pool. There are two cases.
 
 A raw driver connection, such as a mysql2 `PoolConnection` or a pg `PoolClient`, must be in a transaction when you pass
 it, to `enqueue` and to every other call that takes a `connection`. Outside a transaction it is not supported. sqlane
-cannot always detect a transaction on such a connection, so it trusts you. The sections below list what each adapter
-accepts.
+cannot always detect a transaction on such a connection, so it trusts you. The section of each library lists what its
+adapter accepts.
 
 The bulk methods of `sqlane.jobs` (`retry`, `rerun`, `cancel`, `remove`) take the same connections as `connection`. A
 pool, or an ORM instance outside a transaction, runs them in a READ COMMITTED transaction of sqlane's own on it (each
