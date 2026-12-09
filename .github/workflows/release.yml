@@ -1,6 +1,7 @@
 # Release with Changesets (see docs/contributing/releasing.md)
 # - Push to main with changesets: create or update the "Version Packages" pull request.
 # - "Run workflow" after that pull request is merged: test, pack, then publish to npm (approval of the npm environment).
+# - After the publish: build and deploy the website (docs.yml).
 name: Release
 
 on:
@@ -134,3 +135,14 @@ jobs:
       - uses: changesets/action/publish@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           pack-dir-artifact-id: ${{ needs.pack.outputs.pack-dir-artifact-id }}
+
+  docs:
+    name: Website
+    # The new tag is the docs of its major: build and deploy the site (docs.yml). A call, not a trigger: the tag that
+    # the publish pushes with GITHUB_TOKEN starts no workflow.
+    needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/docs.yml # zizmor: ignore[self-repository] actionlint 1.7 rejects the $/ form

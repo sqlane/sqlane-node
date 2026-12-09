@@ -1,0 +1,293 @@
+// Builds the website node.sqlane.com into site/, which GitHub Pages serves (.github/workflows/docs.yml):
+// - /v<major>/: the docs of each major of docs/versions.json, built from its newest release tag with the VitePress of
+//   that tag (docs/.vitepress), so a page shows what that major does. A major is published as long as it is listed.
+// - /: index.html and 404.html send a path without a listed major (`/api`, `/v9/api`) to the newest one. The domain is
+//   a setting of the repository (Pages), not a CNAME file: a deploy from a workflow ignores that file.
+// Usage: node scripts/build_site.js [--working-tree] (`pnpm site:build`)
+// --working-tree builds this checkout, uncommitted changes included, as its own major instead of the tags: the check of
+// a pull request. To write the docs, `pnpm docs:dev` serves this checkout's docs with live reload.
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const ROOT = resolve(import.meta.dirname, '..');
+const OUT = join(ROOT, 'site');
+const DOMAIN = 'node.sqlane.com';
+
+/**
+ * @param {string} command
+ * @param {string[]} args
+ * @param {{ cwd?: string, env?: Record<string, string> }} [options]
+ * @returns {string} The output of the command, trimmed.
+ */
+function run(command, args, { cwd = ROOT, env } = {}) {
+    return execFileSync(command, args, {
+        cwd,
+        encoding: 'utf8',
+        // The child's env replaces the whole env: PATH and the others come along
+        // oxlint-disable-next-line node/no-process-env
+        env: { ...process.env, ...env },
+        stdio: ['ignore', 'pipe', 'inherit'],
+    }).trim();
+}
+
+/**
+ * @param {unknown} value The contents of docs/versions.json.
+ * @returns {number[]} The listed majors, newest first.
+ */
+export function parseVersions(value) {
+    const majors = /** @type {{ majors?: unknown }} */ (value)?.majors;
+
+    if (!Array.isArray(majors) || majors.length === 0 || !majors.every(m => Number.isSafeInteger(m) && m > 0)) {
+        throw new Error('docs/versions.json: { "majors": [...] } with at least one major, such as { "majors": [12] }');
+    }
+
+    return [...new Set(/** @type {number[]} */ (majors))].toSorted((a, b) => b - a);
+}
+
+/**
+ * @param {string} tag A release tag, such as `v12.3.1`.
+ * @returns {number[]} Its major, minor and patch.
+ */
+function parts(tag) {
+    return tag.slice(1).split('.').map(Number);
+}
+
+/**
+ * @param {string[]} tags The git tags.
+ * @param {number} major
+ * @returns {string | undefined} The newest release tag of the major (`v12.3.1`); prereleases do not count.
+ */
+export function newestTag(tags, major) {
+    return tags
+        .filter(tag => /^v\d+\.\d+\.\d+$/u.test(tag) && parts(tag)[0] === major)
+        .toSorted((a, b) => {
+            const [x, y] = [parts(a), parts(b)];
+
+            return y[0] - x[0] || y[1] - x[1] || y[2] - x[2];
+        })[0];
+}
+
+/**
+ * @param {number[]} majors The listed majors, newest first.
+ * @returns {string} The 404.html of the root. GitHub Pages serves it for every missing path, of every major: a path
+ * without a listed major goes to the same path in the newest one, and a missing page of a listed major links its home.
+ */
+export function notFoundPage(majors) {
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Page not found | sqlane</title>
+<link rel="icon" type="image/svg+xml" href="/v${majors[0]}/favicon.svg">
+<script>
+(() => {
+    const majors = ${JSON.stringify(majors)};
+    const { pathname, search, hash } = window.location;
+    const match = /^\\/v(\\d+)(\\/.*)?$/u.exec(pathname);
+
+    if (match && majors.includes(Number(match[1]))) {
+        window.sqlaneHome = '/v' + match[1] + '/';
+    } else {
+        window.location.replace('/v' + majors[0] + (match ? match[2] ?? '/' : pathname) + search + hash);
+    }
+})();
+</script>
+<style>
+/* The colours of the site: docs/.vitepress/theme/custom.css */
+body { font: 16px/1.6 system-ui, sans-serif; max-width: 40rem; margin: 20vh auto; padding: 0 1.5rem; color: #1f2328; }
+a { color: #405e7f; }
+@media (prefers-color-scheme: dark) { body { background: #21252b; color: #e2e2dc; } a { color: #8c9eb2; } }
+</style>
+</head>
+<body>
+<h1>Page not found</h1>
+<p>This page is not in this version of the docs. <a id="home" href="/">Go to the docs home</a>.</p>
+<script>
+if (window.sqlaneHome) document.getElementById('home').href = window.sqlaneHome;
+</script>
+</body>
+</html>
+`;
+}
+
+/**
+ * @param {number} latest The newest listed major.
+ * @returns {string} The index.html of the root: the home of the newest major.
+ */
+export function indexPage(latest) {
+    const home = `/v${latest}/`;
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>sqlane</title>
+<link rel="canonical" href="https://${DOMAIN}${home}">
+<meta http-equiv="refresh" content="0; url=${home}">
+<script>window.location.replace(${JSON.stringify(home)} + window.location.search + window.location.hash);</script>
+</head>
+<body><a href="${home}">sqlane docs</a></body>
+</html>
+`;
+}
+
+/**
+ * @param {Map<string, string>} pages The HTML of each page of a build, by its path in the build (`api.html`).
+ * @param {string} base The path of the build, such as `/v12/`.
+ * @returns {string[]} The internal links whose page or anchor does not exist, as `page → link`. VitePress checks the
+ * pages of the links in Markdown, but not their anchors, nor the links of the theme.
+ */
+export function brokenLinks(pages, base) {
+    /** @type {Map<string, Set<string>>} */
+    const ids = new Map();
+
+    for (const [page, html] of pages) {
+        ids.set(page, new Set(Array.from(html.matchAll(/\sid="([^"]+)"/gu), match => decodeEntities(match[1]))));
+    }
+
+    const broken = [];
+
+    for (const [page, html] of pages) {
+        for (const [, raw] of html.matchAll(/\shref="([^"]+)"/gu)) {
+            const href = decodeEntities(raw);
+            const [path, hash] = href.split('#');
+
+            if (/^[a-z]+:|^\/\//iu.test(href) || (path !== '' && !path.startsWith(base)) || /\.\w+$/u.test(path)) {
+                continue;
+            }
+
+            const route = path === '' ? page : path.slice(base.length);
+            const target = [route, `${route}.html`, `${route}${route === '' || route.endsWith('/') ? '' : '/'}index.html`]
+                .find(candidate => ids.has(candidate));
+
+            if (!target || (hash && !ids.get(target)?.has(decodeURIComponent(hash)))) {
+                broken.push(`${page} → ${href}`);
+            }
+        }
+    }
+
+    return [...new Set(broken)];
+}
+
+/**
+ * @param {string} text An attribute value of HTML.
+ * @returns {string} The value with its entities decoded.
+ */
+function decodeEntities(text) {
+    return text
+        .replaceAll('&amp;', '&')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', '\'')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>');
+}
+
+/**
+ * @param {string} dir A folder.
+ * @param {string} [prefix] The path of the folder in the build.
+ * @returns {Map<string, string>} The HTML files under the folder, by their path in it.
+ */
+function readPages(dir, prefix = '') {
+    /** @type {Map<string, string>} */
+    const pages = new Map();
+
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = `${prefix}${entry.name}`;
+
+        if (entry.isDirectory() && entry.name !== 'assets') {
+            for (const [sub, html] of readPages(join(dir, entry.name), `${path}/`)) {
+                pages.set(sub, html);
+            }
+        } else if (entry.name.endsWith('.html')) {
+            pages.set(path, readFileSync(join(dir, entry.name), 'utf8'));
+        }
+    }
+
+    return pages;
+}
+
+/**
+ * Builds the docs of one checkout into site/v<major>/.
+ *
+ * @param {{ dir: string, major: number, majors: number[], ref: string }} build
+ */
+function buildMajor({ dir, major, majors, ref }) {
+    const docs = join(dir, 'docs');
+
+    if (!existsSync(join(docs, '.vitepress'))) {
+        throw new Error(`${ref} has no website (docs/.vitepress): remove ${major} from docs/versions.json`);
+    }
+
+    run('pnpm', ['install', '--frozen-lockfile'], { cwd: docs });
+
+    const out = join(OUT, `v${major}`);
+
+    run('pnpm', ['exec', 'vitepress', 'build', '--outDir', out], {
+        cwd: docs,
+        env: {
+            SQLANE_DOCS_BASE: `/v${major}/`,
+            SQLANE_DOCS_VERSIONS: JSON.stringify(majors),
+            SQLANE_DOCS_REF: ref,
+        },
+    });
+
+    const broken = brokenLinks(readPages(out), `/v${major}/`);
+
+    if (broken.length > 0) {
+        throw new Error(`v${major} (${ref}): ${broken.length} broken links:\n${broken.join('\n')}`);
+    }
+
+    process.stdout.write(`v${major}: built from ${ref}\n`);
+}
+
+function main() {
+    const workingTree = process.argv.includes('--working-tree');
+    const majors = parseVersions(JSON.parse(readFileSync(join(ROOT, 'docs/versions.json'), 'utf8')));
+
+    rmSync(OUT, { recursive: true, force: true });
+    mkdirSync(OUT, { recursive: true });
+
+    if (workingTree) {
+        const { version } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+        const major = Number(version.split('.')[0]);
+
+        buildMajor({ dir: ROOT, major, majors, ref: run('git', ['rev-parse', 'HEAD']) });
+    } else {
+        const tags = run('git', ['tag', '--list', 'v*']).split('\n');
+        const worktrees = mkdtempSync(join(tmpdir(), 'sqlane-site-'));
+
+        try {
+            for (const major of majors) {
+                const tag = newestTag(tags, major);
+
+                if (!tag) {
+                    throw new Error(`no release tag v${major}.x.y: remove ${major} from docs/versions.json`);
+                }
+
+                const dir = join(worktrees, `v${major}`);
+
+                run('git', ['worktree', 'add', '--detach', '--quiet', dir, tag]);
+
+                try {
+                    buildMajor({ dir, major, majors, ref: tag });
+                } finally {
+                    run('git', ['worktree', 'remove', '--force', dir]);
+                }
+            }
+        } finally {
+            rmSync(worktrees, { recursive: true, force: true });
+        }
+    }
+
+    writeFileSync(join(OUT, 'index.html'), indexPage(majors[0]));
+    writeFileSync(join(OUT, '404.html'), notFoundPage(majors));
+    writeFileSync(join(OUT, 'robots.txt'), `Sitemap: https://${DOMAIN}/v${majors[0]}/sitemap.xml\n`);
+}
+
+if (process.argv[1] === import.meta.filename) {
+    main();
+}

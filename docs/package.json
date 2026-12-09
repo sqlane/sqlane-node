@@ -1,0 +1,18 @@
+{
+    "name": "@sqlane/docs",
+    "version": "0.0.0",
+    "private": true,
+    "description": "The website node.sqlane.com: VitePress over the Markdown of docs/, installed apart (see scripts/build_site.js)",
+    "type": "module",
+    "scripts": {
+        "dev": "vitepress dev",
+        "build": "vitepress build",
+        "preview": "vitepress preview",
+        "logo": "node scripts/generate_logo.js"
+    },
+    "devDependencies": {
+        "opentype.js": "2.0.0",
+        "vitepress": "1.6.4",
+        "vue": "3.5.46"
+    }
+}

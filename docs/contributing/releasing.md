@@ -24,3 +24,15 @@ Pre-releases: `pnpm changeset pre enter next` (versions `x.y.z-next.N`, npm tag 
 
 Test a build in an app without publishing: `pnpm pack` at the root, then `pnpm add /path/to/sqlane-core-<version>.tgz`.
 Or the preview of a pull request on pkg.pr.new (its comment has the install command).
+
+## The website
+
+The release workflow deploys [node.sqlane.com](https://node.sqlane.com) after each publish
+(`.github/workflows/docs.yml`; "Run workflow" there deploys again). Each major in `docs/versions.json` is built from its
+newest release tag, at `/v<major>/`, and the version switcher lists those majors; a path without a listed major goes to
+the newest one. To publish the docs of a new major, or to stop publishing an old one, edit the list. A docs fix reaches
+the website with the next release.
+
+GitHub Pages: Settings → Pages, source "GitHub Actions" and custom domain `node.sqlane.com`, with HTTPS enforced. The
+organization verified `sqlane.com`, which covers its subdomains. DNS: `node.sqlane.com` is a `CNAME` to
+`sqlane.github.io`.

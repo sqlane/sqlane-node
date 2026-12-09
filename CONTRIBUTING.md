@@ -9,7 +9,8 @@ test/       integration tests (MySQL, MariaDB and PostgreSQL in Docker, testcont
             test/package_smoke: the packed package, installed and run as an app would (CI job package_smoke)
 examples/   usage examples
 bench/      the benchmarks: regression/ (sqlane alone), compare/ (with other queues)
-docs/       user docs: api, adapters, design, features and performance vs other libs, performance results, migrations
+docs/       user docs: api, adapters, design, features and performance vs other libs, performance results, migrations;
+            also the website node.sqlane.com (VitePress: docs/.vitepress, its own package.json)
 docs/contributing/  maintainer docs: benchmarks, releasing
 scripts/    CI scripts
 ```
@@ -50,6 +51,9 @@ hk install --global --mise   # Git hooks, also for GUI Git clients: lint, format
 | `pnpm typecheck`           | Type-check the JSDoc (`tsc`, no emit)                                                                                   |
 | `pnpm build:types`         | Generate `types/` from the JSDoc of `src/`, and from `src/sqlane.ts`                                                    |
 | `pnpm check`               | Run all hook checks on all files (`hk check --all`)                                                                     |
+| `pnpm docs:dev`            | Serve the website of this checkout's docs, with live reload                                                             |
+| `pnpm docs:logo <font>`    | Regenerate the logo and favicon from a font file: Monaspace Xenon Medium (`docs/scripts/generate_logo.js`)              |
+| `pnpm site:build`          | Build the website of every major in `docs/versions.json` from its tag into `site/`, and check its links                 |
 | `pnpm bench:statements`    | Check the statements of the hot paths on each database ([benchmarks](docs/contributing/benchmarks.md))                  |
 | `pnpm bench:regression`    | Compare the CPU cost and statements of the working tree with `main`                                                     |
 | `pnpm bench:vs-other-libs` | Compare with other queues: [features](docs/features_vs_other_libs.md), [performance](docs/performance_vs_other_libs.md) |

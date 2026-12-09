@@ -1,0 +1,52 @@
+/* The brand is #405e7f, a slate blue: 6.7:1 on white, so it is the link colour and the button colour as is */
+:root {
+    --vp-c-brand-1: #405e7f;
+    --vp-c-brand-2: #5d7692;
+    --vp-c-brand-3: #405e7f;
+    --vp-c-brand-soft: rgb(64 94 127 / 14%);
+    --vp-home-hero-name-color: transparent;
+    --vp-home-hero-name-background: linear-gradient(120deg, #405e7f 20%, #6a84a0);
+}
+
+/* Dark mode: the interface colours of the maintainer's Zed theme, Monokai Alt (text-1 toned down from #f8f8f2, text-3 nudged from #878a98 to reach AA) */
+.dark {
+    --vp-c-bg: #21252b;
+    --vp-c-bg-alt: #1d1f23;
+    --vp-c-bg-elv: #2c313a;
+    --vp-c-bg-soft: #2c313a;
+    --vp-c-text-1: #e2e2dc;
+    --vp-c-text-2: #9da5b4;
+    --vp-c-text-3: #8a8d9b;
+    --vp-c-divider: #181a1f;
+    --vp-c-border: #383e4a;
+    --vp-c-gutter: #1d1f23;
+    --vp-c-default-soft: rgb(56 62 74 / 55%);
+    /* The brand is too dark for text on this background (2.3:1): links take a 40% tint, buttons the brand itself */
+    --vp-c-brand-1: #8c9eb2;
+    --vp-c-brand-2: #798ea5;
+    --vp-c-brand-3: #405e7f;
+    --vp-c-brand-soft: rgb(64 94 127 / 28%);
+    --vp-home-hero-name-background: linear-gradient(120deg, #798ea5 20%, #a0afbf);
+
+    /* Code blocks: the Monokai Alt code theme (monokai_alt.js). Its own background is the page's, so blocks sit on Zed's darker element colour */
+    --vp-code-block-bg: #1d1f23;
+    --vp-code-block-color: #e2e2dc;
+    --vp-code-tab-bg: #1d1f23;
+    --vp-code-line-highlight-color: #383e4a;
+}
+
+/* VitePress applies the colours of the two code themes but not their font styles, such as italic comments */
+.dark .vp-code span {
+    font-style: var(--shiki-dark-font-style, inherit);
+    font-weight: var(--shiki-dark-font-weight, inherit);
+}
+
+html:not(.dark) .vp-code span {
+    font-style: var(--shiki-light-font-style, inherit);
+    font-weight: var(--shiki-light-font-weight, inherit);
+}
+
+/* The logo is a wordmark: a little smaller than the default 24px icon height would make it look */
+.VPNavBarTitle .logo {
+    height: 26px;
+}

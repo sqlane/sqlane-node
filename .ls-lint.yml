@@ -10,6 +10,8 @@ ignore:
   - .github
   - .vscode
   - .claude
+  # VitePress's folder of config and theme (the website, docs/)
+  - docs/.vitepress
   # Upper-case by convention
   - '**/README.md'
   - CHANGELOG.md
@@ -23,3 +25,5 @@ ignore:
   # Untracked: dependencies, and the Prisma clients that the tests generate
   - '**/node_modules'
   - test/prisma/*/generated
+  # Untracked: the built website (scripts/build_site.js), with its kebab-case URLs
+  - site
