@@ -1680,7 +1680,7 @@ server is a `ConfigError`, unless the adapter gets `allowUnsupportedDbVersion: t
 
 One repository, one package at its root: `@sqlane/core`, with the adapters as subpaths. Helper packages, if any, get a
 repository of their own. `test/` holds the integration tests and the test databases (see
-[CONTRIBUTING.md](../CONTRIBUTING.md)).
+[the contributing guide](../CONTRIBUTING.md)).
 
 The source files in `src/` have snake_case names. These are the main ones:
 

@@ -28,10 +28,10 @@
     --vp-c-brand-soft: rgb(64 94 127 / 28%);
     --vp-home-hero-name-background: linear-gradient(120deg, #798ea5 20%, #a0afbf);
 
-    /* Code blocks: the Monokai Alt code theme (monokai_alt.js). Its own background is the page's, so blocks sit on Zed's darker element colour */
-    --vp-code-block-bg: #1d1f23;
+    /* Code blocks: the Monokai Alt code theme (monokai_alt.js). Its own background is the page's, so blocks sit on Zed's darkest element colour (the divider): #1d1f23 was too close to the page to see the block's edge */
+    --vp-code-block-bg: #181a1f;
     --vp-code-block-color: #e2e2dc;
-    --vp-code-tab-bg: #1d1f23;
+    --vp-code-tab-bg: #181a1f;
     --vp-code-line-highlight-color: #383e4a;
 }
 
@@ -49,4 +49,93 @@ html:not(.dark) .vp-code span {
 /* The logo is a wordmark: a little smaller than the default 24px icon height would make it look */
 .VPNavBarTitle .logo {
     height: 26px;
+}
+
+/* The language label of a code block: text-3 is 2.9:1 on the light code background; text-2 passes */
+.vp-doc [class*='language-'] > span.lang {
+    color: var(--vp-c-text-2);
+}
+
+/* A wider column on wide screens, which the outline leaves room for: code and tables of the API page fit more often.
+   The selector outweighs the default theme's scoped one. */
+@media (min-width: 1280px) {
+    .VPDoc.has-aside .container .content .content-container {
+        max-width: 860px;
+    }
+}
+
+/* An identifier in a table cell stays on one line (`@sqlane/core/adapter-mysql2`): the table scrolls instead */
+.vp-doc td code {
+    white-space: nowrap;
+}
+
+/* Long entries of the outline wrap, not cut with an ellipsis: `sqlane.lanes.pauseGlobally` */
+.VPDocAsideOutline .outline-link {
+    white-space: normal;
+    line-height: 20px;
+    padding: 6px 0;
+}
+
+/* The charts of the performance page: the one of the site's theme (config.js, themePictures) */
+.dark .sqlane-chart .light-only,
+html:not(.dark) .sqlane-chart .dark-only {
+    display: none;
+}
+
+/* Footnotes (markdown-it-footnote), as on GitHub: a small number that is a link, and the notes in smaller text */
+.vp-doc .footnote-ref a {
+    padding: 0 1px;
+    font-size: 12px;
+    text-decoration: none;
+}
+
+.vp-doc .footnotes {
+    font-size: 14px;
+}
+
+/* Narrow screens: tables scroll sideways (display: block in the default theme). Smaller text fits more columns; the
+   first column, the row's name, stays in view; a shadow at an edge shows that the table scrolls that way. The shadows
+   are backgrounds: the covers move with the content (local) and hide a shadow at the end it reaches, so a table that
+   fits shows none. The rows are transparent so that the shadows show; the stripes are a tint. */
+@media (max-width: 640px) {
+    .vp-doc table {
+        font-size: 13px;
+        background:
+            linear-gradient(to right, var(--vp-c-bg) 30%, transparent) left / 40px 100% no-repeat local,
+            linear-gradient(to left, var(--vp-c-bg) 30%, transparent) right / 40px 100% no-repeat local,
+            radial-gradient(farthest-side at 0 50%, rgb(0 0 0 / 20%), transparent) left / 14px 100% no-repeat scroll,
+            radial-gradient(farthest-side at 100% 50%, rgb(0 0 0 / 20%), transparent) right / 14px 100% no-repeat scroll;
+    }
+
+    .vp-doc td,
+    .vp-doc th {
+        padding: 6px 10px;
+        font-size: 13px;
+    }
+
+    .vp-doc tr,
+    .vp-doc tr:nth-child(2n) {
+        background-color: transparent;
+    }
+
+    .vp-doc tr:nth-child(2n) td {
+        background-color: var(--vp-c-default-soft);
+    }
+
+    .vp-doc th:first-child,
+    .vp-doc td:first-child {
+        position: sticky;
+        left: 0;
+        z-index: 1;
+        background-color: var(--vp-c-bg);
+    }
+
+    /* Opaque, so that the other columns pass under it: the tint of a striped row over the page colour */
+    .vp-doc tr:nth-child(2n) td:first-child {
+        background: linear-gradient(var(--vp-c-default-soft), var(--vp-c-default-soft)) var(--vp-c-bg);
+    }
+
+    .vp-doc th:first-child {
+        background-color: var(--vp-c-bg-soft);
+    }
 }

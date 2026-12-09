@@ -1,5 +1,6 @@
 // The generated parts of docs/performance_vs_other_libs.md and README.md: the charts (a light and a dark SVG each, in
-// docs/images, which the documents show with <picture>) and the blocks between `<!-- generated:NAME -->` and
+// docs/images, which the documents show with <picture>; the website turns it into the chart of its theme toggle,
+// docs/.vitepress/config.js) and the blocks between `<!-- generated:NAME -->` and
 // `<!-- /generated:NAME -->`. The prose around the blocks is written by hand. Run: pnpm bench:generate-docs
 //
 // Inputs: bench/compare/results.json (the comparison, bench/compare/run.mjs), bench/regression/results.json
@@ -13,7 +14,7 @@ import { join, relative } from 'node:path';
 
 const ROOT = join(import.meta.dirname, '..');
 const IMAGES = join(ROOT, 'docs/images');
-/** The charts as the documents link them: GitHub serves the README's images from main too */
+/** The charts as the documents link them on GitHub; the website serves the copy in its own build */
 const RAW = 'https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images';
 const PERF_DOC = join(ROOT, 'docs/performance_vs_other_libs.md');
 const README = join(ROOT, 'README.md');
@@ -492,8 +493,9 @@ function day(iso) {
  * @property {string} [note] The note of a `*` track, AFTER_NOTE by default.
  */
 
-// Colors for GitHub's light (#ffffff) and dark (#0d1117) pages; the series pass the palette checks on both. The first
-// series is the brand (docs/.vitepress/theme/custom.css): #405e7f, and its dark-mode tint.
+// Colors for the light page of GitHub and the site (#ffffff), and the dark page of the site (#21252b,
+// docs/.vitepress/theme/custom.css): on GitHub's darker #0d1117, the dark chart is a card. The series pass the palette
+// checks on both pages. The first series is the brand: #405e7f, and its dark-mode tint.
 const THEMES = {
     light: {
         page: '#ffffff',
@@ -504,11 +506,11 @@ const THEMES = {
         series: ['#405e7f', '#eb6834', '#1baf7a'],
     },
     dark: {
-        page: '#0d1117',
+        page: '#21252b',
         text: '#f0f6fc',
         muted: '#9198a1',
-        grid: '#262c36',
-        axis: '#3d444d',
+        grid: '#343a45',
+        axis: '#4b5263',
         series: ['#798ea5', '#d95926', '#199e70'],
     },
 };
@@ -588,10 +590,25 @@ function barShape({ x, y, w, color, round }) {
 
 /**
  * @param {Chart} chart
+ * @returns {{ top: number, note: string, width: number, height: number }} where the plot starts, the note under it
+ *     (empty: none), and the size of the SVG, which the <img> also states: the page keeps the chart's room before it
+ *     loads, so a link to a heading below it lands there
+ */
+function frame({ legend, bars, note = AFTER_NOTE }) {
+    const top = legend ? 90 : 68;
+    const shown = bars.some(bar => bar.track.after) ? note : '';
+    const height = top + (bars.length * ROW) + (shown ? 52 : 30) + (2 * PAD);
+
+    return { top, note: shown, width: W + (2 * PAD), height };
+}
+
+/**
+ * @param {Chart} chart
  * @param {keyof typeof THEMES} theme
  * @returns {string} the SVG document
  */
-function svg({ title, subtitle, legend, bars, unit, note: afterNote = AFTER_NOTE }, theme) {
+function svg(chart, theme) {
+    const { title, subtitle, legend, bars, unit } = chart;
     const c = THEMES[theme];
     /**
      * @param {number} part
@@ -605,11 +622,8 @@ function svg({ title, subtitle, legend, bars, unit, note: afterNote = AFTER_NOTE
     const room = Math.max(...drawn.map(bar => bar.value.length * CHAR_W), 22 + (unit.length * 6.5));
     const x1 = W - Math.ceil(room) - 12;
     const scale = (/** @type {number} */ v) => ((x1 - X0) * Math.min(v, end)) / end;
-    const top = legend ? 90 : 68;
+    const { top, note, width: pageW, height: pageH } = frame(chart);
     const plotH = bars.length * ROW;
-    const note = bars.some(bar => bar.track.after) ? afterNote : '';
-    const H = top + plotH + (note ? 52 : 30);
-    const [pageW, pageH] = [W + (2 * PAD), H + (2 * PAD)];
     const out = [
         `<svg xmlns="${SVG_NS}" width="${pageW}" height="${pageH}" viewBox="0 0 ${pageW} ${pageH}" ${FONT} role="img" `
         + `aria-label="${escape(title)}">`,
@@ -700,10 +714,12 @@ function altText({ alt, bars }) {
  * @returns {string} the <picture> of the chart, light and dark
  */
 function picture(chart) {
+    const { width, height } = frame(chart);
+
     return [
         '<picture>',
         `  <source media="(prefers-color-scheme: dark)" srcset="${RAW}/${chart.name}_dark.svg">`,
-        `  <img alt="${altText(chart)}" src="${RAW}/${chart.name}_light.svg">`,
+        `  <img alt="${altText(chart)}" width="${width}" height="${height}" src="${RAW}/${chart.name}_light.svg">`,
         '</picture>',
     ].join('\n');
 }

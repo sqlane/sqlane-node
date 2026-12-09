@@ -1,15 +1,17 @@
 // Builds the website node.sqlane.com into site/, which GitHub Pages serves (.github/workflows/docs.yml):
 // - /v<major>/: the docs of each major of docs/versions.json, built from its newest release tag with the VitePress of
 //   that tag (docs/.vitepress), so a page shows what that major does. A major is published as long as it is listed.
-// - /: index.html and 404.html send a path without a listed major (`/api`, `/v9/api`) to the newest one. The domain is
-//   a setting of the repository (Pages), not a CNAME file: a deploy from a workflow ignores that file.
+// - /: a path without a listed major goes to the newest one, with its `#anchor`: /<page> and /latest/<page> are pages
+//   that send there (`/api` → `/v12/api`), one per page of the newest major, and 404.html sends the others (`/v9/api`).
+//   The domain is a setting of the repository (Pages), not a CNAME file: a deploy from a workflow ignores that file.
 // Usage: node scripts/build_site.js [--working-tree] (`pnpm site:build`)
 // --working-tree builds this checkout, uncommitted changes included, as its own major instead of the tags: the check of
-// a pull request. To write the docs, `pnpm docs:dev` serves this checkout's docs with live reload.
+// a pull request. It also checks the relative links of the pages (the links of the Markdown), which the tags are not
+// held to. To write the docs, `pnpm docs:dev` serves this checkout's docs with live reload.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const OUT = join(ROOT, 'site');
@@ -115,33 +117,44 @@ if (window.sqlaneHome) document.getElementById('home').href = window.sqlaneHome;
 }
 
 /**
- * @param {number} latest The newest listed major.
- * @returns {string} The index.html of the root: the home of the newest major.
+ * @param {string} target A path of the site, such as `/v12/api` or `/v12/`.
+ * @returns {string} A page that sends its visitor to the target, with the query and the `#anchor` of its own URL. A
+ * meta refresh alone would drop the anchor; it stays as the fallback without JavaScript.
  */
-export function indexPage(latest) {
-    const home = `/v${latest}/`;
-
+export function redirectPage(target) {
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>sqlane</title>
-<link rel="canonical" href="https://${DOMAIN}${home}">
-<meta http-equiv="refresh" content="0; url=${home}">
-<script>window.location.replace(${JSON.stringify(home)} + window.location.search + window.location.hash);</script>
+<link rel="canonical" href="https://${DOMAIN}${target}">
+<meta http-equiv="refresh" content="0; url=${target}">
+<script>window.location.replace(${JSON.stringify(target)} + window.location.search + window.location.hash);</script>
 </head>
-<body><a href="${home}">sqlane docs</a></body>
+<body><a href="${target}">sqlane docs</a></body>
 </html>
 `;
 }
 
 /**
+ * @param {string} page The path of an HTML file in a build, such as `api.html`, `index.html` or `migrations/12.html`.
+ * @returns {string} Its URL in the build, without the base: `api`, ``, `migrations/12`.
+ */
+function routeOf(page) {
+    return page.replace(/(^|\/)index\.html$/u, '$1').replace(/\.html$/u, '');
+}
+
+/**
  * @param {Map<string, string>} pages The HTML of each page of a build, by its path in the build (`api.html`).
  * @param {string} base The path of the build, such as `/v12/`.
+ * @param {{ relative?: boolean }} [options] relative: also check the relative links (`./api#sqlaneenqueue`,
+ * `../design`), which are the links of the Markdown. VitePress checks that their Markdown file exists, but not that
+ * the URL it writes leads there: `features_vs_other_libs.md` became `./features_vs_other_libs`, a 404, as the page is
+ * at `features-vs-other-libs`.
  * @returns {string[]} The internal links whose page or anchor does not exist, as `page → link`. VitePress checks the
  * pages of the links in Markdown, but not their anchors, nor the links of the theme.
  */
-export function brokenLinks(pages, base) {
+export function brokenLinks(pages, base, { relative = false } = {}) {
     /** @type {Map<string, Set<string>>} */
     const ids = new Map();
 
@@ -152,11 +165,21 @@ export function brokenLinks(pages, base) {
     const broken = [];
 
     for (const [page, html] of pages) {
+        const url = new URL(`${base}${routeOf(page)}`, `https://${DOMAIN}`);
+
         for (const [, raw] of html.matchAll(/\shref="([^"]+)"/gu)) {
             const href = decodeEntities(raw);
-            const [path, hash] = href.split('#');
 
-            if (/^[a-z]+:|^\/\//iu.test(href) || (path !== '' && !path.startsWith(base)) || /\.\w+$/u.test(path)) {
+            if (/^[a-z]+:|^\/\//iu.test(href) || (/^[^/#]/u.test(href) && !relative)) {
+                continue;
+            }
+
+            const resolved = /^[^/#]/u.test(href) ? new URL(href, url) : undefined;
+            const [path, hash] = resolved
+                ? [decodeURIComponent(resolved.pathname), resolved.hash.slice(1)]
+                : href.split('#');
+
+            if ((path !== '' && !path.startsWith(base)) || /\.\w+$/u.test(path)) {
                 continue;
             }
 
@@ -213,9 +236,10 @@ function readPages(dir, prefix = '') {
 /**
  * Builds the docs of one checkout into site/v<major>/.
  *
- * @param {{ dir: string, major: number, majors: number[], ref: string }} build
+ * @param {{ dir: string, major: number, majors: number[], ref: string, relative?: boolean }} build relative: also
+ *     check the relative links (brokenLinks)
  */
-function buildMajor({ dir, major, majors, ref }) {
+function buildMajor({ dir, major, majors, ref, relative = false }) {
     const docs = join(dir, 'docs');
 
     if (!existsSync(join(docs, '.vitepress'))) {
@@ -235,13 +259,42 @@ function buildMajor({ dir, major, majors, ref }) {
         },
     });
 
-    const broken = brokenLinks(readPages(out), `/v${major}/`);
+    const broken = brokenLinks(readPages(out), `/v${major}/`, { relative });
 
     if (broken.length > 0) {
         throw new Error(`v${major} (${ref}): ${broken.length} broken links:\n${broken.join('\n')}`);
     }
 
     process.stdout.write(`v${major}: built from ${ref}\n`);
+}
+
+/**
+ * Writes /<page> and /latest/<page> for each page of the newest major: pages that send there, with the `#anchor`. The
+ * README and the JSDoc link `node.sqlane.com/api#sqlaneenqueue`: such a path answers 200 and lands on its heading,
+ * where the 404 page would answer 404 first. Nothing is written when the newest major was not built (--working-tree
+ * of another major).
+ *
+ * @param {number} latest The newest listed major.
+ */
+function writeRedirects(latest) {
+    const dir = join(OUT, `v${latest}`);
+
+    if (!existsSync(dir)) {
+        return;
+    }
+
+    for (const page of readPages(dir).keys()) {
+        if (page === '404.html') {
+            continue;
+        }
+
+        const html = redirectPage(`/v${latest}/${routeOf(page)}`);
+
+        for (const file of [...(page === 'index.html' ? [] : [page]), `latest/${page}`]) {
+            mkdirSync(dirname(join(OUT, file)), { recursive: true });
+            writeFileSync(join(OUT, file), html);
+        }
+    }
 }
 
 function main() {
@@ -255,7 +308,7 @@ function main() {
         const { version } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
         const major = Number(version.split('.')[0]);
 
-        buildMajor({ dir: ROOT, major, majors, ref: run('git', ['rev-parse', 'HEAD']) });
+        buildMajor({ dir: ROOT, major, majors, ref: run('git', ['rev-parse', 'HEAD']), relative: true });
     } else {
         const tags = run('git', ['tag', '--list', 'v*']).split('\n');
         const worktrees = mkdtempSync(join(tmpdir(), 'sqlane-site-'));
@@ -283,8 +336,9 @@ function main() {
         }
     }
 
-    writeFileSync(join(OUT, 'index.html'), indexPage(majors[0]));
+    writeFileSync(join(OUT, 'index.html'), redirectPage(`/v${majors[0]}/`));
     writeFileSync(join(OUT, '404.html'), notFoundPage(majors));
+    writeRedirects(majors[0]);
     writeFileSync(join(OUT, 'robots.txt'), `Sitemap: https://${DOMAIN}/v${majors[0]}/sitemap.xml\n`);
 }
 

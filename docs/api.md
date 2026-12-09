@@ -2,7 +2,7 @@
 
 `@sqlane/core` is a job queue that lives in your own MySQL, MariaDB or PostgreSQL database, with no broker to run.
 You enqueue a job in the same transaction as your business change, so the job exists only if that change commits.
-This page lists every function, option, type, error and event; [design.md](design.md) explains how sqlane works inside.
+This page lists every function, option, type, error and event; [the design document](design.md) explains how sqlane works inside.
 
 ```ts
 import { Pool } from 'pg';
@@ -3193,7 +3193,7 @@ A concurrency limit caps how many jobs run at once; a rate limit, how many start
 
 **Local or global.** A limit counts in one runner or in all processes:
 
-|                  | Local                                                        | Global                                                                 |
+| Scope            | Local                                                        | Global                                                                 |
 | ---------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------- |
 | Declared in      | `defineHandler`: `localConcurrencyLimits`, `localRateLimits` | `defineLane` or enqueue: `globalConcurrencyLimits`, `globalRateLimits` |
 | Counted by       | each runner, in memory                                       | all processes, in the database                                         |

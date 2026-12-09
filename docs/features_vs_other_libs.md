@@ -9,61 +9,81 @@ each library's documentation and types. Versions are [at the bottom](#versions).
 
 ## Storage
 
-|            | sqlane | BullMQ | pg-boss | Graphile Worker | Boring Node Queue | River | Sidequest | Izi Queue |
+| Storage    | sqlane | BullMQ | pg-boss | Graphile Worker | Boring Node Queue | River | Sidequest | Izi Queue |
 | ---------- | ------ | ------ | ------- | --------------- | ----------------- | ----- | --------- | --------- |
 | PostgreSQL | ✅     | ✅     | ✅      | ✅              | ✅                | ✅    | ✅        | ✅        |
-| MySQL      | ✅     | ❌     | ❌      | ❌              | ✅ ¹              | ❌    | ✅        | ✅        |
-| MariaDB    | ✅     | ❌     | ❌      | ❌              | ✅ ¹              | ❌    | ❌        | ❌ ²      |
+| MySQL      | ✅     | ❌     | ❌      | ❌              | ✅[^1]            | ❌    | ✅        | ✅        |
+| MariaDB    | ✅     | ❌     | ❌      | ❌              | ✅[^1]            | ❌    | ❌        | ❌[^2]    |
 | SQLite     | ❌     | ❌     | ❌      | ❌              | ✅                | ✅    | ✅        | ✅        |
-| Redis      | ❌     | ✅ ³   | ❌      | ❌              | ✅                | ❌    | ❌        | ❌        |
+| Redis      | ❌     | ✅[^3] | ❌      | ❌              | ✅                | ❌    | ❌        | ❌        |
 | MongoDB    | ❌     | ❌     | ❌      | ❌              | ❌                | ❌    | ✅        | ❌        |
 
-1. Through its Knex adapter.
-2. Its README says MariaDB is not supported ([izi-queue#44](https://github.com/IagoCavalcante/izi-queue/issues/44)).
-3. Redis and Redis-compatible servers.
+[^1]: Through its Knex adapter.
+
+[^2]: Its README says MariaDB is not supported ([izi-queue#44](https://github.com/IagoCavalcante/izi-queue/issues/44)).
+
+[^3]: Redis and Redis-compatible servers.
 
 ## Capabilities
 
-| Capability                             | sqlane | BullMQ  | pg-boss | Graphile Worker | Boring Node Queue | River   | Sidequest | Izi Queue |
-| -------------------------------------- | ------ | ------- | ------- | --------------- | ----------------- | ------- | --------- | --------- |
-| 🔬 Enqueue in the caller's transaction | ✅     | ❌      | ✅      | ✅              | ✅                | ✅      | ❌        | ✅        |
-| 🔬 Delayed job                         | ✅     | ✅      | ✅      | ✅              | ✅                | ✅      | ✅        | ✅        |
-| 🔬 Retry after a configured backoff    | ✅     | ✅      | ✅      | 🟠 ⁴            | ✅                | ✅      | ✅        | 🟠 ⁵      |
-| 🔬 Timeout that aborts the handler     | ✅     | ❌      | ✅      | ❌              | ✅                | ✅      | ✅        | ✅        |
-| 🔬 Job of a killed worker runs again   | ✅     | ✅      | ✅      | ❌ ⁶            | ✅                | ✅      | ✅        | ✅        |
-| 🔬 Mutex key across lanes              | ✅     | ❌ ⁷    | 🟠 ⁸    | 🟠 ⁹            | ❌                | ❌ ⁷    | ❌        | ❌        |
-| 🔬 Multiple mutex keys per job         | ✅     | ❌      | ❌      | ❌              | ❌                | ❌      | ❌        | ❌        |
-| 🔬 Priority                            | ❌     | ✅      | ✅      | ✅              | ✅                | ✅      | 🟠 ¹⁰     | ✅        |
-| Configurable crash-recovery time       | ❌     | ✅      | ✅      | ❌ ⁷            | ✅                | ✅      | ✅        | ✅ ¹¹     |
-| Unique / deduplicated jobs             | ✅     | ✅      | ✅      | ✅              | ✅                | ✅      | 🟠 ¹²     | ✅        |
-| Parent/child workflows                 | ❌     | ✅      | ✅      | ❌              | ❌                | ❌ ⁷    | ❌        | ❌        |
-| Rate limiting                          | ✅     | ✅      | 🟠 ¹³   | 🟠 ¹⁴           | 🟠 ¹³             | ❌      | 🟠 ¹³     | 🟠 ¹³     |
-| Cron                                   | ✅     | ✅      | ✅      | ✅              | ✅                | ✅      | ✅        | ✅        |
-| Dashboard                              | ❌     | ✅ ¹⁵   | ✅ ¹⁵   | ❌              | ❌                | ✅ ¹⁵   | ✅        | ❌        |
-| License                                | MIT    | MIT     | MIT     | MIT             | MIT               | MPL-2.0 | LGPL-3.0+ | MIT       |
-| First release                          | 2026   | 2019 ¹⁶ | 2016    | 2019            | 2025              | 2026 ¹⁶ | 2025 ¹⁶   | 2025      |
+| Capability                             | sqlane | BullMQ    | pg-boss | Graphile Worker | Boring Node Queue | River     | Sidequest | Izi Queue |
+| -------------------------------------- | ------ | --------- | ------- | --------------- | ----------------- | --------- | --------- | --------- |
+| 🔬 Enqueue in the caller's transaction | ✅     | ❌        | ✅      | ✅              | ✅                | ✅        | ❌        | ✅        |
+| 🔬 Delayed job                         | ✅     | ✅        | ✅      | ✅              | ✅                | ✅        | ✅        | ✅        |
+| 🔬 Retry after a configured backoff    | ✅     | ✅        | ✅      | 🟠[^4]          | ✅                | ✅        | ✅        | 🟠[^5]    |
+| 🔬 Timeout that aborts the handler     | ✅     | ❌        | ✅      | ❌              | ✅                | ✅        | ✅        | ✅        |
+| 🔬 Job of a killed worker runs again   | ✅     | ✅        | ✅      | ❌[^6]          | ✅                | ✅        | ✅        | ✅        |
+| 🔬 Mutex key across lanes              | ✅     | ❌[^7]    | 🟠[^8]  | 🟠[^9]          | ❌                | ❌[^7]    | ❌        | ❌        |
+| 🔬 Multiple mutex keys per job         | ✅     | ❌        | ❌      | ❌              | ❌                | ❌        | ❌        | ❌        |
+| 🔬 Priority                            | ❌     | ✅        | ✅      | ✅              | ✅                | ✅        | 🟠[^10]   | ✅        |
+| Configurable crash-recovery time       | ❌     | ✅        | ✅      | ❌[^7]          | ✅                | ✅        | ✅        | ✅[^11]   |
+| Unique / deduplicated jobs             | ✅     | ✅        | ✅      | ✅              | ✅                | ✅        | 🟠[^12]   | ✅        |
+| Parent/child workflows                 | ❌     | ✅        | ✅      | ❌              | ❌                | ❌[^7]    | ❌        | ❌        |
+| Rate limiting                          | ✅     | ✅        | 🟠[^13] | 🟠[^14]         | 🟠[^13]           | ❌        | 🟠[^13]   | 🟠[^13]   |
+| Cron                                   | ✅     | ✅        | ✅      | ✅              | ✅                | ✅        | ✅        | ✅        |
+| Dashboard                              | ❌     | ✅[^15]   | ✅[^15] | ❌              | ❌                | ✅[^15]   | ✅        | ❌        |
+| License                                | MIT    | MIT       | MIT     | MIT             | MIT               | MPL-2.0   | LGPL-3.0+ | MIT       |
+| First release                          | 2026   | 2019[^16] | 2016    | 2019            | 2025              | 2026[^16] | 2025[^16] | 2025      |
 
-4. The backoff is fixed at e^min(attempt, 10) seconds, capped near 6 h: a configured 2 s backoff gave 3 s.
-5. Its README documents a custom backoff in seconds, but 0.10.0 treats it as milliseconds: a 2 s backoff became 2 ms,
-   and the retry ran after about 1 s.
-6. Only after 4 hours: the job didn't run again within the check's 70 s.
-7. In the paid edition only: BullMQ Pro (groups), River Pro (concurrency limits by argument, workflows; Go, Ruby and Rust, not yet TypeScript),
-   Graphile Worker Pro (recovery settings).
-8. Within one queue only (`group: { id }` with `groupConcurrency: 1`, or the `singleton` policy with a
-   `singletonKey`), so the jobs must share a queue.
-9. `queue_name` runs its jobs one at a time across task identifiers, but a job has only one queue name.
-10. Priorities are per queue, not per job.
-11. With its `LifelinePlugin`.
-12. The key is the job class, optionally with all its arguments; there is no custom key.
-13. At enqueue only: a key accepts one job per time window, and the rest are rejected. pg-boss `sendThrottled` /
+[^4]: The backoff is fixed at e^min(attempt, 10) seconds, capped near 6 h: a configured 2 s backoff gave 3 s.
+
+[^5]:
+    Its README documents a custom backoff in seconds, but 0.10.0 treats it as milliseconds: a 2 s backoff became 2 ms,
+    and the retry ran after about 1 s.
+
+[^6]: Only after 4 hours: the job didn't run again within the check's 70 s.
+
+[^7]:
+    In the paid edition only: BullMQ Pro (groups), River Pro (concurrency limits by argument, workflows; Go, Ruby and Rust, not yet TypeScript),
+    Graphile Worker Pro (recovery settings).
+
+[^8]:
+    Within one queue only (`group: { id }` with `groupConcurrency: 1`, or the `singleton` policy with a
+    `singletonKey`), so the jobs must share a queue.
+
+[^9]: `queue_name` runs its jobs one at a time across task identifiers, but a job has only one queue name.
+
+[^10]: Priorities are per queue, not per job.
+
+[^11]: With its `LifelinePlugin`.
+
+[^12]: The key is the job class, optionally with all its arguments; there is no custom key.
+
+[^13]:
+    At enqueue only: a key accepts one job per time window, and the rest are rejected. pg-boss `sendThrottled` /
     `singletonSeconds`, Boring Node Queue `.dedup({ id, ttl })`, Sidequest `unique({ period })`, Izi Queue
     `unique.period`.
-14. Not built in; the docs point to the community package `graphile-worker-rate-limiter`, last updated in 2023.
-15. A separate package: BullMQ [bull-board](https://github.com/felixmosh/bull-board) (community, MIT) or
+
+[^14]: Not built in; the docs point to the community package `graphile-worker-rate-limiter`, last updated in 2023.
+
+[^15]:
+    A separate package: BullMQ [bull-board](https://github.com/felixmosh/bull-board) (community, MIT) or
     [Taskforce.sh](https://taskforce.sh) (commercial); pg-boss
     [`@pg-boss/dashboard`](https://www.npmjs.com/package/@pg-boss/dashboard) (MIT); River
     [River UI](https://github.com/riverqueue/riverui), a separate binary.
-16. The year of the first working release of the current library. Earlier npm versions exist: BullMQ's npm name was
+
+[^16]:
+    The year of the first working release of the current library. Earlier npm versions exist: BullMQ's npm name was
     used by an unrelated package in 2015, Sidequest published pre-release builds from 2018, and River's 2023 versions
     are empty placeholders.
 
@@ -90,7 +110,7 @@ How long until another worker runs the job of a crashed worker.
 
 | Library           | Option                                                                                      | Default                                                  | 🔬 Shortest the check could set         |
 | ----------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------- |
-| sqlane            | — not configurable                                                                          | 4 min lease, found within 30 s, run again 30 s later     | 4.5–5 min, the default ¹⁷               |
+| sqlane            | — not configurable                                                                          | 4 min lease, found within 30 s, run again 30 s later     | 4.5–5 min, the default[^17]             |
 | BullMQ            | `lockDuration`, `stalledInterval`                                                           | 30 s, checked every 30 s                                 | 2 s                                     |
 | pg-boss           | `expireInSeconds`, or `heartbeatSeconds` (10 s or more), per queue or job                   | 15 min                                                   | 2.5 s, `expireInSeconds: 2`             |
 | Graphile Worker   | — not configurable (Graphile Worker Pro only)                                               | 4 h                                                      | not within 70 s                         |
@@ -99,52 +119,64 @@ How long until another worker runs the job of a crashed worker.
 | Sidequest         | `releaseStaleJobsMaxStaleMs`, `releaseStaleJobsIntervalMin`                                 | stale after 10 min, checked every 60 min                 | within a minute (1 min minimum)         |
 | Izi Queue         | `LifelinePlugin` `rescueAfter`; a node is presumed dead after 4 missed `heartbeatInterval`s | 300 s; a node is dead after 60 s at least                | 60 s, `rescueAfter: 10 s` (its minimum) |
 
-17. Not configurable. The check ran with an undocumented, test-only lease of 3 s, and took 34 s.
+[^17]: Not configurable. The check ran with an undocumented, test-only lease of 3 s, and took 34 s.
 
 ## Cron
 
 What a user of each library's schedules sees: where they're defined, what happens to runs missed while no worker
 was up, and whether several instances add one job per scheduled time.
 
-| Library           | Defined in           | Missed runs, by default                      | Missed-run option                              | One job per time, several instances | Time zones                             | Interval schedules    | Finest cron unit |
-| ----------------- | -------------------- | -------------------------------------------- | ---------------------------------------------- | ----------------------------------- | -------------------------------------- | --------------------- | ---------------- |
-| sqlane            | Code and database ¹⁸ | The latest one runs once ¹⁹                  | `catchUp`: `latest`, `none`                    | ✅                                  | `timeZone`, default UTC                | `every`, 1 s to 1 day | Minute           |
-| BullMQ            | Database (Redis)     | The next one runs late, once; others skipped | ❌                                             | ✅                                  | `tz`, default the process's zone       | `every`               | Second           |
-| pg-boss           | Database             | Skipped                                      | `missed`: `skip`, `once`                       | ✅                                  | `tz`, default UTC                      | 🟠 ²⁰                 | Minute ²⁰        |
-| Graphile Worker   | Code                 | Skipped                                      | `backfillPeriod`: every missed run in a window | ✅ ²¹                               | ❌ UTC only                            | ❌                    | Minute           |
-| Boring Node Queue | Database             | The next one runs late, once; others skipped | ❌                                             | ✅                                  | `.timezone()`, default UTC             | `.every()` ²²         | Second ²³        |
-| River             | Code, in memory      | Skipped                                      | ❌                                             | 🟠 ²⁴                               | `timeZone`, default the process's zone | `every`, `@every`     | Minute           |
-| Sidequest         | Code, in memory      | Skipped                                      | ❌                                             | ❌ ²⁵                               | `timezone`, default the process's zone | ❌                    | Second           |
-| Izi Queue         | Code                 | Skipped ²⁶                                   | ❌ ²⁶                                          | ✅                                  | `timezone`, default UTC                | ❌                    | Minute           |
+| Library           | Defined in             | Missed runs, by default                      | Missed-run option                              | One job per time, several instances | Time zones                             | Interval schedules    | Finest cron unit |
+| ----------------- | ---------------------- | -------------------------------------------- | ---------------------------------------------- | ----------------------------------- | -------------------------------------- | --------------------- | ---------------- |
+| sqlane            | Code and database[^18] | The latest one runs once[^19]                | `catchUp`: `latest`, `none`                    | ✅                                  | `timeZone`, default UTC                | `every`, 1 s to 1 day | Minute           |
+| BullMQ            | Database (Redis)       | The next one runs late, once; others skipped | ❌                                             | ✅                                  | `tz`, default the process's zone       | `every`               | Second           |
+| pg-boss           | Database               | Skipped                                      | `missed`: `skip`, `once`                       | ✅                                  | `tz`, default UTC                      | 🟠[^20]               | Minute[^20]      |
+| Graphile Worker   | Code                   | Skipped                                      | `backfillPeriod`: every missed run in a window | ✅[^21]                             | ❌ UTC only                            | ❌                    | Minute           |
+| Boring Node Queue | Database               | The next one runs late, once; others skipped | ❌                                             | ✅                                  | `.timezone()`, default UTC             | `.every()`[^22]       | Second[^23]      |
+| River             | Code, in memory        | Skipped                                      | ❌                                             | 🟠[^24]                             | `timeZone`, default the process's zone | `every`, `@every`     | Minute           |
+| Sidequest         | Code, in memory        | Skipped                                      | ❌                                             | ❌[^25]                             | `timezone`, default the process's zone | ❌                    | Second           |
+| Izi Queue         | Code                   | Skipped[^26]                                 | ❌[^26]                                        | ✅                                  | `timezone`, default UTC                | ❌                    | Minute           |
 
-18. In code (`defineSchedule`), or written by the app at run time in its own transactions (`sqlane.schedules.create`),
+[^18]:
+    In code (`defineSchedule`), or written by the app at run time in its own transactions (`sqlane.schedules.create`),
     with labels, pauses and the health of each schedule.
-19. If it is at most 1 day old.
-20. No interval option; an RRULE such as `FREQ=MINUTELY;INTERVAL=5` does it. A 6-field cron is accepted, but adds at
+
+[^19]: If it is at most 1 day old.
+
+[^20]:
+    No interval option; an RRULE such as `FREQ=MINUTELY;INTERVAL=5` does it. A 6-field cron is accepted, but adds at
     most one job per minute.
-21. If every worker has the same crontab.
-22. Counted from when a worker claims the schedule, not aligned to the clock.
-23. Accepted by its cron parser, but not documented.
-24. Only the leader adds the jobs; its docs warn of duplicates after a leadership change and suggest `unique`.
-25. Every process that registers a schedule enqueues every run. Registering it in one process gives one job per time,
+
+[^21]: If every worker has the same crontab.
+
+[^22]: Counted from when a worker claims the schedule, not aligned to the clock.
+
+[^23]: Accepted by its cron parser, but not documented.
+
+[^24]: Only the leader adds the jobs; its docs warn of duplicates after a leadership change and suggest `unique`.
+
+[^25]:
+    Every process that registers a schedule enqueues every run. Registering it in one process gives one job per time,
     with no failover. `unique({ period })`, which its docs recommend for several instances, rejects every run after
     the first: `schedule()` computes the unique key once, at registration.
-26. A new leader starts from its current minute. `maxCatchUpMinutes` (default 5) only covers a late tick of a running
+
+[^26]:
+    A new leader starts from its current minute. `maxCatchUpMinutes` (default 5) only covers a late tick of a running
     leader.
 
 ## Rate limits
 
 How each library limits the starts of jobs per period, from its documentation and source; not checked by running it.
-River has no rate limit; Boring Node Queue, Sidequest and Izi Queue only throttle at enqueue ¹³.
+River has no rate limit; Boring Node Queue, Sidequest and Izi Queue only throttle at enqueue[^13].
 
 | Library         | Scope                                                                   | Per key                                     | Algorithm                                              | Over the limit                                                         | On a 429 from the handler                                                                    |
 | --------------- | ----------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | sqlane          | The cluster (`globalRateLimits`), or each process (`localRateLimits`)   | ✅ up to 10 keys per job, with a cost each  | GCRA: `max` per `per`, spread, with a `burst`          | Blocked out of the due jobs, FIFO per key, no attempt used             | `RateLimitedError`: pauses the key for every job, no attempt used                            |
-| BullMQ          | A queue, in the cluster (`limiter` on the worker, `setGlobalRateLimit`) | ❌ ²⁷                                       | Fixed window: up to `2 × max` across a window boundary | Stays waiting; the worker waits for the window to end; no attempt used | `queue.rateLimit(ms)` and `Worker.RateLimitError()`: pauses the whole queue, no attempt used |
-| pg-boss         | At enqueue only ¹³                                                      | 🟠 `singletonKey`: one job per key and slot | Fixed time slots, a unique index                       | Not added (`send` returns `null`), or added for the next slot          | ❌                                                                                           |
-| Graphile Worker | Not built in ¹⁴                                                         | 🟠 flags, with that package                 | Leaky bucket in Redis, with that package               | Not fetched, no attempt used                                           | ❌ a thrown error retries after the backoff and uses an attempt                              |
+| BullMQ          | A queue, in the cluster (`limiter` on the worker, `setGlobalRateLimit`) | ❌[^27]                                     | Fixed window: up to `2 × max` across a window boundary | Stays waiting; the worker waits for the window to end; no attempt used | `queue.rateLimit(ms)` and `Worker.RateLimitError()`: pauses the whole queue, no attempt used |
+| pg-boss         | At enqueue only[^13]                                                    | 🟠 `singletonKey`: one job per key and slot | Fixed time slots, a unique index                       | Not added (`send` returns `null`), or added for the next slot          | ❌                                                                                           |
+| Graphile Worker | Not built in[^14]                                                       | 🟠 flags, with that package                 | Leaky bucket in Redis, with that package               | Not fetched, no attempt used                                           | ❌ a thrown error retries after the backoff and uses an attempt                              |
 
-27. Its per-key `groupKey` was removed in BullMQ 3.0; per-group limits are in BullMQ Pro.
+[^27]: Its per-key `groupKey` was removed in BullMQ 3.0; per-group limits are in BullMQ Pro.
 
 ## Versions
 
