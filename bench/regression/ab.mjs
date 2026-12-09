@@ -4,8 +4,8 @@
 // defaults: the PG_BIN, MYSQL_BIN and MARIADB_BIN variables, else Homebrew's), in nine scenarios under steady load.
 // Each scenario runs its sqlane processes (app.mjs) on a fresh database, and measures a window: the CPU instructions
 // per operation of these processes and of the database server (with its descendants), and the statements per operation
-// (the server's statistics, db_stats.mjs). A scenario of a feature that the baseline lacks (`global_rate_limits`
-// against a ref without `defineRateLimit`, `reply` against one without replies) is skipped: n/a, not a failure.
+// (the server's statistics, db_stats.mjs). The ref is v12.0.0 or later. A scenario that needs an export the baseline
+// lacks (its `requires`: a feature newer than the ref) is skipped: n/a, not a failure.
 //
 // `--ref .`: the baseline is the working tree itself, without git (a copy with no .git, as on the Linux machine of the
 // published numbers: `bench/run_linux.sh regression --ref . --save bench/regression/results.json`). Every verdict
@@ -215,7 +215,6 @@ const SCENARIOS = [
         ],
         per: 'completed',
         align: 'poll',
-        requires: 'defineRateLimit',
     },
     {
         // The `run` of a job with a reply address: its end adds a reply job, which the worker runs too. Per reply job
@@ -229,8 +228,6 @@ const SCENARIOS = [
         ],
         per: 'replied',
         align: 'poll',
-        // The export that the replies need
-        requires: 'JobRemovedError',
     },
     {
         name: 'contention',
@@ -239,7 +236,6 @@ const SCENARIOS = [
         processes: traceProcesses('realistic', true),
         per: 'completed',
         align: 'poll',
-        requires: 'defineRateLimit',
         trace: { profile: 'realistic', limits: true },
         warmupS: 30,
         windowS: 60,
@@ -264,7 +260,6 @@ const SCENARIOS = [
         processes: traceProcesses('stress', true),
         per: 'completed',
         align: 'poll',
-        requires: 'defineRateLimit',
         trace: { profile: 'stress', limits: true },
         warmupS: 30,
         windowS: 60,

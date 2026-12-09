@@ -37,10 +37,10 @@ the snapshot: `pnpm bench:statements:update` runs each scenario 10 times and kee
 
 **`pnpm bench:regression`** runs the same hot paths under steady load in separate processes (`bench/regression/app.mjs`), on
 PostgreSQL, MySQL and MariaDB from binaries, for the working tree and a baseline (`--ref main`, the default; `--ref .`:
-the working tree itself). Per operation it reports the CPU instructions of the sqlane processes and the database
+the working tree itself; a ref is `v12.0.0` or later). Per operation it reports the CPU instructions of the sqlane processes and the database
 server, and the statements. A difference beyond ±5% in instructions or ±3% in statements reruns that pair once, and only
-a confirmed slowdown fails. A scenario that the baseline cannot run, `global_rate_limits` against a ref without
-`defineRateLimit` or `reply` against a ref without `JobRemovedError`, shows n/a and does not fail. Each run starts on a fresh database; after its setup, the server
+a confirmed slowdown fails. A scenario that needs an export the baseline lacks (its `requires` in `ab.mjs`: a feature
+newer than the ref) shows n/a and does not fail. Each run starts on a fresh database; after its setup, the server
 restarts cleanly (InnoDB with a slow shutdown), so no background work of the migrations falls in the window.
 Before the window, the sqlane processes run a minor GC, so a GC in the window comes from its own allocations, not from
 a start-up that differs between the versions. `--db`, `--scenario` and `--window` narrow a run; `--save <file>` writes the numbers.

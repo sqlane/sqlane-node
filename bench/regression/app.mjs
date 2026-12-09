@@ -1,6 +1,6 @@
 // One process of the A/B benchmark (ab.mjs), forked with an IPC channel: `--role setup`, `producer`, `worker` or
 // `scheduler`. It loads sqlane from `--src`, a source tree: the working tree, or a baseline that ab.mjs extracts from
-// a git ref, with the drivers of this checkout. Only the public API that the baselines have too.
+// a git ref (v12.0.0 or later), with the drivers of this checkout. Only the public API that the baselines have too.
 //
 // Messages from ab.mjs: `pause` (a producer finishes its operation and starts no other one), `collect` (a scavenge),
 // `resume`, `counts`, `runs` and `stop`; each gets a reply with the same `id` and the counts of this process since its
@@ -12,7 +12,7 @@
 // a histogram of the latencies from the enqueue to the first start (in its counts: `latency_<bucket>`), and the job,
 // the start and the end of each run, which `runs` returns once, after the window: no message per job.
 //
-// `--replies` (from 11.0): the producer enqueues each job with a reply address on the lane `replies`, and the worker
+// `--replies`: the producer enqueues each job with a reply address on the lane `replies`, and the worker
 // handles that lane too; its completed jobs count as `replied`.
 import { createSocket } from 'node:dgram';
 import { createRequire } from 'node:module';
@@ -75,15 +75,10 @@ const rateLimitKeyCount = Number(args['rate-limit-keys']);
 // The drivers of this checkout, sqlane of the source tree
 const require = createRequire(join(src, 'package.json'));
 const lib = await import(join(src, 'src/index.js'));
-const { createSqlane, defineConcurrencyLimit, defineRateLimit, RateLimitedError, RetryJobError } = lib;
-// The names of the version of `--src`: lanes from 9.0, job definitions before
-const defineLane = lib.defineLane ?? lib.defineJob;
-const definitionsOption = lib.defineLane ? 'lanes' : 'jobs';
-// The runner of 10.0 (`createRunner`), with handlers and schedules to mount; the worker methods of the instance before
-const createRunner = lib.createRunner ?? null;
-// 12.0: the setup calls take one object (`createRunner({ sqlane })`, `defineHandler({ lane, handler })`,
-// `defineSchedule({ lane, … })`); the same release renamed `defineScheduleFiring`, which tells the versions apart
-const v12Setup = 'defineDatabaseScheduleFiring' in lib;
+const {
+    createRunner, createSqlane, defineConcurrencyLimit, defineHandler, defineLane, defineRateLimit, defineSchedule,
+    RateLimitedError,
+} = lib;
 const names = Array.from({ length: Number(args.names) }, (_, index) => `job_${String(index).padStart(4, '0')}`);
 const trace = args.trace
     ? generateTrace({ profile: args.trace, seed: Number(args.seed), seconds: Number(args['trace-seconds']) })
@@ -148,8 +143,8 @@ async function connect() {
 }
 
 const { pool, adapter, hint } = await connect();
-// With --limit-keys: one key of a global limit of 1 per job, `account:<index mod limit-keys>`; a mutex key before 6.0
-const account = defineConcurrencyLimit?.({ name: 'account', max: 1 });
+// With --limit-keys: one key of a global limit of 1 per job, `account:<index mod limit-keys>`
+const account = defineConcurrencyLimit({ name: 'account', max: 1 });
 /**
  * @param {number} index
  * @returns {string} The key of the job.
@@ -161,13 +156,9 @@ const keyOf = index => String(index % limitKeyCount);
  */
 const limitKeyOf = ({ payload }) => account.key(keyOf(payload.index));
 /** @type {Record<string, unknown>} */
-const limits = account
-    ? { globalConcurrencyLimits: (/** @type {{ payload: { index: number } }} */ context) => [limitKeyOf(context)] }
-    : { mutexKeys: (/** @type {{ index: number }} */ payload) => [`account:${keyOf(payload.index)}`] };
-
-if (rateLimitKeyCount > 0 && !defineRateLimit) {
-    throw new Error(`--rate-limit-keys: the sqlane of ${src} has no defineRateLimit`);
-}
+const limits = {
+    globalConcurrencyLimits: (/** @type {{ payload: { index: number } }} */ context) => [limitKeyOf(context)],
+};
 
 // With --rate-limit-keys: one key of a global rate limit of 1/s per job, `<index mod rate-limit-keys>`
 const api = rateLimitKeyCount > 0 ? defineRateLimit({ name: 'api', max: 1, per: '1s' }) : null;
@@ -218,10 +209,6 @@ function keyed(limit, settings, payload) {
  * @returns {any[]}
  */
 function traceDefinitions(traced) {
-    if (args['trace-limits'] && !defineRateLimit) {
-        throw new Error(`--trace-limits: the sqlane of ${src} has no defineRateLimit`);
-    }
-
     const concurrency = traced.limits.concurrency.map(({ name, max }) => defineConcurrencyLimit({ name, max }));
     const rate = traced.limits.rate.map(({ name, max, perMs, burst }) => defineRateLimit({
         name, max, per: perMs, burst,
@@ -243,36 +230,9 @@ function traceDefinitions(traced) {
     }));
 }
 
-/**
- * The instance, with its cap as the version of `--src` names it: on the runner from 10.0, `localMaxConcurrency` from
- * 6.0, `maxConcurrency` in 5.x, `concurrency` before.
- * @param {Record<string, unknown>} options
- * @returns {any}
- */
-function createInstance(options) {
-    const max = Number(args.cap);
-
-    if (createRunner) {
-        const { [definitionsOption]: _definitions, ...rest } = options;
-
-        return createSqlane(rest);
-    }
-
-    for (const cap of ['localMaxConcurrency', 'maxConcurrency']) {
-        try {
-            return createSqlane({ ...options, [cap]: max });
-        } catch {
-            // An older version: the next name
-        }
-    }
-
-    return createSqlane({ ...options, concurrency: max });
-}
-
-const sqlane = createInstance({
+const sqlane = createSqlane({
     adapter,
     hint,
-    [definitionsOption]: definitions,
     onEvent: (/** @type {{ type: string, lane?: string }} */ event) => {
         if (event.type === 'completed') {
             counts.completed++;
@@ -298,51 +258,10 @@ const sqlane = createInstance({
     },
 });
 
-/**
- * The runner of a worker or a scheduler of 10.0; before, the instance runs them.
- * @returns {any}
- */
-function runnerOfRole() {
-    if (!createRunner || (role !== 'worker' && role !== 'scheduler')) {
-        return null;
-    }
-
-    const options = { localMaxConcurrency: Number(args.cap) };
-
-    return v12Setup ? createRunner({ sqlane, ...options }) : createRunner(sqlane, options);
-}
-
-const runner = runnerOfRole();
-
-/**
- * Enqueues one job: one object since 12.0, `(connection, lane, payload, options)` in a baseline ref before it. 12.0's
- * enqueue declares one parameter, 11.x's four.
- * @param {{ connection: any, lane: any, payload: unknown } & Record<string, unknown>} params
- * @returns {Promise<any>}
- */
-function enqueueJob(params) {
-    if (sqlane.enqueue.length <= 1) {
-        return sqlane.enqueue(params);
-    }
-
-    const { connection, lane, payload, ...options } = params;
-
-    return sqlane.enqueue(connection, lane, payload, options);
-}
-
-/**
- * Enqueues jobs of one lane: one object with `jobs` since 12.0, `(connection, lane, items)` with
- * `{ payload, options }` items in a baseline ref before it.
- * @param {{ connection: any, lane: any, jobs: ({ payload: unknown } & Record<string, unknown>)[] }} params
- * @returns {Promise<any[]>}
- */
-function enqueueJobs({ connection, lane, jobs }) {
-    if (sqlane.enqueueMany.length <= 1) {
-        return sqlane.enqueueMany({ connection, lane, jobs });
-    }
-
-    return sqlane.enqueueMany(connection, lane, jobs.map(({ payload, ...options }) => ({ payload, options })));
-}
+// The runner of a worker or a scheduler
+const runner = role === 'worker' || role === 'scheduler'
+    ? createRunner({ sqlane, localMaxConcurrency: Number(args.cap) })
+    : null;
 
 /**
  * Most jobs go to the 10 hot names, every 10th to one of the others.
@@ -373,10 +292,10 @@ async function operation(index, batch) {
                 payload: { index: (index * batch) + offset },
             }));
 
-            await enqueueJobs({ connection: pool, lane: definition, jobs: items });
+            await sqlane.enqueueMany({ connection: pool, lane: definition, jobs: items });
             counts.jobs += batch;
         } else if (replyLane) {
-            await enqueueJob({
+            await sqlane.enqueue({
                 connection: pool,
                 lane: definition,
                 payload: { index },
@@ -384,7 +303,7 @@ async function operation(index, batch) {
             });
             counts.jobs++;
         } else {
-            await enqueueJob({ connection: pool, lane: definition, payload: { index } });
+            await sqlane.enqueue({ connection: pool, lane: definition, payload: { index } });
             counts.jobs++;
         }
 
@@ -483,7 +402,7 @@ const replayProducer = {
             const job = jobs[index];
             const enqueue = (async () => {
                 try {
-                    await enqueueJob({ connection: pool, lane: definitions[job.name], payload: job.payload });
+                    await sqlane.enqueue({ connection: pool, lane: definitions[job.name], payload: job.payload });
                     counts.jobs++;
                     counts.ops++;
                 } catch (error) {
@@ -517,13 +436,13 @@ const latencies = new Map();
  * A job that throws once fails its first attempt. A rate-limited job throws a RateLimitedError (on its rate limits:
  * with `--trace-limits`, it waits without using an attempt; without, it is retried after it, with an attempt) when it
  * starts within RETRY_AFTER_MS of its enqueue: so once, wherever it runs again.
- * @param {{ payload: import('./trace.mjs').Payload, job: { attempt: number, enqueuedAt?: Date } }} context
+ * @param {{ payload: import('./trace.mjs').Payload, job: { attempt: number, enqueuedAt: Date } }} context
  * @returns {Promise<void>}
  */
 async function runTraceJob({ payload, job }) {
     const startedAt = Date.now();
     const traced = /** @type {import('./trace.mjs').Trace} */ (trace).jobs[payload.i];
-    const enqueuedAt = job.enqueuedAt?.getTime() ?? Number.NaN;
+    const enqueuedAt = job.enqueuedAt.getTime();
     const sinceEnqueue = startedAt - enqueuedAt;
     const rerun = traced.outcome === OUTCOME.rateLimited && sinceEnqueue >= RETRY_AFTER_MS;
     const run = runs.index.push(payload.i) - 1;
@@ -549,11 +468,7 @@ async function runTraceJob({ payload, job }) {
     }
 
     if (traced.outcome === OUTCOME.rateLimited && !rerun) {
-        if (RateLimitedError) {
-            throw new RateLimitedError({ retryAfter: RETRY_AFTER_MS });
-        }
-
-        throw RetryJobError ? new RetryJobError('The trace: rate limited', { delay: RETRY_AFTER_MS }) : new Error('429');
+        throw new RateLimitedError({ retryAfter: RETRY_AFTER_MS });
     }
 }
 
@@ -576,37 +491,14 @@ if (role === 'setup') {
 } else if (role === 'worker') {
     const handler = trace ? runTraceJob : async () => {};
 
-    if (runner) {
-        runner.mount([...definitions, ...replyLane ? [replyLane] : []].map(definition => (v12Setup
-            ? lib.defineHandler({ lane: definition, handler })
-            : lib.defineHandler(definition, handler))));
-        await runner.start();
-    } else {
-        for (const definition of definitions) {
-            // `lanes.add` from 9.0, `handle` before
-            (sqlane.lanes?.add ?? sqlane.handle)(definition, handler);
-        }
-
-        await sqlane.start();
-    }
+    runner.mount([...definitions, ...replyLane ? [replyLane] : []].map(lane => defineHandler({ lane, handler })));
+    await runner.start();
 } else if (role === 'scheduler') {
-    // The schedules of all names, no handler; a key: the schedules of 10.0 have one
-    if (runner) {
-        // 11.0 (with nextScheduledTimes): a timing; before, `every` at the top
-        const every = String(args.every);
-        const options = lib.nextScheduledTimes ? { key: 's', timing: { every } } : { key: 's', every };
+    // The schedules of all names, no handler
+    const timing = { every: String(args.every) };
 
-        runner.mount(definitions.map(definition => (v12Setup
-            ? lib.defineSchedule({ lane: definition, payload: {}, ...options })
-            : lib.defineSchedule(definition, options))));
-        await runner.start();
-    } else {
-        for (const definition of definitions) {
-            sqlane.schedule(definition, { key: 's', every: String(args.every) });
-        }
-
-        await sqlane.start();
-    }
+    runner.mount(definitions.map(lane => defineSchedule({ lane, key: 's', timing, payload: {} })));
+    await runner.start();
 } else if (role === 'producer') {
     producerDone = producer.run();
 } else {

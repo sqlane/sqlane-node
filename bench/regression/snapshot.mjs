@@ -12,7 +12,7 @@ import { createPool } from 'mysql2/promise';
 import { Pool } from 'pg';
 import { TEST_DATABASES } from '../../test/support/databases.js';
 import { statsServer } from '../lib/db_stats.mjs';
-import { SCENARIOS, runnerOf } from './scenarios.mjs';
+import { SCENARIOS } from './scenarios.mjs';
 
 const HERE = import.meta.dirname;
 const SNAPSHOT = join(HERE, 'snapshot.json');
@@ -103,9 +103,6 @@ async function runScenario(database, stats, scenario) {
             lib,
             pool,
             create: options => lib.createSqlane({ adapter, ...options }),
-            createRunner: (/** @type {any} */ sqlane, /** @type {Record<string, unknown> | undefined} */ options) => (
-                runnerOf(lib, sqlane, options)
-            ),
             measure: async (func) => {
                 await stats.reset(name);
                 await func();

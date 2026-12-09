@@ -10,11 +10,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 /**
  * @typedef {object} Context
  * @property {any} lib The module of sqlane: `createSqlane`, `createRunner`, `defineLane`, `defineHandler`,
- *     `defineSchedule`, `defineDatabaseScheduleFiring` (`defineScheduleFiring` before 12.0).
+ *     `defineSchedule`, `defineDatabaseScheduleFiring`.
  * @property {(options?: Record<string, unknown>) => any} create A sqlane instance on the scenario's database, with
  *     these options on top of its adapter.
- * @property {(sqlane: any, options?: Record<string, unknown>) => any} createRunner The runner of an instance:
- *     `createRunner` of the same source tree, called through {@link runnerOf}.
  * @property {any} pool The pool of the scenario's database, for `enqueue`.
  * @property {(func: () => Promise<void>) => Promise<StatementStats>} measure Clears the statistics, runs `func`, and
  *     reads them.
@@ -52,121 +50,12 @@ function definitions(lib, count, options = {}) {
 }
 
 /**
- * Enqueues one job: one object since 12.0, `(connection, lane, payload, options)` in a baseline ref before it. 12.0's
- * enqueue declares one parameter, 11.x's four.
- * @param {any} sqlane
- * @param {{ connection: any, lane: any, payload: unknown } & Record<string, unknown>} params
- * @returns {Promise<any>}
- */
-function enqueue(sqlane, params) {
-    if (sqlane.enqueue.length <= 1) {
-        return sqlane.enqueue(params);
-    }
-
-    const { connection, lane, payload, ...options } = params;
-
-    return sqlane.enqueue(connection, lane, payload, options);
-}
-
-/**
- * Enqueues jobs of one lane: one object with `jobs` since 12.0, `(connection, lane, items)` with
- * `{ payload, options }` items in a baseline ref before it.
- * @param {any} sqlane
- * @param {{ connection: any, lane: any, jobs: ({ payload: unknown } & Record<string, unknown>)[] }} params
- * @returns {Promise<any[]>}
- */
-function enqueueMany(sqlane, { connection, lane, jobs }) {
-    if (sqlane.enqueueMany.length <= 1) {
-        return sqlane.enqueueMany({ connection, lane, jobs });
-    }
-
-    return sqlane.enqueueMany(connection, lane, jobs.map(({ payload, ...options }) => ({ payload, options })));
-}
-
-/**
- * Pauses a lane in every process, on the pool: one object with the connection since 11.0, `(lane, options)` in a
- * baseline ref before it, which rejects the object with an `InvalidOptionsError`.
- * @param {any} sqlane
- * @param {any} pool
- * @param {any} lane
- * @returns {Promise<void>}
- */
-async function pauseGlobally(sqlane, pool, lane) {
-    try {
-        await sqlane.lanes.pauseGlobally({ connection: pool, lane });
-    } catch (error) {
-        if (/** @type {any} */ (error)?.name !== 'InvalidOptionsError') {
-            throw error;
-        }
-
-        await sqlane.lanes.pauseGlobally(lane, { connection: pool });
-    }
-}
-
-/**
- * 12.0's setup calls take one object; the same release renamed `defineScheduleFiring`, which tells the versions apart.
- * @param {any} lib
- * @returns {boolean}
- */
-function v12Setup(lib) {
-    return 'defineDatabaseScheduleFiring' in lib;
-}
-
-/**
- * The runner of an instance: `createRunner({ sqlane, ...options })` since 12.0, `(sqlane, options)` before.
- * @param {any} lib
- * @param {any} sqlane
- * @param {Record<string, unknown>} [options]
- * @returns {any}
- */
-export function runnerOf(lib, sqlane, options = {}) {
-    return v12Setup(lib) ? lib.createRunner({ sqlane, ...options }) : lib.createRunner(sqlane, options);
-}
-
-/**
- * A handler of a lane: `defineHandler({ lane, handler, ...settings })` since 12.0, `(lane, fn, settings)` before.
- * @param {any} lib
- * @param {any} lane
- * @param {(context: any) => unknown} handler
- * @param {Record<string, unknown>} [settings]
- * @returns {any}
- */
-function handlerOf(lib, lane, handler, settings) {
-    return v12Setup(lib)
-        ? lib.defineHandler({ lane, handler, ...settings })
-        : lib.defineHandler(lane, handler, settings);
-}
-
-/**
- * A code-defined schedule: `defineSchedule({ lane, payload, ...options })` since 12.0 (`payload` required: `{}` when
- * the options have none), `(lane, options)` before.
- * @param {any} lib
- * @param {any} lane
- * @param {Record<string, unknown>} options
- * @returns {any}
- */
-function scheduleOf(lib, lane, options) {
-    return v12Setup(lib) ? lib.defineSchedule({ lane, payload: {}, ...options }) : lib.defineSchedule(lane, options);
-}
-
-/**
- * The firing of a lane's database-defined schedules: `defineDatabaseScheduleFiring({ lane })` since 12.0,
- * `defineScheduleFiring(lane)` before.
- * @param {any} lib
- * @param {any} lane
- * @returns {any}
- */
-function firingOf(lib, lane) {
-    return v12Setup(lib) ? lib.defineDatabaseScheduleFiring({ lane }) : lib.defineScheduleFiring(lane);
-}
-
-/**
  * @param {any} lib
  * @param {any} runner
  * @param {any[]} jobs
  */
 function handleAll(lib, runner, jobs) {
-    runner.mount(jobs.map(job => handlerOf(lib, job, async () => {})));
+    runner.mount(jobs.map(lane => lib.defineHandler({ lane, handler: async () => {} })));
 }
 
 /**
@@ -199,7 +88,7 @@ export const SCENARIOS = [
 
             const stats = await measure(async () => {
                 for (let index = 0; index < 100; index++) {
-                    await enqueue(sqlane, { connection: pool, lane: job, payload: { index } });
+                    await sqlane.enqueue({ connection: pool, lane: job, payload: { index } });
                 }
             });
 
@@ -221,7 +110,7 @@ export const SCENARIOS = [
                 for (let batch = 0; batch < 10; batch++) {
                     const items = Array.from({ length: 100 }, (_, index) => ({ payload: { batch, index } }));
 
-                    await enqueueMany(sqlane, { connection: pool, lane: job, jobs: items });
+                    await sqlane.enqueueMany({ connection: pool, lane: job, jobs: items });
                 }
             });
 
@@ -234,16 +123,16 @@ export const SCENARIOS = [
         name: 'run',
         unit: 'job claimed, run and completed, over 1000 added lanes',
         timing: ROUNDS,
-        async run({ lib, create, createRunner, pool, measure }) {
+        async run({ lib, create, pool, measure }) {
             const jobs = definitions(lib, NAMES);
             const sqlane = create();
-            const runner = createRunner(sqlane, { localMaxConcurrency: 1 });
+            const runner = lib.createRunner({ sqlane, localMaxConcurrency: 1 });
 
             handleAll(lib, runner, jobs);
             await sqlane.schema.migrate();
 
             for (let index = 0; index < JOBS; index++) {
-                await enqueue(sqlane, { connection: pool, lane: jobs[(index * 7) % NAMES], payload: { index } });
+                await sqlane.enqueue({ connection: pool, lane: jobs[(index * 7) % NAMES], payload: { index } });
             }
 
             const stats = await measure(async () => {
@@ -264,18 +153,18 @@ export const SCENARIOS = [
         unit: 'job claimed, run and completed, of one lane with 100 fair groups, one with half the jobs',
         // The probes of the lanes and of the groups: both read `delay_ms`
         timing: ROUNDS,
-        async run({ lib, create, createRunner, pool, measure }) {
+        async run({ lib, create, pool, measure }) {
             const convert = lib.defineLane({ name: 'convert', fairGroup: (/** @type {any} */ { payload }) => payload.group });
             const sqlane = create();
-            const runner = createRunner(sqlane, { localMaxConcurrency: 1 });
+            const runner = lib.createRunner({ sqlane, localMaxConcurrency: 1 });
 
-            runner.mount([handlerOf(lib, convert, async () => {})]);
+            runner.mount([lib.defineHandler({ lane: convert, handler: async () => {} })]);
             await sqlane.schema.migrate();
 
             for (let index = 0; index < JOBS; index++) {
                 const group = index % 2 ? 'big' : `g${String(index % 99).padStart(2, '0')}`;
 
-                await enqueue(sqlane, { connection: pool, lane: convert, payload: { group } });
+                await sqlane.enqueue({ connection: pool, lane: convert, payload: { group } });
             }
 
             const stats = await measure(async () => {
@@ -295,18 +184,18 @@ export const SCENARIOS = [
         name: 'reply',
         unit: 'job enqueued with `replyTo`, claimed, run and completed, and its reply job claimed, run and completed',
         timing: ROUNDS,
-        async run({ lib, create, createRunner, pool, measure }) {
+        async run({ lib, create, pool, measure }) {
             const convert = lib.defineLane({ name: 'convert' });
             const converted = lib.defineLane({ name: 'converted' });
             const sqlane = create();
-            const runner = createRunner(sqlane, { localMaxConcurrency: 1 });
+            const runner = lib.createRunner({ sqlane, localMaxConcurrency: 1 });
 
             handleAll(lib, runner, [convert, converted]);
             await sqlane.schema.migrate();
 
             const stats = await measure(async () => {
                 for (let index = 0; index < 100; index++) {
-                    await enqueue(sqlane, {
+                    await sqlane.enqueue({
                         connection: pool,
                         lane: convert,
                         payload: { index },
@@ -330,10 +219,10 @@ export const SCENARIOS = [
     {
         name: 'idle',
         unit: '`drain()` of 1000 added lanes with no job: its rounds until it finds none',
-        async run({ lib, create, createRunner, measure }) {
+        async run({ lib, create, measure }) {
             const jobs = definitions(lib, NAMES);
             const sqlane = create();
-            const runner = createRunner(sqlane);
+            const runner = lib.createRunner({ sqlane });
 
             handleAll(lib, runner, jobs);
             await sqlane.schema.migrate();
@@ -351,7 +240,7 @@ export const SCENARIOS = [
         name: 'global_limits',
         unit: 'job with 2 global limits (a key of 1 of 10, and one shared of 5), 100 jobs of 2 lanes',
         timing: ROUNDS,
-        async run({ lib, create, createRunner, pool, measure }) {
+        async run({ lib, create, pool, measure }) {
             const account = lib.defineConcurrencyLimit({ name: 'account', max: 1 });
             const accounts = lib.defineConcurrencyLimit({ name: 'accounts', max: 5 });
             const jobs = definitions(lib, 2, {
@@ -362,13 +251,13 @@ export const SCENARIOS = [
                 timeout: '1m',
             });
             const sqlane = create();
-            const runner = createRunner(sqlane, { localMaxConcurrency: 1 });
+            const runner = lib.createRunner({ sqlane, localMaxConcurrency: 1 });
 
             handleAll(lib, runner, jobs);
             await sqlane.schema.migrate();
 
             for (let index = 0; index < 100; index++) {
-                await enqueue(sqlane, { connection: pool, lane: jobs[index % 2], payload: { key: index % 10 } });
+                await sqlane.enqueue({ connection: pool, lane: jobs[index % 2], payload: { key: index % 10 } });
             }
 
             const stats = await measure(async () => {
@@ -388,7 +277,7 @@ export const SCENARIOS = [
         name: 'global_rate_limits',
         unit: 'job with a key of 1 of 10 of a global rate limit that none reaches, 100 jobs of 2 lanes',
         timing: ROUNDS,
-        async run({ lib, create, createRunner, pool, measure }) {
+        async run({ lib, create, pool, measure }) {
             // A burst of 1000 per key: the 10 starts of each key fit at once, so no job blocks and the counts are
             // the statements of the rate limit on each job, not of a timer
             const api = lib.defineRateLimit({ name: 'api', max: 1000, per: '1s', burst: 1000 });
@@ -397,13 +286,13 @@ export const SCENARIOS = [
                 timeout: '1m',
             });
             const sqlane = create();
-            const runner = createRunner(sqlane, { localMaxConcurrency: 1 });
+            const runner = lib.createRunner({ sqlane, localMaxConcurrency: 1 });
 
             handleAll(lib, runner, jobs);
             await sqlane.schema.migrate();
 
             for (let index = 0; index < 100; index++) {
-                await enqueue(sqlane, { connection: pool, lane: jobs[index % 2], payload: { key: index % 10 } });
+                await sqlane.enqueue({ connection: pool, lane: jobs[index % 2], payload: { key: index % 10 } });
             }
 
             const stats = await measure(async () => {
@@ -423,28 +312,28 @@ export const SCENARIOS = [
         name: 'paused_lane_blocked',
         unit: 'job of a lane that shares a global limit of 1 with a paused lane of 1000 blocked jobs, 100 jobs',
         timing: ROUNDS,
-        async run({ lib, create, createRunner, pool, measure }) {
+        async run({ lib, create, pool, measure }) {
             const shared = lib.defineConcurrencyLimit({ name: 'shared', max: 1 });
             const [running, paused] = definitions(lib, 2, {
                 globalConcurrencyLimits: () => [shared],
                 timeout: '1m',
             });
             const sqlane = create();
-            const runner = createRunner(sqlane, { localMaxConcurrency: 1 });
+            const runner = lib.createRunner({ sqlane, localMaxConcurrency: 1 });
 
             handleAll(lib, runner, [running, paused]);
             await sqlane.schema.migrate();
-            await pauseGlobally(sqlane, pool, paused);
+            await sqlane.lanes.pauseGlobally({ connection: pool, lane: paused });
             const items = Array.from({ length: 1000 }, (_, index) => ({ payload: { index } }));
 
-            await enqueueMany(sqlane, { connection: pool, lane: paused, jobs: items });
+            await sqlane.enqueueMany({ connection: pool, lane: paused, jobs: items });
             // Blocked on the key, as the claims left them before the pause: each unblock of the key reads past them.
             // The same SQL on every dialect, on the default prefix
             await pool.query(`UPDATE sqlane_jobs SET status = 'blocked', blocked_on = 'shared' WHERE lane = '${
                 paused.name}'`);
 
             for (let index = 0; index < 100; index++) {
-                await enqueue(sqlane, { connection: pool, lane: running, payload: { index } });
+                await sqlane.enqueue({ connection: pool, lane: running, payload: { index } });
             }
 
             const stats = await measure(async () => {
@@ -463,7 +352,7 @@ export const SCENARIOS = [
     {
         name: 'schedule',
         unit: 'slot of 1000 `every: \'10s\'` schedules, in one process that adds none of their lanes',
-        async run({ lib, create, createRunner, measure }) {
+        async run({ lib, create, measure }) {
             const jobs = definitions(lib, NAMES);
             let fired = 0;
             const sqlane = create({
@@ -479,12 +368,9 @@ export const SCENARIOS = [
                 },
             });
 
-            const runner = createRunner(sqlane);
+            const runner = lib.createRunner({ sqlane });
 
-            // 11.0 (with nextScheduledTimes): a timing; before, `every` at the top
-            const options = lib.nextScheduledTimes ? { key: 's', timing: { every: '10s' } } : { key: 's', every: '10s' };
-
-            runner.mount(jobs.map(job => scheduleOf(lib, job, options)));
+            runner.mount(jobs.map(lane => lib.defineSchedule({ lane, key: 's', timing: { every: '10s' }, payload: {} })));
             await sqlane.schema.migrate();
             await runner.start();
 
@@ -508,7 +394,7 @@ export const SCENARIOS = [
     {
         name: 'schedule_database',
         unit: 'time of 1000 database-defined `every: \'10s\'` schedules of one lane, fired by a defineDatabaseScheduleFiring',
-        async run({ lib, create, createRunner, pool, measure }) {
+        async run({ lib, create, pool, measure }) {
             const lane = lib.defineLane({ name: 'digest' });
             let fired = 0;
             const sqlane = create({
@@ -519,7 +405,7 @@ export const SCENARIOS = [
                     }
                 },
             });
-            const runner = createRunner(sqlane);
+            const runner = lib.createRunner({ sqlane });
 
             await sqlane.schema.migrate();
 
@@ -534,7 +420,7 @@ export const SCENARIOS = [
                 })),
             });
 
-            runner.mount([firingOf(lib, lane)]);
+            runner.mount([lib.defineDatabaseScheduleFiring({ lane })]);
             await runner.start();
 
             // The second time, from 2 s before it: the first one covers the lane
@@ -558,7 +444,7 @@ export const SCENARIOS = [
         unit: 'job of a scheduled time claimed, run and completed: 200 database-defined schedules of one lane, paused '
             + 'after their first time',
         timing: ROUNDS,
-        async run({ lib, create, createRunner, pool, measure }) {
+        async run({ lib, create, pool, measure }) {
             const lane = lib.defineLane({ name: 'digest' });
             let fired = 0;
             const firing = create({
@@ -572,13 +458,6 @@ export const SCENARIOS = [
 
             await firing.schema.migrate();
 
-            // Before 11.0: no database-defined schedules
-            if (!firing.schedules?.createMany) {
-                await firing.close();
-
-                return { operations: JOBS, stats: await measure(async () => {}) };
-            }
-
             await firing.schedules.createMany({
                 connection: pool,
                 schedules: Array.from({ length: JOBS }, (_, index) => ({
@@ -588,9 +467,9 @@ export const SCENARIOS = [
                     payload: { user: index },
                 })),
             });
-            const firingRunner = createRunner(firing);
+            const firingRunner = lib.createRunner({ sqlane: firing });
 
-            firingRunner.mount([firingOf(lib, lane)]);
+            firingRunner.mount([lib.defineDatabaseScheduleFiring({ lane })]);
             await firingRunner.start();
             await waitUntil(() => fired >= JOBS, 20_000, () => `schedule_end: ${fired} of ${JOBS} times fired`);
             // Their next times add no job: the window holds the jobs of the first one only
@@ -598,9 +477,9 @@ export const SCENARIOS = [
             await firing.close();
 
             const sqlane = create({ timings: QUIET });
-            const runner = createRunner(sqlane, { localMaxConcurrency: 1 });
+            const runner = lib.createRunner({ sqlane, localMaxConcurrency: 1 });
 
-            runner.mount([handlerOf(lib, lane, async () => {})]);
+            runner.mount([lib.defineHandler({ lane, handler: async () => {} })]);
 
             const stats = await measure(async () => {
                 const { completed } = await runner.drain({ timeout: '60s' });
@@ -620,7 +499,7 @@ export const SCENARIOS = [
         unit: 'read of a started runner with handlers of 1000 lanes and no database-defined schedule: one per poll',
         // The polls for due jobs: their count depends on timing
         timing: ROUNDS,
-        async run({ lib, create, createRunner, measure }) {
+        async run({ lib, create, measure }) {
             const jobs = definitions(lib, NAMES);
             let reads = 0;
             const sqlane = create({
@@ -629,7 +508,7 @@ export const SCENARIOS = [
                     reads++;
                 } } },
             });
-            const runner = createRunner(sqlane);
+            const runner = lib.createRunner({ sqlane });
 
             handleAll(lib, runner, jobs);
             await sqlane.schema.migrate();
