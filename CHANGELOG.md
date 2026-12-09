@@ -1,5 +1,11 @@
 # @sqlane/core
 
+## 12.0.2
+
+### Patch Changes
+
+- [#191](https://github.com/sqlane/sqlane-node/pull/191) [`d281034`](https://github.com/sqlane/sqlane-node/commit/d281034623b513fdf785e2b74ab21a8d3949557d) - The package's homepage on npm is the docs website, https://node.sqlane.com.
+
 ## 12.0.1
 
 ### Patch Changes
