@@ -9,7 +9,7 @@
 
 [![npm](https://img.shields.io/npm/v/@sqlane/core)](https://www.npmjs.com/package/@sqlane/core)
 [![CI](https://github.com/sqlane/sqlane-node/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sqlane/sqlane-node/actions/workflows/ci.yml)
-[![Node.js](https://img.shields.io/node/v/@sqlane/core)](https://node.sqlane.com/design#supported-versions)
+[![Node.js](https://img.shields.io/node/v/@sqlane/core)](https://node.sqlane.com/quick-start#requirements)
 [![License: MIT](https://img.shields.io/npm/l/@sqlane/core)](https://github.com/sqlane/sqlane-node/blob/main/LICENSE)
 
 **Background jobs that commit with your data.**
