@@ -105,6 +105,7 @@ test('missing anchors: a heading or an <a id> keeps an anchor; a missing id or p
         ['api.html', '<h3 id="sqlaneenqueue" tabindex="-1"></h3><p><a id="lease_lost"></a>lease_lost</p>'],
         ['migrations/12.html', '<h2 id="renamed"></h2>'],
         ['guides/index.html', '<h1 id="guides"></h1>'],
+        ['index.html', '<h2 id="status"></h2>'],
     ]);
 
     expect(missingAnchors(pages, [
@@ -112,6 +113,7 @@ test('missing anchors: a heading or an <a id> keeps an anchor; a missing id or p
         'api#lease_lost',
         'migrations/12#renamed',
         'guides#guides',
+        'index#status',
         'api#gone',
         'removed-page#anything',
     ])).toStrictEqual(['api#gone', 'removed-page#anything']);
@@ -120,6 +122,6 @@ test('missing anchors: a heading or an <a id> keeps an anchor; a missing id or p
 test('the keep-list of docs/check/anchors.txt: well formed, each entry once', () => {
     const anchors = parseAnchors(readFileSync(new URL('../docs/check/anchors.txt', import.meta.url), 'utf8'));
 
-    expect(anchors.filter(entry => !/^[a-z0-9/-]*#[^\s#]+$/u.test(entry))).toStrictEqual([]);
+    expect(anchors.filter(entry => !/^[a-z0-9/-]+#[^\s#]+$/u.test(entry))).toStrictEqual([]);
     expect(new Set(anchors).size).toBe(anchors.length);
 });

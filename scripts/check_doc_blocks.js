@@ -25,7 +25,7 @@
 // their blocks are not type-checked.
 // Usage: node scripts/check_doc_blocks.js [--fix]
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -34,6 +34,8 @@ const CACHE = join(ROOT, 'node_modules/.cache/sqlane/doc_blocks');
 const CHECK = 'docs/check';
 const FIXTURES = `${CHECK}/fixtures`;
 const PRELUDES = `${CHECK}/preludes`;
+/** The copy of docs/check/global.d.ts in CACHE */
+const GLOBAL = 'check/global.ts';
 export const WIDTH = 100;
 
 /**
@@ -425,7 +427,8 @@ export function showsThisMajor(file, major) {
 }
 
 /**
- * @param {string} output What tsc printed: `path(line,col): error TSxxxx: message`, and indented lines that go on.
+ * @param {string} output What tsc printed: `path(line,col): error TSxxxx: message`, `error TSxxxx: message` for an
+ *     error of no file, such as one of the tsconfig, and indented lines that go on.
  * @param {(path: string, line: number) => { file: string, line: number } | undefined} locate The Markdown line of a
  *     line of a generated file.
  * @returns {string[]} The errors, at the lines of the Markdown files.
@@ -441,6 +444,8 @@ export function mapErrors(output, locate) {
             const at = locate(resolve(ROOT, error.path), Number(error.line));
 
             errors.push(at ? `${at.file}:${at.line}: ${error.message}` : line);
+        } else if (/^error TS\d+:/u.test(line)) {
+            errors.push(line);
         } else if (line.trim() && errors.length > 0) {
             errors[errors.length - 1] += `\n${line}`;
         }
@@ -562,7 +567,7 @@ function checkEmbed(block, fix) {
 /**
  * @param {Map<string, string>} exports The module of each runtime export.
  * @param {Set<string>} classes The runtime exports that are classes: a type too.
- * @returns {string} A declaration file that puts in scope each runtime export, and each type of `@sqlane/core` with
+ * @returns {string} A module that puts in scope each runtime export, and each type of `@sqlane/core` with
  *     its type parameters, as the docs use them without an import.
  */
 export function exportsFile(exports, classes) {
@@ -635,9 +640,12 @@ async function main() {
 
     rmSync(CACHE, { recursive: true, force: true });
     mkdirSync(CACHE, { recursive: true });
-    writeFileSync(join(CACHE, 'exports.d.ts'), exportsFile(exports, classes));
+    // exports.ts and global.ts, not .d.ts: skipLibCheck, which the tsconfig of the repo sets, would hide their errors,
+    // and a name whose type is an error is `any`, which no block can misuse
+    writeFileSync(join(CACHE, 'exports.ts'), exportsFile(exports, classes));
     // A copy of docs/check: docs/ is a package of its own, where `@sqlane/core` does not resolve
     cpSync(join(ROOT, CHECK), join(CACHE, 'check'), { recursive: true });
+    renameSync(join(CACHE, 'check/global.d.ts'), join(CACHE, GLOBAL));
 
     for (const file of markdownFiles()) {
         const text = readFileSync(join(ROOT, file), 'utf8');
@@ -758,13 +766,15 @@ async function main() {
     const tsconfig = {
         extends: join(ROOT, 'tsconfig.json'),
         compilerOptions: { noEmit: true, allowJs: true, checkJs: true, types: ['node'] },
-        files: [join(CACHE, 'check/global.d.ts'), join(CACHE, 'exports.d.ts'), ...generated.keys()],
+        files: [join(CACHE, GLOBAL), join(CACHE, 'exports.ts'), ...generated.keys()],
         include: [],
     };
 
     writeFileSync(join(CACHE, 'tsconfig.json'), JSON.stringify(tsconfig, null, 4));
 
     let output = '';
+    /** @type {string | undefined} Why tsc failed: what it printed, or why it did not run */
+    let failure;
 
     try {
         execFileSync(join(ROOT, 'node_modules/.bin/tsc'), ['-p', join(CACHE, 'tsconfig.json'), '--pretty', 'false'], {
@@ -773,10 +783,13 @@ async function main() {
             stdio: ['ignore', 'pipe', 'pipe'],
         });
     } catch (error) {
-        output = /** @type {{ stdout?: string }} */ (error).stdout ?? String(error);
+        const { stdout, stderr } = /** @type {{ stdout?: string, stderr?: string }} */ (error);
+
+        output = stdout ?? '';
+        failure = [stdout, stderr].filter(text => text?.trim()).join('\n').trim() || String(error);
     }
 
-    problems.push(...mapErrors(output, (path, line) => {
+    const errors = mapErrors(output, (path, line) => {
         const source = generated.get(path);
 
         if (source) {
@@ -785,6 +798,10 @@ async function main() {
 
         // docs/check, or a copy of a fixture or a prelude in the folder of a page: reported once, at its own path
         const copy = relative(CACHE, path);
+
+        if (copy === GLOBAL) {
+            return { file: `${CHECK}/global.d.ts`, line };
+        }
 
         if (copy.startsWith('check/')) {
             return { file: `${CHECK}/${copy.slice('check/'.length)}`, line };
@@ -796,7 +813,10 @@ async function main() {
         const own = name && [FIXTURES, PRELUDES].find(dir => existsSync(join(ROOT, dir, name)));
 
         return own ? { file: `${own}/${name}`, line } : undefined;
-    }));
+    });
+
+    // A failure with no error of a file, such as a crash or a missing tsc, fails the check too
+    problems.push(...errors, ...(failure !== undefined && errors.length === 0 ? [`tsc failed: ${failure}`] : []));
 
     const unique = [...new Set(problems)];
 

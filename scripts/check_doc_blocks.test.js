@@ -253,11 +253,12 @@ test('fileNameOf: the title, or a first line that names the file', () => {
     expect(fileNameOf(['// Alerts of the app', 'const a = 1;'], undefined)).toBeUndefined();
 });
 
-test('mapErrors: each error at its Markdown line, with the lines that go on', () => {
+test('mapErrors: each error at its Markdown line, with the lines that go on; an error of no file as it is', () => {
     const output = [
         'node_modules/.cache/x/api/L10.ts(3,5): error TS2322: Type \'string\' is not assignable to type \'number\'.',
         '  The expected type comes from here.',
         'elsewhere.ts(1,1): error TS1005: \';\' expected.',
+        'error TS5083: Cannot read file \'tsconfig.json\'.',
     ].join('\n');
     const located = mapErrors(output, (path, line) => [{ file: 'docs/api.md', line: line + 9 }]
         .find(() => path.endsWith('L10.ts')));
@@ -266,5 +267,6 @@ test('mapErrors: each error at its Markdown line, with the lines that go on', ()
         'docs/api.md:12: error TS2322: Type \'string\' is not assignable to type \'number\'.\n'
         + '  The expected type comes from here.',
         'elsewhere.ts(1,1): error TS1005: \';\' expected.',
+        'error TS5083: Cannot read file \'tsconfig.json\'.',
     ]);
 });
