@@ -2,8 +2,8 @@
 
 Applies to `docs/api.md`. Every agent or human who edits it follows these rules.
 
-**Reader:** an app developer who uses `@sqlane/core`. They know JavaScript, TypeScript and SQL. They do not know how
-sqlane works inside, and they do not need to.
+**Reader:** an app developer who uses `@sqlane/core`, called the user. They know JavaScript, TypeScript and SQL. They do
+not know how sqlane works inside, and they do not need to.
 
 ## Rules
 
@@ -15,9 +15,10 @@ sqlane works inside, and they do not need to.
    migration applied. History, renames, upgrade steps and migration requirements go in `docs/migrations/<major>.md`
    and `CHANGELOG.md`.
 3. **Self-explaining terms.** Prefer words that explain themselves: "the time at which a job may start", not "due
-   time". When a term needs a definition, give it where the term first appears. The Glossary of `api.md` holds only
-   sqlane's own words that no plain phrase replaces, such as lane. Keep it as short as possible. Use each
-   term with one meaning, the same way every time.
+   time". When a term needs a definition, give it where the term first appears. The
+   [glossary](../learn/glossary.md) holds only sqlane's own words that no plain phrase replaces, such as lane. Keep it
+   as short as possible. Use each term with its glossary meaning, the same way every time, and never a word of its
+   "Not" column: `node scripts/check_terms.js` rejects those.
 4. **Fixed section template.** Each method's section has these parts, in this order, and skips the empty ones:
    one-sentence summary → signature → parameters table → return value → errors → notes → example.
 5. **One-sentence table cells.** Put longer explanations in the notes under the table.
@@ -33,12 +34,3 @@ sqlane works inside, and they do not need to.
    that the reader must not miss is a GitHub alert: `> [!NOTE]`, `> [!IMPORTANT]` or `> [!WARNING]`; both render it as
    a callout. A long aside goes in `<details>`. No VitePress containers (`:::`), includes, Vue or front matter: GitHub
    shows them as text.
-
-## General terms
-
-| Term            | Meaning                                      |
-| --------------- | -------------------------------------------- |
-| sqlane          | The library                                  |
-| sqlane instance | The object that `createSqlane` returns.      |
-| sqlane runner   | The object that `createRunner` returns.      |
-| user            | The reader: the developer who calls the API. |

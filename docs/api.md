@@ -39,16 +39,8 @@ await runner.start();
 
 ## Glossary
 
-sqlane's own words. Other terms are explained where they first appear.
-
-| Term       | Meaning                                                                                                                                     |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| sqlane     | The library. The object that `createSqlane` returns is the sqlane instance.                                                                 |
-| lane       | A named kind of job, such as `send_email`. All lanes share the same tables and the same workers.                                            |
-| local      | Counted or applied in one runner only, in memory: `localConcurrencyLimits`, `pauseLocally`.                                                 |
-| global     | Counted or applied by all processes, in the database: `globalConcurrencyLimits`, `pauseGlobally`.                                           |
-| stall      | A running job's process stops renewing its [lease](#stalls) (it exited or hung). The job becomes pending again, or fails after `maxStalls`. |
-| reply lane | A lane that gets a job when another job ends: the `replyTo.lane` of its enqueue. See [Replies and progress](#replies-and-progress).         |
+sqlane's own words, such as lane, limit key and slot, are in the [glossary](learn/glossary.md). Other terms are
+explained where they first appear.
 
 ## Durations
 
@@ -1470,7 +1462,7 @@ The new maximums stay: a later `'reset'` does not restore the enqueue's values.
 - A `completed` job is not retried, though it keeps its payload: ignored as `'status'`; see
   [`rerun`](#sqlanejobsrerun). A failed job without a payload is skipped, reported as `'no_payload'` with `jobIds`.
 - `finishedAt`, `expiresAt` and `blockedOn` become `null`; `lastError` stays until the next error.
-- `runAt` is now, or later while an earlier run still keeps a place in a global concurrency limit key (after a
+- `runAt` is now, or later while an earlier run still keeps a slot of a global concurrency limit key (after a
   [stall](#stalls) or a [release on close](#closing-a-runner)).
 - An earlier [failure job](#failedjobpayload) stays; a new final failure adds another. `retry` emits no event.
 
@@ -1496,7 +1488,7 @@ Parameters and result: see [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobs
   retention and global limits stay as stored.
 - `attemptsMade` and `stalls` go back to 0. `finishedAt`, `expiresAt` and `blockedOn` become `null`; `lastError` stays
   until the next error.
-- `runAt` is now, or later while an earlier run still keeps a place in a global concurrency limit key (after a
+- `runAt` is now, or later while an earlier run still keeps a slot of a global concurrency limit key (after a
   [stall](#stalls) or a [release on close](#closing-a-runner)).
 - A completed job without a payload is skipped, reported as `'no_payload'` with `jobIds`.
 - The job runs again with its lane's handler, so make handlers idempotent; see [Job lifecycle](#job-lifecycle).
@@ -1548,7 +1540,7 @@ Parameters and result: see [`retry`, `rerun`, `cancel` and `remove`](#sqlanejobs
 - Removing a job frees its dedupe key. Its reply address and progress go with it.
 - A `pending` or `blocked` job with a reply address replies an `error` with a `JobRemovedError` (message
   `'Removed by jobs.remove()'`). A `completed` or `failed` job does not reply.
-- A place that an earlier run still keeps in a global concurrency limit key stays until it frees.
+- An earlier run may still hold a slot of a global concurrency limit key: the slot stays until it frees.
 - `remove` emits no event, except for a refused reply.
 
 **Example**
@@ -1591,8 +1583,8 @@ sqlane.jobs.keyStats(params?: JobKeyStatsParams): Promise<JobKeyStatsResult>
 | `keys`      | `KeyStats[]` | The matching limit keys, worst first, at most `top`.                   |
 | `truncated` | `boolean`    | `true` when more limit keys matched than `top`; there is no next page. |
 
-**Concurrency entries.** A limit key has `max` places, each held while a job runs in it. After a [stall](#stalls) or
-a [release on close](#closing-a-runner), a place lingers a while, as the old handler may still run.
+**Concurrency entries.** A limit key has `max` slots, each held while a job runs in it. After a [stall](#stalls) or
+a [release on close](#closing-a-runner), a slot lingers a while, as the old handler may still run.
 
 | Field                | Type             | Description                                                                                     |
 | -------------------- | ---------------- | ----------------------------------------------------------------------------------------------- |
@@ -1600,12 +1592,12 @@ a [release on close](#closing-a-runner), a place lingers a while, as the old han
 | `limit`              | `string`         | The concurrency limit's name.                                                                   |
 | `key`                | `string \| null` | The limit key value, or `null` for the limit itself, as in `JobRecord.globalConcurrencyLimits`. |
 | `max`                | `number \| null` | The jobs that may run at once, or `null` when unknown.                                          |
-| `held`               | `number`         | Places held by running jobs.                                                                    |
-| `lingering`          | `number`         | Places that ended runs still keep.                                                              |
+| `held`               | `number`         | Slots held by running jobs.                                                                     |
+| `lingering`          | `number`         | Slots that ended runs still keep.                                                               |
 | `blocked`            | `number`         | Jobs blocked on this limit key, up to 1000.                                                     |
 | `blockedTruncated`   | `boolean`        | `true` when more than 1000 are blocked.                                                         |
 | `oldestBlockedAgeMs` | `number \| null` | Now minus the oldest blocked job's `runAt`; `null` when none.                                   |
-| `oldestHeldAgeMs`    | `number \| null` | Age of the oldest held or lingering place, from its run's `startedAt`; `null` when none.        |
+| `oldestHeldAgeMs`    | `number \| null` | Age of the oldest held or lingering slot, from its run's `startedAt`; `null` when none.         |
 
 **Rate entries.**
 
@@ -1638,10 +1630,10 @@ column or index of sqlane is missing.
 
 **Notes**
 
-- **Listed:** a concurrency limit key with blocked jobs or held or lingering places; a rate limit key with blocked
+- **Listed:** a concurrency limit key with blocked jobs or held or lingering slots; a rate limit key with blocked
   jobs. Never local limits.
 - **`'blocked'` order:** by `oldestBlockedAgeMs`, oldest first; limit keys without blocked jobs last.
-- **`'held'` order:** concurrency limit keys with held or lingering places, by `oldestHeldAgeMs`; then the other
+- **`'held'` order:** concurrency limit keys with held or lingering slots, by `oldestHeldAgeMs`; then the other
   concurrency limit keys; then rate limit keys, by `oldestBlockedAgeMs`.
 - **Ties** go by stored limit key, in byte order.
 - **`top` and `truncated`** count only the limit keys that match `limit` and `type`.
@@ -3141,9 +3133,9 @@ throw new RateLimitedError({ limit: githubApi.key(payload.tokenId), retryAfter: 
 On a global limit key the job becomes `blocked`; on a local limit, `pending`. Neither uses an attempt. See
 [How a handler ends](#how-a-handler-ends) for the options and other cases.
 
-**After a stall or a close.** A stalled run keeps its concurrency place for about one more lease; after
+**After a stall or a close.** A stalled run keeps its concurrency slot for about one more lease; after
 `runner.close({ mode: 'release' })`, until `exitsBy`. The next job of that limit key may wait. `jobs.keyStats` shows
-these places as `lingering`.
+these slots as `lingering`.
 
 **Example.** One sync per customer at a time, and at most 5000 GitHub calls per hour per token:
 

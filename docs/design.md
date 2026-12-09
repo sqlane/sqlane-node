@@ -42,26 +42,7 @@ MySQL also stands for MariaDB, except in [MariaDB](#mariadb), which lists the di
 
 ## Terms
 
-| Term                  | Meaning                                                                                                                                                                                                                                                           |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Job**               | One row: a payload, a state, attempts, a lease.                                                                                                                                                                                                                   |
-| **Lane**              | The jobs that share a name, e.g. `build_report`, with the default options of its definition. It is also the "queue": there is no separate queue. Lanes share the table and the workers, with fair sharing between them; a lane is not a priority.                 |
-| **Lane definition**   | The name and the options of a lane. Producers and workers import it.                                                                                                                                                                                              |
-| **Handler**           | How a process runs the jobs of a lane: its function and its local settings (`defineHandler`). Only runners mount handlers.                                                                                                                                        |
-| **Runner**            | The part of a process that runs jobs and fires schedules (`createRunner`). Producers have none.                                                                                                                                                                   |
-| **Concurrency limit** | The most jobs that run at once: local (per process, in memory) or global (per key, in the cluster).                                                                                                                                                               |
-| **Rate limit**        | The most job starts per period: local (per process, in memory) or global (per key, in the cluster).                                                                                                                                                               |
-| **Fair share weight** | A lane's share of the free slots against the other due lanes.                                                                                                                                                                                                     |
-| **Fair group**        | A string of a job, from its lane's `fairGroup` at enqueue. A runner whose definition of the lane has `fairGroup` gives the lane's slots to its due groups in turn.                                                                                                |
-| **Key**               | A string (`order:42`): a global limit counts the running jobs of each key.                                                                                                                                                                                        |
-| **Rate key**          | A key of a global rate limit, `@<name>` or `@<name>:<value>`: it counts the starts of its jobs.                                                                                                                                                                   |
-| **Slot of a key**     | One of the `max` places of a key. A running job holds one slot of each of its keys.                                                                                                                                                                               |
-| **Blocked job**       | A due job with a full key, or a rate key without quota: out of the due jobs until the key has room or quota.                                                                                                                                                      |
-| **Failure job**       | A job that sqlane adds, to the failure lane, when another job fails for good.                                                                                                                                                                                     |
-| **Adapter**           | Wraps a driver: the dialect, the queue's pool, and the raw connections given to `enqueue`.                                                                                                                                                                        |
-| **Hint**              | A message "jobs of this lane are ready" between processes. Only an optimization.                                                                                                                                                                                  |
-| **Schedule**          | A timing (a cron in a time zone, or an interval) that adds a job to a lane at each scheduled time; `(lane, key)`. Code-defined (`defineSchedule`, fired by the runners that mount it) or database-defined (`sqlane.schedules`, fired by the runners of its lane). |
-| **Scheduled time**    | One time of a schedule's timing. It adds at most one job, at its due time: plus the jitter offset of the key.                                                                                                                                                     |
+This document uses the terms of the [glossary](learn/glossary.md), with the same meanings. A key alone is a limit key.
 
 ## API
 
@@ -106,7 +87,7 @@ reasons behind the shape of the API.
   definition lists or keys. A typo in a string cannot create a new limit, and the max is declared once, so two lanes
   cannot disagree on it.
 - **Maxes frozen with the keys.** A worker cannot see the limit behind the key of a row: the definition's function
-  runs at enqueue. So the row stores each key with its max, and each rate key with its settings, as it stores
+  runs at enqueue. So the row stores each key with its max, and each rate limit key with its settings, as it stores
   `maxAttempts`. A deploy that changes a max applies to the new jobs.
 - **A 429 is not a failure.** A handler that the other side refuses throws a `RateLimitedError`: the key pauses for
   every job, and the job waits without using an attempt. A retry would use attempts for an error that is not the
@@ -173,8 +154,8 @@ not depend on the `timezone` or `dateStrings` settings of the pool.
 | `attempts`, `max_attempts`                                            | int               |                                                                                                                                                                                |
 | `stalls`, `max_stalls`                                                | int               |                                                                                                                                                                                |
 | `limit_keys`, `limit_maxes`                                           | json / array null | The keys of the global limits and their maxes, frozen at enqueue, sorted by key. Written with the job row.                                                                     |
-| `rate_limits`                                                         | json null         | The rate keys with their settings, `[{ key, max, per_us, burst, cost }]`, frozen at enqueue, sorted by key.                                                                    |
-| `blocked_on`                                                          | varchar(255) null | The full key, or the rate key, of a `blocked` job.                                                                                                                             |
+| `rate_limits`                                                         | json null         | The rate limit keys with their settings, `[{ key, max, per_us, burst, cost }]`, frozen at enqueue, sorted by key.                                                              |
+| `blocked_on`                                                          | varchar(255) null | The full key, or the rate limit key, of a `blocked` job.                                                                                                                       |
 | `fair_group`                                                          | varchar(255) null | The fair group, from the lane's `fairGroup` at enqueue. Since `0011_fair_groups`; written only when a job has one.                                                             |
 | `reply_lane`                                                          | varchar(128) null | The lane of the reply address that the job holds now. Since `0012_replies`; see [Replies](#replies).                                                                           |
 | `enqueue_token`                                                       | varchar(26)       | Per enqueue call: tells created rows from duplicates.                                                                                                                          |
@@ -229,7 +210,7 @@ queue on one row. The held slots of a key are one range of the primary key.
 
 ### `sqlane_rate_limits`
 
-`limit_key` (PK), `tat` (`ts(6)`: `DATETIME(6)`, `timestamptz(6)`); an index on `tat`. One row per rate key: its
+`limit_key` (PK), `tat` (`ts(6)`: `DATETIME(6)`, `timestamptz(6)`); an index on `tat`. One row per rate limit key: its
 theoretical arrival time, in microseconds of the database clock (`UTC_TIMESTAMP(6)`, `clock_timestamp()`). A claim
 inserts a missing row at the current time. A row whose `tat` has passed is the same as no row, so the sweep of the stall
 recovery deletes them in batches, with SKIP LOCKED: the keys of a limit per client do not pile up.
@@ -536,7 +517,7 @@ sqlane follows semantic versioning, and its schema follows these rules.
 ## Job states
 
 ```text
-┌─ RateLimitedError on a rate key ────────────────────────────┐
+┌─ RateLimitedError on a rate limit key ──────────────────────┐
 ▼                                                             │
 blocked ◀─claim: a full key, no quota── pending ──claim──▶ running ──OK──▶ completed ──retention──▶ (deleted)
  │ └─ a slot frees, or its next start ────▶▲ │ ▲              │
@@ -570,7 +551,7 @@ In the caller's transaction, with its connection (with a pool: in a transaction 
 1. Check the payload (JSON, at most `maxPayloadBytes`, default 256 KiB) and the options (`dedupeKey`, `delay` or `runAt`,
    `maxAttempts`, `maxStalls`, `retention`, `globalConcurrencyLimits`, `globalRateLimits`).
 2. The global limits: the enqueue option if given, else the definition's function of the payload; as keys, sorted,
-   with their maxes. The same for the rate limits, as rate keys with their settings and costs.
+   with their maxes. The same for the rate limits, as rate limit keys with their settings and costs.
 3. `INSERT` the jobs, with their keys, in the order of their ids. This order prevents deadlocks between concurrent
    enqueues. Then `INSERT` the payloads of the rows that have this call's `enqueue_token`. With a `dedupeKey`, an existing
    row means a duplicate. In this case, the enqueue returns `{ id, created: false }` and changes nothing, so it also
@@ -585,11 +566,11 @@ In the caller's transaction, with its connection (with a pool: in a transaction 
 A `connection` is a pool, an ORM instance, or a client in a transaction (the contract of every call that takes one). With a pool, sqlane runs the statements in a transaction of its own, so the job and its payload and
 address always commit together.
 
-Frozen in the row at enqueue: `maxAttempts`, `maxStalls`, both retentions, the keys and their maxes, the rate keys and
-their settings. Any process can then retry or stall the job without its definition. Read from the worker's definition
-at run time: `backoff`, `timeout`, `fairShareWeight`, the local limits, of concurrency and of rate, and `failureLane`
-(at the fail, [Failure jobs](#failure-jobs)). The column `failure_lane` stays, but sqlane does not write it: the
-rows that have a value keep it, and nothing reads it.
+Frozen in the row at enqueue: `maxAttempts`, `maxStalls`, both retentions, the keys and their maxes, the rate limit keys
+and their settings. Any process can then retry or stall the job without its definition. Read from the worker's
+definition at run time: `backoff`, `timeout`, `fairShareWeight`, the local limits, of concurrency and of rate, and
+`failureLane` (at the fail, [Failure jobs](#failure-jobs)). The column `failure_lane` stays, but sqlane does not write
+it: the rows that have a value keep it, and nothing reads it.
 
 `enqueueMany` inserts many jobs in one statement per table and returns `{ id, created }[]` in input order. `created`
 comes from the call's `enqueue_token` (MySQL has no `RETURNING`): the payloads are inserted only for the rows with
@@ -620,7 +601,7 @@ loop while started
   lanes with global limits: claim their candidates whose keys have room, by share; block those with a full key
   claimed: start the handlers, loop at once
   none (other processes took them): back off 10–200 ms, with ±50 % jitter
-  none (all due jobs blocked): wait for the end of a job of a key, the timer of a rate key, or the poll interval
+  none (all due jobs blocked): wait for the end of a job of a key, the timer of a rate limit key, or the poll interval
   a deadlock, a serialization failure, ER_CHECKREAD: the turn again at once, after 5–30 ms, up to 3 times
   another error (a lock wait timeout too), or a 4th such error in a row: an `error` event, then wait
     min(poll interval, 1 s)
@@ -690,8 +671,8 @@ These events wake the dispatcher:
 - A finished job, which frees a slot. A job that finishes in a full local limit wakes every lane of the limit, not only
   its own: the slot it frees can go to any of them. A job with global limits first unblocks the jobs of its keys, and
   wakes their lanes, here and in the other processes.
-- The timer of a rate key on which this process blocked jobs, and the time at which a local rate limit allows a start
-  again (see [Rate limits](#rate-limits)).
+- The timer of a rate limit key on which this process blocked jobs, and the time at which a local rate limit allows a
+  start again (see [Rate limits](#rate-limits)).
 - The poll interval (5 s by default). It is the fallback, and it also finds jobs whose delay has ended.
 
 ### Wake-up after the commit
@@ -837,19 +818,19 @@ hide it.
 
 **Names with global limits** (concurrency or rate): the candidates, then one short transaction on the queue's pool. The
 candidates are the oldest 500 due jobs of each lane, split by the held slots and the quota of their keys: those whose
-keys have room, at most twice the free slots of the lane, and those with a full key or a rate key without quota.
+keys have room, at most twice the free slots of the lane, and those with a full key or a rate limit key without quota.
 
 1. `SELECT … WHERE id IN (candidates) AND status = 'pending' AND run_at <= now ORDER BY run_at, id FOR UPDATE SKIP
    LOCKED`.
 2. Read the held slots of their keys. Block the jobs with a key whose held slots reach the max of the job:
    `status = 'blocked'`, `blocked_on` = that key.
-3. Lock the rows of the rate keys of the others, in the order of the keys (a missing row is inserted first), and read
-   their debts and their oldest blocked jobs. Block the jobs over the quota of a key, or behind an older job of the key
-   ([Rate limits](#rate-limits)).
+3. Lock the rows of the rate limit keys of the others, in the order of the keys (a missing row is inserted first), and
+   read their debts and their oldest blocked jobs. Block the jobs over the quota of a key, or behind an older job of the
+   key ([Rate limits](#rate-limits)).
 4. Choose among the others by share, FIFO within a lane, counting the slots and the quota that the choice takes
    (`pick()`).
 5. Take a slot of each key of the chosen jobs (below). Drop the jobs that did not get all their slots.
-6. Move the `tat` of each rate key by the costs of the jobs that start.
+6. Move the `tat` of each rate limit key by the costs of the jobs that start.
 7. `UPDATE` to `running` with a new `lock_token`, `locked_by`, `locked_until = now + lease` (4 minutes).
 8. Read the payloads.
 
@@ -862,7 +843,7 @@ before the insert's waits: a wait on another claim's insert of the same slot mak
 (milliseconds: the rest of the other claim's transaction). Taking it after the inserts would cost one more statement,
 as an `UPDATE` of the slots in the last statement did. MySQL and
 MariaDB have no `UPDATE … RETURNING`: the claim reads the database time in its latest read before the write (the lock
-read, the read of the slots or of the rate keys, the read of the acquired slots), and writes it back as epoch µs
+read, the read of the slots or of the rate limit keys, the read of the acquired slots), and writes it back as epoch µs
 (`'1970-01-01' + INTERVAL ? MICROSECOND`, never a `Date`, which a driver's time zone would shift). The jobs `UPDATE`
 reaches the new slots in the same statement, through a derived table of the acquired holds joined by the slots'
 primary key: one row per hold, and no lock waits on the slots of other jobs. Its columns are `ascii`/`ascii_bin`, as
@@ -895,8 +876,8 @@ A lease is the time for which a process owns a running job. A lease lasts 4 minu
   job. Its first statement is one read without locks: the stale jobs, and whether there is work for each part of the
   sweep (ended lingers, orphan slots, blocked jobs, rate rows whose `tat` passed). Only the parts with work run, so an
   idle recovery is that one statement. A row that commits after the read waits for the next recovery, about 30 s; the
-  unblocks after the claims and releases, and the timers of the rate keys, do not wait for it. On PostgreSQL the read
-  compares the leases and the `tat`s with the start of the statement, so their indexes find them; the recovery of a
+  unblocks after the claims and releases, and the timers of the rate limit keys, do not wait for it. On PostgreSQL the
+  read compares the leases and the `tat`s with the start of the statement, so their indexes find them; the recovery of a
   job checks its lease again. A `running` job whose lease has ended gets one more stall. It goes back to `pending` with a delay of
   30 s × 2^stalls, which is at most 1 h. So the first stall delays the job by 30 s, and the second stall by 60 s.
 - **Past `maxStalls`.** After `maxStalls` stalls (2 by default), the next stall releases the job the same way, with
@@ -974,8 +955,8 @@ limit without keys. A key of a limit of 1 is a mutex.
 ### Rate limits
 
 A rate limit counts the starts of jobs: `max` per `per`, with bursts of up to `burst`. A global limit counts per key in
-the cluster, in `sqlane_rate_limits`; a local limit counts in the memory of each process. A rate key is `@<name>` or
-`@<name>:<value>`: the `@` keeps it apart from the concurrency keys, whose names start with a letter.
+the cluster, in `sqlane_rate_limits`; a local limit counts in the memory of each process. A rate limit key is `@<name>`
+or `@<name>:<value>`: the `@` keeps it apart from the concurrency limit keys, whose names start with a letter.
 
 - **GCRA, one row per key.** A key has one time, its `tat` (theoretical arrival time). With `T = per / max` and
   `τ = (burst − 1) × T`, a job of cost `c` may start at `t` if `max(tat, t) + c × T − T − τ ≤ t`, and its start sets
@@ -987,19 +968,19 @@ the cluster, in `sqlane_rate_limits`; a local limit counts in the memory of each
   counter needs a reset. A log of the starts needs a row per start. Turning a job over the limit into a failed attempt
   uses its attempts on a limit that is not an error, and its backoff grows. Pushing its `run_at` would keep the waiting
   jobs in the due index, where every claim reads them again, and would lose their order.
-- **In the claim.** The claim locks the rows of the rate keys of its jobs: an `INSERT` of the missing rows at the
+- **In the claim.** The claim locks the rows of the rate limit keys of its jobs: an `INSERT` of the missing rows at the
   current time, which locks the existing ones, in the order of the keys. On PostgreSQL, the statement that locks the
-  jobs does it, when their lanes are known to have rate keys; else a statement of its own. Then a read of the rows,
-  with the oldest job blocked on each key, in a statement after the lock: it sees the jobs that another claim blocked
-  while it held a row (a single statement would read them in its snapshot, taken before it waited). The order of the
-  locks is the same everywhere: the job rows, the rate rows, then the slots. So the claims, the releases and the
+  jobs does it, when their lanes are known to have rate limit keys; else a statement of its own. Then a read of the
+  rows, with the oldest job blocked on each key, in a statement after the lock: it sees the jobs that another claim
+  blocked while it held a row (a single statement would read them in its snapshot, taken before it waited). The order of
+  the locks is the same everywhere: the job rows, the rate rows, then the slots. So the claims, the releases and the
   writes of a `RateLimitedError` cannot deadlock. `pick()` counts the quota as it counts the slots, and the `tat` moves
   only for the jobs that also got all their slots: a job takes its quota only when it starts, and nothing is given
-  back. A job whose concurrency key and rate key are both full is blocked on the concurrency key: its release unblocks
-  it without a timer.
-- **Blocked, with a timer.** A job over the quota is blocked on the rate key, with `run_at` unchanged and no attempt
-  used, so a flood on one key does not hold back the others. The process that blocks it arms a timer at the time when
-  the oldest blocked job of the key may start: one timer per process, over a heap of keys. The timer unblocks the
+  back. A job whose concurrency limit key and rate limit key are both full is blocked on the concurrency limit key: its
+  release unblocks it without a timer.
+- **Blocked, with a timer.** A job over the quota is blocked on the rate limit key, with `run_at` unchanged and no
+  attempt used, so a flood on one key does not hold back the others. The process that blocks it arms a timer at the time
+  when the oldest blocked job of the key may start: one timer per process, over a heap of keys. The timer unblocks the
   oldest jobs of the key, as many as the quota allows now (at most 500), wakes their lanes here and by a hint, and arms
   itself for the next one. The unblock does not take the quota, the claims do: until they catch up, the next unblock
   of the key in the process counts the jobs that it made pending as if they started then. So a full batch is followed
@@ -1019,10 +1000,10 @@ the cluster, in `sqlane_rate_limits`; a local limit counts in the memory of each
   stall recovery, about every 30 s, unblocks the due keys whose process stopped and takes over their timer. So a
   process that dies delays the jobs of its keys by up to about 30 s. A timer that fires after `drain()` returned keeps
   its key for the next `start()` or `drain()`; `close()` waits for an unblock that runs, and arms no timer after.
-- **FIFO per key.** A job waits behind an older job blocked on any of its rate keys, even if the quota would let it
-  start. So a job of a high cost, or with several keys, is not overtaken forever by cheaper jobs. The order is
+- **FIFO per key.** A job waits behind an older job blocked on any of its rate limit keys, even if the quota would let
+  it start. So a job of a high cost, or with several keys, is not overtaken forever by cheaper jobs. The order is
   `run_at`, then the id.
-- **A 429.** A `RateLimitedError` on rate keys of the job sets, in one transaction,
+- **A 429.** A `RateLimitedError` on rate limit keys of the job sets, in one transaction,
   `tat = max(tat, now + retryAfter + τ)` for each of them: it only extends, and `τ` makes the next start come at
   `retryAfter`, without a burst, then one per `per / max`. The job is blocked on its first key, with no attempt used,
   and its slots are freed. All the jobs of the key wait, as the other side refuses them all. There is no cap on the
@@ -1200,8 +1181,8 @@ and the hint subscription. It never ends the app's pool.
   failure job runs".
 - Returns counts: `completed`, `retried` (failed attempts that were retried), `failed` (jobs that failed for good).
   On timeout it rejects with `DrainTimeoutError`.
-- It waits for the timers of the rate keys on which it blocked jobs, when they are due before the timeout, but not for
-  the check after a key's last unblock.
+- It waits for the timers of the rate limit keys on which it blocked jobs, when they are due before the timeout, but not
+  for the check after a key's last unblock.
 
 ### Schedules
 
@@ -1462,8 +1443,8 @@ filter `NOT EXISTS (SELECT 1 FROM <prefix>paused_lanes WHERE lane = …)`:
 
 - the probe; the search of candidates; the claim by ids; the claim of due jobs (on PostgreSQL its `request` CTE, which
   its next due times read too); the oldest blocked job of a key, which a newer job waits behind (in the search, in the
-  claim, in `unblock` for the room of a concurrency key, in `unblockRates` for the settings of a rate key), and the
-  blocked jobs that the unblocks make pending; `makeDue` of `drain({ includeDelayed })`.
+  claim, in `unblock` for the room of a concurrency limit key, in `unblockRates` for the settings of a rate limit key),
+  and the blocked jobs that the unblocks make pending; `makeDue` of `drain({ includeDelayed })`.
 - Not the sweep's scan of the keys with blocked jobs: it reads keys, not lanes, and the unblocks that it calls skip
   the paused lanes.
 
@@ -1502,7 +1483,7 @@ head is by key and time across lanes. A paused lane with many blocked jobs on a 
 of `paused_lane_blocked` in `bench:statements`.
 
 **The resume.** Of a lane that was paused only. It reads the keys of the blocked jobs of the lane (a scan of the
-blocked jobs: a resume is rare). The concurrency keys are unblocked as far as they have room; the rate keys
+blocked jobs: a resume is rare). The concurrency limit keys are unblocked as far as they have room; the rate limit keys
 get the timer of the runner of this process when it is started or draining (an unblock now, then the next ones while
 blocked jobs are left), else one unblock, the rest left to the sweep. Then the runner of this process wakes, and the
 hint goes to the others, whether this process can start the lane or not. With a connection, all this runs after its
@@ -1533,7 +1514,7 @@ runs on the queue's pool, a transaction per batch.
    the locked jobs that hold one are locked and read; after step 3, the reply jobs are inserted
    ([Replies](#replies)). A remove does not update the address rows, which it deletes.
 5. **After the commit** of a transaction that sqlane owns: the `cancelled` and `reply_not_added` events, the wakes and
-   hints of the retried or rerun lanes and of the reply lanes, and the unblock of the concurrency keys of the
+   hints of the retried or rerun lanes and of the reply lanes, and the unblock of the concurrency limit keys of the
    cancelled or removed pending jobs. In the caller's transaction: no event, and the rest at the adapter's
    after-commit hook, else at once. A refused reply logs its warning at once, in either case.
 
@@ -1605,7 +1586,7 @@ The table lists each guarantee and the mechanism that keeps it.
 | At most `max` jobs with a common key of a global limit run at the same time, unless a handler ignores its `signal` past the lease or `exitsBy`, or two claims race during a change of the max.                                     | The primary key `(key, slot)` of `sqlane_concurrency_slots`, the claim, and the linger of slots.                                                                                                                         |
 | A job blocked on a key is due again once the key has room.                                                                                                                                                                         | The unblock after each release and after each claim that blocks, and the sweep of the stall recovery.                                                                                                                    |
 | Any window of length `per` sees at most `max + burst − 1` starts of a key of a global rate limit, counted by cost, while its jobs carry one setting of the key.                                                                    | The row of the key in `sqlane_rate_limits`, locked by the claim, whose `tat` moves in the transaction of the claim.                                                                                                      |
-| A job blocked on a rate key is due again once the key allows its start.                                                                                                                                                            | The timer of the process that blocked it, and the sweep of the stall recovery (up to about 30 s later if that process stopped).                                                                                          |
+| A job blocked on a rate limit key is due again once the key allows its start.                                                                                                                                                      | The timer of the process that blocked it, and the sweep of the stall recovery (up to about 30 s later if that process stopped).                                                                                          |
 | A job that fails for good adds its failure job, if the database accepts it.                                                                                                                                                        | The INSERT of the failure job runs in the transaction of the fail.                                                                                                                                                       |
 | A job that ends while holding a reply address adds one reply job per end, if the database accepts it.                                                                                                                              | Each end locks the address with the job row, and inserts the reply job in the transaction of the end. A replayed end fails its `lock_token` check.                                                                       |
 | A forward moves the reply address atomically with the next job.                                                                                                                                                                    | The next job's insert and the move commit in one transaction, after a lock of the job row by its lock token.                                                                                                             |
@@ -1630,9 +1611,9 @@ The table lists each guarantee and the mechanism that keeps it.
   job, the streak of failures, and why runners do not fire it (`firingProblem`), from the table, for every process.
 - **Gauges.** For each lane, `lanes.stats()` returns the number of pending, blocked, due, running, stuck, failed
   and completed jobs, and the age of the oldest due job. A stuck job is a `running` job with a `timed_out_at` time: it
-  timed out, and its handler has not settled yet. A blocked job, on a full key or on a rate key, counts in `blocked`,
-  not in `pending`; a job held back by a local rate limit stays pending. The failed and completed jobs count until
-  cleanup deletes them. The count reads every row kept. These numbers support alerts such as "the queue is stuck".
+  timed out, and its handler has not settled yet. A blocked job, on a full key or on a rate limit key, counts in
+  `blocked`, not in `pending`; a job held back by a local rate limit stays pending. The failed and completed jobs count
+  until cleanup deletes them. The count reads every row kept. These numbers support alerts such as "the queue is stuck".
   OpenTelemetry support may come later, as a separate package.
 - **The start delay.** `JobInfo` and the `claimed` event carry the due time (`runAt`, the job's place in line) and the
   start time (`startedAt`) of a run, both from the database clock: the start delay is `startedAt − runAt`.
@@ -1641,12 +1622,13 @@ The table lists each guarantee and the mechanism that keeps it.
   blocked jobs: one index entry per key (a recursive CTE on PostgreSQL; `GROUP BY status, blocked_on` with `MIN(run_at)`
   on MySQL and MariaDB). The slots are aggregated per key. The details of the keys of the page are scalar subqueries:
   the count of blocked jobs (stopped at 1000 by a probe with `OFFSET 1000`), the keys, maxes and rate settings of the
-  head job, the job of the newest slot, and the debt of a rate key. The max of a key and the next start of a rate key are
-  computed in JS from the head's stored settings, as the unblock computes them. No index of its own. The filters (`type`,
-  and the `limit` filter by name) narrow the keys before they are ranked, so `top` and `truncated` count only the
-  matching keys. The name filter compares the stored key: `k = <name> OR LEFT(k, <length + 1>) = '<name>:'`, with `@`
-  first for a rate limit; no `LIKE`, whose `_` is a wildcard and may be in a name. A name has no `:` and starts with a
-  letter, so it matches only the keys of its own limits. The filter narrows the rows ranked, not the scans.
+  head job, the job of the newest slot, and the debt of a rate limit key. The max of a key and the next start of a rate
+  limit key are computed in JS from the head's stored settings, as the unblock computes them. No index of its own. The
+  filters (`type`, and the `limit` filter by name) narrow the keys before they are ranked, so `top` and `truncated`
+  count only the matching keys. The name filter compares the stored key:
+  `k = <name> OR LEFT(k, <length + 1>) = '<name>:'`, with `@` first for a rate limit; no `LIKE`, whose `_` is a
+  wildcard and may be in a name. A name has no `:` and starts with a letter, so it matches only the keys of its own
+  limits. The filter narrows the rows ranked, not the scans.
 
 ## Supported versions
 
@@ -1695,12 +1677,12 @@ The source files in `src/` have snake_case names. These are the main ones:
   job at enqueue.
 - `define_rate_limit.js` defines the rate limits; `rate_keys.js` checks the global rate limits of a job at enqueue;
   `gcra.js` holds the arithmetic of GCRA, `local_rates.js` the local rate limits, and `rate_wakes.js` the timer of the
-  rate keys.
+  rate limit keys.
 - `runner.js` implements the `start()`, `close()` and `drain()` of a runner, and connects these parts. `dispatcher.js` runs the
   dispatcher loop: the wakes, the probes and the claims. `job_runs.js` runs a claimed job and writes its result, and
   `failure_lanes.js` adds its failure job. `leases.js` renews the leases. `key_unblocks.js` unblocks the jobs blocked on
-  keys, with the timer of the rate keys. `local_limits.js` holds the rooms of the local limits, and the wake timer of
-  the local rate limits. `reprobes.js` re-probes after an enqueue. `maintenance.js` recovers stalled jobs, sweeps the
+  keys, with the timer of the rate limit keys. `local_limits.js` holds the rooms of the local limits, and the wake timer
+  of the local rate limits. `reprobes.js` re-probes after an enqueue. `maintenance.js` recovers stalled jobs, sweeps the
   slots and runs the cleanup.
 - `enqueue.js` implements `enqueue` and `enqueueMany`; `reply_to.js` checks their `replyTo`.
 - `reply_payload.js` holds the reply sequence shared by the dialects ([Replies](#replies)) and builds the payload of a

@@ -402,6 +402,10 @@ const config = {
                 ],
             },
             {
+                text: 'Learn',
+                items: [{ text: 'Glossary', link: '/learn/glossary' }],
+            },
+            {
                 text: 'Reference',
                 items: [
                     {

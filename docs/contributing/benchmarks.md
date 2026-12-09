@@ -17,8 +17,8 @@ The eight hot paths: `enqueue` in a transaction of its own, `enqueueMany` of 100
 1000 lanes, idle with 1000 lanes, a schedule firing (1000 schedules), a job with keys of global concurrency
 limits, a job with a key of a global rate limit (`global_rate_limits`), and a job enqueued with `replyTo` whose end adds
 a reply job that runs too (`reply`, per job with its reply). The rate limit has quota to spare, so no job waits:
-the counts are what each job with a rate key pays, not the timer that unblocks the jobs over the limit. Progress has no
-scenario: how many writes `setProgress` makes depends on a timer (`progressInterval`); a job that does not call it
+the counts are what each job with a rate limit key pays, not the timer that unblocks the jobs over the limit. Progress
+has no scenario: how many writes `setProgress` makes depends on a timer (`progressInterval`); a job that does not call it
 sends no statement more, which `run` checks.
 
 **`pnpm bench:statements`** runs them as fixed sequences of public calls (`bench/regression/scenarios.mjs`) on each
@@ -86,11 +86,11 @@ report adds:
   worker keeps a histogram in memory (buckets of 4.4%), read with its counts at the edges of the window.
 - **The blocked share**: the jobs that started in the window and waited on a full key. sqlane does not say which jobs
   it blocked, so it is an estimate from the runs (each worker keeps the job, start and end of each run in memory, and
-  sends them once, after the window): between its enqueue and its start, one of the job's concurrency keys had its
-  max of runs, or one of its rate keys had no quota.
-- **The guard**, from the same runs: no concurrency key ran more jobs at once than its max, and no rate key started
-  more than `max + burst − 1` jobs in any window of its period (less 100 ms: a run starts a little after its claim). A
-  violation fails the run.
+  sends them once, after the window): between its enqueue and its start, one of the job's concurrency limit keys had
+  its max of runs, or one of its rate limit keys had no quota.
+- **The guard**, from the same runs: no concurrency limit key ran more jobs at once than its max, and no rate limit key
+  started more than `max + burst − 1` jobs in any window of its period (less 100 ms: a run starts a little after its
+  claim). A violation fails the run.
 - **The repeated runs**: the runs that the trace does not explain (a job runs once, twice if it throws once), in the
   whole run: a job that ran again after a stall, or twice at once. Reported, not a failure.
 - **The internal errors**: the `error` events of sqlane in the window, such as a deadlock of a periodic sweep under
