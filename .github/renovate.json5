@@ -42,6 +42,12 @@
         { matchDepNames: ['drizzle-orm-1'], allowedVersions: '<2' },
         { matchFileNames: ['test/mikro_orm_6/package.json'], allowedVersions: '<7' },
         {
+            // The packages installed apart, whose pnpm-workspace.yaml has minimumReleaseAge: 10080 (7 days): pnpm
+            // refuses a younger version, so Renovate cannot update their lockfile before then
+            matchFileNames: ['docs/package.json', 'bench/compare/package.json'],
+            minimumReleaseAge: '7 days',
+        },
+        {
             // The package smoke test installs the published package: our own releases, proposed at once. CI fails on
             // an old major (job package_smoke).
             matchFileNames: ['test/package_smoke/package.json'],
