@@ -226,3 +226,58 @@ html:not(.dark) .sqlane-chart .dark-only {
 .VPHome .vp-doc.container :is(p, ul) {
     max-width: 760px;
 }
+
+/* The tour of the home page (index.md): each feature's text beside its code from 1200 px, the text staying in view
+   while its code scrolls past; below, the text above the code. The code is at most 78 columns: 13 px code fits the
+   code column at 1200 px (81 columns). */
+.VPHome .vp-doc .sqlane-feature {
+    margin: 0 0 80px;
+}
+
+.VPHome .vp-doc .sqlane-feature:first-of-type {
+    margin-top: 96px;
+}
+
+.VPHome .vp-doc .sqlane-feature h2 {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: none;
+    font-size: 26px;
+    line-height: 34px;
+}
+
+.VPHome .vp-doc .sqlane-feature-text :is(p, ul) {
+    max-width: none;
+    color: var(--vp-c-text-2);
+}
+
+.VPHome .vp-doc .sqlane-feature-text strong {
+    color: var(--vp-c-text-1);
+}
+
+.VPHome .vp-doc .sqlane-feature-code div[class*='language-'] {
+    margin: 16px 0 0;
+    border-radius: 12px;
+}
+
+.VPHome .vp-doc .sqlane-feature-code pre code {
+    font-size: 13px;
+}
+
+@media (min-width: 1200px) {
+    .VPHome .vp-doc .sqlane-feature {
+        display: grid;
+        grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+        gap: 48px;
+        align-items: start;
+    }
+
+    .VPHome .vp-doc .sqlane-feature-text {
+        position: sticky;
+        top: calc(var(--vp-nav-height) + 32px);
+    }
+
+    .VPHome .vp-doc .sqlane-feature-code div[class*='language-'] {
+        margin: 0;
+    }
+}
