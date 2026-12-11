@@ -9,8 +9,10 @@ test/       integration tests (MySQL, MariaDB and PostgreSQL in Docker, testcont
             test/package_smoke: the packed package, installed and run as an app would (CI job package_smoke)
 examples/   usage examples
 bench/      the benchmarks: regression/ (sqlane alone), compare/ (with other queues)
-docs/       user docs: api, adapters, design, features and performance vs other libs, performance results, migrations;
-            also the website node.sqlane.com (VitePress: docs/.vitepress, its own package.json)
+docs/       user docs: api, adapters, design, learn/ (how sqlane works, lanes, job lifecycle, limits, schedules, replies,
+            glossary), guides/ (troubleshooting, production checklist, one task per page), features and performance vs
+            other libs, performance results, migrations; also the website node.sqlane.com (VitePress: docs/.vitepress,
+            its own package.json)
 docs/contributing/  maintainer docs: benchmarks, releasing
 scripts/    CI scripts
 ```

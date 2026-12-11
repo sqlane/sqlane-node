@@ -59,6 +59,12 @@ steps {
         glob = List("src/sqlane.ts", "scripts/check_api_docs.js")
         check = "node scripts/check_api_docs.js"
     }
+    // The words of the docs: none that the glossary (docs/learn/glossary.md) lists as Not. All files: a change of the
+    // glossary can affect any of them
+    ["terms"] {
+        glob = List("README.md", "docs/**/*.md", "scripts/check_terms.js")
+        check = "node scripts/check_terms.js"
+    }
     // File and folder names: snake_case, with the exceptions in .ls-lint.yml
     ["ls_lint"] = Builtins.ls_lint
     ["check_merge_conflict"] = Builtins.check_merge_conflict
