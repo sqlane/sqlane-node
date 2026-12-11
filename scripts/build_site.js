@@ -4,6 +4,8 @@
 // - /: a path without a listed major goes to the newest one, with its `#anchor`: /<page> and /latest/<page> are pages
 //   that send there (`/api` → `/v12/api`), one per page of the newest major, and 404.html sends the others (`/v9/api`).
 //   The domain is a setting of the repository (Pages), not a CNAME file: a deploy from a workflow ignores that file.
+// - Each page of each major names its page in the newest major as canonical, or itself when the newest has none, so
+//   search engines rank the newest docs, not an older major's copy of the same page.
 // Usage: node scripts/build_site.js [--working-tree] (`pnpm site:build`)
 // --working-tree builds this checkout, uncommitted changes included, as its own major instead of the tags: the check of
 // a pull request. It also checks the relative links of the pages (the links of the Markdown), and that each anchor of
@@ -158,6 +160,18 @@ export function redirectPage(target) {
  */
 function routeOf(page) {
     return page.replace(/(^|\/)index\.html$/u, '$1').replace(/\.html$/u, '');
+}
+
+/**
+ * @param {string} html A page.
+ * @param {string} url Its canonical URL.
+ * @returns {string} The page with that canonical: in place of its own, or at the end of its head.
+ */
+export function withCanonical(html, url) {
+    const tag = `<link rel="canonical" href="${url}">`;
+    const own = /<link rel="canonical"[^>]*>/u;
+
+    return own.test(html) ? html.replace(own, tag) : html.replace('</head>', `${tag}</head>`);
 }
 
 /**
@@ -345,6 +359,36 @@ function writeRedirects(latest) {
 }
 
 /**
+ * Gives each page of each built major its canonical URL: the same page in the newest major, or itself when the newest
+ * major has no such page. An older major is built from its tag, whose config cannot know a newer major, so the
+ * canonical is set here, after all the builds.
+ *
+ * @param {number[]} majors The listed majors, the newest first.
+ */
+function writeCanonicals(majors) {
+    const newestDir = join(OUT, `v${majors[0]}`);
+    const newestPages = existsSync(newestDir) ? new Set(readPages(newestDir).keys()) : new Set();
+
+    for (const major of majors) {
+        const dir = join(OUT, `v${major}`);
+
+        if (!existsSync(dir)) {
+            continue;
+        }
+
+        for (const [page, html] of readPages(dir)) {
+            if (page === '404.html') {
+                continue;
+            }
+
+            const target = newestPages.has(page) ? majors[0] : major;
+
+            writeFileSync(join(dir, page), withCanonical(html, `https://${DOMAIN}/v${target}/${routeOf(page)}`));
+        }
+    }
+}
+
+/**
  * Writes /<page>, /latest/<page> and /v<newest>/<page> for each page of MOVED_PAGES that the newest major does not
  * have: pages that send to its new home. A tag built before the page moved still has the page, which stays.
  *
@@ -404,6 +448,7 @@ function main() {
 
     writeFileSync(join(OUT, 'index.html'), redirectPage(`/v${majors[0]}/`));
     writeFileSync(join(OUT, '404.html'), notFoundPage(majors));
+    writeCanonicals(majors);
     writeRedirects(majors[0]);
     writeMovedPages(majors[0]);
     writeFileSync(join(OUT, 'robots.txt'), `Sitemap: https://${DOMAIN}/v${majors[0]}/sitemap.xml\n`);
