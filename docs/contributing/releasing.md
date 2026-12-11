@@ -25,6 +25,22 @@ Pre-releases: `pnpm changeset pre enter next` (versions `x.y.z-next.N`, npm tag 
 Test a build in an app without publishing: `pnpm pack` at the root, then `pnpm add /path/to/sqlane-core-<version>.tgz`.
 Or the preview of a pull request on pkg.pr.new (its comment has the install command).
 
+## Migration guides
+
+A breaking change adds to the guide of its major, `docs/migrations/<major>.md`, in the parts of
+[the 12.0 guide](../migrations/12.md):
+
+- **Who must act**, **Upgrade** and **What may break**, short. Upgrade says whether the deploy can roll.
+- **One H2 per area**, with the old and the new code. A summary of the renames is a code block of language `diff`, not a
+  table of two columns: a phone clips the second column.
+- **Silent changes**, the changes that give no error in JavaScript: one H3 each, with **What changed**, **What you
+  see** and **Grep**, then all the greps as commands.
+- **Rollback.**
+- **Docs touched.** A breaking change edits at most three places: its entry in `docs/api.md`, the Learn section that
+  explains it, and the guide. The guide links the other two.
+- **Prisma users.** A version that adds a table says so: Prisma users add it to the external tables of
+  `prisma.config.ts` (see [Prisma](../adapters.md#prisma)).
+
 ## The website
 
 The release workflow deploys [node.sqlane.com](https://node.sqlane.com) after each publish
