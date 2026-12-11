@@ -110,9 +110,12 @@ in the container of `bench/compare/linux.dockerfile`, with the counters of `benc
 The performance page's charts and the README's summary table come from one Linux machine:
 
 ```sh
-bench/run_linux.sh vs-other-libs                                           # bench/compare/results.json
-bench/run_linux.sh regression --ref . --save bench/regression/results.json   # sqlane on each backend
-pnpm bench:generate-docs                                                      # the charts and the generated blocks
+# bench/compare/results.json
+bench/run_linux.sh vs-other-libs
+# sqlane on each backend
+bench/run_linux.sh regression --ref . --save bench/regression/results.json
+# the charts and the generated blocks
+pnpm bench:generate-docs
 ```
 
 `bench/regression/results.json` has no Linux numbers yet for `schedule_end` and `schedule_database`:
@@ -134,10 +137,14 @@ runner fires. It is not part of `pnpm test`:
 run it by hand before a release.
 
 ```sh
-pnpm test:scale                                        # each database of the containers, one after the other
-SQLANE_SCALE_DATABASES=postgres-18 pnpm test:scale     # one of them
-SQLANE_SCALE_SIZE=100000 pnpm test:scale               # fewer rows (default 1,000,000; the cohorts are a fifth)
-SQLANE_SCALE_OUT=scale.jsonl pnpm test:scale           # also append the results as one JSON line per database
+# each database of the containers, one after the other
+pnpm test:scale
+# one of them
+SQLANE_SCALE_DATABASES=postgres-18 pnpm test:scale
+# fewer rows (default 1,000,000; the cohorts are a fifth)
+SQLANE_SCALE_SIZE=100000 pnpm test:scale
+# also append the results as one JSON line per database
+SQLANE_SCALE_OUT=scale.jsonl pnpm test:scale
 ```
 
 A test fails after 30 minutes, so a hung statement fails instead of running for hours; each takes a few minutes at a
@@ -245,7 +252,8 @@ session.connect();
 await session.post('Profiler.enable');
 await session.post('Profiler.start');
 // … the window …
-const { profile } = await session.post('Profiler.stop'); // write it as a .cpuprofile: Chrome DevTools opens it
+// Write it as a .cpuprofile: Chrome DevTools opens it
+const { profile } = await session.post('Profiler.stop');
 ```
 
 Sum the samples by function (self time) and by caller chain (inclusive time). `node --cpu-prof` also works, but covers

@@ -273,7 +273,7 @@ export default defineConfig({
             },
         },
         {
-            // The start of the code blocks that name them (docs/check/global.d.ts): the names are used there
+            // The start of the code blocks that name them (scripts/check_doc_blocks.js): the names are used there
             files: ['docs/check/preludes/**'],
             rules: { 'no-unused-vars': 'off' },
         },

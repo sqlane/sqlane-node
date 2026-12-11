@@ -6,8 +6,9 @@
 //   The domain is a setting of the repository (Pages), not a CNAME file: a deploy from a workflow ignores that file.
 // Usage: node scripts/build_site.js [--working-tree] (`pnpm site:build`)
 // --working-tree builds this checkout, uncommitted changes included, as its own major instead of the tags: the check of
-// a pull request. It also checks the relative links of the pages (the links of the Markdown), which the tags are not
-// held to. To write the docs, `pnpm docs:dev` serves this checkout's docs with live reload.
+// a pull request. It also checks the relative links of the pages (the links of the Markdown), and that each anchor of
+// docs/check/anchors.txt still exists, which the tags are not held to. To write the docs, `pnpm docs:dev` serves this
+// checkout's docs with live reload.
 import { execFileSync } from 'node:child_process';
 import {
     existsSync,
@@ -24,6 +25,8 @@ import { dirname, join, resolve } from 'node:path';
 const ROOT = resolve(import.meta.dirname, '..');
 const OUT = join(ROOT, 'site');
 const DOMAIN = 'node.sqlane.com';
+/** The anchors that must not disappear, in docs/ */
+const ANCHORS = 'check/anchors.txt';
 /**
  * The pages that left the site, and where their URLs now send, with their `#anchor`: GitHub makes the same anchors. The
  * design is for contributors, so it reads on GitHub; a link to node.sqlane.com/design#leases-and-stalls keeps working.
@@ -210,6 +213,29 @@ export function brokenLinks(pages, base, { relative = false } = {}) {
 }
 
 /**
+ * @param {string} text The keep-list of anchors (docs/check/anchors.txt): one `<page>#<anchor>` per line; a line
+ *     starting with `#` and a blank line are comments.
+ * @returns {string[]} Its entries, such as `api#sqlaneenqueue`.
+ */
+export function parseAnchors(text) {
+    return text.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+}
+
+/**
+ * @param {Map<string, string>} pages The HTML of each page of a build, by its path in the build (`api.html`).
+ * @param {string[]} anchors The entries of the keep-list, such as `api#sqlaneenqueue`.
+ * @returns {string[]} The entries whose page has no element with that id: a heading or an `<a id>`.
+ */
+export function missingAnchors(pages, anchors) {
+    return anchors.filter((entry) => {
+        const [route, id] = entry.split('#');
+        const html = pages.get(route === '' ? 'index.html' : `${route}.html`) ?? pages.get(`${route}/index.html`);
+
+        return !html || !Array.from(html.matchAll(/\sid="([^"]+)"/gu), match => decodeEntities(match[1])).includes(id);
+    });
+}
+
+/**
  * @param {string} text An attribute value of HTML.
  * @returns {string} The value with its entities decoded.
  */
@@ -250,7 +276,7 @@ function readPages(dir, prefix = '') {
  * Builds the docs of one checkout into site/v<major>/.
  *
  * @param {{ dir: string, major: number, majors: number[], ref: string, relative?: boolean }} build relative: also
- *     check the relative links (brokenLinks)
+ *     check the relative links (brokenLinks) and the anchors of the keep-list (missingAnchors)
  */
 function buildMajor({ dir, major, majors, ref, relative = false }) {
     const docs = join(dir, 'docs');
@@ -277,6 +303,13 @@ function buildMajor({ dir, major, majors, ref, relative = false }) {
 
     if (broken.length > 0) {
         throw new Error(`v${major} (${ref}): ${broken.length} broken links:\n${broken.join('\n')}`);
+    }
+
+    const missing = relative ? missingAnchors(pages, parseAnchors(readFileSync(join(docs, ANCHORS), 'utf8'))) : [];
+
+    if (missing.length > 0) {
+        throw new Error(`v${major} (${ref}): ${missing.length} anchors of docs/${ANCHORS} are gone; keep each with `
+            + `<a id="…"></a>:\n${missing.join('\n')}`);
     }
 
     process.stdout.write(`v${major}: built from ${ref}\n`);
