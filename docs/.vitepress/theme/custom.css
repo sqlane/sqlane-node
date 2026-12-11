@@ -235,7 +235,7 @@ html:not(.dark) .sqlane-chart .dark-only {
 }
 
 .VPHome .vp-doc .sqlane-feature:first-of-type {
-    margin-top: 96px;
+    margin-top: 32px;
 }
 
 .VPHome .vp-doc .sqlane-feature h2 {
