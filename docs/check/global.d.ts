@@ -1,7 +1,9 @@
-// The names that the code examples of the docs use without defining them: the vocabulary of the examples, as the
-// examples mean them; each has a real type, never `any`. The modules that the examples import (`./db.js`,
+// The names that the code examples of the docs use without defining them: the vocabulary of the examples. The check
+// of the code blocks (scripts/check_doc_blocks.js) type-checks each block with these names in scope, as the examples
+// mean them; each has a real type, never `any`. It also puts in scope every export of `@sqlane/core` and of its
+// adapters (`defineLane`, `pgAdapter`, `JobStatus`…). The modules that the examples import (`./db.js`,
 // `./schema.js`, `./jobs.js`…) are in fixtures/. The examples use Drizzle on PostgreSQL; the names of the other
-// libraries are in preludes/.
+// libraries, which a block takes with `<!-- check: prelude=<library> -->`, are in preludes/.
 import type { Adapter, LaneHandler, Mount, Runner } from '@sqlane/core';
 import type { Pool as MysqlPool } from 'mysql2/promise';
 import type { Pool, PoolClient } from 'pg';

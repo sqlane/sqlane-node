@@ -1,8 +1,11 @@
 import { expect, test } from 'vitest';
+import { readFileSync } from 'node:fs';
 import {
     brokenLinks,
+    missingAnchors,
     newestTag,
     notFoundPage,
+    parseAnchors,
     parseVersions,
     redirectPage,
 } from './build_site.js';
@@ -94,4 +97,37 @@ test('a redirect page to another site takes that URL as its canonical', () => {
 
 test('the root 404 page knows the listed majors, the newest first', () => {
     expect(notFoundPage([12, 11])).toContain('const majors = [12,11];');
+});
+
+test('the keep-list of anchors: one page#anchor per line; comments and blank lines skipped', () => {
+    expect(parseAnchors('# Append only\n\napi#sqlaneenqueue\n  quick-start#2-install  \n')).toStrictEqual([
+        'api#sqlaneenqueue',
+        'quick-start#2-install',
+    ]);
+});
+
+test('missing anchors: a heading or an <a id> keeps an anchor; a missing id or page does not', () => {
+    const pages = new Map([
+        ['api.html', '<h3 id="sqlaneenqueue" tabindex="-1"></h3><p><a id="lease_lost"></a>lease_lost</p>'],
+        ['migrations/12.html', '<h2 id="renamed"></h2>'],
+        ['guides/index.html', '<h1 id="guides"></h1>'],
+        ['index.html', '<h2 id="status"></h2>'],
+    ]);
+
+    expect(missingAnchors(pages, [
+        'api#sqlaneenqueue',
+        'api#lease_lost',
+        'migrations/12#renamed',
+        'guides#guides',
+        'index#status',
+        'api#gone',
+        'removed-page#anything',
+    ])).toStrictEqual(['api#gone', 'removed-page#anything']);
+});
+
+test('the keep-list of docs/check/anchors.txt: well formed, each entry once', () => {
+    const anchors = parseAnchors(readFileSync(new URL('../docs/check/anchors.txt', import.meta.url), 'utf8'));
+
+    expect(anchors.filter(entry => !/^[a-z0-9/-]+#[^\s#]+$/u.test(entry))).toStrictEqual([]);
+    expect(new Set(anchors).size).toBe(anchors.length);
 });

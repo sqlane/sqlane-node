@@ -573,27 +573,32 @@ many as the free slots allow, and starts their handlers. The pseudo-code below s
 
 ```text
 loop while started
-  lanes = handled lanes, not paused here, with a free slot (under each of its local limits and the runner's cap),
-    and quota in each of their local rate limits
+  lanes = handled lanes, not paused here, with a free slot (under each of its local limits and
+    the runner's cap), and quota in each of their local rate limits
   if no lanes: wait for a wake, or the poll
   probe: the next run_at of each lane that has pending jobs and no global pause (one statement)
   if nothing due: wait until the next run_at (at most the poll interval) or a wake
-  turn = the due lanes, the lowest running / weight first, at most 4 per free slot and 4 per free slot of each of
-    their local limits; the others at the next turn
-  lanes with global limits in the turn: their candidates (due jobs whose keys have room), and their due jobs with a
-    full key, once per turn; a plan with fill() leaves them their share of the free slots, of the instance and of
-    their local limits
-  plain lanes with fair groups (a runner definition with fairGroup): their groups with pending jobs (one statement)
-  plain lanes: lock the oldest due jobs of each, up to min(the rooms of its local limits, the free slots), and take
-    them by share (fill(): the lowest running / weight first, ties round-robin); a lane with fair groups locks the
-    oldest due jobs of its groups instead, in the order of its groups
-  lanes with global limits: claim their candidates whose keys have room, by share; block those with a full key
+  turn = the due lanes, the lowest running / weight first, at most 4 per free slot and 4 per
+    free slot of each of their local limits; the others at the next turn
+  lanes with global limits in the turn: their candidates (due jobs whose keys have room), and
+    their due jobs with a full key, once per turn; a plan with fill() leaves them their share
+    of the free slots, of the instance and of their local limits
+  plain lanes with fair groups (a runner definition with fairGroup): their groups with pending
+    jobs (one statement)
+  plain lanes: lock the oldest due jobs of each, up to min(the rooms of its local limits, the
+    free slots), and take them by share (fill(): the lowest running / weight first, ties
+    round-robin); a lane with fair groups locks the oldest due jobs of its groups instead, in
+    the order of its groups
+  lanes with global limits: claim their candidates whose keys have room, by share; block those
+    with a full key
   claimed: start the handlers, loop at once
   none (other processes took them): back off 10–200 ms, with ±50 % jitter
-  none (all due jobs blocked): wait for the end of a job of a key, the timer of a rate key, or the poll interval
-  a deadlock, a serialization failure, ER_CHECKREAD: the turn again at once, after 5–30 ms, up to 3 times
-  another error (a lock wait timeout too), or a 4th such error in a row: an `error` event, then wait
-    min(poll interval, 1 s)
+  none (all due jobs blocked): wait for the end of a job of a key, the timer of a rate limit
+    key, or the poll interval
+  a deadlock, a serialization failure, ER_CHECKREAD: the turn again at once, after 5–30 ms, up
+    to 3 times
+  another error (a lock wait timeout too), or a 4th such error in a row: an `error` event, then
+    wait min(poll interval, 1 s)
 ```
 
 **Deadlocks of a turn are retried at once.** A deadlock, a serialization failure or a 1020 of a claim says nothing
@@ -708,13 +713,14 @@ A hint is a message between processes. It says that jobs of a lane are ready. Th
 publish/subscribe interface below, for example with Redis or NATS. The [API reference](api.md#hint) shows an
 implementation for ioredis.
 
-```js
-/**
- * @typedef {object} Hint
- * @property {(channel: string, message: string) => Promise<void>} publish
- * @property {(channel: string, onMessage: (message: string) => void) => Promise<() => Promise<void>>} subscribe
- *     Resolves to the unsubscribe function.
- */
+<!-- check: signature -->
+
+```ts
+type Hint = {
+    publish(channel: string, message: string): Promise<void>;
+    /** Resolves to the unsubscribe function */
+    subscribe(channel: string, onMessage: (message: string) => void): Promise<() => Promise<void>>;
+};
 ```
 
 - With `hint: null`, other processes find new jobs at their next poll. Re-probes in the same process and NOTIFY still
@@ -1637,7 +1643,7 @@ server is a `ConfigError`, unless the adapter gets `allowUnsupportedDbVersion: t
 ## Package layout
 
 ```text
-@sqlane/core                      core: definitions, runner, dispatcher, SQL of each dialect, migrations
+@sqlane/core                      core: definitions, runner, dispatcher, SQL per dialect, migrations
 @sqlane/core/adapter-mysql2       mysql2Adapter
 @sqlane/core/adapter-pg           pgAdapter (with the NOTIFY hint)
 @sqlane/core/adapter-postgres-js  postgresJsAdapter (with the NOTIFY hint)
