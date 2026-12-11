@@ -887,6 +887,10 @@ export async function publicApiTypes() {
     expectTypeOf(new JobCancelledError().code).toEqualTypeOf(/** @type {'JOB_CANCELLED'} */ ('JOB_CANCELLED'));
     expectTypeOf(new JobRemovedError().code).toEqualTypeOf(/** @type {'JOB_REMOVED'} */ ('JOB_REMOVED'));
     expectTypeOf(new InvalidResultError('m', { cause: new Error('a') }).code).toEqualTypeOf(/** @type {'INVALID_RESULT'} */ ('INVALID_RESULT'));
+    // The docs of an error: a string, read-only
+    expectTypeOf(new JobCancelledError().docsUrl).toBeString();
+    // @ts-expect-error docsUrl is read-only
+    new JobRemovedError().docsUrl = 'https://example.com';
     // The details of a FatalJobError: as given; JSON in a JobError
     expectTypeOf(new FatalJobError('invalid', { details: { fields: ['a'] } }).details).toBeUnknown();
     void new FatalJobError('invalid', { details: 1n, cause: new Error('a') });
