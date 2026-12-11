@@ -54,15 +54,6 @@ transaction, so:
 - Workers can't see the job before the commit, so it never starts before its data is visible.
 - A crash after the commit loses nothing: the job is in the database, and a worker runs it.
 
-## Status
-
-sqlane is not production-ready yet. That means:
-
-- No production use of sqlane is known yet.
-- The tests run in CI on Node.js 22, 24 and 26, against MySQL, MariaDB and PostgreSQL servers.
-- sqlane follows semantic versioning, but major versions may come often until it sees production use. Each major
-  ships a migration guide, and the [changelog](../CHANGELOG.md) lists what each version changed.
-
 ## Good fit
 
 - Your app keeps its data in PostgreSQL 15+, MySQL 8.4+ or MariaDB 10.11+, through one of the

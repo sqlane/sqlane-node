@@ -1,7 +1,7 @@
 # sqlane design
 
-> Status: implemented, as published on npm. The API and the schema follow semantic versioning. sqlane has no
-> known production use yet. The [changelog](../CHANGELOG.md) lists what each version added.
+> Implemented, as published on npm. The API and the schema follow semantic versioning. The
+> [changelog](../CHANGELOG.md) lists what each version added.
 
 sqlane runs background jobs that are rows in the application's own SQL database (MySQL, MariaDB or PostgreSQL). The
 application adds a job in its business transaction, so the job exists only if the transaction commits. In this document,

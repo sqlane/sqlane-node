@@ -211,7 +211,6 @@ quick-start#next-steps
 design#supported-versions
 design#leases-and-stalls
 design#dispatcher-one-loop-per-process
-index#status
 index#why-sqlane
 learn/how-sqlane-works#how-sqlane-works
 learn/how-sqlane-works#the-dual-write-problem

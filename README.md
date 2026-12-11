@@ -5,8 +5,6 @@
   </picture>
 </h1>
 
-**Status: not production-ready yet** ([what this means](https://node.sqlane.com/#status)).
-
 [![npm](https://img.shields.io/npm/v/@sqlane/core)](https://www.npmjs.com/package/@sqlane/core)
 [![CI](https://github.com/sqlane/sqlane-node/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sqlane/sqlane-node/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/node/v/@sqlane/core)](https://node.sqlane.com/quick-start#requirements)
@@ -309,8 +307,8 @@ The docs are at [node.sqlane.com](https://node.sqlane.com), with a version switc
 
 ## Versioning
 
-sqlane follows [semantic versioning](https://semver.org). Until sqlane sees production use, major versions may come
-often; each one ships a migration guide. New [event](https://node.sqlane.com/api#events)
+sqlane follows [semantic versioning](https://semver.org). Major versions may come often; each one ships a migration
+guide. New [event](https://node.sqlane.com/api#events)
 types may come in minor versions, so handle unknown types in a `default` branch.
 
 ## Support and contributing
