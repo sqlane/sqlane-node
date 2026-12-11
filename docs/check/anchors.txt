@@ -208,7 +208,6 @@ quick-start#9-run-it
 quick-start#10-check-the-queue
 quick-start#the-complete-app
 quick-start#next-steps
-index#why-sqlane
 learn/how-sqlane-works#how-sqlane-works
 learn/how-sqlane-works#the-dual-write-problem
 learn/how-sqlane-works#the-pieces

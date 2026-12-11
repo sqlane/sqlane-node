@@ -3,7 +3,7 @@
 The user docs of `@sqlane/core`. The website [node.sqlane.com](https://node.sqlane.com) renders these files, with a
 version switcher and search; they also read as they are, here on GitHub.
 
-- [Home](index.md#why-sqlane): why sqlane, its status, and when it is a good fit
+- [Home](index.md): what sqlane is, and its main features
 - Get started
     - [Quick start](quick_start.md): an app that enqueues and runs a job
 - Learn: how sqlane behaves
