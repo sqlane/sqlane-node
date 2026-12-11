@@ -1,15 +1,17 @@
 // The code theme of dark mode: the maintainer's Zed theme "Monokai Alt" (with its settings overrides),
-// mapped from Zed's tree-sitter captures to TextMate scopes. Light mode keeps github-light.
+// mapped from Zed's tree-sitter captures to TextMate scopes. Light mode takes github-light-default.
 
 // Zed's #f8f8f2, toned down 10% to match the page text
 const FOREGROUND = '#e2e2dc';
-const PINK = '#f92672';
+// Zed's #f92672, lightened to reach 4.5:1 on the code background
+const PINK = '#ff4f8b';
 const GREEN = '#a6e22e';
 const CYAN = '#66d9ef';
 const PURPLE = '#ae81ff';
 const YELLOW = '#e6db74';
 const ORANGE = '#fd971f';
-const GREY = '#777777';
+// Zed's #777777 (comments), lightened to reach 4.5:1 on the code background
+const GREY = '#858585';
 const DOC = '#d8d8d8';
 
 /** @type {import('shiki').ThemeRegistration} */

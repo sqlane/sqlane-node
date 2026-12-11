@@ -28,10 +28,10 @@
     --vp-c-brand-soft: rgb(64 94 127 / 28%);
     --vp-home-hero-name-background: linear-gradient(120deg, #798ea5 20%, #a0afbf);
 
-    /* Code blocks: the Monokai Alt code theme (monokai_alt.js). Its own background is the page's, so blocks sit on Zed's darker element colour */
-    --vp-code-block-bg: #1d1f23;
+    /* Code blocks: the Monokai Alt code theme (monokai_alt.js). Its own background is the page's, so blocks sit on Zed's darkest element colour (the divider): #1d1f23 was too close to the page to see the block's edge */
+    --vp-code-block-bg: #181a1f;
     --vp-code-block-color: #e2e2dc;
-    --vp-code-tab-bg: #1d1f23;
+    --vp-code-tab-bg: #181a1f;
     --vp-code-line-highlight-color: #383e4a;
 }
 
@@ -49,4 +49,123 @@ html:not(.dark) .vp-code span {
 /* The logo is a wordmark: a little smaller than the default 24px icon height would make it look */
 .VPNavBarTitle .logo {
     height: 26px;
+}
+
+/* The language label of a code block: text-3 is 2.9:1 on the light code background; text-2 passes */
+.vp-doc [class*='language-'] > span.lang {
+    color: var(--vp-c-text-2);
+}
+
+/* A wider column, so that code and the tables of the API page fit more often. The column is the room between the
+   sidebar and the outline, inside the layout's max width: 1440 px by default, which holds it at 784 px. Up to 1600 px
+   the layout takes the screen's width, so the column grows with the screen: 624 px at 1280, 784 at 1440, 860 from
+   about 1520. More at 1440 would take it from the outline or the sidebar. Not a plain 1600px: from 1440 px the
+   default theme centres the layout with (100vw - max width) / 2, which would be negative below 1600 and shrink the
+   sidebar. The navigation bar, the sidebar and the footer follow the same variable. The selector of the column
+   outweighs the default theme's scoped one. */
+:root {
+    --vp-layout-max-width: clamp(1440px, 100vw, 1600px);
+}
+
+@media (min-width: 1280px) {
+    .VPDoc.has-aside .container .content .content-container {
+        max-width: 860px;
+    }
+
+    /* 100 columns of code (WIDTH of scripts/check_doc_blocks.js) fit the 784 px column of 1440 px without scrolling:
+       13 px code (100 columns of a 0.6 em font: 780 px), and a block takes 24 px of the margin on each side, so that
+       its text lines up with the prose. Not a block in a tip, whose box would not hold it. In a list, the indent leaves
+       about 97 columns. */
+    .VPDoc.has-aside .vp-doc div[class*='language-'] {
+        --vp-code-font-size: 13px;
+    }
+
+    .VPDoc.has-aside .vp-doc > div > :is(div[class*='language-'], .vp-code-group),
+    .VPDoc.has-aside .vp-doc > div > details > :is(div[class*='language-'], .vp-code-group),
+    .VPDoc.has-aside .vp-doc > div > :is(ul, ol) > li > div[class*='language-'] {
+        margin-right: -24px;
+        margin-left: -24px;
+    }
+}
+
+/* On wider screens, an identifier in a table cell stays on one line (`@sqlane/core/adapter-mysql2`): the table scrolls
+   instead. Not on narrow screens, where the code would take the width of the other columns. */
+@media (min-width: 641px) {
+    .vp-doc td code {
+        white-space: nowrap;
+    }
+}
+
+/* Long entries of the outline wrap, not cut with an ellipsis: `sqlane.lanes.pauseGlobally` */
+.VPDocAsideOutline .outline-link {
+    white-space: normal;
+    line-height: 20px;
+    padding: 6px 0;
+}
+
+/* The charts of the performance page: the one of the site's theme (config.js, themePictures) */
+.dark .sqlane-chart .light-only,
+html:not(.dark) .sqlane-chart .dark-only {
+    display: none;
+}
+
+/* Footnotes (markdown-it-footnote), as on GitHub: a small number that is a link, and the notes in smaller text */
+.vp-doc .footnote-ref a {
+    padding: 0 1px;
+    font-size: 12px;
+    text-decoration: none;
+}
+
+.vp-doc .footnotes {
+    font-size: 14px;
+}
+
+/* Narrow screens: tables scroll sideways (display: block in the default theme). Smaller text fits more columns; in a
+   table of 4 columns or more, such as an options table or a comparison, the first column, the row's name, stays in
+   view; a shadow at an edge shows that the table scrolls that way. The shadows are backgrounds: the covers move with
+   the content (local) and hide a shadow at the end it reaches, so a table that fits shows none. The rows are
+   transparent so that the shadows show; the stripes are a tint. */
+@media (max-width: 640px) {
+    .vp-doc table {
+        font-size: 13px;
+        background:
+            linear-gradient(to right, var(--vp-c-bg) 30%, transparent) left / 40px 100% no-repeat local,
+            linear-gradient(to left, var(--vp-c-bg) 30%, transparent) right / 40px 100% no-repeat local,
+            radial-gradient(farthest-side at 0 50%, rgb(0 0 0 / 20%), transparent) left / 14px 100% no-repeat scroll,
+            radial-gradient(farthest-side at 100% 50%, rgb(0 0 0 / 20%), transparent) right / 14px 100% no-repeat scroll;
+    }
+
+    .vp-doc td,
+    .vp-doc th {
+        padding: 6px 10px;
+        font-size: 13px;
+    }
+
+    .vp-doc tr,
+    .vp-doc tr:nth-child(2n) {
+        background-color: transparent;
+    }
+
+    .vp-doc tr:nth-child(2n) td {
+        background-color: var(--vp-c-default-soft);
+    }
+
+    /* At most 40% of the screen, so that the other columns keep room: a long name wraps */
+    .vp-doc table:has(tr > :nth-child(4)) :is(th, td):first-child {
+        position: sticky;
+        left: 0;
+        z-index: 1;
+        max-width: 40vw;
+        overflow-wrap: break-word;
+        background-color: var(--vp-c-bg);
+    }
+
+    /* Opaque, so that the other columns pass under it: the tint of a striped row over the page colour */
+    .vp-doc table:has(tr > :nth-child(4)) tr:nth-child(2n) td:first-child {
+        background: linear-gradient(var(--vp-c-default-soft), var(--vp-c-default-soft)) var(--vp-c-bg);
+    }
+
+    .vp-doc table:has(tr > :nth-child(4)) th:first-child {
+        background-color: var(--vp-c-bg-soft);
+    }
 }

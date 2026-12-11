@@ -1,18 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="752" height="476" viewBox="0 0 752 476" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="From enqueue to handler start, median">
 <title>From enqueue to handler start, median</title>
-<rect width="752" height="476" rx="6" fill="#0d1117"/>
+<rect width="752" height="476" rx="6" fill="#21252b"/>
 <g transform="translate(16 16)">
 <text x="0" y="22" font-size="18" font-weight="600" fill="#f0f6fc">From enqueue to handler start, median</text>
 <text x="0" y="46" font-size="14" fill="#9198a1">PostgreSQL 17, 1 ms round trip, steady load, one library at a time.</text>
-<line x1="174.0" y1="64" x2="174.0" y2="392" stroke="#3d444d"/>
+<line x1="174.0" y1="64" x2="174.0" y2="392" stroke="#4b5263"/>
 <text x="174.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">0</text>
-<line x1="272.3" y1="64" x2="272.3" y2="392" stroke="#262c36"/>
+<line x1="272.3" y1="64" x2="272.3" y2="392" stroke="#343a45"/>
 <text x="272.3" y="411" font-size="12" fill="#9198a1" text-anchor="middle">5</text>
-<line x1="370.5" y1="64" x2="370.5" y2="392" stroke="#262c36"/>
+<line x1="370.5" y1="64" x2="370.5" y2="392" stroke="#343a45"/>
 <text x="370.5" y="411" font-size="12" fill="#9198a1" text-anchor="middle">10</text>
-<line x1="468.8" y1="64" x2="468.8" y2="392" stroke="#262c36"/>
+<line x1="468.8" y1="64" x2="468.8" y2="392" stroke="#343a45"/>
 <text x="468.8" y="411" font-size="12" fill="#9198a1" text-anchor="middle">15</text>
-<line x1="567.0" y1="64" x2="567.0" y2="392" stroke="#262c36"/>
+<line x1="567.0" y1="64" x2="567.0" y2="392" stroke="#343a45"/>
 <text x="567.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">20</text>
 <text x="589" y="411" font-size="12" fill="#9198a1">ms</text>
 <text x="0" y="436" font-size="13" fill="#9198a1">*: enqueue after the COMMIT, not in the caller's transaction.</text>
@@ -39,8 +39,8 @@
 <text x="297.9" y="307" font-size="14" fill="#f0f6fc">6 ms · p99 7 ms</text>
 <text x="166" y="343" font-size="14" fill="#f0f6fc" text-anchor="end">Sidequest*</text>
 <rect x="174" y="329" width="393.0" height="18" fill="#798ea5"/>
-<path d="M551.0,349l6,-22" stroke="#0d1117" stroke-width="2.5"/>
-<path d="M558.0,349l6,-22" stroke="#0d1117" stroke-width="2.5"/>
+<path d="M551.0,349l6,-22" stroke="#21252b" stroke-width="2.5"/>
+<path d="M558.0,349l6,-22" stroke="#21252b" stroke-width="2.5"/>
 <text x="573.0" y="343" font-size="14" fill="#f0f6fc">59 ms · p99 113 ms</text>
 <text x="166" y="379" font-size="14" fill="#f0f6fc" text-anchor="end">Izi Queue</text>
 <path d="M174,365H287.9A4,4 0 0 1 291.9,369V379A4,4 0 0 1 287.9,383H174Z" fill="#798ea5"/>

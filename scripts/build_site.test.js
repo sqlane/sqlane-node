@@ -1,5 +1,11 @@
 import { expect, test } from 'vitest';
-import { brokenLinks, newestTag, notFoundPage, parseVersions } from './build_site.js';
+import {
+    brokenLinks,
+    newestTag,
+    notFoundPage,
+    parseVersions,
+    redirectPage,
+} from './build_site.js';
 
 test('the majors of docs/versions.json, newest first, once each', () => {
     expect(parseVersions({ majors: [11, 12, 11] })).toStrictEqual([12, 11]);
@@ -45,6 +51,45 @@ test('broken links: a missing page or anchor of the build; other builds, files a
         'api.html → /v12/design#missing',
         'api.html → /v12/missing',
     ]);
+});
+
+test('broken links: relative links, the links of the Markdown, only when asked', () => {
+    const pages = new Map([
+        [
+            'api.html',
+            [
+                '<a href="./design#leases-and-stalls">page and anchor</a>',
+                '<a href="./design#missing">missing anchor</a>',
+                '<a href="./features_vs_other_libs#cron">snake_case: not the URL of the page</a>',
+                '<a href="./images/chart.svg">a file</a>',
+            ].join(''),
+        ],
+        ['design.html', '<h2 id="leases-and-stalls"></h2>'],
+        ['features-vs-other-libs.html', '<h2 id="cron"></h2>'],
+        ['migrations/12.html', '<a href="../api">up</a><a href="./11">missing sibling</a><a href="../">home</a>'],
+        ['index.html', '<a href="./features-vs-other-libs#cron">kebab-case</a>'],
+    ]);
+
+    expect(brokenLinks(pages, '/v12/')).toStrictEqual([]);
+    expect(brokenLinks(pages, '/v12/', { relative: true })).toStrictEqual([
+        'api.html → ./design#missing',
+        'api.html → ./features_vs_other_libs#cron',
+        'migrations/12.html → ./11',
+    ]);
+});
+
+test('a redirect page keeps the query and the anchor of its URL, with a meta refresh as the fallback', () => {
+    const html = redirectPage('/v12/api');
+
+    expect(html).toContain('window.location.replace("/v12/api" + window.location.search + window.location.hash);');
+    expect(html).toContain('<meta http-equiv="refresh" content="0; url=/v12/api">');
+    expect(html).toContain('<link rel="canonical" href="https://node.sqlane.com/v12/api">');
+});
+
+test('a redirect page to another site takes that URL as its canonical', () => {
+    const html = redirectPage('https://github.com/sqlane/sqlane-node/blob/main/docs/design.md');
+
+    expect(html).toContain('<link rel="canonical" href="https://github.com/sqlane/sqlane-node/blob/main/docs/design.md">');
 });
 
 test('the root 404 page knows the listed majors, the newest first', () => {

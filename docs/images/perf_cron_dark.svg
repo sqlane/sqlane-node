@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="752" height="498" viewBox="0 0 752 498" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="CPU instructions per fired schedule slot, 3 workers">
 <title>CPU instructions per fired schedule slot, 3 workers</title>
-<rect width="752" height="498" rx="6" fill="#0d1117"/>
+<rect width="752" height="498" rx="6" fill="#21252b"/>
 <g transform="translate(16 16)">
 <text x="0" y="22" font-size="18" font-weight="600" fill="#f0f6fc">CPU instructions per fired schedule slot, 3 workers</text>
 <text x="0" y="46" font-size="14" fill="#9198a1">PostgreSQL 17, 1 ms round trip, 1000 schedules due every minute.</text>
@@ -8,13 +8,13 @@
 <text x="16" y="71" font-size="13" fill="#9198a1">Workers</text>
 <rect x="86.5" y="61" width="11" height="11" rx="2" fill="#199e70"/>
 <text x="102.5" y="71" font-size="13" fill="#9198a1">Database</text>
-<line x1="174.0" y1="86" x2="174.0" y2="414" stroke="#3d444d"/>
+<line x1="174.0" y1="86" x2="174.0" y2="414" stroke="#4b5263"/>
 <text x="174.0" y="433" font-size="12" fill="#9198a1" text-anchor="middle">0</text>
-<line x1="327.3" y1="86" x2="327.3" y2="414" stroke="#262c36"/>
+<line x1="327.3" y1="86" x2="327.3" y2="414" stroke="#343a45"/>
 <text x="327.3" y="433" font-size="12" fill="#9198a1" text-anchor="middle">10</text>
-<line x1="480.7" y1="86" x2="480.7" y2="414" stroke="#262c36"/>
+<line x1="480.7" y1="86" x2="480.7" y2="414" stroke="#343a45"/>
 <text x="480.7" y="433" font-size="12" fill="#9198a1" text-anchor="middle">20</text>
-<line x1="634.0" y1="86" x2="634.0" y2="414" stroke="#262c36"/>
+<line x1="634.0" y1="86" x2="634.0" y2="414" stroke="#343a45"/>
 <text x="634.0" y="433" font-size="12" fill="#9198a1" text-anchor="middle">30</text>
 <text x="656" y="433" font-size="12" fill="#9198a1">M instr.</text>
 <text x="0" y="458" font-size="13" fill="#9198a1">*: enqueue after the COMMIT, not in the caller's transaction.</text>
