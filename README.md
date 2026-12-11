@@ -27,7 +27,7 @@ Node.js 22.12+ · ESM · TypeScript types · zero dependencies · npm provenance
 [API](https://node.sqlane.com/api) ·
 [Features vs other libs](https://node.sqlane.com/features-vs-other-libs) ·
 [Performance vs other libs](https://node.sqlane.com/performance-vs-other-libs) ·
-[Design](https://node.sqlane.com/design)
+[Design](https://github.com/sqlane/sqlane-node/blob/main/docs/design.md)
 
 <!-- embed: examples/hello_world.ts#readme -->
 
@@ -220,7 +220,7 @@ says what follows from that, and when sqlane is a good fit.
   a second overall, and 2 at once per repo". Up to 10 global keys per job, plus local limits.
 - **[Your driver or ORM](https://node.sqlane.com/adapters).** mysql2, pg, postgres.js,
   Knex, Kysely, Drizzle, Prisma, Sequelize, TypeORM and MikroORM.
-- **[Idle lanes cost nothing](https://node.sqlane.com/design#dispatcher-one-loop-per-process).**
+- **[Idle lanes cost nothing](https://github.com/sqlane/sqlane-node/blob/main/docs/design.md#dispatcher-one-loop-per-process).**
   One query per poll covers all lanes, so 1000 idle lanes cost about what one does.
 - **[Fair share across lanes](https://node.sqlane.com/api#how-a-runner-shares-localmaxconcurrency).**
   A backlog of one lane never starves the others; weights tune the shares.
@@ -239,7 +239,7 @@ says what follows from that, and when sqlane is a good fit.
 - **And the basics:** [retries with backoff](https://node.sqlane.com/api#backoff),
   delayed jobs and deduplication by `dedupeKey` ([enqueue](https://node.sqlane.com/api#sqlaneenqueue)),
   timeouts that abort the handler ([defineLane](https://node.sqlane.com/api#definelane)),
-  [crash recovery](https://node.sqlane.com/design#leases-and-stalls),
+  [crash recovery](https://github.com/sqlane/sqlane-node/blob/main/docs/design.md#leases-and-stalls),
   [typed payloads](https://node.sqlane.com/api#typed-payloads-and-results),
   [events](https://node.sqlane.com/api#events) and
   [stats](https://node.sqlane.com/api#sqlanelanesstats), and
@@ -291,7 +291,7 @@ The docs are at [node.sqlane.com](https://node.sqlane.com), with a version switc
   next to other queues, and the
   [performance comparison](https://node.sqlane.com/performance-vs-other-libs) measures
   their cost.
-- The [design](https://node.sqlane.com/design) explains how sqlane works inside.
+- The [design](https://github.com/sqlane/sqlane-node/blob/main/docs/design.md) explains how sqlane works inside.
 - The [examples folder](https://github.com/sqlane/sqlane-node/tree/main/examples) has more examples.
 - The [changelog](https://github.com/sqlane/sqlane-node/blob/main/CHANGELOG.md) lists what changed in each version. The
   migration guides show how to upgrade your code to a new major version:

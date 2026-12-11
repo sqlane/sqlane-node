@@ -89,6 +89,12 @@ test('a redirect page keeps the query and the anchor of its URL, with a meta ref
     expect(html).toContain('<link rel="canonical" href="https://node.sqlane.com/v12/api">');
 });
 
+test('a redirect page to another site takes that URL as its canonical', () => {
+    const html = redirectPage('https://github.com/sqlane/sqlane-node/blob/main/docs/design.md');
+
+    expect(html).toContain('<link rel="canonical" href="https://github.com/sqlane/sqlane-node/blob/main/docs/design.md">');
+});
+
 test('the root 404 page knows the listed majors, the newest first', () => {
     expect(notFoundPage([12, 11])).toContain('const majors = [12,11];');
 });

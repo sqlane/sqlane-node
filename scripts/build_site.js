@@ -29,6 +29,11 @@ const OUT = join(ROOT, 'site');
 const DOMAIN = 'node.sqlane.com';
 /** The anchors that must not disappear, in docs/ */
 const ANCHORS = 'check/anchors.txt';
+/**
+ * The pages that left the site, and where their URLs now send, with their `#anchor`: GitHub makes the same anchors. The
+ * design is for contributors, so it reads on GitHub; a link to node.sqlane.com/design#leases-and-stalls keeps working.
+ */
+const MOVED_PAGES = { design: 'https://github.com/sqlane/sqlane-node/blob/main/docs/design.md' };
 
 /**
  * @param {string} command
@@ -130,7 +135,7 @@ if (window.sqlaneHome) document.getElementById('home').href = window.sqlaneHome;
 }
 
 /**
- * @param {string} target A path of the site, such as `/v12/api` or `/v12/`.
+ * @param {string} target A path of the site, such as `/v12/api` or `/v12/`, or a URL of another site.
  * @returns {string} A page that sends its visitor to the target, with the query and the `#anchor` of its own URL. A
  * meta refresh alone would drop the anchor; it stays as the fallback without JavaScript.
  */
@@ -140,7 +145,7 @@ export function redirectPage(target) {
 <head>
 <meta charset="utf-8">
 <title>sqlane</title>
-<link rel="canonical" href="https://${DOMAIN}${target}">
+<link rel="canonical" href="${target.startsWith('/') ? `https://${DOMAIN}${target}` : target}">
 <meta http-equiv="refresh" content="0; url=${target}">
 <script>window.location.replace(${JSON.stringify(target)} + window.location.search + window.location.hash);</script>
 </head>
@@ -342,6 +347,25 @@ function writeRedirects(latest) {
 }
 
 /**
+ * Writes /<page>, /latest/<page> and /v<newest>/<page> for each page of MOVED_PAGES that the newest major does not
+ * have: pages that send to its new home. A tag built before the page moved still has the page, which stays.
+ *
+ * @param {number} latest The newest listed major.
+ */
+function writeMovedPages(latest) {
+    for (const [page, target] of Object.entries(MOVED_PAGES)) {
+        if (existsSync(join(OUT, `v${latest}`, `${page}.html`))) {
+            continue;
+        }
+
+        for (const file of [`${page}.html`, `latest/${page}.html`, `v${latest}/${page}.html`]) {
+            mkdirSync(dirname(join(OUT, file)), { recursive: true });
+            writeFileSync(join(OUT, file), redirectPage(target));
+        }
+    }
+}
+
+/**
  * Copies the newest major's llms.txt and llms-full.txt to the root, where coding agents look for them. Their links name
  * the major (`/v12/api.md`). A tag built before the files existed has none: nothing is copied.
  *
@@ -399,6 +423,7 @@ function main() {
     writeFileSync(join(OUT, 'index.html'), redirectPage(`/v${majors[0]}/`));
     writeFileSync(join(OUT, '404.html'), notFoundPage(majors));
     writeRedirects(majors[0]);
+    writeMovedPages(majors[0]);
     copyLlmsFiles(majors[0]);
     writeFileSync(join(OUT, 'robots.txt'), `Sitemap: https://${DOMAIN}/v${majors[0]}/sitemap.xml\n`);
 }

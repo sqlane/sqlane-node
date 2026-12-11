@@ -19,10 +19,11 @@ const REPOSITORY = 'https://github.com/sqlane/sqlane-node';
 const SITE = 'https://node.sqlane.com';
 const SRC_DIR = fileURLToPath(new URL('..', import.meta.url));
 /**
- * Markdown of docs/ that is not a page of the site: links to it go to GitHub. snippets/ holds parts of pages that the
+ * Markdown of docs/ that is not a page of the site: links to it go to GitHub. design.md is for contributors: it reads
+ * on GitHub, and scripts/build_site.js sends the old URLs of its page there. snippets/ holds parts of pages that the
  * theme imports, such as the code of the home page's hero.
  */
-const NOT_PAGES = ['contributing/**', 'for_agents/**', 'snippets/**', 'README.md'];
+const NOT_PAGES = ['contributing/**', 'for_agents/**', 'snippets/**', 'README.md', 'design.md'];
 
 const { version } = JSON.parse(readFileSync(resolve(SRC_DIR, '../package.json'), 'utf8'));
 const major = Number(version.split('.')[0]);
@@ -476,10 +477,6 @@ const config = {
                     },
                     { text: 'Adapters', link: '/adapters' },
                 ],
-            },
-            {
-                text: 'Internals',
-                items: [{ text: 'Design', link: '/design' }],
             },
             {
                 text: 'Upgrading',
