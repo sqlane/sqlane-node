@@ -1,6 +1,5 @@
 ---
 layout: home
-# The page's title for llms.txt (config.js); the tab keeps the site's title, sqlane
 title: sqlane
 
 hero:

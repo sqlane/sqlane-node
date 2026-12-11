@@ -5,15 +5,12 @@
 // - SQLANE_DOCS_VERSIONS: the majors of the version switcher, newest first, as JSON: `[12, 11]`. Default: this major.
 // - SQLANE_DOCS_REF: the git tag or commit of this build, for links to the files of the repository and the `degit`
 //   command of the quick start. Default `main`.
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import footnote from 'markdown-it-footnote';
-import llmstxt, { copyOrDownloadAsMarkdownButtons } from 'vitepress-plugin-llms';
 import { describePage } from './describe_page.js';
 import monokaiAlt from './monokai_alt.js';
-
-/** @typedef {import('vitepress').DefaultTheme} DefaultTheme */
 
 const REPOSITORY = 'https://github.com/sqlane/sqlane-node';
 const SITE = 'https://node.sqlane.com';
@@ -212,27 +209,6 @@ function searchText(src, env, md) {
     return guide && Number(guide[1]) < major ? '' : md.render(src, env);
 }
 
-/** @returns {string[]} The upgrade guides to the majors before this one, such as `migrations/9.md` */
-function olderUpgradeGuides() {
-    return readdirSync(resolve(SRC_DIR, 'migrations'))
-        .filter(file => /^\d+\.md$/u.test(file) && Number.parseInt(file, 10) < major)
-        .map(file => `migrations/${file}`);
-}
-
-/**
- * @param {DefaultTheme.SidebarItem[]} items
- * @returns {DefaultTheme.SidebarItem[]} The items without the links to a section of a page (`/api#types`).
- */
-function pageLinks(items) {
-    return items
-        .filter(item => !item.link?.includes('#'))
-        .map(({ items: children, ...item }) => {
-            const pages = children && pageLinks(children);
-
-            return pages?.length ? Object.assign(item, { items: pages }) : item;
-        });
-}
-
 /**
  * Pins the `npx degit` command of the quick start to the ref of this build: `…/examples/quick_start#v12.0.1`. A page of
  * the site then gets the app of the release that it documents, not the app of `main`, which may use an API that is not
@@ -375,8 +351,6 @@ const config = {
             pinnedDegit(md);
             codeTitles(md);
             mermaidDiagrams(md);
-            // "Copy page" under the title, with "View as Markdown" and "Open in ChatGPT / Claude"
-            md.use(copyOrDownloadAsMarkdownButtons);
         },
         anchor: { slugify: githubSlug },
     },
@@ -408,21 +382,6 @@ const config = {
         ];
     },
     sitemap: { hostname: `${SITE}${base}` },
-    vite: {
-        // The docs for coding agents, under the base of this build: llms.txt (the pages, in the order of the sidebar),
-        // llms-full.txt (all of them in one file, without the upgrade guides of older majors) and a Markdown copy of
-        // each page (`api.md`). The home page is in them: it says why sqlane and when it fits.
-        plugins: [
-            llmstxt({
-                title: 'sqlane',
-                ignoreFiles: NOT_PAGES,
-                ignoreFilesPerOutput: { llmsFullTxt: olderUpgradeGuides() },
-                excludeIndexPage: false,
-                // The sidebar without its links to sections (`/api#types`): llms.txt lists pages
-                sidebar: sidebar => sidebar && pageLinks(/** @type {DefaultTheme.SidebarItem[]} */ (sidebar)),
-            }),
-        ],
-    },
     themeConfig: {
         logo: { light: '/logo_light.svg', dark: '/logo_dark.svg', alt: 'sqlane' },
         siteTitle: false,
@@ -441,8 +400,6 @@ const config = {
                     { text: 'Performance vs other libs', link: '/performance-vs-other-libs' },
                     { text: 'Changelog', link: `${REPOSITORY}/blob/${ref}/CHANGELOG.md` },
                     { text: 'Contributing', link: `${REPOSITORY}/blob/${ref}/CONTRIBUTING.md` },
-                    // For coding agents: the pages as Markdown (vite.plugins)
-                    { text: 'llms.txt', link: '/llms.txt' },
                 ],
             },
         ],
