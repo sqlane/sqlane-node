@@ -17,8 +17,8 @@ The eight hot paths: `enqueue` in a transaction of its own, `enqueueMany` of 100
 1000 lanes, idle with 1000 lanes, a schedule firing (1000 schedules), a job with keys of global concurrency
 limits, a job with a key of a global rate limit (`global_rate_limits`), and a job enqueued with `replyTo` whose end adds
 a reply job that runs too (`reply`, per job with its reply). The rate limit has quota to spare, so no job waits:
-the counts are what each job with a rate key pays, not the timer that unblocks the jobs over the limit. Progress has no
-scenario: how many writes `setProgress` makes depends on a timer (`progressInterval`); a job that does not call it
+the counts are what each job with a rate limit key pays, not the timer that unblocks the jobs over the limit. Progress
+has no scenario: how many writes `setProgress` makes depends on a timer (`progressInterval`); a job that does not call it
 sends no statement more, which `run` checks.
 
 **`pnpm bench:statements`** runs them as fixed sequences of public calls (`bench/regression/scenarios.mjs`) on each
@@ -86,11 +86,11 @@ report adds:
   worker keeps a histogram in memory (buckets of 4.4%), read with its counts at the edges of the window.
 - **The blocked share**: the jobs that started in the window and waited on a full key. sqlane does not say which jobs
   it blocked, so it is an estimate from the runs (each worker keeps the job, start and end of each run in memory, and
-  sends them once, after the window): between its enqueue and its start, one of the job's concurrency keys had its
-  max of runs, or one of its rate keys had no quota.
-- **The guard**, from the same runs: no concurrency key ran more jobs at once than its max, and no rate key started
-  more than `max + burst − 1` jobs in any window of its period (less 100 ms: a run starts a little after its claim). A
-  violation fails the run.
+  sends them once, after the window): between its enqueue and its start, one of the job's concurrency limit keys had
+  its max of runs, or one of its rate limit keys had no quota.
+- **The guard**, from the same runs: no concurrency limit key ran more jobs at once than its max, and no rate limit key
+  started more than `max + burst − 1` jobs in any window of its period (less 100 ms: a run starts a little after its
+  claim). A violation fails the run.
 - **The repeated runs**: the runs that the trace does not explain (a job runs once, twice if it throws once), in the
   whole run: a job that ran again after a stall, or twice at once. Reported, not a failure.
 - **The internal errors**: the `error` events of sqlane in the window, such as a deadlock of a periodic sweep under
@@ -124,9 +124,10 @@ the next `bench/run_linux.sh regression` run adds them.
 ## Scale
 
 **`pnpm test:scale`** (`test/scale/schedules_scale.test.js`) puts a million database-defined schedules in one table and
-checks what a large user meets: the "Re-sync from a settings table" recipe of the [API](../api.md) over a million
-settings rows (one page in memory, a few statements per 1000 rows, untouched rows keep their times and pauses, two syncs
-at once and a user's edit end correct), 52,000 monitors in chunks of `upsertMany`, the rows each filter and order of
+checks what a large user meets: the sync of
+[Let users schedule their own jobs](../guides/let_users_schedule_their_own_jobs.md#sync-the-schedules-from-the-settings-table)
+over a million settings rows (one page in memory, a few statements per 1000 rows, untouched rows keep their times and
+pauses, two syncs at once and a user's edit end correct), 52,000 monitors in chunks of `upsertMany`, the rows each filter and order of
 `schedules.list` reads, 200,000 schedules due at one time (every one gets its job, then the jobs run and their ends
 reach the rows), the same 200,000 with `jitter: '10m'` fired over 10 minutes, and `no_runner` over a lane that no
 runner fires. It is not part of `pnpm test`:

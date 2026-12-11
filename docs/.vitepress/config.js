@@ -264,6 +264,41 @@ function mermaidDiagrams(md) {
  *     the repository, for the link that reports a problem with a page (theme/report_problem.vue)
  */
 
+/**
+ * The pages of the Learn and Guides groups: in the sidebar, and in the top nav as menus. So that the nav fits beside
+ * the GitHub link at 1280 px, Troubleshooting is the first guide there, not an entry of its own, and `Upgrade` has no
+ * major.
+ */
+const LEARN = [
+    { text: 'How sqlane works', link: '/learn/how-sqlane-works' },
+    { text: 'Lanes, enqueue and runners', link: '/learn/lanes-enqueue-and-runners' },
+    { text: 'Job lifecycle', link: '/learn/job-lifecycle' },
+    { text: 'Limits and fair share', link: '/learn/limits-and-fair-share' },
+    { text: 'Schedules', link: '/learn/schedules' },
+    { text: 'Replies and progress', link: '/learn/replies-and-progress' },
+    { text: 'Glossary', link: '/learn/glossary' },
+];
+
+const GUIDES = [
+    { text: 'Troubleshooting', link: '/guides/troubleshooting' },
+    { text: 'Production checklist', link: '/guides/production-checklist' },
+    { text: 'Run workers in a separate process', link: '/guides/run-workers-in-a-separate-process' },
+    {
+        text: 'Test code that enqueues and handles jobs',
+        link: '/guides/test-code-that-enqueues-and-handles-jobs',
+    },
+    { text: 'Let users schedule their own jobs', link: '/guides/let-users-schedule-their-own-jobs' },
+    {
+        text: 'Move a code-defined schedule to the database',
+        link: '/guides/move-a-code-defined-schedule-to-the-database',
+    },
+    { text: 'Build an admin page', link: '/guides/build-an-admin-page' },
+    {
+        text: 'Monitor queues and alert on stuck jobs',
+        link: '/guides/monitor-queues-and-alert-on-stuck-jobs',
+    },
+];
+
 /** @type {import('vitepress').UserConfig<ThemeConfig>} */
 const config = {
     title: 'sqlane',
@@ -328,6 +363,8 @@ const config = {
         sqlane: { major, versions, repository: REPOSITORY },
         nav: [
             { text: 'Quick start', link: '/quick-start' },
+            { text: 'Learn', items: LEARN },
+            { text: 'Guides', items: GUIDES },
             { text: 'API', link: '/api' },
             { text: 'Adapters', link: '/adapters' },
             { text: 'Upgrade', link: `/migrations/${major}` },
@@ -350,6 +387,8 @@ const config = {
                     { text: 'Performance vs other libs', link: '/performance-vs-other-libs' },
                 ],
             },
+            { text: 'Learn', items: LEARN },
+            { text: 'Guides', items: GUIDES },
             {
                 text: 'Reference',
                 items: [

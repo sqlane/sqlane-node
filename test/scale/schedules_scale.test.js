@@ -3,9 +3,9 @@
 // database; the results go to docs/contributing/benchmarks.md › Scale. SQLANE_SCALE_SIZE sets the size (default
 // 1,000,000; the cohorts are a fifth of it); SQLANE_SCALE_OUT, a file that gets the results as JSON.
 //
-// - The "Re-sync from a settings table" recipe of docs/api.md over a million settings rows: memory stays at one
-//   page, a few statements per 1000 rows, untouched rows keep their next time, last time and pauses, two syncs at once
-//   and a sync racing a user's edit end correct, a second run writes nothing.
+// - The settings table sync of docs/guides/let_users_schedule_their_own_jobs.md over a million settings rows: memory
+//   stays at one page, a few statements per 1000 rows, untouched rows keep their next time, last time and pauses, two
+//   syncs at once and a sync racing a user's edit end correct, a second run writes nothing.
 // - The chunked import at full size: 52,000 monitors in 52 chunks of upsertMany.
 // - list: each filter and order reads about `limit` rows (counted by the database), next to a million rows.
 // - A cohort of 200,000 schedules due at one time: every one gets its job (no dropped tail), `late` marked; the jobs
@@ -288,8 +288,8 @@ async function inTransactionOnce(work) {
  */
 
 /**
- * The "Re-sync from a settings table" recipe of docs/api.md, on SQL: upsert the enabled rows and remove the disabled
- * ones, 1000 per transaction with the rows locked; then remove the digests whose row is gone.
+ * The settings table sync of docs/guides/let_users_schedule_their_own_jobs.md, on SQL: upsert the enabled rows and
+ * remove the disabled ones, 1000 per transaction with the rows locked; then remove the digests whose row is gone.
  * @returns {Promise<SyncStats>}
  */
 async function syncDigests() {
