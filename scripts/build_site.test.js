@@ -8,6 +8,7 @@ import {
     parseAnchors,
     parseVersions,
     redirectPage,
+    withCanonical,
 } from './build_site.js';
 
 test('the majors of docs/versions.json, newest first, once each', () => {
@@ -93,6 +94,15 @@ test('a redirect page to another site takes that URL as its canonical', () => {
     const html = redirectPage('https://github.com/sqlane/sqlane-node/blob/main/docs/design.md');
 
     expect(html).toContain('<link rel="canonical" href="https://github.com/sqlane/sqlane-node/blob/main/docs/design.md">');
+});
+
+test('a page gets its canonical at the end of its head, or in place of its own', () => {
+    const url = 'https://node.sqlane.com/v12/api';
+
+    expect(withCanonical('<head><title>API</title></head>', url))
+        .toBe('<head><title>API</title><link rel="canonical" href="https://node.sqlane.com/v12/api"></head>');
+    expect(withCanonical('<head><link rel="canonical" href="https://node.sqlane.com/v11/api"></head>', url))
+        .toBe('<head><link rel="canonical" href="https://node.sqlane.com/v12/api"></head>');
 });
 
 test('the root 404 page knows the listed majors, the newest first', () => {
