@@ -169,3 +169,60 @@ html:not(.dark) .sqlane-chart .dark-only {
         background-color: var(--vp-c-bg-soft);
     }
 }
+
+/* The home page's hero: code in the right half (theme/index.js, snippets/hero.md), where the default theme centres an
+   image in a square. Below 960 px the code comes after the text, not above it. The selectors outweigh the default
+   theme's scoped ones. */
+.VPHero .container .image {
+    min-width: 0;
+}
+
+.VPHero .container .image-container {
+    width: 100%;
+    height: auto;
+    transform: none;
+}
+
+.VPHero .container .image-bg {
+    display: none;
+}
+
+.sqlane-hero-code {
+    text-align: left;
+}
+
+.sqlane-hero-code div[class*='language-'] {
+    margin: 0;
+}
+
+.sqlane-hero-code pre code {
+    font-size: 13px;
+}
+
+@media (max-width: 959px) {
+    .VPHero .container .image {
+        order: 3;
+        margin: 40px 0 0;
+    }
+}
+
+@media (min-width: 960px) {
+    .VPHero.has-image .container .main {
+        max-width: 50%;
+    }
+
+    .VPHero .container .image {
+        flex: 1 1 0;
+        padding-left: 32px;
+    }
+}
+
+/* The text of the home page, under the feature cards: in line with the cards, in lines that stay short enough to read */
+.VPHome .vp-doc.container > div {
+    max-width: 1152px;
+    margin: 0 auto 64px;
+}
+
+.VPHome .vp-doc.container :is(p, ul) {
+    max-width: 760px;
+}

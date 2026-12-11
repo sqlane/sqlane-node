@@ -1,7 +1,10 @@
-// VitePress's default theme, with the version switcher beside the logo, an outline that follows the reader, a link to
-// report a problem under each page, and the diagrams of ```mermaid blocks
+// VitePress's default theme, with the version switcher beside the logo, an outline that follows the reader, code and
+// the install command in the home page's hero, a link to report a problem under each page, and the diagrams of
+// ```mermaid blocks
 import DefaultTheme from 'vitepress/theme';
 import { defineAsyncComponent, defineComponent, h, onMounted, onUnmounted } from 'vue';
+import HeroCode from '../../snippets/hero.md';
+import InstallCommand from './install_command.vue';
 import ReportProblem from './report_problem.vue';
 import VersionSwitcher from './version_switcher.vue';
 // oxlint-disable-next-line import/no-unassigned-import -- a stylesheet: Vite adds it to the page
@@ -49,6 +52,9 @@ const Layout = defineComponent({
 
         return () => h(DefaultTheme.Layout, null, {
             'nav-bar-title-after': () => h(VersionSwitcher),
+            // A Markdown file, so that Shiki colours the code as on the other pages; vp-doc gives it their style
+            'home-hero-image': () => h('div', { class: 'vp-doc sqlane-hero-code' }, h(HeroCode)),
+            'home-hero-actions-after': () => h(InstallCommand),
             'doc-footer-before': () => h(ReportProblem),
         });
     },
