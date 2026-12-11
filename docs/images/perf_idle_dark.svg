@@ -1,16 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="752" height="476" viewBox="0 0 752 476" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Database instructions per second, idle">
 <title>Database instructions per second, idle</title>
-<rect width="752" height="476" rx="6" fill="#0d1117"/>
+<rect width="752" height="476" rx="6" fill="#21252b"/>
 <g transform="translate(16 16)">
 <text x="0" y="22" font-size="18" font-weight="600" fill="#f0f6fc">Database instructions per second, idle</text>
 <text x="0" y="46" font-size="14" fill="#9198a1">PostgreSQL 17, 1000 names, no jobs.</text>
-<line x1="174.0" y1="64" x2="174.0" y2="392" stroke="#3d444d"/>
+<line x1="174.0" y1="64" x2="174.0" y2="392" stroke="#4b5263"/>
 <text x="174.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">0</text>
-<line x1="331.0" y1="64" x2="331.0" y2="392" stroke="#262c36"/>
+<line x1="331.0" y1="64" x2="331.0" y2="392" stroke="#343a45"/>
 <text x="331.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">5</text>
-<line x1="488.0" y1="64" x2="488.0" y2="392" stroke="#262c36"/>
+<line x1="488.0" y1="64" x2="488.0" y2="392" stroke="#343a45"/>
 <text x="488.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">10</text>
-<line x1="645.0" y1="64" x2="645.0" y2="392" stroke="#262c36"/>
+<line x1="645.0" y1="64" x2="645.0" y2="392" stroke="#343a45"/>
 <text x="645.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">15</text>
 <text x="667" y="411" font-size="12" fill="#9198a1">M/s</text>
 <text x="0" y="436" font-size="13" fill="#9198a1">*: enqueue after the COMMIT, not in the caller's transaction.</text>
@@ -25,8 +25,8 @@
 <text x="203.8" y="163" font-size="14" fill="#f0f6fc">0.8 M/s</text>
 <text x="166" y="199" font-size="14" fill="#f0f6fc" text-anchor="end">pg-boss</text>
 <rect x="174" y="185" width="471.0" height="18" fill="#798ea5"/>
-<path d="M629.0,205l6,-22" stroke="#0d1117" stroke-width="2.5"/>
-<path d="M636.0,205l6,-22" stroke="#0d1117" stroke-width="2.5"/>
+<path d="M629.0,205l6,-22" stroke="#21252b" stroke-width="2.5"/>
+<path d="M636.0,205l6,-22" stroke="#21252b" stroke-width="2.5"/>
 <text x="651.0" y="199" font-size="14" fill="#f0f6fc">346 M/s</text>
 <text x="166" y="235" font-size="14" fill="#f0f6fc" text-anchor="end">Graphile Worker</text>
 <path d="M174,221H208.1A4,4 0 0 1 212.1,225V235A4,4 0 0 1 208.1,239H174Z" fill="#798ea5"/>

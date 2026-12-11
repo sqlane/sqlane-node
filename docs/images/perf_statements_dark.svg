@@ -1,16 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="752" height="476" viewBox="0 0 752 476" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="SQL statements per job, steady load">
 <title>SQL statements per job, steady load</title>
-<rect width="752" height="476" rx="6" fill="#0d1117"/>
+<rect width="752" height="476" rx="6" fill="#21252b"/>
 <g transform="translate(16 16)">
 <text x="0" y="22" font-size="18" font-weight="600" fill="#f0f6fc">SQL statements per job, steady load</text>
 <text x="0" y="46" font-size="14" fill="#9198a1">PostgreSQL 17, each statement a 1 ms round trip; without the business INSERT.</text>
-<line x1="174.0" y1="64" x2="174.0" y2="392" stroke="#3d444d"/>
+<line x1="174.0" y1="64" x2="174.0" y2="392" stroke="#4b5263"/>
 <text x="174.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">0</text>
-<line x1="323.0" y1="64" x2="323.0" y2="392" stroke="#262c36"/>
+<line x1="323.0" y1="64" x2="323.0" y2="392" stroke="#343a45"/>
 <text x="323.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">10</text>
-<line x1="472.0" y1="64" x2="472.0" y2="392" stroke="#262c36"/>
+<line x1="472.0" y1="64" x2="472.0" y2="392" stroke="#343a45"/>
 <text x="472.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">20</text>
-<line x1="621.0" y1="64" x2="621.0" y2="392" stroke="#262c36"/>
+<line x1="621.0" y1="64" x2="621.0" y2="392" stroke="#343a45"/>
 <text x="621.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">30</text>
 <text x="643" y="411" font-size="12" fill="#9198a1">statements</text>
 <text x="0" y="436" font-size="13" fill="#9198a1">*: enqueue after the COMMIT, not in the caller's transaction.</text>

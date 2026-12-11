@@ -4,8 +4,8 @@
 //
 // The font: Monaspace Xenon Medium (https://github.com/githubnext/monaspace, SIL Open Font License), such as
 // MonaspaceXenon-Medium.otf, or its Nerd Font build MonaspiceXeNerdFontMono-Medium.otf: the same letters.
-// Writes docs/public/logo_light.svg, logo_dark.svg, favicon.svg, and apple_touch_icon.png when ImageMagick is
-// installed.
+// Writes docs/public/logo_light.svg, logo_dark.svg, favicon.svg, and when ImageMagick is installed,
+// apple_touch_icon.png and og.png (the picture of a link preview).
 // The colours are the site's (docs/.vitepress/theme/custom.css).
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -95,6 +95,60 @@ function appleTouchIcon() {
     }
 }
 
+/** The picture of a link preview (og:image, docs/.vitepress/config.js): its size, and its lines of text */
+const OG = { width: 1200, height: 630 };
+const OG_LINES = [
+    { text: 'Background jobs that commit with your data', size: 38, y: 420, colour: THEMES.light.text },
+    { text: 'A job queue for Node.js in PostgreSQL, MySQL or MariaDB', size: 26, y: 478, colour: '#59636e' },
+];
+
+/**
+ * @param {import('opentype.js').Font} font
+ * @returns {string} The SVG of the link preview: the wordmark over the tagline, centred, in outlines.
+ */
+function ogSvg(font) {
+    const size = 168;
+    const sq = font.getPath('sq', 0, 0, size, PLAIN);
+    const laneX = font.getAdvanceWidth('sq', size, PLAIN);
+    const markWidth = laneX + font.getAdvanceWidth('lane', size, PLAIN);
+    const markX = (OG.width - markWidth) / 2;
+    const mark = `translate(${round(markX)} 300)`;
+    const lane = font.getPath('lane', laneX, 0, size, PLAIN);
+    const lines = OG_LINES.map(({ text, size: lineSize, y, colour }) => {
+        const x = (OG.width - font.getAdvanceWidth(text, lineSize, PLAIN)) / 2;
+
+        return `<path fill="${colour}" d="${font.getPath(text, x, y, lineSize, PLAIN).toPathData(2)}"/>`;
+    });
+
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${OG.width}" height="${OG.height}" `
+        + `viewBox="0 0 ${OG.width} ${OG.height}">\n`
+        + `<rect width="${OG.width}" height="${OG.height}" fill="#ffffff"/>\n`
+        + `<rect y="${OG.height - 12}" width="${OG.width}" height="12" fill="${BRAND}"/>\n`
+        + `<g transform="${mark}">\n`
+        + `<path fill="${THEMES.light.text}" d="${sq.toPathData(2)}"/>\n`
+        + `<path fill="${THEMES.light.brand}" d="${lane.toPathData(2)}"/>\n`
+        + '</g>\n'
+        + `${lines.join('\n')}\n`
+        + '</svg>\n';
+}
+
+/**
+ * The PNG of a link preview: ImageMagick renders ogSvg, when it is installed.
+ * @param {import('opentype.js').Font} font
+ * @returns {boolean} Whether it was written.
+ */
+function ogImage(font) {
+    try {
+        execFileSync('magick', [
+            'svg:-', '-strip', '-define', 'png:compression-level=9', '-colors', '64', join(PUBLIC, 'og.png'),
+        ], { input: ogSvg(font) });
+
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 const [file] = process.argv.slice(2);
 
 if (!file) {
@@ -108,10 +162,10 @@ const marks = wordmarks(font);
 writeFileSync(join(PUBLIC, 'logo_light.svg'), marks.light);
 writeFileSync(join(PUBLIC, 'logo_dark.svg'), marks.dark);
 writeFileSync(join(PUBLIC, 'favicon.svg'), favicon(font));
-const png = appleTouchIcon();
+const png = appleTouchIcon() && ogImage(font);
 
-process.stdout.write(`logo_light.svg, logo_dark.svg, favicon.svg${png ? ', apple_touch_icon.png' : ''} in docs/public\n`);
+process.stdout.write(`logo_light.svg, logo_dark.svg, favicon.svg${png ? ', apple_touch_icon.png, og.png' : ''} in docs/public\n`);
 
 if (!png) {
-    process.stdout.write('apple_touch_icon.png unchanged: install ImageMagick (magick) to render it\n');
+    process.stdout.write('apple_touch_icon.png and og.png unchanged: install ImageMagick (magick) to render them\n');
 }

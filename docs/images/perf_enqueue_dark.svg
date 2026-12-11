@@ -1,18 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="752" height="476" viewBox="0 0 752 476" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Time an enqueue adds to your transaction, median">
 <title>Time an enqueue adds to your transaction, median</title>
-<rect width="752" height="476" rx="6" fill="#0d1117"/>
+<rect width="752" height="476" rx="6" fill="#21252b"/>
 <g transform="translate(16 16)">
 <text x="0" y="22" font-size="18" font-weight="600" fill="#f0f6fc">Time an enqueue adds to your transaction, median</text>
 <text x="0" y="46" font-size="14" fill="#9198a1">PostgreSQL 17, 1 ms round trip, steady load, one library at a time.</text>
-<line x1="174.0" y1="64" x2="174.0" y2="392" stroke="#3d444d"/>
+<line x1="174.0" y1="64" x2="174.0" y2="392" stroke="#4b5263"/>
 <text x="174.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">0</text>
-<line x1="270.3" y1="64" x2="270.3" y2="392" stroke="#262c36"/>
+<line x1="270.3" y1="64" x2="270.3" y2="392" stroke="#343a45"/>
 <text x="270.3" y="411" font-size="12" fill="#9198a1" text-anchor="middle">1</text>
-<line x1="366.5" y1="64" x2="366.5" y2="392" stroke="#262c36"/>
+<line x1="366.5" y1="64" x2="366.5" y2="392" stroke="#343a45"/>
 <text x="366.5" y="411" font-size="12" fill="#9198a1" text-anchor="middle">2</text>
-<line x1="462.8" y1="64" x2="462.8" y2="392" stroke="#262c36"/>
+<line x1="462.8" y1="64" x2="462.8" y2="392" stroke="#343a45"/>
 <text x="462.8" y="411" font-size="12" fill="#9198a1" text-anchor="middle">3</text>
-<line x1="559.0" y1="64" x2="559.0" y2="392" stroke="#262c36"/>
+<line x1="559.0" y1="64" x2="559.0" y2="392" stroke="#343a45"/>
 <text x="559.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">4</text>
 <text x="581" y="411" font-size="12" fill="#9198a1">ms</text>
 <text x="0" y="436" font-size="13" fill="#9198a1">*: enqueue after the COMMIT, on its own connection: this time is not inside the caller's transaction.</text>

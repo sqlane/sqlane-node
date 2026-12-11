@@ -26,7 +26,7 @@ function go(event) {
         <select v-if="versions.length > 1" :value="major" aria-label="Version of the docs" @change="go">
             <option v-for="v in versions" :key="v" :value="v">v{{ v }}{{ v === latest ? ' (latest)' : '' }}</option>
         </select>
-        <span v-else>v{{ major }}</span>
+        <span v-else title="Docs version">v{{ major }}</span>
     </div>
 </template>
 

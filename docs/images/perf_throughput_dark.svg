@@ -1,18 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="752" height="476" viewBox="0 0 752 476" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Jobs per second, one worker">
 <title>Jobs per second, one worker</title>
-<rect width="752" height="476" rx="6" fill="#0d1117"/>
+<rect width="752" height="476" rx="6" fill="#21252b"/>
 <g transform="translate(16 16)">
 <text x="0" y="22" font-size="18" font-weight="600" fill="#f0f6fc">Jobs per second, one worker</text>
 <text x="0" y="46" font-size="14" fill="#9198a1">PostgreSQL 17, 1 ms round trip, a backlog of 50,000 jobs of one name, 8 slots.</text>
-<line x1="174.0" y1="64" x2="174.0" y2="392" stroke="#3d444d"/>
+<line x1="174.0" y1="64" x2="174.0" y2="392" stroke="#4b5263"/>
 <text x="174.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">0</text>
-<line x1="280.0" y1="64" x2="280.0" y2="392" stroke="#262c36"/>
+<line x1="280.0" y1="64" x2="280.0" y2="392" stroke="#343a45"/>
 <text x="280.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">2,000</text>
-<line x1="386.0" y1="64" x2="386.0" y2="392" stroke="#262c36"/>
+<line x1="386.0" y1="64" x2="386.0" y2="392" stroke="#343a45"/>
 <text x="386.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">4,000</text>
-<line x1="492.0" y1="64" x2="492.0" y2="392" stroke="#262c36"/>
+<line x1="492.0" y1="64" x2="492.0" y2="392" stroke="#343a45"/>
 <text x="492.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">6,000</text>
-<line x1="598.0" y1="64" x2="598.0" y2="392" stroke="#262c36"/>
+<line x1="598.0" y1="64" x2="598.0" y2="392" stroke="#343a45"/>
 <text x="598.0" y="411" font-size="12" fill="#9198a1" text-anchor="middle">8,000</text>
 <text x="620" y="411" font-size="12" fill="#9198a1">jobs/s</text>
 <text x="0" y="436" font-size="13" fill="#9198a1">*: enqueue after the COMMIT, not in the caller's transaction.</text>

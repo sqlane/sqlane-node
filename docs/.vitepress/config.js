@@ -7,12 +7,18 @@
 import { readFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import footnote from 'markdown-it-footnote';
+import { describePage } from './describe_page.js';
 import monokaiAlt from './monokai_alt.js';
 
 const REPOSITORY = 'https://github.com/sqlane/sqlane-node';
+const SITE = 'https://node.sqlane.com';
 const SRC_DIR = fileURLToPath(new URL('..', import.meta.url));
-/** Markdown of docs/ that is not a page of the site: links to it go to GitHub */
-const NOT_PAGES = ['contributing/**', 'for_agents/**', 'README.md'];
+/**
+ * Markdown of docs/ that is not a page of the site: links to it go to GitHub. design.md is for contributors: it reads
+ * on GitHub, and scripts/build_site.js sends the old URLs of its page there.
+ */
+const NOT_PAGES = ['contributing/**', 'for_agents/**', 'README.md', 'design.md'];
 
 const { version } = JSON.parse(readFileSync(resolve(SRC_DIR, '../package.json'), 'utf8'));
 const major = Number(version.split('.')[0]);
@@ -51,7 +57,8 @@ function githubSlug(text) {
 /**
  * Points a relative link to a file that is not a page (`../src/cron.js`, `contributing/benchmarks.md`,
  * `../CHANGELOG.md`) at that file on GitHub, at the ref of this build. The documents link to files of the repository
- * so that they also read well on GitHub.
+ * so that they also read well on GitHub. A link to a page takes the page's URL, which is kebab-case (`rewrites`):
+ * `features_vs_other_libs.md#cron` → `features-vs-other-libs.md#cron`, and VitePress drops the `.md`.
  *
  * @param {import('vitepress').MarkdownRenderer} md
  */
@@ -73,7 +80,9 @@ function repositoryLinks(md) {
             const [path, hash = ''] = href.split('#');
             const target = relative(SRC_DIR, resolve(dirname(file), decodeURI(path)));
 
-            if (!isPage(target)) {
+            if (isPage(target)) {
+                token.attrSet('href', `${path.replaceAll('_', '-')}${hash ? `#${hash}` : ''}`);
+            } else {
                 const fromRoot = relative(resolve(SRC_DIR, '..'), resolve(SRC_DIR, target));
 
                 token.attrSet('href', `${REPOSITORY}/blob/${ref}/${fromRoot}${hash ? `#${hash}` : ''}`);
@@ -82,9 +91,177 @@ function repositoryLinks(md) {
     });
 }
 
+/** The raw URL of a file of docs/ on GitHub, at any ref, as bench/generate_docs.mjs links the charts */
+const RAW_DOCS = /^https:\/\/raw\.githubusercontent\.com\/sqlane\/sqlane-node\/[^/]+\/docs\/(?<file>[^"]+)$/u;
+
 /**
- * @typedef {import('vitepress').DefaultTheme.Config & { sqlane: { major: number, versions: number[] } }} ThemeConfig
- * The default theme's config, with what the version switcher (theme/version_switcher.vue) shows
+ * Shows each chart of the performance page in the colours of the site's theme toggle. The documents show a chart as a
+ * <picture> with a dark <source> (bench/generate_docs.mjs), which follows the system's colour scheme, not the toggle,
+ * and GitHub keeps that. Here it becomes two <img>, one per theme, and custom.css hides the other theme's. Each takes
+ * the SVG of this build (Vite bundles `./images/…`), and links to the full-size SVG at the ref of this build, for
+ * narrow screens.
+ *
+ * @param {import('vitepress').MarkdownRenderer} md
+ */
+function themePictures(md) {
+    md.core.ruler.push('sqlane_theme_pictures', (state) => {
+        const file = state.env?.path;
+
+        if (typeof file !== 'string') {
+            return;
+        }
+
+        for (const token of state.tokens) {
+            if (token.type !== 'html_block' || !token.content.startsWith('<picture>')) {
+                continue;
+            }
+
+            const dark = RAW_DOCS.exec(/<source [^>]*srcset="([^"]+)"/u.exec(token.content)?.[1] ?? '')?.groups?.file;
+            const img = /<img ([^>]*)src="([^"]+)"([^>]*)>/u.exec(token.content);
+            const light = RAW_DOCS.exec(img?.[2] ?? '')?.groups?.file;
+
+            if (!dark || !img || !light) {
+                continue;
+            }
+
+            const attributes = `${img[1]}${img[3]}`.trim();
+            const html = (/** @type {string} */ theme, /** @type {string} */ path) => {
+                const local = relative(dirname(file), resolve(SRC_DIR, path));
+
+                return `<a class="${theme}-only" href="https://raw.githubusercontent.com/sqlane/sqlane-node/${ref}/docs/${path}" `
+                    + `target="_blank" rel="noreferrer"><img ${attributes} loading="lazy" src="./${local}"></a>`;
+            };
+
+            token.content = `<p class="sqlane-chart">${html('light', light)}${html('dark', dark)}</p>\n`;
+        }
+    });
+}
+
+/** The symbols of the comparison tables, with the words that a screen reader says instead of their emoji names */
+const SYMBOLS = { '✅': 'yes', '❌': 'no', '🟠': 'partly' };
+const SYMBOL = /([✅❌🟠])/u;
+
+/**
+ * Labels the symbols of the comparison tables (✅ ❌ 🟠): a screen reader says "yes", not "check mark button".
+ *
+ * @param {import('vitepress').MarkdownRenderer} md
+ */
+function symbolLabels(md) {
+    md.core.ruler.push('sqlane_symbol_labels', (state) => {
+        for (const block of state.tokens) {
+            if (!block.children?.some(token => token.type === 'text' && SYMBOL.test(token.content))) {
+                continue;
+            }
+
+            block.children = block.children.flatMap((token) => {
+                if (token.type !== 'text' || !SYMBOL.test(token.content)) {
+                    return [token];
+                }
+
+                return token.content.split(SYMBOL).filter(Boolean).map((part) => {
+                    const label = SYMBOLS[/** @type {keyof typeof SYMBOLS} */ (part)];
+                    const piece = new state.Token(label ? 'html_inline' : 'text', '', 0);
+
+                    piece.content = label ? `<span role="img" aria-label="${label}">${part}</span>` : part;
+
+                    return piece;
+                });
+            });
+        }
+    });
+}
+
+/**
+ * Lets inline code wrap after a dot on narrow screens, `sqlane.schedules.` / `create`, instead of inside a word.
+ *
+ * @param {import('vitepress').MarkdownRenderer} md
+ */
+function codeBreaks(md) {
+    const render = md.renderer.rules.code_inline;
+
+    md.renderer.rules.code_inline = (...args) => (render?.(...args) ?? '').replaceAll(/(?<=\w)\.(?=\w)/gu, '.<wbr>');
+}
+
+/**
+ * GitHub's footnotes (`❌[^7]`), as GitHub renders them: the number, without brackets.
+ *
+ * @param {import('vitepress').MarkdownRenderer} md
+ */
+function footnotes(md) {
+    md.use(footnote);
+    md.renderer.rules.footnote_caption = (tokens, index) => String(tokens[index].meta.id + 1);
+}
+
+/**
+ * The text of a page for the local search. The upgrade guides of older majors are left out: their headings name the
+ * same functions as the API reference, and outranked it ("enqueueMany", "prisma"). The guide to this major stays.
+ *
+ * @param {string} src The Markdown of the page.
+ * @param {{ relativePath: string }} env The page: its path in docs/, such as `migrations/9.md`.
+ * @param {import('vitepress').MarkdownRenderer} md
+ * @returns {string} Its HTML, or nothing to leave it out of the search.
+ */
+function searchText(src, env, md) {
+    const guide = /^migrations\/(\d+)\.md$/u.exec(env.relativePath);
+
+    return guide && Number(guide[1]) < major ? '' : md.render(src, env);
+}
+
+/**
+ * Shows the file name of a code block, `` ```ts [jobs.ts] ``, as the one tab of a code group. VitePress shows such a
+ * title only inside a `::: code-group`, which GitHub does not render; GitHub shows the block and ignores the `[…]`.
+ *
+ * @param {import('vitepress').MarkdownRenderer} md
+ */
+function codeTitles(md) {
+    const fence = md.renderer.rules.fence;
+
+    if (!fence) {
+        return;
+    }
+
+    md.renderer.rules.fence = (...args) => {
+        const [tokens, idx, , env] = args;
+        const token = tokens[idx];
+        const title = /\[([^\]]+)\]/u.exec(token.info)?.[1];
+        const before = tokens.slice(0, idx);
+        const inGroup = before.filter(t => t.type === 'container_code-group_open').length
+            > before.filter(t => t.type === 'container_code-group_close').length;
+
+        if (!title || inGroup) {
+            return fence(...args);
+        }
+
+        env.sqlaneCodeTitles = (env.sqlaneCodeTitles ?? 0) + 1;
+        const id = `code-title-${env.sqlaneCodeTitles}`;
+        const label = md.utils.escapeHtml(title);
+
+        token.info = `${token.info} active`; // a code group shows only the block marked active
+        return `<div class="vp-code-group"><div class="tabs"><input type="radio" name="group-${id}" id="tab-${id}" checked>`
+            + `<label data-title="${label}" for="tab-${id}">${label}</label></div><div class="blocks">${fence(...args)}</div></div>`;
+    };
+}
+
+/**
+ * Draws a code block of language `mermaid` as a diagram, as GitHub does: theme/mermaid_diagram.vue, which shows the
+ * source until mermaid has loaded.
+ *
+ * @param {import('vitepress').MarkdownRenderer} md
+ */
+function mermaidDiagrams(md) {
+    const fence = md.renderer.rules.fence;
+
+    md.renderer.rules.fence = (tokens, index, ...rest) =>
+        tokens[index].info.trim() === 'mermaid'
+            ? `<MermaidDiagram graph="${encodeURIComponent(tokens[index].content)}" />\n`
+            : (fence?.(tokens, index, ...rest) ?? '');
+}
+
+/**
+ * @typedef {import('vitepress').DefaultTheme.Config & {
+ *     sqlane: { major: number, versions: number[], repository: string },
+ * }} ThemeConfig The default theme's config, with what the version switcher (theme/version_switcher.vue) shows, and
+ *     the repository, for the link that reports a problem with a page (theme/report_problem.vue)
  */
 
 /** @type {import('vitepress').UserConfig<ThemeConfig>} */
@@ -104,22 +281,61 @@ const config = {
         ['link', { rel: 'apple-touch-icon', href: `${base}apple_touch_icon.png` }],
     ],
     markdown: {
-        theme: { light: 'github-light', dark: monokaiAlt },
-        config: repositoryLinks,
+        // github-light-default, not github-light: its keywords reach 4.5:1 on the code background
+        theme: { light: 'github-light-default', dark: monokaiAlt },
+        config: (md) => {
+            repositoryLinks(md);
+            themePictures(md);
+            symbolLabels(md);
+            codeBreaks(md);
+            footnotes(md);
+            codeTitles(md);
+            mermaidDiagrams(md);
+        },
         anchor: { slugify: githubSlug },
     },
-    sitemap: { hostname: `https://node.sqlane.com${base}` },
+    // The description of a page, for search results and link previews: its first paragraph. Pages have no front
+    // matter, so that they read as they are on GitHub.
+    transformPageData(pageData, { siteConfig }) {
+        if (pageData.description || pageData.frontmatter.layout === 'home') {
+            return;
+        }
+
+        const description = describePage(readFileSync(resolve(siteConfig.srcDir, pageData.filePath), 'utf8'));
+
+        return description ? { description } : undefined;
+    },
+    // The card of a link in a chat or a post: title, description, and the logo with the tagline (public/og.png)
+    transformHead({ pageData, title, description }) {
+        const page = pageData.relativePath.replace(/(?:^|\/)index\.md$|\.md$/u, '');
+
+        return [
+            ['meta', { property: 'og:type', content: 'website' }],
+            ['meta', { property: 'og:site_name', content: 'sqlane' }],
+            ['meta', { property: 'og:title', content: title }],
+            ['meta', { property: 'og:description', content: description }],
+            ['meta', { property: 'og:url', content: `${SITE}${base}${page}` }],
+            ['meta', { property: 'og:image', content: `${SITE}${base}og.png` }],
+            ['meta', { property: 'og:image:width', content: '1200' }],
+            ['meta', { property: 'og:image:height', content: '630' }],
+            ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
+        ];
+    },
+    sitemap: { hostname: `${SITE}${base}` },
     themeConfig: {
         logo: { light: '/logo_light.svg', dark: '/logo_dark.svg', alt: 'sqlane' },
         siteTitle: false,
-        sqlane: { major, versions },
+        sqlane: { major, versions, repository: REPOSITORY },
         nav: [
             { text: 'Quick start', link: '/quick-start' },
             { text: 'API', link: '/api' },
             { text: 'Adapters', link: '/adapters' },
+            { text: 'Upgrade', link: `/migrations/${major}` },
             {
                 text: 'More',
                 items: [
+                    { text: 'Features vs other libs', link: '/features-vs-other-libs' },
+                    { text: 'Performance vs other libs', link: '/performance-vs-other-libs' },
                     { text: 'Changelog', link: `${REPOSITORY}/blob/${ref}/CHANGELOG.md` },
                     { text: 'Contributing', link: `${REPOSITORY}/blob/${ref}/CONTRIBUTING.md` },
                 ],
@@ -137,13 +353,23 @@ const config = {
             {
                 text: 'Reference',
                 items: [
-                    { text: 'API', link: '/api' },
+                    {
+                        // The sections of the long API page, which the outline only shows one screen of
+                        text: 'API',
+                        link: '/api',
+                        collapsed: false,
+                        items: [
+                            { text: 'Definitions', link: '/api#definitions' },
+                            { text: 'sqlane instance', link: '/api#sqlane-instance' },
+                            { text: 'sqlane runner', link: '/api#sqlane-runner' },
+                            { text: 'Types', link: '/api#types' },
+                            { text: 'Errors', link: '/api#errors' },
+                            { text: 'Events', link: '/api#events' },
+                            { text: 'Adapter factories', link: '/api#adapters' },
+                        ],
+                    },
                     { text: 'Adapters', link: '/adapters' },
                 ],
-            },
-            {
-                text: 'Internals',
-                items: [{ text: 'Design', link: '/design' }],
             },
             {
                 text: 'Upgrading',
@@ -153,8 +379,16 @@ const config = {
                     .map(to => ({ text: `${to - 1}.x → ${to}.0`, link: `/migrations/${to}` })),
             },
         ],
-        outline: { level: [2, 3] },
-        search: { provider: 'local' },
+        // Down to h4: the API page's entries such as Backoff, The handler context and `sqlane.jobs.retry`
+        outline: { level: [2, 4] },
+        search: {
+            provider: 'local',
+            options: {
+                // A match in a heading ranks above one in the text, so that a search for a name lands on its entry
+                miniSearch: { searchOptions: { boost: { title: 4, titles: 2, text: 1 }, fuzzy: 0.2, prefix: true } },
+                _render: searchText,
+            },
+        },
         socialLinks: [
             { icon: 'github', link: REPOSITORY },
             { icon: 'npm', link: 'https://www.npmjs.com/package/@sqlane/core' },
