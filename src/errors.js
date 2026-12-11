@@ -3,6 +3,16 @@ import { isRateLimit, isRateLimitKey, MAX_PER_MS, rateKeyOf } from './rate_limit
 import { checkObject } from './validate.js';
 
 /**
+ * The docs of an error code on the website: the heading of its class, by the anchor of the code. Unversioned: the
+ * anchors of the codes stay in every major.
+ * @param {SqlaneErrorCode} code
+ * @returns {string}
+ */
+function docsUrlOf(code) {
+    return `https://node.sqlane.com/api#${code.toLowerCase()}`;
+}
+
+/**
  * The `code` of a sqlane error: one per class, `CLOSED` and `INVALID_STATE` for an `InvalidStateError`. The list may
  * grow in a minor release.
  * @typedef {'CONFIG' | 'INVALID_PARAMS' | 'INVALID_STATE' | 'SCHEMA_NOT_READY' | 'PAYLOAD_TOO_LARGE'
@@ -57,6 +67,14 @@ export class SqlaneError extends Error {
     code;
 
     /**
+     * The docs of the error on the website: its cause and what to do, such as
+     * `https://node.sqlane.com/api#lease_lost`. Not part of the message.
+     * @readonly
+     * @type {string}
+     */
+    docsUrl;
+
+    /**
      * @param {SqlaneErrorCode} code A stable code, e.g. `CONFIG`.
      * @param {string} message
      * @param {ErrorOptions} [options]
@@ -65,6 +83,7 @@ export class SqlaneError extends Error {
         super(message, options);
         this.name = 'SqlaneError';
         this.code = code;
+        this.docsUrl = docsUrlOf(code);
     }
 }
 
@@ -196,6 +215,13 @@ export class ClosedError extends InvalidStateError {
      * @type {'CLOSED'}
      */
     code = 'CLOSED';
+
+    /**
+     * The docs of the error on the website: `https://node.sqlane.com/api#closed`, not those of an `InvalidStateError`.
+     * @readonly
+     * @type {string}
+     */
+    docsUrl = docsUrlOf('CLOSED');
 
     /**
      * @param {string} message
