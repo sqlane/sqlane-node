@@ -273,6 +273,11 @@ export default defineConfig({
             },
         },
         {
+            // The start of the code blocks that name them (docs/check/global.d.ts): the names are used there
+            files: ['docs/check/preludes/**'],
+            rules: { 'no-unused-vars': 'off' },
+        },
+        {
             // An app: it prints, reads its env and awaits at the top level
             files: ['examples/**', 'test/package_smoke/**'],
             rules: { 'no-console': 'off', 'node/no-top-level-await': 'off', 'node/no-process-env': 'off' },
