@@ -1,5 +1,24 @@
 # @sqlane/core
 
+## 12.1.0
+
+### Minor Changes
+
+- [#194](https://github.com/sqlane/sqlane-node/pull/194) [`bb10d3c`](https://github.com/sqlane/sqlane-node/commit/bb10d3ce1d516033ab46cd58af92627e386f2336) - Each sqlane error has a `docsUrl`: the entry of its class in the API docs, with its cause and what to do, such as
+  `https://node.sqlane.com/api#lease_lost`. Node prints it with the error. The messages do not change.
+
+### Patch Changes
+
+- [#194](https://github.com/sqlane/sqlane-node/pull/194) [`8f3f9b0`](https://github.com/sqlane/sqlane-node/commit/8f3f9b076d43e3e39fc4b690a8c87d1ceaadf5e3) - The README points to the new docs instead of repeating them:
+
+    - Its example adds the order and its job first, then mounts the worker, with lines that fit the npm page. It is a copy
+      of `examples/hello_world.ts`, which CI type-checks, like every code block of the docs.
+    - "Getting started" gives way to a link to the [quick start](https://node.sqlane.com/quick-start), which builds a
+      complete app that CI runs.
+    - The Node.js badge links to the requirements of the quick start.
+    - The design document is linked on GitHub: it left the docs website, whose old links to it now go there.
+    - The status line is gone.
+
 ## 12.0.2
 
 ### Patch Changes
