@@ -1,0 +1,13 @@
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      # No password: the port is reachable from this machine only
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: app
+    # 15432: no clash with a PostgreSQL of your own
+    ports: ['127.0.0.1:15432:5432']
+    healthcheck:
+      test: ['CMD', 'pg_isready', '--host=127.0.0.1', '--username=postgres']
+      interval: 2s
+      retries: 60

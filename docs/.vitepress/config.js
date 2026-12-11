@@ -3,7 +3,8 @@
 // tagged version of this file keeps, because the build of main builds the tags with their own config:
 // - SQLANE_DOCS_BASE: the path of this build, such as `/v12/`. Default `/`, for `pnpm dev`.
 // - SQLANE_DOCS_VERSIONS: the majors of the version switcher, newest first, as JSON: `[12, 11]`. Default: this major.
-// - SQLANE_DOCS_REF: the git tag or commit of this build, for links to the files of the repository. Default `main`.
+// - SQLANE_DOCS_REF: the git tag or commit of this build, for links to the files of the repository and the `degit`
+//   command of the quick start. Default `main`.
 import { readFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -208,6 +209,28 @@ function searchText(src, env, md) {
 }
 
 /**
+ * Pins the `npx degit` command of the quick start to the ref of this build: `…/examples/quick_start#v12.0.1`. A page of
+ * the site then gets the app of the release that it documents, not the app of `main`, which may use an API that is not
+ * on npm yet. On GitHub and in `pnpm dev`, the command gets `main`.
+ *
+ * @param {import('vitepress').MarkdownRenderer} md
+ */
+function pinnedDegit(md) {
+    if (ref === 'main') {
+        return;
+    }
+
+    md.core.ruler.push('sqlane_pinned_degit', (state) => {
+        for (const token of state.tokens) {
+            if (token.type === 'fence') {
+                // `degit sqlane/sqlane-node/examples/quick_start ` → `…/quick_start#<ref> `; a ref given already stays
+                token.content = token.content.replaceAll(/(degit sqlane\/sqlane-node\/[^\s#]+)(?=\s)/gu, `$1#${ref}`);
+            }
+        }
+    });
+}
+
+/**
  * Shows the file name of a code block, `` ```ts [jobs.ts] ``, as the one tab of a code group. VitePress shows such a
  * title only inside a `::: code-group`, which GitHub does not render; GitHub shows the block and ignores the `[…]`.
  *
@@ -324,6 +347,7 @@ const config = {
             symbolLabels(md);
             codeBreaks(md);
             footnotes(md);
+            pinnedDegit(md);
             codeTitles(md);
             mermaidDiagrams(md);
         },

@@ -1,0 +1,26 @@
+{
+    "name": "sqlane-quick-start",
+    "private": true,
+    "description": "The app of the sqlane quick start: an order and its receipt job commit together, on Drizzle and PostgreSQL",
+    "type": "module",
+    "scripts": {
+        "migrate": "tsx migrate.ts",
+        "start": "tsx app.ts",
+        "stats": "tsx stats.ts",
+        "typecheck": "tsc"
+    },
+    "dependencies": {
+        "@sqlane/core": "^12.0.1",
+        "drizzle-orm": "^0.45.4",
+        "pg": "^8.23.1"
+    },
+    "devDependencies": {
+        "@types/node": "^22.20.5",
+        "@types/pg": "^8.23.1",
+        "tsx": "^4.23.15",
+        "typescript": "^7.0.2"
+    },
+    "engines": {
+        "node": ">=22.12.0"
+    }
+}

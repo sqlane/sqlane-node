@@ -278,9 +278,14 @@ export default defineConfig({
             rules: { 'no-unused-vars': 'off' },
         },
         {
-            // An app: it prints, reads its env and awaits at the top level
+            // An app: it prints, reads its env, awaits at the top level and waits for a job in a loop
             files: ['examples/**', 'test/package_smoke/**'],
-            rules: { 'no-console': 'off', 'node/no-top-level-await': 'off', 'node/no-process-env': 'off' },
+            rules: {
+                'no-console': 'off',
+                'no-await-in-loop': 'off',
+                'node/no-top-level-await': 'off',
+                'node/no-process-env': 'off',
+            },
         },
     ],
     ignorePatterns: ['coverage/**', 'types/**'],
