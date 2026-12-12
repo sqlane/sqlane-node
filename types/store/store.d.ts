@@ -264,6 +264,17 @@ export type StaleJobResult = {
 } | {
     result: 'released';
     attempt: number;
+    delayMs: number;
+};
+export type StallParams = {
+    /**
+     * How long the slots of the job linger.
+     */
+    leaseMs: number;
+    /**
+     * The delay of a first stall: `× 2^stalls` at the next ones, at most 1 hour.
+     */
+    stallDelayMs: number;
 };
 export type FailParams = {
     error: import('../error_json.js').ErrorJson;
@@ -391,13 +402,11 @@ export type StoreMethods = {
      */
     findRecoveryWork: (limit: number) => Promise<RecoveryWork>;
     /**
-     * One more stall:
-     * the job is pending again, its slots linger for one lease. Past its `maxStalls`, it keeps its due time, so it is
-     * due at once, in its place in line: its next claim fails it.
+     * One more stall: the job is
+     * pending again, due after `stallDelayMs × 2^stalls` (at most 1 hour), its slots linger for one lease. Past its
+     * `maxStalls`, it keeps its due time, so it is due at once, in its place in line: its next claim fails it.
      */
-    recoverStaleJob: (id: string, params: {
-        leaseMs: number;
-    }) => Promise<StaleJobResult>;
+    recoverStaleJob: (id: string, params: StallParams) => Promise<StaleJobResult>;
     /**
      * Deletes the ended lingers and
      * the orphan slots, then unblocks the jobs blocked on keys with room, and on rate keys whose next start is due:

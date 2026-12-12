@@ -56,7 +56,7 @@ test('scheduleJobsOf: the jobs of schedules only', () => {
 
 test('withJobSchedule: a job event gets the schedule of its job; other events stay as they are', () => {
     expect(withJobSchedule({ type: 'stalled', jobId: `report:schedule:daily:${ISO}`, lane: 'report', attempt: 1,
-        fairGroup: null })).toMatchObject({ schedule: { key: 'daily', addedBy: 'scheduled_time' } });
+        delayMs: 30_000, fairGroup: null })).toMatchObject({ schedule: { key: 'daily', addedBy: 'scheduled_time' } });
     expect(withJobSchedule({ type: 'cancelled', jobId: 'report:x', lane: 'report', attempt: 1 }))
         .toMatchObject({ schedule: null });
 

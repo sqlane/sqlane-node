@@ -30,6 +30,7 @@ import { isPlainObject } from './validate.js';
  * @property {number} leaseMs
  * @property {number} renewIntervalMs
  * @property {number} recoveryIntervalMs
+ * @property {number} stallDelayMs The delay of a first stall: doubled at each next one, at most 1 hour.
  * @property {number} [timeoutGraceMs] How long a timed-out handler may take to settle. Default: `leaseMs`.
  * @property {number} cleanupIntervalMs
  * @property {number} pollIntervalMs
@@ -44,6 +45,7 @@ export const DEFAULT_TIMINGS = {
     leaseMs: 240_000,
     renewIntervalMs: 30_000,
     recoveryIntervalMs: 30_000,
+    stallDelayMs: 30_000,
     cleanupIntervalMs: 300_000,
     pollIntervalMs: 5000,
     maxFinalizingMs: 600_000,

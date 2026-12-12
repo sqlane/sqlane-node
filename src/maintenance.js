@@ -17,8 +17,8 @@ const FOLD_BATCH = 100;
  */
 
 /**
- * @typedef {{ leaseMs: number, recoveryIntervalMs: number, cleanupIntervalMs: number, foldEndsMs: number }}
- *     MaintenanceTimings
+ * @typedef {{ leaseMs: number, recoveryIntervalMs: number, stallDelayMs: number, cleanupIntervalMs: number,
+ *     foldEndsMs: number }} MaintenanceTimings `stallDelayMs`: the delay of a first stall.
  */
 
 /**
@@ -87,11 +87,11 @@ export function createMaintenance({
 
             // Past its maxStalls too: its next claim fails it, in a process that adds its lane
             // oxlint-disable-next-line no-await-in-loop -- small batches, one job per transaction
-            const recovered = await store.recoverStaleJob(id, { leaseMs: t.leaseMs });
+            const recovered = await store.recoverStaleJob(id, { leaseMs: t.leaseMs, stallDelayMs: t.stallDelayMs });
 
             if (recovered.result === 'released') {
                 freedKeys = true;
-                emit({ type: 'stalled', jobId: id, lane, attempt: recovered.attempt, fairGroup });
+                emit({ type: 'stalled', jobId: id, lane, attempt: recovered.attempt, delayMs: recovered.delayMs, fairGroup });
             }
         }
 

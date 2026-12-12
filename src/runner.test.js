@@ -856,12 +856,14 @@ test('lease: renewed during drain() for a handler longer than a lease', async ()
     await runner.close({ deadline: 0 });
 });
 
-test('stall recovery: the stalled event has the attempt of the run that stalled', async () => {
-    const event = { type: 'stalled', jobId: 'job-9', lane: 'ping', attempt: 2 };
+test('stall recovery: the stalled event has the attempt of the run that stalled, and the delay', async () => {
+    const event = { type: 'stalled', jobId: 'job-9', lane: 'ping', attempt: 2, delayMs: 7500 };
     const registry = createRegistry({ defaultTimeoutMs: null });
     /** @type {import('./types.js').SqlaneEvent[]} */
     const events = [];
     let stale = [{ id: 'job-9', lane: 'ping' }];
+    /** @type {object[]} */
+    const recoveries = [];
     const store = /** @type {import('./store/store.js').Store} */ (/** @type {unknown} */ ({
         probe: async () => [],
         findRecoveryWork: async () => {
@@ -871,7 +873,11 @@ test('stall recovery: the stalled event has the attempt of the run that stalled'
 
             return { ...NO_RECOVERY_WORK, stale: found };
         },
-        recoverStaleJob: async () => ({ result: 'released', attempt: 2 }),
+        recoverStaleJob: async (/** @type {string} */ _, /** @type {object} */ params) => {
+            recoveries.push(params);
+
+            return { result: 'released', attempt: 2, delayMs: 7500 };
+        },
         sweepSlots: async () => ({ lingers: 0, orphans: 0, unblocked: 0, rateWaits: [] }),
         deleteIdleRateKeys: async () => 0,
     }));
@@ -895,6 +901,8 @@ test('stall recovery: the stalled event has the attempt of the run that stalled'
     await waitFor(() => events.some(e => e.type === event.type), 1000);
     await runner.close({ deadline: 0 });
     expect(events.filter(e => e.type === event.type)).toMatchObject([event]);
+    // A test that sets the recovery interval keeps the stall delay and the lease of the defaults
+    expect(recoveries).toStrictEqual([{ leaseMs: 240_000, stallDelayMs: 30_000 }]);
 });
 
 test.each([

@@ -635,7 +635,7 @@ test('markTimedOut: the job stays running, marked; the next claim clears the mar
 });
 
 describe('stall recovery', () => {
-    test('a stale job: one more stall, pending after 30 s; its keys linger for one lease', async () => {
+    test('a stale job: one more stall, pending after stallDelayMs; its keys linger for one lease', async () => {
         const tables = await freshTables();
         const job = await claimedJob(tables, {}, 1);
 
@@ -643,17 +643,18 @@ describe('stall recovery', () => {
         await expect(tables.store.findRecoveryWork(10)).resolves.toMatchObject({
             stale: [{ id: job.id, lane: 'sync_order' }],
         });
-        const recovered = await tables.store.recoverStaleJob(job.id, { leaseMs: 60_000 });
+        const recovered = await tables.store.recoverStaleJob(job.id, { leaseMs: 60_000, stallDelayMs: 30_000 });
 
         // The run that stalled: the first attempt
-        expect(recovered).toStrictEqual({ result: 'released', attempt: 1 });
+        expect(recovered).toStrictEqual({ result: 'released', attempt: 1, delayMs: 30_000 });
 
         const row = await readJob(tables.p, job.id);
 
         expect(row).toMatchObject({ status: 'pending', stalls: 1, attempts: 0, last_error: { name: 'StalledError' } });
         expect(row?.run_in_ms).toBeGreaterThan(28_000);
+        expect(row?.run_in_ms).toBeLessThanOrEqual(30_000);
         expect((await readHolds(tables.p))[0].held_in_ms).toBeGreaterThan(55_000);
-        await expect(tables.store.recoverStaleJob(job.id, { leaseMs: 60_000 }))
+        await expect(tables.store.recoverStaleJob(job.id, { leaseMs: 60_000, stallDelayMs: 30_000 }))
             .resolves.toStrictEqual({ result: null });
     });
 
@@ -664,9 +665,9 @@ describe('stall recovery', () => {
 
         await sleep(20);
 
-        const recovered = await tables.store.recoverStaleJob(job.id, { leaseMs: 60_000 });
+        const recovered = await tables.store.recoverStaleJob(job.id, { leaseMs: 60_000, stallDelayMs: 30_000 });
 
-        expect(recovered).toStrictEqual({ result: 'released', attempt: 1 });
+        expect(recovered).toStrictEqual({ result: 'released', attempt: 1, delayMs: 0 });
 
         const row = await readJob(tables.p, job.id);
 
@@ -679,6 +680,30 @@ describe('stall recovery', () => {
         const [{ count }] = await database.query(`SELECT COUNT(*) AS count FROM ${tables.p}jobs`);
 
         expect(Number(count)).toBe(1);
+    });
+
+    test('a second stall: due after twice stallDelayMs; the keys linger for the lease of the recovery', async () => {
+        const tables = await freshTables();
+        const job = await claimedJob(tables, {}, 1);
+
+        await database.query(`UPDATE ${tables.p}jobs SET stalls = 1 WHERE id = ${FIRST_PARAM[database.family]}`,
+            [job.id]);
+        await sleep(20);
+
+        const recovered = await tables.store.recoverStaleJob(job.id, { leaseMs: 10_000, stallDelayMs: 2500 });
+
+        expect(recovered).toStrictEqual({ result: 'released', attempt: 1, delayMs: 5000 });
+
+        const row = await readJob(tables.p, job.id);
+
+        expect(row).toMatchObject({ status: 'pending', stalls: 2 });
+        expect(row?.run_in_ms).toBeGreaterThan(4000);
+        expect(row?.run_in_ms).toBeLessThanOrEqual(5000);
+
+        const [hold] = await readHolds(tables.p);
+
+        expect(hold.held_in_ms).toBeGreaterThan(8000);
+        expect(hold.held_in_ms).toBeLessThanOrEqual(10_000);
     });
 
     test('a running job with its lease is not stale', async () => {

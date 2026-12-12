@@ -213,7 +213,14 @@ const ALL_SWEEP_PARTS = { lingers: true, orphans: true, blocked: true };
 
 /**
  * The result of the recovery of a stale job. `attempt`: the attempt of the run that stalled (1 for the first run).
- * @typedef {{ result: null } | { result: 'released', attempt: number }} StaleJobResult
+ * @typedef {{ result: null } | { result: 'released', attempt: number, delayMs: number }} StaleJobResult `delayMs`:
+ *     until the job is due again; 0 past its maxStalls (due at once).
+ */
+
+/**
+ * @typedef {object} StallParams
+ * @property {number} leaseMs How long the slots of the job linger.
+ * @property {number} stallDelayMs The delay of a first stall: `× 2^stalls` at the next ones, at most 1 hour.
  */
 
 /**
@@ -292,9 +299,9 @@ const ALL_SWEEP_PARTS = { lingers: true, orphans: true, blocked: true };
  *     job is blocked on the first of them, without an attempt used; its slots are freed.
  * @property {(limit: number) => Promise<RecoveryWork>} findRecoveryWork One read, with no lock: the stale jobs (with
  *     their fair group), and the parts of the sweep that have work.
- * @property {(id: string, params: { leaseMs: number }) => Promise<StaleJobResult>} recoverStaleJob One more stall:
- *     the job is pending again, its slots linger for one lease. Past its `maxStalls`, it keeps its due time, so it is
- *     due at once, in its place in line: its next claim fails it.
+ * @property {(id: string, params: StallParams) => Promise<StaleJobResult>} recoverStaleJob One more stall: the job is
+ *     pending again, due after `stallDelayMs × 2^stalls` (at most 1 hour), its slots linger for one lease. Past its
+ *     `maxStalls`, it keeps its due time, so it is due at once, in its place in line: its next claim fails it.
  * @property {(limit: number, parts?: SweepParts) => Promise<SweepResult>} sweepSlots Deletes the ended lingers and
  *     the orphan slots, then unblocks the jobs blocked on keys with room, and on rate keys whose next start is due:
  *     the `parts` only (default: all). No part: no transaction. A deadlock, a serialization failure or a 1020 runs it
