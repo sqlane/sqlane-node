@@ -15,7 +15,7 @@ A summary of the tables below, for sqlane and three other queues.
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | sqlane          | Your data is in PostgreSQL, MySQL or MariaDB, and a job must commit with it. Or you need concurrency or rate limits per key across the cluster. |
 | BullMQ          | You run Redis, and need priorities, parent/child workflows or a dashboard. Your jobs need not commit with your data.                            |
-| pg-boss         | Your data is in PostgreSQL only, and you need priorities, parent/child workflows, a dashboard or a crash-recovery time that you set.            |
+| pg-boss         | Your data is in PostgreSQL only, and you need priorities, parent/child workflows or a dashboard.                                                |
 | Graphile Worker | Your data is in PostgreSQL only, and you want to add jobs with SQL from any client.                                                             |
 
 ## Storage
@@ -47,7 +47,7 @@ A summary of the tables below, for sqlane and three other queues.
 | 🔬 Mutex key across lanes              | ✅     | ❌[^7]    | 🟠[^8]  | 🟠[^9]          | ❌                | ❌[^7]    | ❌        | ❌        |
 | 🔬 Multiple mutex keys per job         | ✅     | ❌        | ❌      | ❌              | ❌                | ❌        | ❌        | ❌        |
 | 🔬 Priority                            | ❌     | ✅        | ✅      | ✅              | ✅                | ✅        | 🟠[^10]   | ✅        |
-| Configurable crash-recovery time       | ❌     | ✅        | ✅      | ❌[^7]          | ✅                | ✅        | ✅        | ✅[^11]   |
+| Configurable crash-recovery time       | ✅     | ✅        | ✅      | ❌[^7]          | ✅                | ✅        | ✅        | ✅[^11]   |
 | Unique / deduplicated jobs             | ✅     | ✅        | ✅      | ✅              | ✅                | ✅        | 🟠[^12]   | ✅        |
 | Parent/child workflows                 | ❌     | ✅        | ✅      | ❌              | ❌                | ❌[^7]    | ❌        | ❌        |
 | Rate limiting                          | ✅     | ✅        | 🟠[^13] | 🟠[^14]         | 🟠[^13]           | ❌        | 🟠[^13]   | 🟠[^13]   |
@@ -121,7 +121,7 @@ How long until another worker runs the job of a crashed worker.
 
 | Library           | Option                                                                                      | Default                                                  | 🔬 Shortest the check could set         |
 | ----------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------- |
-| sqlane            | — not configurable                                                                          | 4 min lease, found within 30 s, run again 30 s later     | 4.5–5 min, the default[^17]             |
+| sqlane            | `leaseDuration` (10 s or more), per instance                                                | 4 min lease: due again within 5 min                      | see the note[^17]                       |
 | BullMQ            | `lockDuration`, `stalledInterval`                                                           | 30 s, checked every 30 s                                 | 2 s                                     |
 | pg-boss           | `expireInSeconds`, or `heartbeatSeconds` (10 s or more), per queue or job                   | 15 min                                                   | 2.5 s, `expireInSeconds: 2`             |
 | Graphile Worker   | — not configurable (Graphile Worker Pro only)                                               | 4 h                                                      | not within 70 s                         |
@@ -130,7 +130,7 @@ How long until another worker runs the job of a crashed worker.
 | Sidequest         | `releaseStaleJobsMaxStaleMs`, `releaseStaleJobsIntervalMin`                                 | stale after 10 min, checked every 60 min                 | within a minute (1 min minimum)         |
 | Izi Queue         | `LifelinePlugin` `rescueAfter`; a node is presumed dead after 4 missed `heartbeatInterval`s | 300 s; a node is dead after 60 s at least                | 60 s, `rescueAfter: 10 s` (its minimum) |
 
-[^17]: Not configurable. The check ran with an undocumented, test-only lease of 3 s, and took 34 s.
+[^17]: `leaseDuration: '10s'`: due again at most 15 s after the crash (`leaseDuration + 2.1 × C`, `C` = 2.5 s).
 
 ## Cron
 

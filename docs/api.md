@@ -1023,19 +1023,20 @@ Creates the sqlane instance over your database. It connects, migrates and starts
 createSqlane<C>(options: SqlaneOptions<C>): Sqlane<C>
 ```
 
-| Option             | Type                            | Default                      | Description                                                                                                             |
-| ------------------ | ------------------------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `adapter`          | `Adapter<C>`                    | required                     | Your driver's or ORM's [adapter](#adapters), over a small pool of sqlane's own.                                         |
-| `tablePrefix`      | `string`                        | `'sqlane_'`                  | Prefix of sqlane's tables; matches `^[a-z][a-z0-9_]{0,31}$`.                                                            |
-| `defaults`         | `JobDefaults`                   | see below                    | Job options of every lane that does not set its own.                                                                    |
-| `hint`             | [`Hint`](#hint) \| `null`       | `null`                       | Wakes the other processes when a lane has work.                                                                         |
-| `logger`           | `Logger`                        | none (no logs)               | Receives sqlane's logs; also the runner's default logger.                                                               |
-| `onEvent`          | `(event: SqlaneEvent) => void`  | none                         | Receives every [event](#events) of the runners and of this instance.                                                    |
-| `pollInterval`     | [`Duration`](#durations) > 0    | `'5s'`                       | How often a started runner looks for jobs when nothing wakes it; for database-defined schedules, at least every minute. |
-| `maxPayloadBytes`  | integer ≥ 1                     | `262144`                     | Largest payload, in UTF-8 bytes of its JSON text (256 KiB).                                                             |
-| `cleanup`          | `boolean`                       | `true`                       | Lets started runners delete jobs whose [retention](learn/job_lifecycle.md#retention) has ended, with their payloads.    |
-| `progressInterval` | [`Duration`](#durations) > 0    | `'5s'`                       | How often a runner writes the [progress](#setprogress) of its jobs.                                                     |
-| `maxProgressBytes` | integer, 1 to `maxPayloadBytes` | `min(4096, maxPayloadBytes)` | Largest progress value, in UTF-8 bytes of its JSON text.                                                                |
+| Option             | Type                                        | Default                      | Description                                                                                                             |
+| ------------------ | ------------------------------------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `adapter`          | `Adapter<C>`                                | required                     | Your driver's or ORM's [adapter](#adapters), over a small pool of sqlane's own.                                         |
+| `tablePrefix`      | `string`                                    | `'sqlane_'`                  | Prefix of sqlane's tables; matches `^[a-z][a-z0-9_]{0,31}$`.                                                            |
+| `defaults`         | `JobDefaults`                               | see below                    | Job options of every lane that does not set its own.                                                                    |
+| `hint`             | [`Hint`](#hint) \| `null`                   | `null`                       | Wakes the other processes when a lane has work.                                                                         |
+| `logger`           | `Logger`                                    | none (no logs)               | Receives sqlane's logs; also the runner's default logger.                                                               |
+| `onEvent`          | `(event: SqlaneEvent) => void`              | none                         | Receives every [event](#events) of the runners and of this instance.                                                    |
+| `pollInterval`     | [`Duration`](#durations) > 0                | `'5s'`                       | How often a started runner looks for jobs when nothing wakes it; for database-defined schedules, at least every minute. |
+| `maxPayloadBytes`  | integer ≥ 1                                 | `262144`                     | Largest payload, in UTF-8 bytes of its JSON text (256 KiB).                                                             |
+| `cleanup`          | `boolean`                                   | `true`                       | Lets started runners delete jobs whose [retention](learn/job_lifecycle.md#retention) has ended, with their payloads.    |
+| `progressInterval` | [`Duration`](#durations) > 0                | `'5s'`                       | How often a runner writes the [progress](#setprogress) of its jobs.                                                     |
+| `maxProgressBytes` | integer, 1 to `maxPayloadBytes`             | `min(4096, maxPayloadBytes)` | Largest progress value, in UTF-8 bytes of its JSON text.                                                                |
+| `leaseDuration`    | [`Duration`](#durations), `'10s'` to `'1d'` | `'4m'`                       | How long a runner owns a running job without renewing it; it sets the crash-recovery time.                              |
 
 **`adapter`** fixes `C`: the connections and transactions that `enqueue` accepts. sqlane claims jobs (a runner claims
 a job when it takes a due one to run it) and writes results through its pool.
@@ -1062,6 +1063,43 @@ them; see [Where job options come from](#where-job-options-come-from).
 | `error` | Failed operations (each also emits an `error` event) and jobs that fail for good (a `failed` event). |
 
 **`onEvent`** is called synchronously. When it throws, sqlane logs the error through `logger.error` and carries on.
+
+**`leaseDuration`** is how long a runner owns a running job without renewing it. A shorter lease runs the jobs of a
+process that died (killed, out of memory, a lost machine) again sooner. It costs more database work: see
+[Leases and stalls](design.md#leases-and-stalls). Below, `C` is the smaller of 30 s and `leaseDuration / 4`.
+
+- **Renewal.** A runner renews the leases of its running jobs every `C`.
+- **Lost lease.** A runner that cannot renew a lease until `C` before its end loses it. The handler's `signal` aborts
+  with a `LeaseLostError` (event `lease_lost`), and the runner writes no result. No other runner starts the job within
+  about `2 × C` of that abort; with different values, the smaller `C`. Stop the handler within that time, or the two
+  runs overlap.
+- **Recovery.** Every started runner looks for jobs whose lease ended once at `start()`, then every `C`. It makes each
+  one pending again and adds 1 to its stalls (event `stalled`). The job is due `C × 2^n` later, at most 1 hour later,
+  with `n` its stalls before this one. This wait is the event's `delayMs`.
+- **Crash.** The job of a process that died is due again between about `leaseDuration` and
+  `leaseDuration + 2.1 × C` after the crash.
+- **Global limits.** The [keys](#defineconcurrencylimit) of a stalled job stay held for one more `leaseDuration` after
+  its recovery, and at most `C` longer. No job with those keys starts before then, this one included.
+- **Different values.** Processes with different values, such as during a rollout, never take each other's live jobs.
+  The runner that recovers a job sets its delay and how long its keys stay held. Use one value in every process once
+  the rollout is done.
+- **Database outages.** A runner that cannot reach the database loses its leases `leaseDuration − 2.1 × C` to
+  `leaseDuration − C` after its last renewal. Each running job then stalls once. A job already at its
+  [`maxStalls`](#definelane) fails at its next claim with a `StalledError`. An outage of `F` costs no lease when
+  `leaseDuration − 2.1 × C ≥ F`: about 3 minutes at the default. `leaseDuration ≥ 2.2 × F` is enough at any value.
+- **A blocked event loop** delays the renewals too. A handler that blocks it for longer than
+  `leaseDuration − 2.1 × C` can lose its lease while it runs on: about 3 minutes at the default, 4.75 s at `'10s'`.
+  Another runner can then start the job beside it. Move CPU-heavy work to a worker thread, or keep a longer lease.
+
+| `leaseDuration` | `C`   | Due again after a crash | With global limits |
+| --------------- | ----- | ----------------------- | ------------------ |
+| `'4m'`          | 30 s  | 4–5 min                 | 7.5–8.5 min        |
+| `'2m'`          | 30 s  | 2–3 min                 | 3.5–4.5 min        |
+| `'1m'`          | 15 s  | 59–92 s                 | 104–137 s          |
+| `'30s'`         | 7.5 s | 29–46 s                 | 52–68 s            |
+| `'10s'`         | 2.5 s | 10–15 s                 | 17–23 s            |
+
+The times count from the crash, for the first stall of a job.
 
 **Returns** `Sqlane<C>`: [`enqueue`](#sqlaneenqueue), [`enqueueMany`](#sqlaneenqueuemany), [`close`](#sqlaneclose),
 and the groups `jobs`, `lanes`, `schedules` and `schema`.
@@ -3001,11 +3039,11 @@ them.
 runner.close(params?: CloseParams): Promise<void>
 ```
 
-| Parameter  | Type                       | Default                                          | Description                                                                |
-| ---------- | -------------------------- | ------------------------------------------------ | -------------------------------------------------------------------------- |
-| `deadline` | [`Duration`](#durations)   | `'30s'`                                          | How long close waits for the running handlers, from the call.              |
-| `mode`     | `'release'` \| `'abandon'` | `'release'`                                      | What happens to the jobs whose handlers have not finished by the deadline. |
-| `exitsBy`  | [`Duration`](#durations)   | `deadline` plus 4 minutes (`'4m30s'` by default) | The latest time your process exits, from the call; at least `deadline`.    |
+| Parameter  | Type                       | Default                                                                 | Description                                                                |
+| ---------- | -------------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `deadline` | [`Duration`](#durations)   | `'30s'`                                                                 | How long close waits for the running handlers, from the call.              |
+| `mode`     | `'release'` \| `'abandon'` | `'release'`                                                             | What happens to the jobs whose handlers have not finished by the deadline. |
+| `exitsBy`  | [`Duration`](#durations)   | `deadline` plus [`leaseDuration`](#createsqlane) (`'4m30s'` by default) | The latest time your process exits, from the call; at least `deadline`.    |
 
 **Returns** a promise that resolves once every handler settled or the deadline passed, and unfinished jobs are
 released.
@@ -3021,10 +3059,12 @@ call and are ignored. A failed release write emits an `error` [event](#events).
 - **At the deadline.** Each unfinished handler's `signal` aborts with a `ShutdownError` (code `SHUTDOWN`); sqlane
   ignores its later result.
 - **`mode: 'release'`.** Each unfinished job goes back to pending without using an attempt (event `released`). It can
-  run again only 2 seconds after `exitsBy`.
+  run again only 2 seconds after `exitsBy`, even if the process exits sooner. With a long `leaseDuration`, set
+  `exitsBy`: its default, `deadline` plus `leaseDuration`, would hold the released jobs that long.
 - **`mode: 'abandon'`.** sqlane writes nothing; the job stalls when its lease runs out (see
   [Stalls](learn/job_lifecycle.md#leases-and-stalls)).
 - **Set `exitsBy`** to your platform's `SIGTERM` grace period.
+- **Stall recovery.** `close` waits, until the deadline, for a [stall recovery](#createsqlane) that runs.
 - **A second call** returns the same promise and ignores its options.
 - **After close.** `start()` and `drain()` reject with `ClosedError` (code `CLOSED`), and `mount()` throws it.
   `createRunner({ sqlane })` throws `ConfigError` (one runner per instance); after `sqlane.close()`, `ClosedError`.
@@ -3885,27 +3925,29 @@ have only their own.
 
 **Event types**
 
-| `type`                   | Other fields                                                       | When                                                                       |
-| ------------------------ | ------------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| `claimed`                | `runAt`, `enqueuedAt`, `startedAt` (`Date`)                        | The handler starts.                                                        |
-| `completed`              | `durationMs`                                                       | The handler returned.                                                      |
-| `retried`                | `durationMs`, `delayMs`, `error`                                   | The attempt failed; the job runs again after `delayMs`.                    |
-| `failed`                 | `durationMs`, `error`, `failedJobsInARow`                          | The job failed for good.                                                   |
-| `rate_limited`           | `durationMs`, `limit`, `key`, `scope`, `retryAt`, `error`          | The handler threw a `RateLimitedError`; the job waits.                     |
-| `timed_out`              | `durationMs`                                                       | The attempt passed `timeout`; `signal` aborted.                            |
-| `stalled`                | none                                                               | The lease ran out; the job is pending again.                               |
-| `released`               | none                                                               | [`runner.close`](#runnerclose) in `'release'` mode gave the job back.      |
-| `lease_lost`             | none                                                               | The lease was not renewed; `signal` aborted.                               |
-| `failure_job_not_added`  | `failureLane`, `error`                                             | The database refused the job's failure job.                                |
-| `reply_not_added`        | `replyLane`, `error`                                               | The database refused the job's [reply job](learn/replies_and_progress.md). |
-| `cancelled`              | none                                                               | [`jobs.cancel`](#sqlanejobscancel) committed its own transaction.          |
-| `schedule_fired`         | `lane`, `scheduleKey`, `scheduledAt`, `late`, `jobId`              | This process handled a due scheduled time.                                 |
-| `schedule_job_not_added` | `lane`, `scheduleKey`, `scheduledAt`, `failedTriesInARow`, `error` | sqlane refused the job of a scheduled time; this process tries again.      |
-| `error`                  | `operation`, `error`                                               | An internal operation failed.                                              |
+| `type`                   | Other fields                                                       | When                                                                            |
+| ------------------------ | ------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| `claimed`                | `runAt`, `enqueuedAt`, `startedAt` (`Date`)                        | The handler starts.                                                             |
+| `completed`              | `durationMs`                                                       | The handler returned.                                                           |
+| `retried`                | `durationMs`, `delayMs`, `error`                                   | The attempt failed; the job runs again after `delayMs`.                         |
+| `failed`                 | `durationMs`, `error`, `failedJobsInARow`                          | The job failed for good.                                                        |
+| `rate_limited`           | `durationMs`, `limit`, `key`, `scope`, `retryAt`, `error`          | The handler threw a `RateLimitedError`; the job waits.                          |
+| `timed_out`              | `durationMs`                                                       | The attempt passed `timeout`; `signal` aborted.                                 |
+| `stalled`                | `delayMs`                                                          | The job's lease ran out, and this instance's runner made the job pending again. |
+| `released`               | none                                                               | [`runner.close`](#runnerclose) in `'release'` mode gave the job back.           |
+| `lease_lost`             | none                                                               | The lease was not renewed; `signal` aborted.                                    |
+| `failure_job_not_added`  | `failureLane`, `error`                                             | The database refused the job's failure job.                                     |
+| `reply_not_added`        | `replyLane`, `error`                                               | The database refused the job's [reply job](learn/replies_and_progress.md).      |
+| `cancelled`              | none                                                               | [`jobs.cancel`](#sqlanejobscancel) committed its own transaction.               |
+| `schedule_fired`         | `lane`, `scheduleKey`, `scheduledAt`, `late`, `jobId`              | This process handled a due scheduled time.                                      |
+| `schedule_job_not_added` | `lane`, `scheduleKey`, `scheduledAt`, `failedTriesInARow`, `error` | sqlane refused the job of a scheduled time; this process tries again.           |
+| `error`                  | `operation`, `error`                                               | An internal operation failed.                                                   |
 
 **Fields**
 
-- `durationMs` and `delayMs` (`number`, ms): the handler's run time; the wait before the next attempt.
+- `durationMs` and `delayMs` (`number`, ms): the handler's run time; the wait from the event until the job is due.
+  For `retried`, the wait for the next attempt. For `stalled`, the wait for the next run, which uses no attempt; `0`
+  for a job past its `maxStalls`, which fails at its next claim.
 - `error` (`unknown`): the error thrown, as is. For the `operation` `backoff`: what the function threw, or a
   `ConfigError` that names the lane, the job and the value.
 - `rate_limited`: `limit` (`string`); `key` (`string | null`), the limit key value, `null` without a key or for a local

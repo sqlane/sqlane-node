@@ -36,7 +36,9 @@ see a trend: "for 10 minutes", "faster than usual", "they repeat".
 
 ## Count and page from the events
 
-Pass an `onEvent` to `createSqlane`. sqlane calls it in each process, for the jobs and schedules of that process:
+Pass an `onEvent` to `createSqlane`. sqlane calls it in each process, for the jobs and schedules of that process; a
+`stalled` event comes from the process whose runner recovered the job, so register it in every process with a
+runner:
 
 ```ts
 // alerts.ts

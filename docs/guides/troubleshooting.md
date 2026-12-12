@@ -147,13 +147,13 @@ const { keys } = await sqlane.jobs.keyStats({ top: 10 });
 console.table(keys);
 ```
 
-| [`jobs.keyStats`](../api.md#sqlanejobskeystats) shows   | Cause                                                                    | Fix                                                                                        |
-| ------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
-| `held` equal to `max`, and a large `oldestHeldAgeMs`    | Long or hung jobs hold every slot of the key.                            | Set a `timeout` on the lane, so a hung handler frees its slot; or raise the limit's `max`. |
-| `lingering` above 0                                     | A stall or a release on close left slots that the old run may still use. | Wait about one lease. If it repeats, fix the stalls: see below.                            |
-| A rate entry with a large `nextStartInMs`               | The key's quota is used up.                                              | Wait. Raise the limit's `max` or lower `cost`, if the other side allows it.                |
-| A rate entry after the handler threw `RateLimitedError` | The other side asked to wait `retryAfter`.                               | Wait.                                                                                      |
-| The lane has `pausedGlobally: true` in `lanes.stats`    | A paused lane's blocked jobs stay blocked.                               | Resume the lane: sqlane unblocks them as far as their keys have room.                      |
+| [`jobs.keyStats`](../api.md#sqlanejobskeystats) shows   | Cause                                                                    | Fix                                                                                                                                                                                 |
+| ------------------------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `held` equal to `max`, and a large `oldestHeldAgeMs`    | Long or hung jobs hold every slot of the key.                            | Set a `timeout` on the lane, so a hung handler frees its slot; or raise the limit's `max`.                                                                                          |
+| `lingering` above 0                                     | A stall or a release on close left slots that the old run may still use. | After a stall, wait one [`leaseDuration`](../api.md#createsqlane) after its recovery; after a release on close, until `exitsBy` plus 2 s. If it repeats, fix the stalls: see below. |
+| A rate entry with a large `nextStartInMs`               | The key's quota is used up.                                              | Wait. Raise the limit's `max` or lower `cost`, if the other side allows it.                                                                                                         |
+| A rate entry after the handler threw `RateLimitedError` | The other side asked to wait `retryAfter`.                               | Wait.                                                                                                                                                                               |
+| The lane has `pausedGlobally: true` in `lanes.stats`    | A paused lane's blocked jobs stay blocked.                               | Resume the lane: sqlane unblocks them as far as their keys have room.                                                                                                               |
 
 The blocked jobs of each limit key. A key that starts with `@` is a rate limit key:
 
@@ -174,7 +174,8 @@ A job becomes blocked only when a runner tries to claim it. So a lane that no wo
 
 `stuck` counts the running jobs past their `timeout` whose handler has not settled. At the timeout, sqlane aborts the
 handler's `signal` with a `JobTimeoutError`. A handler that ignores its `signal` runs on. Its job stays `running`, and
-keeps its limit keys, for at most about one more lease. Then the attempt fails, even if the handler returned.
+keeps its limit keys, for at most [`leaseDuration`](../api.md#createsqlane) or 4 minutes, whichever is longer. Then
+the attempt fails, even if the handler returned.
 
 - Check: the query below lists the stuck jobs and the process of each: `locked_by` is `<host>:<pid>:<id>`.
 - Fix: pass `signal` to each I/O call of the handler, such as `fetch(url, { signal })`, and check `signal.aborted` in
@@ -218,12 +219,12 @@ A running job holds a lease, which its runner renews while the handler runs.
 
 The causes:
 
-| Cause                                                                                        | Check                                                   | Fix                                                                                                            |
-| -------------------------------------------------------------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| The process exited without `close`: a crash, an out-of-memory kill, a deploy that killed it. | The process's restarts; `locked_by` in the query below. | Call [`sqlane.close`](../api.md#sqlaneclose) on `SIGTERM`, with `exitsBy` set to your platform's grace period. |
-| Handler code blocks the event loop, so the renewal timers run late.                          | CPU time of the process; `renew_leases` events.         | Move CPU-heavy work to a worker thread or another process.                                                     |
-| The renewals wait for a connection of the queue's pool.                                      | `renew_leases` events.                                  | See [The pool runs out of connections](#the-pool-runs-out-of-connections).                                     |
-| The database is slow or down.                                                                | `renew_leases` events; the database's own metrics.      | Fix the database. The jobs run again after the stall.                                                          |
+| Cause                                                                                        | Check                                                   | Fix                                                                                                                                                                                                       |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The process exited without `close`: a crash, an out-of-memory kill, a deploy that killed it. | The process's restarts; `locked_by` in the query below. | Call [`sqlane.close`](../api.md#sqlaneclose) on `SIGTERM`, with `exitsBy` set to your platform's grace period. A shorter [`leaseDuration`](../api.md#createsqlane) runs the jobs of a crash again sooner. |
+| Handler code blocks the event loop, so the renewal timers run late.                          | CPU time of the process; `renew_leases` events.         | Move CPU-heavy work to a worker thread or another process.                                                                                                                                                |
+| The renewals wait for a connection of the queue's pool.                                      | `renew_leases` events.                                  | See [The pool runs out of connections](#the-pool-runs-out-of-connections).                                                                                                                                |
+| The database is slow or down.                                                                | `renew_leases` events; the database's own metrics.      | Fix the database. The jobs run again after the stall. Set [`leaseDuration`](../api.md#createsqlane) to at least 2.2 × the outages to ride out.                                                            |
 
 The running jobs of each process, and the end of their leases:
 

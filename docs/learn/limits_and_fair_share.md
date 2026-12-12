@@ -67,7 +67,8 @@ that limit key: its `limit` and `key`, `{ type: 'concurrency', limit: 'order', k
   behind an older blocked one. [`sqlane.jobs.keyStats`](../api.md#sqlanejobskeystats) shows the limit keys with
   blocked jobs.
 
-**After a stall or a close.** A stalled run keeps its concurrency slot for about one more lease; after
+**After a stall or a close.** A stalled run keeps its concurrency slot for one more
+[`leaseDuration`](../api.md#createsqlane) after its recovery; after
 `runner.close({ mode: 'release' })`, until `exitsBy`. The next job of that limit key may wait. `jobs.keyStats` shows
 these slots as `lingering`.
 

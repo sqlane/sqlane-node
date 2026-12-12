@@ -855,26 +855,33 @@ and its reply.
 
 ### Leases and stalls
 
-A lease is the time for which a process owns a running job. A lease lasts 4 minutes, and you cannot configure it.
+A lease is the time for which a process owns a running job: `leaseDuration` (`L`), 4 minutes by default, from 10 s to
+1 day. `C = min(30 s, L / 4)` paces the rest (src/lease_timings.js); at the default, `C` is 30 s, as before 12.2.
 
-- The process renews the leases of its running jobs about every 30 s, in one statement. It also renews them while
-  `close()` waits for the handlers and during `drain()`.
+- The process renews the leases of its running jobs every `C` (±10%), in one statement, and `min(5 s, C / 2)` after a
+  renewal that failed. It also renews them while `close()` waits for the handlers and during `drain()`. The claim and
+  the renewal write the lease's end, `now + L` on the database's clock, into the row: each process judges a lease by
+  the value of the process that holds it, so processes with different values (a rollout) take no live job.
 - Every final write (complete, retry, fail or release) has the condition `WHERE lock_token = :own`. So a process that
   lost its lease changes nothing.
 - Completions go in batches. A process runs one write at a time, and the jobs that finish during a write go together
   in the next one. That write is one transaction with one commit, for at most 100 jobs. A lone job does not wait for
   other jobs. A commit flushes the log to disk, so one commit per job would limit the throughput.
 - The renewal can fail, for example when the database is unreachable or the pool is exhausted. If the process cannot
-  renew a lease until 30 s before it ends, it aborts the handler's `signal` with a `LeaseLostError` and emits
-  `lease_lost`. The job no longer belongs to the process.
-- Each process runs stall recovery about every 30 s. It handles at most 100 jobs per run, and one transaction per
+  renew a lease until `C` before it ends, it aborts the handler's `signal` with a `LeaseLostError` and emits
+  `lease_lost`. The job no longer belongs to the process. A job missing from the result of a renewal is not taken for
+  lost: the renewal skips the rows that another transaction locks, such as the job's own final write.
+- Each process runs stall recovery once at `start()`, then every `C` (the second at a random time of the first `C`,
+  so that processes that start together spread); `close()` waits for a recovery that runs, until its deadline. It
+  handles at most 100 jobs per run, and one transaction per
   job. Its first statement is one read without locks: the stale jobs, and whether there is work for each part of the
   sweep (ended lingers, orphan slots, blocked jobs, rate rows whose `tat` passed). Only the parts with work run, so an
-  idle recovery is that one statement. A row that commits after the read waits for the next recovery, about 30 s; the
+  idle recovery is that one statement. A row that commits after the read waits for the next recovery, `C` later; the
   unblocks after the claims and releases, and the timers of the rate limit keys, do not wait for it. On PostgreSQL the
   read compares the leases and the `tat`s with the start of the statement, so their indexes find them; the recovery of a
-  job checks its lease again. A `running` job whose lease has ended gets one more stall. It goes back to `pending` with a delay of
-  30 s × 2^stalls, which is at most 1 h. So the first stall delays the job by 30 s, and the second stall by 60 s.
+  job checks its lease again. A `running` job whose lease has ended gets one more stall. It goes back to `pending` with
+  a delay of `C` × 2^stalls of the recovering process, which is at most 1 h. So the first stall delays the job by `C`
+  (30 s by default), and the second stall by `2 × C`. The `stalled` event has this delay (`delayMs`).
 - **Past `maxStalls`.** After `maxStalls` stalls (2 by default), the next stall releases the job the same way, with
   `stalls = maxStalls + 1`, but keeps its due time: it is due at once, in its place in line, not behind the backlog of
   its lane. Its next claim, in a process that adds its lane, fails it at once, as a `FatalJobError` would (a
@@ -886,10 +893,29 @@ A lease is the time for which a process owns a running job. A lease lasts 4 minu
   the failure lane. The recovery runs in every process, for every
   lane, and adds no failure job: only a process with the definition of the lane knows its failure lane. A job of a
   lane that no process adds waits `pending`, as any job of that lane, and holds no slot once its linger ends.
-- The keys of a stalled job linger for one more lease (4 minutes, in `held_until`) instead of being deleted, because
-  the old handler may still run. So a job with global limits runs again only after this time.
-- So after a crash, the leases of the process end within 4 minutes. Another process finds the jobs within about 30 s,
-  and it runs them again 30 s later. A job with global limits waits one more lease (4 minutes).
+- The keys of a stalled job linger for one more lease (`L` of the recovering process, in `held_until`) instead of
+  being deleted, because the old handler may still run. So a job with global limits runs again only after this time.
+- So after a crash, the leases of the process end `L − 1.1 × C` to `L` later. Another process finds the jobs within
+  `1.1 × C`, and it runs them again `C` later: at most `L + 2.1 × C` (5 minutes by default). A job with global limits
+  waits one more lease.
+- A database outage longer than `L − 2.1 × C` to `L − C` costs the leases of the running jobs: each stalls once, and
+  never runs twice at once because of it, unless its handler ignores the `signal`.
+- A timed-out handler that does not settle keeps its job, and its keys, for `max(L, 4 minutes)`: a short lease does
+  not cut it. The default `exitsBy` of `close()` is `deadline + L`.
+- The cost of a shorter lease: renewals and recoveries every `C`, against 2 + 2 per minute at the default. A runner
+  renews only while it runs jobs; each renewal updates the row of every running job of the runner, and each recovery
+  reads the running jobs whose lease ended. A process without a started runner sends neither. Idle statements per
+  second of a started runner with handlers of 100 lanes and no jobs, on PostgreSQL 18, with the default
+  `pollInterval`, over 5 minutes:
+
+    | `leaseDuration` | `C`   | Idle statements per second | Renewals and recoveries per runner |
+    | --------------- | ----- | -------------------------- | ---------------------------------- |
+    | `'4m'`          | 30 s  | 0.44                       | 2 + 2 per minute                   |
+    | `'2m'`          | 30 s  | 0.44                       | 2 + 2 per minute                   |
+    | `'1m'`          | 15 s  | 0.48                       | 4 + 4 per minute                   |
+    | `'30s'`         | 7.5 s | 0.54                       | 8 + 8 per minute                   |
+    | `'10s'`         | 2.5 s | 0.80                       | 24 + 24 per minute                 |
+
 - When a database write of a result fails, the process retries it for up to 10 minutes and renews the lease meanwhile.
   The wait for a pending `forwardReply` shares these 10 minutes, counted from the handler's end. When they pass, the
   process gives the run up: it stops renewing the lease, and the stall recovery takes the job.

@@ -42,10 +42,17 @@ Go through this list before the first deploy, and again before each major upgrad
   [The handler context](../api.md#the-handler-context).
 - **A `timeout` on every lane,** in the lane or in `createSqlane({ defaults })`. Without one, an attempt may run
   without end, and a hung handler keeps its slots. See [Timeout](../learn/job_lifecycle.md#timeout).
-- **No CPU-heavy work on the event loop.** It delays the renewals of the leases. Move it to a worker thread or another
+- **No CPU-heavy work on the event loop.** It delays the renewals of the leases: a block longer than
+  `leaseDuration − 2.1 × C` (about 3 minutes at the default) loses them. Move it to a worker thread or another
   process.
 - **A `retention` that fits your disk.** Failed jobs stay 30 days by default, with their payloads. See
   [Retention](../learn/job_lifecycle.md#retention).
+
+## Crash recovery
+
+- **A `leaseDuration`** in [`createSqlane`](../api.md#createsqlane), the same in every process: the jobs of a process
+  that died are due again at most `leaseDuration + 2.1 × C` later (5 minutes by default). Shorter costs more
+  statements, and rides out shorter database outages: keep it at least 2.2 × your database's failover time.
 
 ## Shutdown
 
