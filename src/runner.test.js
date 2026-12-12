@@ -856,6 +856,91 @@ test('lease: renewed during drain() for a handler longer than a lease', async ()
     await runner.close({ deadline: 0 });
 });
 
+test('stall recovery: once at start(), not after a first interval', async () => {
+    let reads = 0;
+    const store = /** @type {import('./store/store.js').Store} */ (/** @type {unknown} */ ({
+        probe: async () => [],
+        findRecoveryWork: async () => {
+            reads++;
+
+            return NO_RECOVERY_WORK;
+        },
+        sweepSlots: async () => ({ lingers: 0, orphans: 0, unblocked: 0, rateWaits: [] }),
+        deleteIdleRateKeys: async () => 0,
+    }));
+    const registry = createRegistry({ defaultTimeoutMs: null });
+
+    addLane(registry, 'ping', () => {});
+
+    const runner = createRunner({
+        store,
+        registry,
+        localMaxConcurrency: 10,
+        defaults: resolveDefaults(),
+        cleanup: false,
+        logger: undefined,
+        onEvent: () => {},
+        hintChannel: createHintChannel({ hint: null, channel: 'c', reportError: () => {} }),
+        hintsAfterCommit: false,
+        timings: { recoveryIntervalMs: 60_000 },
+    });
+
+    await runner.start();
+    await waitFor(() => reads === 1, 1000);
+    await sleep(50);
+    await runner.close({ deadline: 0 });
+
+    expect(reads).toBe(1);
+});
+
+test('stall recovery at start(), then close() at once: close() waits for its read, and no statement comes after',
+    async () => {
+        /** @type {string[]} */
+        const calls = [];
+        const store = /** @type {import('./store/store.js').Store} */ (/** @type {unknown} */ ({
+            probe: async () => [],
+            findRecoveryWork: async () => {
+                calls.push('read');
+                await sleep(50);
+
+                return { ...NO_RECOVERY_WORK, lingers: true };
+            },
+            sweepSlots: async () => {
+                calls.push('sweep');
+
+                return { lingers: 0, orphans: 0, unblocked: 0, rateWaits: [] };
+            },
+            deleteIdleRateKeys: async () => 0,
+        }));
+        const registry = createRegistry({ defaultTimeoutMs: null });
+
+        addLane(registry, 'ping', () => {});
+
+        const runner = createRunner({
+            store,
+            registry,
+            localMaxConcurrency: 10,
+            defaults: resolveDefaults(),
+            cleanup: false,
+            logger: undefined,
+            onEvent: () => {},
+            hintChannel: createHintChannel({ hint: null, channel: 'c', reportError: () => {} }),
+            hintsAfterCommit: false,
+            timings: { recoveryIntervalMs: 60_000 },
+        });
+
+        await runner.start();
+        await waitFor(() => calls.length === 1, 1000);
+        await runner.close();
+
+        const atClose = [...calls];
+
+        await sleep(100);
+
+        expect(atClose).toStrictEqual(['read']);
+        expect(calls).toStrictEqual(['read']);
+    });
+
 test('stall recovery: the stalled event has the attempt of the run that stalled, and the delay', async () => {
     const event = { type: 'stalled', jobId: 'job-9', lane: 'ping', attempt: 2, delayMs: 7500 };
     const registry = createRegistry({ defaultTimeoutMs: null });

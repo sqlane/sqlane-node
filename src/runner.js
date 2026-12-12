@@ -709,6 +709,8 @@ export function createRunner({
 
         // An unblock that runs: its writes, until the deadline; it arms no timer now
         await waitAtMost(unblocks.settled(), deadline - Date.now());
+        // A recovery or a cleanup that runs: its statements stop at the next step; at most until the deadline
+        await waitAtMost(maintenance.settled(), deadline - Date.now());
         unblocks.clear();
         clearLocalRateWakes();
         progressWriter.stop();
