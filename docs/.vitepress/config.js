@@ -20,7 +20,8 @@ const SRC_DIR = fileURLToPath(new URL('..', import.meta.url));
  * on GitHub, and scripts/build_site.js sends the old URLs of its page there. snippets/ holds parts of pages that the
  * theme imports, such as the code of the home page's hero.
  */
-const NOT_PAGES = ['contributing/**', 'for_agents/**', 'snippets/**', 'README.md', 'design.md'];
+/** Not pages: links to them go to GitHub. The upgrade guides are read there, from the Upgrading page */
+const NOT_PAGES = ['contributing/**', 'for_agents/**', 'migrations/**', 'snippets/**', 'README.md', 'design.md'];
 
 const { version } = JSON.parse(readFileSync(resolve(SRC_DIR, '../package.json'), 'utf8'));
 const major = Number(version.split('.')[0]);
@@ -195,21 +196,6 @@ function footnotes(md) {
 }
 
 /**
- * The text of a page for the local search. The upgrade guides of older majors are left out: their headings name the
- * same functions as the API reference, and outranked it ("enqueueMany", "prisma"). The guide to this major stays.
- *
- * @param {string} src The Markdown of the page.
- * @param {{ relativePath: string }} env The page: its path in docs/, such as `migrations/9.md`.
- * @param {import('vitepress').MarkdownRenderer} md
- * @returns {string} Its HTML, or nothing to leave it out of the search.
- */
-function searchText(src, env, md) {
-    const guide = /^migrations\/(\d+)\.md$/u.exec(env.relativePath);
-
-    return guide && Number(guide[1]) < major ? '' : md.render(src, env);
-}
-
-/**
  * Pins the `npx degit` command of the quick start to the ref of this build: `…/examples/quick_start#v12.0.1`. A page of
  * the site then gets the app of the release that it documents, not the app of `main`, which may use an API that is not
  * on npm yet. On GitHub and in `pnpm dev`, the command gets `main`.
@@ -290,8 +276,7 @@ function mermaidDiagrams(md) {
 
 /**
  * The pages of the Learn and Guides groups: in the sidebar, and in the top nav as menus. So that the nav fits beside
- * the GitHub link at 1280 px, Troubleshooting is the first guide there, not an entry of its own, and `Upgrade` has no
- * major.
+ * the GitHub link at 1280 px, Troubleshooting is the first guide there, not an entry of its own.
  */
 const LEARN = [
     { text: 'How sqlane works', link: '/learn/how-sqlane-works' },
@@ -396,7 +381,7 @@ const config = {
             { text: 'Guides', items: GUIDES },
             { text: 'API', link: '/api' },
             { text: 'Adapters', link: '/adapters' },
-            { text: 'Upgrade', link: `/migrations/${major}` },
+            { text: 'Upgrade', link: '/upgrading' },
             {
                 text: 'More',
                 items: [
@@ -437,14 +422,8 @@ const config = {
                         ],
                     },
                     { text: 'Adapters', link: '/adapters' },
+                    { text: 'Upgrading', link: '/upgrading' },
                 ],
-            },
-            {
-                text: 'Upgrading',
-                collapsed: true,
-                items: [12, 11, 10, 9, 8, 7, 6, 5]
-                    .filter(to => to <= major)
-                    .map(to => ({ text: `${to - 1}.x → ${to}.0`, link: `/migrations/${to}` })),
             },
         ],
         // Down to h4: the API page's entries such as Backoff, The handler context and `sqlane.jobs.retry`
@@ -454,7 +433,6 @@ const config = {
             options: {
                 // A match in a heading ranks above one in the text, so that a search for a name lands on its entry
                 miniSearch: { searchOptions: { boost: { title: 4, titles: 2, text: 1 }, fuzzy: 0.2, prefix: true } },
-                _render: searchText,
             },
         },
         socialLinks: [

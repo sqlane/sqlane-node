@@ -7,6 +7,7 @@ import {
     notFoundPage,
     parseAnchors,
     parseVersions,
+    MOVED_PAGES,
     redirectPage,
     withCanonical,
 } from './build_site.js';
@@ -96,6 +97,11 @@ test('a redirect page to another site takes that URL as its canonical', () => {
     expect(html).toContain('<link rel="canonical" href="https://github.com/sqlane/sqlane-node/blob/main/docs/design.md">');
 });
 
+test('the upgrade guides that were pages send to their files on GitHub', () => {
+    expect(MOVED_PAGES['migrations/12']).toBe('https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/12.md');
+    expect(MOVED_PAGES['migrations/5']).toBe('https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/5.md');
+});
+
 test('a page gets its canonical at the end of its head, or in place of its own', () => {
     const url = 'https://node.sqlane.com/v12/api';
 
@@ -140,6 +146,7 @@ test('missing anchors: a heading or an <a id> keeps an anchor; a missing id or p
         'index#status',
         'api#gone',
         'removed-page#anything',
+        'migrations/11#moved-to-github',
     ])).toStrictEqual(['api#gone', 'removed-page#anything']);
 });
 

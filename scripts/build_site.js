@@ -30,11 +30,20 @@ const OUT = join(ROOT, 'site');
 const DOMAIN = 'node.sqlane.com';
 /** The anchors that must not disappear, in docs/ */
 const ANCHORS = 'check/anchors.txt';
+const DOCS_ON_GITHUB = 'https://github.com/sqlane/sqlane-node/blob/main/docs';
 /**
  * The pages that left the site, and where their URLs now send, with their `#anchor`: GitHub makes the same anchors. The
  * design is for contributors, so it reads on GitHub; a link to node.sqlane.com/design#leases-and-stalls keeps working.
+ * The upgrade guides read there too, from the Upgrading page: the READMEs of older versions on npm link their pages.
+ *
+ * @type {Record<string, string>}
  */
-const MOVED_PAGES = { design: 'https://github.com/sqlane/sqlane-node/blob/main/docs/design.md' };
+export const MOVED_PAGES = {
+    design: `${DOCS_ON_GITHUB}/design.md`,
+    ...Object.fromEntries(
+        [5, 6, 7, 8, 9, 10, 11, 12].map(to => [`migrations/${to}`, `${DOCS_ON_GITHUB}/migrations/${to}.md`]),
+    ),
+};
 
 /**
  * @param {string} command
@@ -215,8 +224,8 @@ export function redirectPage(target) {
 }
 
 /**
- * @param {string} page The path of an HTML file in a build, such as `api.html`, `index.html` or `migrations/12.html`.
- * @returns {string} Its URL in the build, without the base: `api`, ``, `migrations/12`.
+ * @param {string} page The path of an HTML file in a build: `api.html`, `index.html`, `learn/job-lifecycle.html`.
+ * @returns {string} Its URL in the build, without the base: `api`, ``, `learn/job-lifecycle`.
  */
 function routeOf(page) {
     return page.replace(/(^|\/)index\.html$/u, '$1').replace(/\.html$/u, '');
@@ -298,11 +307,17 @@ export function parseAnchors(text) {
 /**
  * @param {Map<string, string>} pages The HTML of each page of a build, by its path in the build (`api.html`).
  * @param {string[]} anchors The entries of the keep-list, such as `api#sqlaneenqueue`.
- * @returns {string[]} The entries whose page has no element with that id: a heading or an `<a id>`.
+ * @returns {string[]} The entries whose page has no element with that id: a heading or an `<a id>`. Not the entries of
+ *     a page of MOVED_PAGES: its URL sends to GitHub with the anchor, and GitHub makes the same anchors.
  */
 export function missingAnchors(pages, anchors) {
     return anchors.filter((entry) => {
         const [route, id] = entry.split('#');
+
+        if (Object.hasOwn(MOVED_PAGES, route)) {
+            return false;
+        }
+
         const html = pages.get(route === '' ? 'index.html' : `${route}.html`) ?? pages.get(`${route}/index.html`);
 
         return !html || !Array.from(html.matchAll(/\sid="([^"]+)"/gu), match => decodeEntities(match[1])).includes(id);

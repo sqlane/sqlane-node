@@ -1,7 +1,8 @@
 # The anchors that links outside this major lead to: the README on npm, the JSDoc of types/, error messages, and pages
 # that others bookmarked. `node scripts/build_site.js --working-tree` fails when one of them is gone from the website.
 # One `<page>#<anchor>` per line, the page as its URL (`quick-start`, not `quick_start.md`), the home page as `index`.
-# Lines starting with `#` and blank lines are comments.
+# Lines starting with `#` and blank lines are comments. The anchors of a page that left the site for GitHub
+# (MOVED_PAGES of scripts/build_site.js), such as the upgrade guides, are not checked: its URL sends to GitHub with them.
 #
 # Append only: never remove a line. To rename or move a heading, keep its old anchor with `<a id="old-anchor"></a>`
 # where the content now is, or on the old page with a "Moved to" link.

@@ -27,7 +27,7 @@ version switcher and search; they also read as they are, here on GitHub.
 - Compare
     - [Features vs other libraries](features_vs_other_libs.md), with which queue to choose
     - [Performance vs other libraries](performance_vs_other_libs.md)
-- Upgrade: the migration guide to each major
+- [Upgrading](upgrading.md): the upgrade guide to each major
     - [11.x → 12.0](migrations/12.md) · [10.x → 11.0](migrations/11.md) · [9.x → 10.0](migrations/10.md) ·
       [8.x → 9.0](migrations/9.md) · [7.x → 8.0](migrations/8.md) · [6.x → 7.0](migrations/7.md) ·
       [5.x → 6.0](migrations/6.md) · [4.x → 5.0](migrations/5.md)

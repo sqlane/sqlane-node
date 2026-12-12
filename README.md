@@ -297,15 +297,8 @@ The docs are at [node.sqlane.com](https://node.sqlane.com), with a version switc
 - The [design](https://github.com/sqlane/sqlane-node/blob/main/docs/design.md) explains how sqlane works inside.
 - The [examples folder](https://github.com/sqlane/sqlane-node/tree/main/examples) has more examples.
 - The [changelog](https://github.com/sqlane/sqlane-node/blob/main/CHANGELOG.md) lists what changed in each version. The
-  migration guides show how to upgrade your code to a new major version:
-    - [11.x → 12.0](https://node.sqlane.com/migrations/12)
-    - [10.x → 11.0](https://node.sqlane.com/migrations/11)
-    - [9.x → 10.0](https://node.sqlane.com/migrations/10)
-    - [8.x → 9.0](https://node.sqlane.com/migrations/9)
-    - [7.x → 8.0](https://node.sqlane.com/migrations/8)
-    - [6.x → 7.0](https://node.sqlane.com/migrations/7)
-    - [5.x → 6.0](https://node.sqlane.com/migrations/6)
-    - [4.x → 5.0](https://node.sqlane.com/migrations/5)
+  [upgrade guides](https://node.sqlane.com/upgrading) show how to upgrade your code and your database to a new major
+  version.
 - The [contributing guide](https://github.com/sqlane/sqlane-node/blob/main/CONTRIBUTING.md) explains the project setup.
 
 ## Versioning
