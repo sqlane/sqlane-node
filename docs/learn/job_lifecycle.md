@@ -77,18 +77,20 @@ make handlers idempotent, for example with a unique key in your own table.
 
 - The lane's `timeout` limits one attempt (no default: no limit). At the timeout, sqlane aborts the handler's
   `signal` with a `JobTimeoutError`. Event: `timed_out`.
-- Until the handler settles, the job is stuck: it stays `running` with `JobRecord.stuck` `true`, for at most about
-  one more lease, and keeps its limit keys. Then the attempt fails, even if the handler returned.
+- Until the handler settles, the job is stuck: it stays `running` with `JobRecord.stuck` `true`, and keeps its limit
+  keys, for at most [`leaseDuration`](../api.md#createsqlane) or 4 minutes from the timeout, whichever is longer (a
+  short lease does not cut the time a timed-out handler gets to settle). Then the attempt fails, even if the handler returned.
 
 ## Leases and stalls
 
-- A running job holds a lease, a hold on the job with an expiry, that its runner renews while the handler runs.
-  When a renewal fails in time, sqlane aborts the `signal` with a
-  `LeaseLostError` (event: `lease_lost`), and this runner writes no result.
+- A running job holds a lease, a hold on the job with an expiry, that its runner renews while the handler runs. The
+  lease lasts [`leaseDuration`](../api.md#createsqlane) (default 4 minutes). When a renewal fails in time, sqlane
+  aborts the `signal` with a `LeaseLostError` (event: `lease_lost`), and this runner writes no result.
 - A stall happens when the runner stops renewing: the process exited or hung, the lease was lost, or
   `mode: 'abandon'` on close.
-- Another runner then makes the job `pending`, after a delay that grows with each stall, and adds 1 to
-  `JobRecord.stalls`, not to `attemptsMade`. Event: `stalled`.
+- Another runner then makes the job `pending`, after a delay that grows with each stall (event: `stalled`, with
+  `delayMs`), and adds 1 to `JobRecord.stalls`, not to `attemptsMade`. With the default lease, the job of a process
+  that died is due again 4 to 5 minutes later; a shorter `leaseDuration` shortens it.
 - The lane's `maxStalls` (default 2, fixed at enqueue) sets how many stalls a job survives. After more, the next
   claim fails the job without running it, with a `StalledError`, and sqlane adds the failure job.
 
