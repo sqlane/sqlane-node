@@ -80,12 +80,12 @@ export const adapter = {
                 : pgAdapter(/** @type {Pool} */ (pool), { dialect: 'postgres', notify: true })),
             ...mysql && { hint: udpHint(Number(new URL(url).port) - 10_000) },
             pollInterval: pollIntervalMs,
-            // A lease of 4 minutes: no public option shortens it
-            ...stall && { timings: { leaseMs: 3000, renewIntervalMs: 1000, recoveryIntervalMs: 1000 } },
+            // The shortest public lease: due again at most 15 s after a crash (default: 4 minutes, at most 5)
+            ...stall && { leaseDuration: '10s' },
         });
 
         if (stall) {
-            notes.push('test-only option: lease 3 s (default and minimum public: 4 min)');
+            notes.push('`leaseDuration: \'10s\'`, its minimum (default: 4 min)');
         }
 
         const runner = createRunner({ sqlane, localMaxConcurrency: concurrency });
