@@ -1,7 +1,7 @@
-// The periodic work of a started process: the stall recovery with the sweep of the slots and of the rate keys, about
-// every 30 s, and the cleanup of the finished jobs, every 5 minutes. The ends of jobs of scheduled times stored for
-// the sweep are folded into their schedules 5 s after this process stored some, and at a recovery that sees some
-// (store/schedule_ends.js). See docs/design.md › Leases and stalls, Cleanup, Schedules.
+// The periodic work of a started process: the stall recovery with the sweep of the slots and of the rate keys, every
+// `C` (lease_timings.js: 30 s by default), and the cleanup of the finished jobs, every 5 minutes. The ends of jobs of
+// scheduled times stored for the sweep are folded into their schedules 5 s after this process stored some, and at a
+// recovery that sees some (store/schedule_ends.js). See docs/design.md › Leases and stalls, Cleanup, Schedules.
 import { ANY_LANE } from './hint_channel.js';
 
 const BATCH = 1000;
@@ -11,7 +11,10 @@ const FOLD_BATCH = 100;
 /**
  * @typedef {object} Maintenance
  * @property {() => void} start Arms the timers of the stall recovery and of the cleanup (with `cleanup`). Each runs
- *     again after it settles, while the runner is started, at a random time of its first interval.
+ *     again after it settles, while the runner is started: the recovery at once, the cleanup at a random time of its
+ *     first interval.
+ * @property {() => Promise<void>} settled Settles once the periodic work that runs now has settled: close() waits
+ *     for it, so that no statement of it comes after the close.
  * @property {() => void} foldEndsSoon This process stored ends of jobs of scheduled times: their fold runs after
  *     `foldEndsMs`, once for all that come meanwhile.
  */
@@ -50,28 +53,41 @@ export function createMaintenance({
     wake,
     hintChannel,
 }) {
+    /** @type {Set<Promise<unknown>>} The periodic work that runs now */
+    const inFlight = new Set();
+
     /**
      * A timer that runs func again after it settles, while the runner is started.
      * @param {import('./types.js').ErrorOperation} operation
      * @param {() => Promise<unknown>} func
      * @param {number} intervalMs
+     * @param {boolean} [atOnce] The first run at once, the second at a random time of the next interval (the processes
+     *     that start together then spread). Default: the first at a random time of the first interval.
      */
-    function every(operation, func, intervalMs) {
+    function every(operation, func, intervalMs, atOnce = false) {
+        let spread = atOnce;
         const run = async () => {
             if (state() !== 'started') {
                 return;
             }
 
+            const work = func();
+
+            inFlight.add(work);
+
             try {
-                await func();
+                await work;
             } catch (error) {
                 reportError(operation, error);
+            } finally {
+                inFlight.delete(work);
             }
 
-            setTimer(run, intervalMs * (0.9 + (Math.random() * 0.2)));
+            setTimer(run, intervalMs * (spread ? Math.random() : 0.9 + (Math.random() * 0.2)));
+            spread = false;
         };
 
-        setTimer(run, intervalMs * Math.random());
+        setTimer(run, atOnce ? 0 : intervalMs * Math.random());
     }
 
     async function recoverStaleJobs() {
@@ -95,6 +111,11 @@ export function createMaintenance({
             }
         }
 
+        // close() during the recovery: no more statements
+        if (state() !== 'started') {
+            return;
+        }
+
         const { lingers, orphans, unblocked, rateWaits } = await store.sweepSlots(100, work);
 
         // The rate keys whose timer was lost: this process takes it over
@@ -114,7 +135,7 @@ export function createMaintenance({
         }
 
         // Ends that another process stored, and did not fold (closed, or the rows were held)
-        if (work.jobEnds) {
+        if (work.jobEnds && state() === 'started') {
             await foldEnds();
         }
     }
@@ -185,11 +206,15 @@ export function createMaintenance({
 
     return {
         start: () => {
-            every('recover_stale_jobs', recoverStaleJobs, t.recoveryIntervalMs);
+            // At once: the jobs of a process that died before this one started need not wait for an interval
+            every('recover_stale_jobs', recoverStaleJobs, t.recoveryIntervalMs, true);
 
             if (cleanup) {
                 every('delete_expired_jobs', deleteExpiredJobs, t.cleanupIntervalMs);
             }
+        },
+        settled: async () => {
+            await Promise.allSettled(inFlight);
         },
         foldEndsSoon,
     };

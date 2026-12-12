@@ -1,9 +1,15 @@
 export type Maintenance = {
     /**
      * Arms the timers of the stall recovery and of the cleanup (with `cleanup`). Each runs
-     * again after it settles, while the runner is started, at a random time of its first interval.
+     * again after it settles, while the runner is started: the recovery at once, the cleanup at a random time of its
+     * first interval.
      */
     start: () => void;
+    /**
+     * Settles once the periodic work that runs now has settled: close() waits
+     * for it, so that no statement of it comes after the close.
+     */
+    settled: () => Promise<void>;
     /**
      * This process stored ends of jobs of scheduled times: their fold runs after
      * `foldEndsMs`, once for all that come meanwhile.
@@ -20,7 +26,10 @@ export type MaintenanceTimings = {
 /**
  * @typedef {object} Maintenance
  * @property {() => void} start Arms the timers of the stall recovery and of the cleanup (with `cleanup`). Each runs
- *     again after it settles, while the runner is started, at a random time of its first interval.
+ *     again after it settles, while the runner is started: the recovery at once, the cleanup at a random time of its
+ *     first interval.
+ * @property {() => Promise<void>} settled Settles once the periodic work that runs now has settled: close() waits
+ *     for it, so that no statement of it comes after the close.
  * @property {() => void} foldEndsSoon This process stored ends of jobs of scheduled times: their fold runs after
  *     `foldEndsMs`, once for all that come meanwhile.
  */
