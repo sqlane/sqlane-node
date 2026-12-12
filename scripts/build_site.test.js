@@ -109,6 +109,14 @@ test('the root 404 page knows the listed majors, the newest first', () => {
     expect(notFoundPage([12, 11])).toContain('const majors = [12,11];');
 });
 
+test('the root 404 page links pages of the newest major, which its script points at the major of the URL', () => {
+    const html = notFoundPage([12, 11]);
+
+    expect(html).toContain('<a data-path="quick-start" href="/v12/quick-start">Quick start</a>');
+    expect(html).toContain('<img class="dark-only" src="/v12/logo_dark.svg" alt="sqlane">');
+    expect(html).toContain('<link rel="icon" href="/favicon.ico" sizes="32x32">');
+});
+
 test('the keep-list of anchors: one page#anchor per line; comments and blank lines skipped', () => {
     expect(parseAnchors('# Append only\n\napi#sqlaneenqueue\n  quick-start#2-install  \n')).toStrictEqual([
         'api#sqlaneenqueue',

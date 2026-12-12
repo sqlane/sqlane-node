@@ -13,6 +13,7 @@
 // checkout's docs with live reload.
 import { execFileSync } from 'node:child_process';
 import {
+    copyFileSync,
     existsSync,
     mkdirSync,
     mkdtempSync,
@@ -89,12 +90,25 @@ export function newestTag(tags, major) {
         })[0];
 }
 
+/** The links of the 404 page: paths in a major's docs, which every listed major has, and their text */
+const NOT_FOUND_LINKS = [
+    ['', 'Docs home'],
+    ['quick-start', 'Quick start'],
+    ['api', 'API reference'],
+];
+
 /**
  * @param {number[]} majors The listed majors, newest first.
  * @returns {string} The 404.html of the root. GitHub Pages serves it for every missing path, of every major: a path
- * without a listed major goes to the same path in the newest one, and a missing page of a listed major links its home.
+ * without a listed major goes to the same path in the newest one, and a missing page of a listed major links its home,
+ * a few of its pages, and a new issue that names the missing path. It looks like the docs: their logo, their colours,
+ * and the colour theme that the docs' toggle chose (VitePress keeps it in localStorage).
  */
 export function notFoundPage(majors) {
+    const links = NOT_FOUND_LINKS
+        .map(([path, text]) => `<li><a data-path="${path}" href="/v${majors[0]}/${path}">${text}</a></li>`)
+        .join('\n');
+
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -102,6 +116,7 @@ export function notFoundPage(majors) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Page not found | sqlane</title>
+<link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="icon" type="image/svg+xml" href="/v${majors[0]}/favicon.svg">
 <script>
 (() => {
@@ -114,20 +129,65 @@ export function notFoundPage(majors) {
     } else {
         window.location.replace('/v' + majors[0] + (match ? match[2] ?? '/' : pathname) + search + hash);
     }
+
+    let theme = 'auto';
+
+    try {
+        theme = localStorage.getItem('vitepress-theme-appearance') || 'auto';
+    } catch {}
+
+    if (theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)) {
+        document.documentElement.classList.add('dark');
+    }
 })();
 </script>
 <style>
 /* The colours of the site: docs/.vitepress/theme/custom.css */
-body { font: 16px/1.6 system-ui, sans-serif; max-width: 40rem; margin: 20vh auto; padding: 0 1.5rem; color: #1f2328; }
-a { color: #405e7f; }
-@media (prefers-color-scheme: dark) { body { background: #21252b; color: #e2e2dc; } a { color: #8c9eb2; } }
+:root { --bg: #ffffff; --bg-soft: #f6f6f7; --text-1: #1f2328; --text-2: #57606a; --border: #e2e2e3; --brand: #405e7f; }
+.dark { --bg: #21252b; --bg-soft: #2c313a; --text-1: #e2e2dc; --text-2: #9da5b4; --border: #383e4a; --brand: #8c9eb2; }
+html { color-scheme: light; background: var(--bg); }
+html.dark { color-scheme: dark; }
+body { margin: 0; font: 16px/1.6 system-ui, sans-serif; color: var(--text-1); }
+header { padding: 18px 32px; border-bottom: 1px solid var(--border); }
+header img { display: block; height: 26px; }
+.dark .light-only, html:not(.dark) .dark-only { display: none; }
+main { max-width: 40rem; margin: 15vh auto; padding: 0 24px; }
+.code { margin: 0; font: 600 14px/1 ui-monospace, monospace; color: var(--brand); }
+h1 { margin: 12px 0 8px; font-size: 32px; line-height: 1.25; letter-spacing: -0.02em; }
+p { margin: 0; color: var(--text-2); }
+ul { display: flex; flex-wrap: wrap; gap: 12px; margin: 32px 0; padding: 0; list-style: none; }
+ul a { display: block; padding: 6px 16px; border: 1px solid var(--border); border-radius: 20px; background: var(--bg-soft);
+    color: var(--text-1); font-size: 14px; font-weight: 500; text-decoration: none; }
+ul a:hover { border-color: var(--brand); }
+ul li:first-child a { border-color: #405e7f; background: #405e7f; color: #ffffff; }
+.report { font-size: 14px; }
+.report a { color: var(--brand); }
 </style>
 </head>
 <body>
+<header>
+<a data-path="" href="/v${majors[0]}/" aria-label="sqlane docs home">
+<img class="light-only" src="/v${majors[0]}/logo_light.svg" alt="sqlane">
+<img class="dark-only" src="/v${majors[0]}/logo_dark.svg" alt="sqlane">
+</a>
+</header>
+<main>
+<p class="code">404</p>
 <h1>Page not found</h1>
-<p>This page is not in this version of the docs. <a id="home" href="/">Go to the docs home</a>.</p>
+<p>This page is not in this version of the docs. It may have moved, or the link may have a typo.</p>
+<ul>
+${links}
+</ul>
+<p class="report">Did a link in the docs or the README lead here?
+<a id="report" href="https://github.com/sqlane/sqlane-node/issues/new">Report it on GitHub</a>.</p>
+</main>
 <script>
-if (window.sqlaneHome) document.getElementById('home').href = window.sqlaneHome;
+if (window.sqlaneHome) {
+    for (const link of document.querySelectorAll('a[data-path]')) link.href = window.sqlaneHome + link.dataset.path;
+}
+
+document.getElementById('report').href += '?title=' + encodeURIComponent('Broken link: ' + window.location.pathname)
+    + '&body=' + encodeURIComponent('This URL answered 404: ' + window.location.href + '\\nIt was linked from: ');
 </script>
 </body>
 </html>
@@ -452,6 +512,8 @@ function main() {
     writeRedirects(majors[0]);
     writeMovedPages(majors[0]);
     writeFileSync(join(OUT, 'robots.txt'), `Sitemap: https://${DOMAIN}/v${majors[0]}/sitemap.xml\n`);
+    // Browsers ask for /favicon.ico, at the root, whatever a page links. From this checkout: older tags lack it.
+    copyFileSync(join(ROOT, 'docs/public/favicon.ico'), join(OUT, 'favicon.ico'));
 }
 
 if (process.argv[1] === import.meta.filename) {

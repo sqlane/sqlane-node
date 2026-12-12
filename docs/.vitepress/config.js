@@ -336,6 +336,8 @@ const config = {
     rewrites: page => page.replaceAll('_', '-'),
     head: [
         ['meta', { name: 'theme-color', content: '#1f2328' }],
+        // The ICO for browsers without SVG favicons; sizes="32x32" keeps the others on the SVG
+        ['link', { rel: 'icon', href: `${base}favicon.ico`, sizes: '32x32' }],
         ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }],
         ['link', { rel: 'apple-touch-icon', href: `${base}apple_touch_icon.png` }],
     ],
