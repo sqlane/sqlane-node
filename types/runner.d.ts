@@ -6,6 +6,10 @@ export type Timings = {
     renewIntervalMs: number;
     recoveryIntervalMs: number;
     /**
+     * The delay of a first stall: doubled at each next one, at most 1 hour.
+     */
+    stallDelayMs: number;
+    /**
      * How long a timed-out handler may take to settle. Default: `leaseMs`.
      */
     timeoutGraceMs?: number;
@@ -33,6 +37,7 @@ export type Timings = {
  * @property {number} leaseMs
  * @property {number} renewIntervalMs
  * @property {number} recoveryIntervalMs
+ * @property {number} stallDelayMs The delay of a first stall: doubled at each next one, at most 1 hour.
  * @property {number} [timeoutGraceMs] How long a timed-out handler may take to settle. Default: `leaseMs`.
  * @property {number} cleanupIntervalMs
  * @property {number} pollIntervalMs

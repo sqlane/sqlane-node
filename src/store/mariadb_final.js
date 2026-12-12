@@ -7,6 +7,7 @@ import {
 import { isRateKey } from '../rate_keys.js';
 import { isTransientDbError } from '../transient_error.js';
 import { STALLED_ERROR } from '../error_json.js';
+import { stallDelay } from '../lease_timings.js';
 import { notPaused, pausedFilter } from './pauses.js';
 import { createMonotonicUlid } from '../ulid.js';
 import { insertJobsMariadb } from './mariadb_enqueue.js';
@@ -496,17 +497,17 @@ export async function readRecoveryWork(executor, p, limit) {
 }
 
 /**
- * A running job whose lease ended: one more stall, pending again after 30 s × 2^stalls (at most 1 h). Its slots linger
+ * A running job whose lease ended: one more stall, pending again after C × 2^stalls (at most 1 h). Its slots linger
  * for one lease: its old handler may still run. Past its maxStalls, it keeps its due time (due at once), and its next
  * claim fails it, without its limits: in a process that adds its lane, by the definition there (docs/design.md › Leases
  * and stalls).
  * @param {Executor} executor
  * @param {string} p
  * @param {string} id
- * @param {{ leaseMs: number }} params
+ * @param {{ leaseMs: number, stallDelayMs: number }} params `stallDelayMs`: the delay of a first stall.
  * @returns {Promise<import('./store.js').StaleJobResult>} `result` null: not stale (any more).
  */
-export async function recoverStaleJob(executor, p, id, { leaseMs }) {
+export async function recoverStaleJob(executor, p, id, { leaseMs, stallDelayMs }) {
     // The job row only: a stall adds no failure job, so it reads neither the payload nor the failure lane
     const [row] = await executor.query(`
         SELECT lock_token, attempts, stalls, max_stalls FROM ${p}jobs
@@ -519,20 +520,18 @@ export async function recoverStaleJob(executor, p, id, { leaseMs }) {
     }
 
     // Past its max: its due time stays, already passed, so its next claim comes in its place in line
-    const nextRunAt = Number(row.stalls) >= Number(row.max_stalls)
-        ? 'run_at'
-        : `${NOW} + INTERVAL CAST(LEAST(30000000 * POW(2, stalls), 3600000000) AS UNSIGNED) MICROSECOND`;
+    const delayMs = stallDelay(row, stallDelayMs);
+    const nextRunAt = delayMs === null ? 'run_at' : `${NOW} + INTERVAL ? MICROSECOND`;
 
     await lingerHolds(executor, p, { id, lockToken: String(row.lock_token) }, leaseMs);
-    // run_at before stalls: MariaDB sets the columns from left to right
     await executor.run(`
         UPDATE ${p}jobs
            SET status = 'pending', run_at = ${nextRunAt}, stalls = stalls + 1, ${CLEAR_LOCK}, last_error = ?,
                updated_at = ${NOW}
          WHERE id = ?
-    `, [JSON.stringify(STALLED_ERROR), id]);
+    `, [...delayMs === null ? [] : [delayMs * 1000], JSON.stringify(STALLED_ERROR), id]);
 
-    return { result: 'released', attempt: Number(row.attempts) + 1 };
+    return { result: 'released', attempt: Number(row.attempts) + 1, delayMs: delayMs ?? 0 };
 }
 
 /**

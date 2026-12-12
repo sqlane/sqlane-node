@@ -13,6 +13,7 @@ export type Maintenance = {
 export type MaintenanceTimings = {
     leaseMs: number;
     recoveryIntervalMs: number;
+    stallDelayMs: number;
     cleanupIntervalMs: number;
     foldEndsMs: number;
 };
@@ -24,8 +25,8 @@ export type MaintenanceTimings = {
  *     `foldEndsMs`, once for all that come meanwhile.
  */
 /**
- * @typedef {{ leaseMs: number, recoveryIntervalMs: number, cleanupIntervalMs: number, foldEndsMs: number }}
- *     MaintenanceTimings
+ * @typedef {{ leaseMs: number, recoveryIntervalMs: number, stallDelayMs: number, cleanupIntervalMs: number,
+ *     foldEndsMs: number }} MaintenanceTimings `stallDelayMs`: the delay of a first stall.
  */
 /**
  * @param {object} params

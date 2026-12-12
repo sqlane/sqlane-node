@@ -51,6 +51,7 @@ export type JobEventFields = JobEventBase & ({
     fairGroup: string | null;
 } | {
     type: 'stalled';
+    delayMs: number;
     fairGroup: string | null;
 } | {
     type: 'released';
@@ -116,7 +117,7 @@ export type ScheduleDefinitionSettings = {
  *     | { type: 'rate_limited', durationMs: number, limit: string, key: string | null, scope: 'global' | 'local',
  *         retryAt: Date, error: unknown, fairGroup: string | null }
  *     | { type: 'timed_out', durationMs: number, fairGroup: string | null }
- *     | { type: 'stalled', fairGroup: string | null }
+ *     | { type: 'stalled', delayMs: number, fairGroup: string | null }
  *     | { type: 'released', fairGroup: string | null }
  *     | { type: 'lease_lost', fairGroup: string | null }
  *     | { type: 'failure_job_not_added', failureLane: string, error: unknown, fairGroup: string | null }
