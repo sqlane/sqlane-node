@@ -149,7 +149,7 @@ html { color-scheme: light; background: var(--bg); }
 html.dark { color-scheme: dark; }
 body { margin: 0; font: 16px/1.6 system-ui, sans-serif; color: var(--text-1); }
 header { padding: 18px 32px; border-bottom: 1px solid var(--border); }
-header img { display: block; height: 26px; }
+header img { display: block; height: 36px; }
 .dark .light-only, html:not(.dark) .dark-only { display: none; }
 main { max-width: 40rem; margin: 15vh auto; padding: 0 24px; }
 .code { margin: 0; font: 600 14px/1 ui-monospace, monospace; color: var(--brand); }
