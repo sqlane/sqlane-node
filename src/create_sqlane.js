@@ -13,6 +13,7 @@ import { createScheduleWake, createScheduleWrites } from './schedules_api.js';
 import { createScheduleBulk } from './schedules_bulk.js';
 import { checkServer } from './server_check.js';
 import { createJobsApi } from './jobs_api.js';
+import { checkLeaseDuration } from './lease_timings.js';
 import { createBulk } from './jobs_bulk.js';
 import { setInternals } from './sqlane_internals.js';
 import { createStore } from './store/store.js';
@@ -28,7 +29,7 @@ import {
 
 const OPTION_NAMES = [
     'adapter', 'defaults', 'hint', 'logger', 'onEvent', 'tablePrefix', 'pollInterval', 'maxPayloadBytes', 'cleanup',
-    'progressInterval', 'maxProgressBytes', 'timings', 'installedVersion',
+    'progressInterval', 'maxProgressBytes', 'leaseDuration', 'timings', 'installedVersion',
 ];
 
 /**
@@ -106,6 +107,7 @@ export function createSqlane(options) {
 
     const pollIntervalMs = checkDuration(options.pollInterval ?? '5s', '"pollInterval"', scope, true);
     const progressIntervalMs = checkDuration(options.progressInterval ?? '5s', '"progressInterval"', scope, true);
+    const leaseMs = checkLeaseDuration(options.leaseDuration);
     const maxProgressBytes = options.maxProgressBytes ?? Math.min(DEFAULT_MAX_PROGRESS_BYTES, maxPayloadBytes);
 
     if (!Number.isSafeInteger(maxProgressBytes) || maxProgressBytes < 1 || maxProgressBytes > maxPayloadBytes) {
@@ -287,6 +289,7 @@ export function createSqlane(options) {
         maxPayloadBytes,
         pollIntervalMs,
         progressIntervalMs,
+        leaseMs,
         maxProgressBytes,
         cleanup,
         testTimings,

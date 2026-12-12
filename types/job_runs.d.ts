@@ -155,7 +155,7 @@ export declare function contextOf(job: RunningJob, progress: ProgressSink, forwa
  * @param {number} params.maxProgressBytes Of the instance: the largest progress value.
  * @param {import('./progress.js').ProgressWriter} params.progressWriter
  * @param {{ completed: number, retried: number, failed: number }} params.counts The results, counted for drain().
- * @param {{ leaseMs: number, maxFinalizingMs: number }} params.timings
+ * @param {{ leaseMs: number, maxFinalizingMs: number, timeoutGraceMs?: number }} params.timings
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {import('./failure_lanes.js').FailureLanes} params.failureLanes
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with a job blocked on it.
@@ -185,6 +185,7 @@ export declare function createJobRuns({ store, defaults, logger, emit, reportErr
     timings: {
         leaseMs: number;
         maxFinalizingMs: number;
+        timeoutGraceMs?: number;
     };
     state: () => import('./runner.js').RunnerState;
     failureLanes: import('./failure_lanes.js').FailureLanes;

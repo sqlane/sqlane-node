@@ -30,6 +30,7 @@ import { isPlainObject } from './validate.js';
  * @property {number} leaseMs
  * @property {number} renewIntervalMs
  * @property {number} recoveryIntervalMs
+ * @property {number} [timeoutGraceMs] How long a timed-out handler may take to settle. Default: `leaseMs`.
  * @property {number} cleanupIntervalMs
  * @property {number} pollIntervalMs
  * @property {number} maxFinalizingMs How long a failed write of a result is retried.
