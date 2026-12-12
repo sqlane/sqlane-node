@@ -10,7 +10,7 @@ importers:
     dependencies:
       '@boringnode/queue':
         specifier: 0.10.0
-        version: 0.10.0(@opentelemetry/api@1.10.0)(ioredis@6.0.0(supports-color@7.2.0))(knex@3.3.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0))
+        version: 0.10.0(@opentelemetry/api@1.10.0)(ioredis@6.1.1(supports-color@7.2.0))(knex@3.3.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0))
       '@riverqueue/driver-pg':
         specifier: 0.3.2
         version: 0.3.2(@types/pg@8.23.1)(pg@8.23.1)(riverqueue@0.3.2(@types/node@26.6.6))
@@ -22,37 +22,37 @@ importers:
         version: 1.17.0(@types/node@26.6.6)(pg@8.23.1)(supports-color@7.2.0)
       '@sidequest/postgres-backend':
         specifier: 1.17.0
-        version: 1.17.0(mysql2@3.24.6(@types/node@26.6.6))(supports-color@7.2.0)
+        version: 1.17.0(mysql2@3.26.1(@types/node@26.6.6))(supports-color@7.2.0)
       bullmq:
-        specifier: 6.7.4
-        version: 6.7.4(ioredis@6.0.0(supports-color@7.2.0))(pg@8.23.1)
+        specifier: 6.7.12
+        version: 6.7.12(ioredis@6.1.1(supports-color@7.2.0))(pg@8.23.1)
       graphile-worker:
-        specifier: 0.18.0
-        version: 0.18.0(supports-color@7.2.0)
+        specifier: 0.18.1
+        version: 0.18.1(supports-color@7.2.0)
       ioredis:
-        specifier: 6.0.0
-        version: 6.0.0(supports-color@7.2.0)
+        specifier: 6.1.1
+        version: 6.1.1(supports-color@7.2.0)
       izi-queue:
         specifier: 0.10.0
-        version: 0.10.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)
+        version: 0.10.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)
       knex:
         specifier: 3.3.0
-        version: 3.3.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
+        version: 3.3.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
       mysql2:
-        specifier: 3.24.6
-        version: 3.24.6(@types/node@26.6.6)
+        specifier: 3.26.1
+        version: 3.26.1(@types/node@26.6.6)
       pg:
         specifier: 8.23.1
         version: 8.23.1
       pg-boss:
-        specifier: 12.38.2
-        version: 12.38.2(@opentelemetry/api@1.10.0)
+        specifier: 12.41.0
+        version: 12.41.0(@opentelemetry/api@1.10.0)
       riverqueue:
         specifier: 0.3.2
         version: 0.3.2(@types/node@26.6.6)
       sidequest:
         specifier: 1.17.0
-        version: 1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
+        version: 1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -105,8 +105,8 @@ packages:
   '@graphile/logger@0.3.0':
     resolution: {integrity: sha512-0+79VNQYCIPQ7sD/rjQCvRV15k9zhWYHFc1QE7Bv0GLchgmxsTNtkKT1RSG8zCy0jPchel7x6o2RQ1dnnzhF0A==}
 
-  '@ioredis/commands@2.0.0':
-    resolution: {integrity: sha512-vrx0AE/T0h7cRZwfo1M39Cr+ZhZrkf0V8mQN75wucKCxCLD9l/VX6no3gFvrLqD1IlG/1LtzWovqEw3t0Vr9zg==}
+  '@ioredis/commands@2.4.0':
+    resolution: {integrity: sha512-fyu7ZM5RvtsYZ3pz4DFlPqSGB3aoVD9ir0vL6/TLtRo8EMuC7f0Z+qGBskDkUL/gJs5fzelxityZAfNNUCrVrQ==}
 
   '@lukeed/ms@2.0.2':
     resolution: {integrity: sha512-9I2Zn6+NJLfaGoz9jN3lpwDgAYvfGeNYdbAIjJOqzs4Tpc+VU3Jqq4IofSUBKajiDS8k9fZIg18/z13mpk1bsA==}
@@ -387,8 +387,8 @@ packages:
   brace-expansion@2.1.7:
     resolution: {integrity: sha512-uZbew1NqdmPDTMJ8ah1y+b+9QEJrfkXFk3RcTQw3X0jW/xRUvFKsg1CfQdSYGdTbXZWExtU3J3ccxtnfw1Fi0g==}
 
-  bullmq@6.7.4:
-    resolution: {integrity: sha512-wSNRD2kUE+sqNV42MQLiwtOPgwJmhiZlZ0X5zYBYXRkmok6YKJMf9IXfYLCu7DI4/txNTBlT2g2NHfRW/PxCvw==}
+  bullmq@6.7.12:
+    resolution: {integrity: sha512-BX/l7E8qRIT1XEhi6rPBdK5o8Es1UsuDi3mFCJBOaPXg1YYmGg19gthPn1U0dI0D/NUv6npVxSk9kEosrFmM6A==}
     engines: {node: '>=14.18.0'}
     peerDependencies:
       bullmq-otel: '>=2.0.0'
@@ -432,10 +432,6 @@ packages:
   cliui@8.0.1:
     resolution: {integrity: sha512-BSeNnyus75C4//NQ9gQt1/csTXyo/8Sb+afLAkzAptFuMsod9HFokGNudZpi/oQV73hnVK+sR+5PVRMd+Dr7YQ==}
     engines: {node: '>=12'}
-
-  cluster-key-slot@1.1.1:
-    resolution: {integrity: sha512-rwHwUfXL40Chm1r08yrhU3qpUvdVlgkKNeyeGPOxnW8/SyVDvgRaed/Uz54AqWNaTCAThlj6QAs3TZcKI0xDEw==}
-    engines: {node: '>=0.10.0'}
 
   color-convert@2.0.1:
     resolution: {integrity: sha512-RRECPsj7iu/xb5oKYcsFHSppFNnsj/52OVTRKb4zP5onXwVF3zVmmToNcOfGC+CRDpfK/U584fMg38ZHCaElKQ==}
@@ -494,6 +490,10 @@ packages:
 
   cron-parser@5.10.4:
     resolution: {integrity: sha512-TagNqYzoV/C7Ty7VAQjrQg+57WsEOuQEUh0tWT5Dc+l/GOuoAdWVIzFU0CqYdQswqdjUalrdmOvaMtQhErYZTA==}
+    engines: {node: '>=18'}
+
+  cron-parser@5.10.7:
+    resolution: {integrity: sha512-ST6Y7vq40qyah/5sGTKpj2DpABiRL9khy8xC+amICUXbwAWXzzzWs11wxyV/hG+SVQHMLyUKRxBZpqElsJo8+Q==}
     engines: {node: '>=18'}
 
   debug@2.6.9:
@@ -654,8 +654,8 @@ packages:
     resolution: {integrity: sha512-uMdF9Rt8/NwT1wVXNleYgM5ro2hHDodHiKA3efJhgdU8iP+r/hksnghOHreMva0sF5tV73f4TpiELPUR0g7O9w==}
     engines: {node: '>=16'}
 
-  graphile-worker@0.18.0:
-    resolution: {integrity: sha512-WDpuFp7v6TUoTeA5k9YFHfopaomZkyIy90PvRWMuM5BV0igRnNScw82HI6IehAiaI7wWpS56IWloLZ8ugZ2ceA==}
+  graphile-worker@0.18.1:
+    resolution: {integrity: sha512-q/CIvF8lZzTMJLE9nPxilfKgtevRPsC5DwKwyaQhhwlRSNQmJGmq3rYAuzLtgZAo3y4jaoAc6ssJakr2r6XCLA==}
     engines: {node: '>=22.18.0'}
     hasBin: true
 
@@ -694,8 +694,8 @@ packages:
     resolution: {integrity: sha512-6xwYfHbajpoF0xLW+iwLkhwgvLoZDfjYfoFNu8ftMoXINzwuymNLd9u/KmwtdT2GbR+/Cz66otEGEVVUHX9QLQ==}
     engines: {node: '>=10.13.0'}
 
-  ioredis@6.0.0:
-    resolution: {integrity: sha512-f+Dtubxfpf6KYFq7WVXJoOLn0bk4TJrMrN9SzeE+jrWrCWj7XX3fA6vkryafhADX+GMymRxgDJDOI33COkJc0w==}
+  ioredis@6.1.1:
+    resolution: {integrity: sha512-aLLXoW/hhTysX3B2DFhVRZSaJ2J58xWDh7Z96Eyvph8sYQI7TBTzQ2emR7dqdHO+2+JpfVJut5zaXHYFJQRhVQ==}
     engines: {node: '>=20.0.0'}
 
   ipaddr.js@1.9.1:
@@ -860,15 +860,11 @@ packages:
   msgpackr@2.1.4:
     resolution: {integrity: sha512-TvP18sX5U3MXoHHSUZen/FagaNTEJObyb8OlnJcNbqN6Ux/oCwYJrHhCOzi31bItyW/Efz1IDnRDKQ23j4ZuvA==}
 
-  mysql2@3.24.6:
-    resolution: {integrity: sha512-enu73KhbAua2L3dIxjc6qg6ZJ7H3pt1BImZASWNWY5xSsmJ1ZuUPULTDGXgmJbI61vb+nJAG19IZclIq19UidQ==}
+  mysql2@3.26.1:
+    resolution: {integrity: sha512-oaKGziozCVXn3/UQyGIvtSqdWyjbPx04+7/p9QAWOmPkUVSirQpzYaiT6stQys2dOeakrHvM4q46YUXpmUkt8w==}
     engines: {node: '>= 8.0'}
     peerDependencies:
       '@types/node': '>= 8'
-
-  named-placeholders@1.1.6:
-    resolution: {integrity: sha512-Tz09sEL2EEuv5fFowm419c1+a/jSMiBjI9gHxVLrVdbUkkNUUfjsVYs9pVZu5oCon/kmRh9TfLEObFtkVxmY0w==}
-    engines: {node: '>=8.0.0'}
 
   negotiator@1.1.0:
     resolution: {integrity: sha512-NMPBRMJgiQHjbd8phG3Vebdx4kZ1H121rbl5IkMqeOsahptB9BKo/d7oJ3zTXqTgagn2bWlNSXkh0QUGM31RYg==}
@@ -930,8 +926,8 @@ packages:
     resolution: {integrity: sha512-gDKb8aZMDeD/tZWs9P6+q0J9Mwkdl6xMV8TjnGP3qJVJ06bdMgkbBlLU8IdfOsIsFz2BW1rNVT3XuNEl8zPAvw==}
     engines: {node: '>=8'}
 
-  pg-boss@12.38.2:
-    resolution: {integrity: sha512-nvB9hB2cDJGSPUwYjN/Mth+EE3zvxffkp7uKXIiYloMAaxSoEiutmZi9mpSW85hNCcPChf3yicNXdwhIWkv2nA==}
+  pg-boss@12.41.0:
+    resolution: {integrity: sha512-ZYkxHbBmgMOD7WnTtkJFAQmHJa9B8DPy2zJdLCiiXH1Q0Cw+EdbQcosMzg8ElI+Y4+PAiOFaRvn+6A7YpDD4Cg==}
     engines: {node: '>=22.12.0'}
     hasBin: true
     peerDependencies:
@@ -1063,8 +1059,8 @@ packages:
     resolution: {integrity: sha512-nLTrUKm2UyiL7rlhapu/Zl45FwNgkZGaCpZbIHajDYgwlJCOzLSk+cIPAnsEqV955GjILJnKbdQC1nVPz+gAYQ==}
     engines: {node: '>= 18'}
 
-  rrule-temporal@2.2.8:
-    resolution: {integrity: sha512-+wWUe0J02oMh1UWKIt1RTu2H0Cz+gP11O/iweK0MN2UP6JLGeepTUkbSBa90Hxq0W+ywSxM9IlJNouIUdMOwhg==}
+  rrule-temporal@2.3.1:
+    resolution: {integrity: sha512-n9ts+fuaJQcXM63i+HWZmCEShEdkFFa+goyhRVgNFHo28AOLk10GdEH3hIcXTboVsdi+ErcrF5z9r80YzouZqQ==}
 
   safe-buffer@5.1.2:
     resolution: {integrity: sha512-Gd2UZBJDkXlY7GbJxfsE8/nvKkUEU1G38c1siN6QP6a9PT9MmHB8GnpscSmMJSoF8LOIrt8ud/wPtojys4G6+g==}
@@ -1127,8 +1123,8 @@ packages:
     resolution: {integrity: sha512-UcjcJOWknrNkF6PLX83qcHM6KHgVKNkV62Y8a5uYDVv9ydGQVwAHMKqHdJje1VTWpljG0WYpCDhrCdAOYH4TWg==}
     engines: {node: '>= 10.x'}
 
-  sql-escaper@1.5.2:
-    resolution: {integrity: sha512-6CKD38c31SENivxOADeMNLdukOnUxUcflKtzVWzace7Riv1v7cAEym5Cx9Q7gYZ3ezIJI7ZpqecQq8cqNeSSFg==}
+  sql-escaper@1.10.3:
+    resolution: {integrity: sha512-X0fuDP95fXheQgq5AH0QwMQi8gQzcxioWIYft3SJLvJaCdSNAHkHQ6pPEKYQc/F6BnJpz+ybPYMNBSFEM7V7sw==}
     engines: {bun: '>=1.0.0', deno: '>=2.0.0', node: '>=12.0.0'}
 
   stack-trace@0.0.10:
@@ -1258,15 +1254,15 @@ snapshots:
 
   '@babel/helper-validator-identifier@7.29.7': {}
 
-  '@boringnode/queue@0.10.0(@opentelemetry/api@1.10.0)(ioredis@6.0.0(supports-color@7.2.0))(knex@3.3.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0))':
+  '@boringnode/queue@0.10.0(@opentelemetry/api@1.10.0)(ioredis@6.1.1(supports-color@7.2.0))(knex@3.3.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0))':
     dependencies:
       '@lukeed/ms': 2.0.2
       '@poppinss/utils': 7.1.2
       cron-parser: 5.10.4
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
-      ioredis: 6.0.0(supports-color@7.2.0)
-      knex: 3.3.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
+      ioredis: 6.1.1(supports-color@7.2.0)
+      knex: 3.3.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
 
   '@colors/colors@1.6.0': {}
 
@@ -1280,7 +1276,7 @@ snapshots:
 
   '@graphile/logger@0.3.0': {}
 
-  '@ioredis/commands@2.0.0': {}
+  '@ioredis/commands@2.4.0': {}
 
   '@lukeed/ms@2.0.2': {}
 
@@ -1411,10 +1407,10 @@ snapshots:
     optionalDependencies:
       '@types/node': 26.6.6
 
-  '@sidequest/backend@1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)':
+  '@sidequest/backend@1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)':
     dependencies:
       '@sidequest/core': 1.17.0
-      knex: 3.3.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
+      knex: 3.3.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
     transitivePeerDependencies:
       - better-sqlite3
       - mariadb
@@ -1433,11 +1429,11 @@ snapshots:
       safe-stable-stringify: 2.5.0
       winston: 3.19.0
 
-  '@sidequest/dashboard@1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(sidequest@1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0))(supports-color@7.2.0)':
+  '@sidequest/dashboard@1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(sidequest@1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0))(supports-color@7.2.0)':
     dependencies:
-      '@sidequest/backend': 1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
+      '@sidequest/backend': 1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
       '@sidequest/core': 1.17.0
-      '@sidequest/engine': 1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(sidequest@1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0))(supports-color@7.2.0)
+      '@sidequest/engine': 1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(sidequest@1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0))(supports-color@7.2.0)
       ejs: 4.0.1
       express: 5.3.0(supports-color@7.2.0)
       express-basic-auth: 1.2.1
@@ -1457,13 +1453,13 @@ snapshots:
       - supports-color
       - tedious
 
-  '@sidequest/engine@1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(sidequest@1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0))(supports-color@7.2.0)':
+  '@sidequest/engine@1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(sidequest@1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0))(supports-color@7.2.0)':
     dependencies:
-      '@sidequest/backend': 1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
+      '@sidequest/backend': 1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
       '@sidequest/core': 1.17.0
       node-cron: 4.6.0
       piscina: 5.3.2
-      sidequest: 1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
+      sidequest: 1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
     transitivePeerDependencies:
       - better-sqlite3
       - mariadb
@@ -1479,10 +1475,10 @@ snapshots:
 
   '@sidequest/mysql-backend@1.17.0(@types/node@26.6.6)(pg@8.23.1)(supports-color@7.2.0)':
     dependencies:
-      '@sidequest/backend': 1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
+      '@sidequest/backend': 1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
       '@sidequest/core': 1.17.0
-      knex: 3.3.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
-      mysql2: 3.24.6(@types/node@26.6.6)
+      knex: 3.3.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
+      mysql2: 3.26.1(@types/node@26.6.6)
     transitivePeerDependencies:
       - '@types/node'
       - better-sqlite3
@@ -1496,11 +1492,11 @@ snapshots:
       - supports-color
       - tedious
 
-  '@sidequest/postgres-backend@1.17.0(mysql2@3.24.6(@types/node@26.6.6))(supports-color@7.2.0)':
+  '@sidequest/postgres-backend@1.17.0(mysql2@3.26.1(@types/node@26.6.6))(supports-color@7.2.0)':
     dependencies:
-      '@sidequest/backend': 1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
+      '@sidequest/backend': 1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
       '@sidequest/core': 1.17.0
-      knex: 3.3.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
+      knex: 3.3.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
       pg: 8.23.1
     transitivePeerDependencies:
       - better-sqlite3
@@ -1590,15 +1586,15 @@ snapshots:
     dependencies:
       balanced-match: 1.0.2
 
-  bullmq@6.7.4(ioredis@6.0.0(supports-color@7.2.0))(pg@8.23.1):
+  bullmq@6.7.12(ioredis@6.1.1(supports-color@7.2.0))(pg@8.23.1):
     dependencies:
-      cron-parser: 5.10.4
+      cron-parser: 5.10.7
       msgpackr: 2.1.4
       node-abort-controller: 3.1.1
       semver: 7.8.6
       tslib: 2.9.1
     optionalDependencies:
-      ioredis: 6.0.0(supports-color@7.2.0)
+      ioredis: 6.1.1(supports-color@7.2.0)
       pg: 8.23.1
 
   bytes@3.1.2: {}
@@ -1627,8 +1623,6 @@ snapshots:
       string-width: 4.2.3
       strip-ansi: 6.0.1
       wrap-ansi: 7.0.0
-
-  cluster-key-slot@1.1.1: {}
 
   color-convert@2.0.1:
     dependencies:
@@ -1671,6 +1665,10 @@ snapshots:
       path-type: 4.0.0
 
   cron-parser@5.10.4:
+    dependencies:
+      luxon: 3.7.2
+
+  cron-parser@5.10.7:
     dependencies:
       luxon: 3.7.2
 
@@ -1847,7 +1845,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  graphile-worker@0.18.0(supports-color@7.2.0):
+  graphile-worker@0.18.1(supports-color@7.2.0):
     dependencies:
       '@graphile/logger': 0.3.0
       '@types/debug': 4.1.13
@@ -1893,10 +1891,9 @@ snapshots:
 
   interpret@3.1.1: {}
 
-  ioredis@6.0.0(supports-color@7.2.0):
+  ioredis@6.1.1(supports-color@7.2.0):
     dependencies:
-      '@ioredis/commands': 2.0.0
-      cluster-key-slot: 1.1.1
+      '@ioredis/commands': 2.4.0
       debug: 4.4.3(supports-color@7.2.0)
       denque: 2.1.0
       redis-errors: 1.2.0
@@ -1920,9 +1917,9 @@ snapshots:
 
   is-stream@2.0.1: {}
 
-  izi-queue@0.10.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1):
+  izi-queue@0.10.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1):
     optionalDependencies:
-      mysql2: 3.24.6(@types/node@26.6.6)
+      mysql2: 3.26.1(@types/node@26.6.6)
       pg: 8.23.1
 
   jake@10.9.4:
@@ -1941,7 +1938,7 @@ snapshots:
 
   json5@2.2.3: {}
 
-  knex@3.3.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0):
+  knex@3.3.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0):
     dependencies:
       colorette: 2.0.19
       commander: 10.0.1
@@ -1958,7 +1955,7 @@ snapshots:
       tarn: 3.1.2
       tildify: 2.0.0
     optionalDependencies:
-      mysql2: 3.24.6(@types/node@26.6.6)
+      mysql2: 3.26.1(@types/node@26.6.6)
       pg: 8.23.1
     transitivePeerDependencies:
       - supports-color
@@ -2032,7 +2029,7 @@ snapshots:
     optionalDependencies:
       msgpackr-extract: 3.0.7
 
-  mysql2@3.24.6(@types/node@26.6.6):
+  mysql2@3.26.1(@types/node@26.6.6):
     dependencies:
       '@types/node': 26.6.6
       aws-ssl-profiles: 1.1.2
@@ -2040,12 +2037,7 @@ snapshots:
       iconv-lite: 0.7.3
       long: 5.3.2
       lru.min: 1.1.5
-      named-placeholders: 1.1.6
-      sql-escaper: 1.5.2
-
-  named-placeholders@1.1.6:
-    dependencies:
-      lru.min: 1.1.5
+      sql-escaper: 1.10.3
 
   negotiator@1.1.0:
     dependencies:
@@ -2097,12 +2089,12 @@ snapshots:
 
   path-type@4.0.0: {}
 
-  pg-boss@12.38.2(@opentelemetry/api@1.10.0):
+  pg-boss@12.41.0(@opentelemetry/api@1.10.0):
     dependencies:
       '@opentelemetry/api': 1.10.0
-      cron-parser: 5.10.4
+      cron-parser: 5.10.7
       pg: 8.23.1
-      rrule-temporal: 2.2.8
+      rrule-temporal: 2.3.1
       serialize-error: 13.1.0
     transitivePeerDependencies:
       - pg-native
@@ -2222,7 +2214,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  rrule-temporal@2.2.8:
+  rrule-temporal@2.3.1:
     dependencies:
       temporal-spec: 1.0.1
 
@@ -2296,12 +2288,12 @@ snapshots:
       side-channel-map: 1.0.1
       side-channel-weakmap: 1.0.2
 
-  sidequest@1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0):
+  sidequest@1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0):
     dependencies:
-      '@sidequest/backend': 1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
+      '@sidequest/backend': 1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0)
       '@sidequest/core': 1.17.0
-      '@sidequest/dashboard': 1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(sidequest@1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0))(supports-color@7.2.0)
-      '@sidequest/engine': 1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(sidequest@1.17.0(mysql2@3.24.6(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0))(supports-color@7.2.0)
+      '@sidequest/dashboard': 1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(sidequest@1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0))(supports-color@7.2.0)
+      '@sidequest/engine': 1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(sidequest@1.17.0(mysql2@3.26.1(@types/node@26.6.6))(pg@8.23.1)(supports-color@7.2.0))(supports-color@7.2.0)
     transitivePeerDependencies:
       - better-sqlite3
       - mariadb
@@ -2319,7 +2311,7 @@ snapshots:
 
   split2@4.2.0: {}
 
-  sql-escaper@1.5.2: {}
+  sql-escaper@1.10.3: {}
 
   stack-trace@0.0.10: {}
 
