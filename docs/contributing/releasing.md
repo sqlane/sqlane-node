@@ -41,6 +41,9 @@ A breaking change adds to the guide of its major, `docs/migrations/<major>.md`, 
 - **Prisma users.** A version that adds a table says so: Prisma users add it to the external tables of
   `prisma.config.ts` (see [Prisma](../adapters.md#prisma)).
 
+A new guide gets a row in [Upgrading](../upgrading.md) and a link in [docs/README.md](../README.md). The guides are not
+pages of the website: they read on GitHub, from the Upgrading page.
+
 ## The website
 
 The release workflow deploys [node.sqlane.com](https://node.sqlane.com) after each publish
