@@ -1,5 +1,6 @@
-// The leases of the jobs that run in this process: renewed in one statement about every 30 s while handlers run, and
-// lost when a renewal does not come in time. See docs/design.md › Leases and stalls.
+// The leases of the jobs that run in this process: renewed in one statement every `C` (lease_timings.js) while
+// handlers run, sooner after a renewal that failed, and lost when a renewal does not come in time. See docs/design.md
+// › Leases and stalls.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { LeaseLostError } from './errors.js';
 
@@ -28,10 +29,14 @@ export function createLeases({ store, running, timings: t, state, setTimer, emit
     const renewWaitMs = t.renewIntervalMs;
     /** The most time between two checks of the leases: the jitter of the timer (× 1.1), then the wait of a renewal */
     const maxRenewGapMs = (1.1 * t.renewIntervalMs) + renewWaitMs;
+    /** After a renewal that failed, the next one comes sooner: a short outage costs no lease */
+    const retryMs = Math.min(5000, t.renewIntervalMs / 2);
     /** A renewal of the leases waits for the store */
     let renewing = false;
     /** The renewal timer runs: while handlers run, in every state but closed */
     let renewalTimerOn = false;
+    /** @type {WeakSet<RunningJob>} The jobs with a timer of their loss armed: one each */
+    const lossTimers = new WeakSet();
 
     /**
      * A job whose lease is not renewed `renewIntervalMs` before it ends loses it: another process may take the job
@@ -46,8 +51,12 @@ export function createLeases({ store, running, timings: t, state, setTimer, emit
         const lostInMs = job.leaseEndsAt - t.renewIntervalMs - Date.now();
 
         if (lostInMs > 0) {
-            if (lostInMs <= maxRenewGapMs) {
-                setTimer(() => checkLease(job), lostInMs);
+            if (lostInMs <= maxRenewGapMs && !lossTimers.has(job)) {
+                lossTimers.add(job);
+                setTimer(() => {
+                    lossTimers.delete(job);
+                    checkLease(job);
+                }, lostInMs);
             }
 
             return;
@@ -84,8 +93,10 @@ export function createLeases({ store, running, timings: t, state, setTimer, emit
                 return;
             }
 
+            let renewed = false;
+
             try {
-                await renewLeases();
+                renewed = await renewLeases();
             } catch (error) {
                 reportError('renew_leases', error);
             }
@@ -96,17 +107,18 @@ export function createLeases({ store, running, timings: t, state, setTimer, emit
                 return;
             }
 
-            setTimer(run, t.renewIntervalMs * (0.9 + (Math.random() * 0.2)));
+            setTimer(run, (renewed ? t.renewIntervalMs : retryMs) * (0.9 + (Math.random() * 0.2)));
         };
 
         setTimer(run, t.renewIntervalMs * (0.9 + (Math.random() * 0.2)));
     }
 
+    /** @returns {Promise<boolean>} The renewal went through: false when it threw, took too long, or still waited. */
     async function renewLeases() {
         const jobs = [...running.values()].filter(job => !job.released && !job.leaseLost);
 
         if (!jobs.length) {
-            return;
+            return true;
         }
 
         const renewedAt = Date.now();
@@ -152,6 +164,8 @@ export function createLeases({ store, running, timings: t, state, setTimer, emit
                 checkLease(job);
             }
         }
+
+        return renewed !== null;
     }
 
     return { keepRenewing };

@@ -782,6 +782,9 @@ test.each([
     expect(aborts).toHaveLength(1);
     expect(aborts[0].reason).toBeInstanceOf(LeaseLostError);
     expect(aborts[0].at).toBeLessThan(claimedAt() + LEASE_TIMINGS.leaseMs);
+    // Lost `renewIntervalMs` before the lease ends, not sooner
+    expect(aborts[0].at)
+        .toBeGreaterThanOrEqual(claimedAt() + LEASE_TIMINGS.leaseMs - LEASE_TIMINGS.renewIntervalMs - 5);
     expect(events.filter(event => event.type === 'lease_lost')).toMatchObject([{ type: 'lease_lost', jobId: 'job-1' }]);
     // Each failed renewal is reported
     expect(renewErrors()).toBe(renewCalls());
@@ -801,6 +804,26 @@ test('lease: a renewal that fails once, then succeeds in time, keeps the job', a
     expect(renewErrors()).toBe(1);
     await runner.close({ deadline: 0 });
 });
+
+test('lease: after a renewal that failed, the next comes after min(5 s, renewIntervalMs / 2), then the interval again',
+    async () => {
+        /** @type {number[]} */
+        const calls = [];
+        const renew = failingFirst(1);
+        const { runner } = await runnerWithLease(async (jobs) => {
+            calls.push(Date.now());
+
+            return renew(jobs);
+        });
+
+        await waitFor(() => calls.length >= 3, 2000);
+        await runner.close({ deadline: 0 });
+
+        // ±10% of jitter, and the timers' own lateness
+        expect(calls[1] - calls[0]).toBeGreaterThanOrEqual(0.9 * LEASE_TIMINGS.renewIntervalMs / 2);
+        expect(calls[1] - calls[0]).toBeLessThan(0.9 * LEASE_TIMINGS.renewIntervalMs);
+        expect(calls[2] - calls[1]).toBeGreaterThanOrEqual(0.9 * LEASE_TIMINGS.renewIntervalMs);
+    });
 
 /** @returns {(jobs: import('./store/store.js').OwnedJob[]) => Promise<Set<string>>} A renewal that renews all. */
 function renewingAll() {
