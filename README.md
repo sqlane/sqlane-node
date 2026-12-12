@@ -1,7 +1,7 @@
 <h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/public/logo_dark.svg">
-    <img alt="sqlane" height="48" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/public/logo_light.svg">
+    <img alt="sqlane" height="64" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/public/logo_light.svg">
   </picture>
 </h1>
 

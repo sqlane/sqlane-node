@@ -46,9 +46,11 @@ html:not(.dark) .vp-code span {
     font-weight: var(--shiki-light-font-weight, inherit);
 }
 
-/* The logo is a wordmark: a little smaller than the default 24px icon height would make it look */
+/* The logo is a wordmark whose lane runs below the letters: taller than the default 24px icon height, and nudged
+   down so that the letters, not the lane, sit on the bar's centre line */
 .VPNavBarTitle .logo {
-    height: 26px;
+    height: 36px;
+    margin-top: 9px;
 }
 
 /* The language label of a code block: text-3 is 2.9:1 on the light code background; text-2 passes */
