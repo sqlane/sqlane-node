@@ -1871,8 +1871,13 @@ describe('code removes what schedules depend on', () => {
         }
 
         // Each time once, by one of them
-        const fired = [...old.events, ...next.events].filter(event => event.type === 'schedule_fired')
+        const firedReports = () => [...old.events, ...next.events].filter(event => event.type === 'schedule_fired')
             .filter(event => /** @type {any} */ (event).lane === 'build_report');
+
+        // A runner emits schedule_fired after its commit: the job may show before the event
+        await waitFor(() => firedReports().length >= 2);
+
+        const fired = firedReports();
 
         expect(fired).toHaveLength(2);
         expect(new Set(fired.map(event => /** @type {any} */ (event).scheduledAt.getTime())).size).toBe(2);
