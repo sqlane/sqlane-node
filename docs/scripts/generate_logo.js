@@ -5,7 +5,8 @@
 // The font: Monaspace Xenon Medium (https://github.com/githubnext/monaspace, SIL Open Font License), such as
 // MonaspaceXenon-Medium.otf, or its Nerd Font build MonaspiceXeNerdFontMono-Medium.otf: the same letters.
 // Writes docs/public/logo_light.svg, logo_dark.svg, favicon.svg, and when ImageMagick is installed,
-// apple_touch_icon.png and og.png (the picture of a link preview).
+// apple_touch_icon.png, favicon.ico (16, 32 and 48 px, for browsers that ask for /favicon.ico) and og.png (the picture
+// of a link preview).
 // The colours are the site's (docs/.vitepress/theme/custom.css).
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -95,6 +96,25 @@ function appleTouchIcon() {
     }
 }
 
+/**
+ * The ICO favicon, 16, 32 and 48 px: ImageMagick renders the favicon, when it is installed. Browsers ask for
+ * /favicon.ico whatever the page links, and older ones, such as older Safari, show no SVG favicon.
+ * scripts/build_site.js also copies it to the root of the site.
+ * @returns {boolean} Whether it was written.
+ */
+function faviconIco() {
+    try {
+        execFileSync('magick', [
+            '-background', 'none', '-density', '384', join(PUBLIC, 'favicon.svg'),
+            '-define', 'icon:auto-resize=48,32,16', join(PUBLIC, 'favicon.ico'),
+        ]);
+
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 /** The picture of a link preview (og:image, docs/.vitepress/config.js): its size, and its lines of text */
 const OG = { width: 1200, height: 630 };
 const OG_LINES = [
@@ -162,10 +182,10 @@ const marks = wordmarks(font);
 writeFileSync(join(PUBLIC, 'logo_light.svg'), marks.light);
 writeFileSync(join(PUBLIC, 'logo_dark.svg'), marks.dark);
 writeFileSync(join(PUBLIC, 'favicon.svg'), favicon(font));
-const png = appleTouchIcon() && ogImage(font);
+const png = appleTouchIcon() && faviconIco() && ogImage(font);
 
-process.stdout.write(`logo_light.svg, logo_dark.svg, favicon.svg${png ? ', apple_touch_icon.png, og.png' : ''} in docs/public\n`);
+process.stdout.write(`logo_light.svg, logo_dark.svg, favicon.svg${png ? ', apple_touch_icon.png, favicon.ico, og.png' : ''} in docs/public\n`);
 
 if (!png) {
-    process.stdout.write('apple_touch_icon.png and og.png unchanged: install ImageMagick (magick) to render them\n');
+    process.stdout.write('apple_touch_icon.png, favicon.ico and og.png unchanged: install ImageMagick (magick) to render them\n');
 }
