@@ -4,8 +4,6 @@
     --vp-c-brand-2: #5d7692;
     --vp-c-brand-3: #405e7f;
     --vp-c-brand-soft: rgb(64 94 127 / 14%);
-    --vp-home-hero-name-color: transparent;
-    --vp-home-hero-name-background: linear-gradient(120deg, #405e7f 20%, #6a84a0);
 }
 
 /* Dark mode: the interface colours of the maintainer's Zed theme, Monokai Alt (text-1 toned down from #f8f8f2, text-3 nudged from #878a98 to reach AA) */
@@ -26,7 +24,6 @@
     --vp-c-brand-2: #798ea5;
     --vp-c-brand-3: #405e7f;
     --vp-c-brand-soft: rgb(64 94 127 / 28%);
-    --vp-home-hero-name-background: linear-gradient(120deg, #798ea5 20%, #a0afbf);
 
     /* Code blocks: the Monokai Alt code theme (monokai_alt.js). Its own background is the page's, so blocks sit on Zed's darkest element colour (the divider): #1d1f23 was too close to the page to see the block's edge */
     --vp-code-block-bg: #181a1f;
@@ -199,6 +196,19 @@ html:not(.dark) .sqlane-chart .dark-only {
 
 .sqlane-hero-code pre code {
     font-size: 13px;
+}
+
+/* On a phone the hero's code is 60 columns in a 37-column box: it runs edge to edge, as the default theme's code blocks
+   do below 640 px, and in 12 px code, which shows 48 columns at 390 px. The longer lines still scroll. */
+@media (max-width: 639px) {
+    .sqlane-hero-code div[class*='language-'] {
+        margin: 0 -24px;
+        border-radius: 0;
+    }
+
+    .sqlane-hero-code pre code {
+        font-size: 12px;
+    }
 }
 
 @media (max-width: 959px) {
