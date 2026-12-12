@@ -12,7 +12,7 @@
 
 **Background jobs that commit with your data.**
 
-A job queue for Node.js that runs in your PostgreSQL, MySQL or MariaDB database. Enqueue in the transaction you already
+A job queue for Node.js in your PostgreSQL, MySQL or MariaDB database. Enqueue in the transaction you already
 have: a rollback removes the job with your data, and a commit hands it to a worker. No Redis. Concurrency and rate
 limits per key, across the whole cluster.
 
