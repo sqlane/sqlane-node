@@ -11,6 +11,7 @@ import { createRunner as createWorker } from './runner.js';
 import { createScheduleFiring } from './schedule_firing.js';
 import { createScheduler } from './scheduler.js';
 import { internalsOf, isSqlane } from './sqlane_internals.js';
+import { leaseTimings } from './lease_timings.js';
 import { recordedIds } from './store/schema_reads.js';
 import { isMissingTableError } from './transient_error.js';
 import { checkedLaneName } from './lane_names.js';
@@ -129,7 +130,13 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
         hintsAfterCommit: Boolean(core.adapter.notify),
         // A hint may come before the commit of its write, unless by NOTIFY: then the firing reads again after it
         onScheduleHint: lane => firing?.wake(lane, Boolean(core.adapter.notify)),
-        timings: { pollIntervalMs: core.pollIntervalMs, progressIntervalMs: core.progressIntervalMs, ...testTimings },
+        timings: {
+            pollIntervalMs: core.pollIntervalMs,
+            progressIntervalMs: core.progressIntervalMs,
+            // Test timings that set the lease keep the runner's defaults for the rest, as before leaseDuration
+            ...testTimings.leaseMs === undefined && leaseTimings(core.leaseMs),
+            ...testTimings,
+        },
         // Undocumented, for the tests of sqlane: the random start of the tie pointer
         random: testTimings.random ?? Math.random,
     });

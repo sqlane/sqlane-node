@@ -58,6 +58,34 @@ describe('progressInterval and maxProgressBytes', () => {
     });
 });
 
+describe('leaseDuration', () => {
+    test.each([
+        ['below 10 s', '9s'],
+        ['above 1 day', '1d1ms'],
+        ['0', 0],
+        ['not a duration', 'long'],
+        ['negative', -10_000],
+        ['null', null],
+    ])('%s: a ConfigError', (_, leaseDuration) => {
+        const create = () => createSqlane(/** @type {any} */ ({ adapter: fakeAdapter().adapter, leaseDuration }));
+
+        expect(create).toThrow(ConfigError);
+        expect(create).toThrow(`createSqlane: "leaseDuration" must be a duration from '10s' to '1d', got ${
+            JSON.stringify(leaseDuration)}`);
+    });
+
+    test.each([
+        ['the default: 4 minutes', undefined, 240_000],
+        ['the minimum', '10s', 10_000],
+        ['the maximum', '1d', 86_400_000],
+        ['milliseconds', 30_000, 30_000],
+    ])('%s', (_, leaseDuration, leaseMs) => {
+        const sqlane = createSqlane({ adapter: fakeAdapter().adapter, leaseDuration });
+
+        expect(internalsOf(sqlane, 'test').leaseMs).toBe(leaseMs);
+    });
+});
+
 /**
  * An adapter over no database: every statement gives no row, the statements on the schedules are recorded. The
  * server is PostgreSQL 18 by default.

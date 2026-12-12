@@ -171,7 +171,7 @@ export function contextOf(job, progress, forwardReply) {
  * @param {number} params.maxProgressBytes Of the instance: the largest progress value.
  * @param {import('./progress.js').ProgressWriter} params.progressWriter
  * @param {{ completed: number, retried: number, failed: number }} params.counts The results, counted for drain().
- * @param {{ leaseMs: number, maxFinalizingMs: number }} params.timings
+ * @param {{ leaseMs: number, maxFinalizingMs: number, timeoutGraceMs?: number }} params.timings
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {import('./failure_lanes.js').FailureLanes} params.failureLanes
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with a job blocked on it.
@@ -786,8 +786,8 @@ export function createJobRuns({
             reportError('mark_timed_out', error);
         }
 
-        // The job keeps its keys and its slot until the handler settles, at most one more lease
-        await waitAtMost(handlerDone, t.leaseMs, { ref: false });
+        // The job keeps its keys and its slot until the handler settles, at most one more lease (4 minutes at least)
+        await waitAtMost(handlerDone, t.timeoutGraceMs ?? t.leaseMs, { ref: false });
 
         return { error: timeoutError, value: undefined };
     }

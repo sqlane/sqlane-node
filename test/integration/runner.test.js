@@ -1091,6 +1091,24 @@ test('a timeout: the signal aborts; the job keeps running until the handler sett
     await expect(readJobs(p)).resolves.toMatchObject([{ attempts: 2 }]);
 });
 
+test('a timeout: a handler that never settles keeps the job for timeoutGraceMs, then the attempt fails', async () => {
+    const { sqlane, events } = await freshSqlane(/** @type {any} */ ({ timings: { ...TIMINGS, timeoutGraceMs: 300 } }));
+
+    runnerOf(sqlane).mount([handle(defineLane({ name: 'hung', backoff: fixedBackoff, timeout: '50ms', maxAttempts: 1 }),
+        () => new Promise(() => {}))]);
+    await runnerOf(sqlane).start();
+    await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('hung'), payload: {} });
+    await waitFor(() => events.some(event => event.type === 'timed_out'));
+
+    const timedOutAt = Date.now();
+
+    await waitFor(() => events.some(event => event.type === 'failed'));
+    // The grace, not the lease (5 s)
+    expect(Date.now() - timedOutAt).toBeGreaterThanOrEqual(250);
+    expect(Date.now() - timedOutAt).toBeLessThan(TIMINGS.leaseMs);
+    expect(events.find(event => event.type === 'failed')).toMatchObject({ error: expect.any(JobTimeoutError) });
+});
+
 describe('close()', () => {
     test('release: a handler that does not finish by the deadline is released, without an attempt', async () => {
         const { sqlane, p, events } = await freshSqlane();

@@ -52,6 +52,10 @@ export type SqlaneInternals = {
      */
     progressIntervalMs: number;
     /**
+     * The `leaseDuration` option: the lease of a running job.
+     */
+    leaseMs: number;
+    /**
      * The largest progress value, in UTF-8 bytes of its JSON.
      */
     maxProgressBytes: number;

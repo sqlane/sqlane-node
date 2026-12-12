@@ -1489,6 +1489,12 @@ export type SqlaneOptions<C> = {
      * `maxPayloadBytes`. Default: `min(4096, maxPayloadBytes)`.
      */
     maxProgressBytes?: number;
+    /**
+     * How long a runner owns a running job without renewing it: the jobs of a
+     * process that died are due again at most `leaseDuration + 2.1 × C` after it died, with `C` the smaller of 30 s
+     * and a quarter of it. From `'10s'` to `'1d'`. Default: `'4m'`.
+     */
+    leaseDuration?: Duration;
 };
 export type RunnerOptions = {
     /**
@@ -2814,6 +2820,9 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  *     `'5s'`.
  * @property {number} [maxProgressBytes] The largest progress value, in UTF-8 bytes of its JSON: an integer, 1 to
  *     `maxPayloadBytes`. Default: `min(4096, maxPayloadBytes)`.
+ * @property {Duration} [leaseDuration] How long a runner owns a running job without renewing it: the jobs of a
+ *     process that died are due again at most `leaseDuration + 2.1 × C` after it died, with `C` the smaller of 30 s
+ *     and a quarter of it. From `'10s'` to `'1d'`. Default: `'4m'`.
  */
 /**
  * The input of `createRunner()`.

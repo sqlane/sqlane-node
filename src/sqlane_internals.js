@@ -29,6 +29,7 @@ import { ConfigError } from './errors.js';
  * @property {number} maxPayloadBytes
  * @property {number} pollIntervalMs
  * @property {number} progressIntervalMs How often the runner writes the progress of its jobs.
+ * @property {number} leaseMs The `leaseDuration` option: the lease of a running job.
  * @property {number} maxProgressBytes The largest progress value, in UTF-8 bytes of its JSON.
  * @property {boolean} cleanup
  * @property {Record<string, any>} testTimings Undocumented options, for the tests of sqlane.
