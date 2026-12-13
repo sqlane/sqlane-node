@@ -1,7 +1,8 @@
 // The website node.sqlane.com: the docs of the package of this checkout. scripts/build_site.js builds each major of
-// docs/versions.json, from its newest tag, into /v<major>/, and passes these variables. They are a contract that every
-// tagged version of this file keeps, because the build of main builds the tags with their own config:
-// - SQLANE_DOCS_BASE: the path of this build, such as `/v12/`. Default `/`, for `pnpm dev`.
+// docs/versions.json, from its newest tag, the newest into / and the others into /v<major>/, and passes these
+// variables. They are a contract that every tagged version of this file keeps, because the build of main builds the
+// tags with their own config:
+// - SQLANE_DOCS_BASE: the path of this build: `/` for the newest major, `/v11/` for an older one. Default `/`.
 // - SQLANE_DOCS_VERSIONS: the majors of the version switcher, newest first, as JSON: `[12, 11]`. Default: this major.
 // - SQLANE_DOCS_REF: the git tag or commit of this build, for links to the files of the repository and the `degit`
 //   command of the quick start. Default `main`.

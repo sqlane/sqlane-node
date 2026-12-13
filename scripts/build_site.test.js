@@ -1,6 +1,8 @@
 import { expect, test } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import {
+    baseOf,
     brokenLinks,
     buildSources,
     missingAnchors,
@@ -110,11 +112,11 @@ test('broken links: relative links, the links of the Markdown, only when asked',
 });
 
 test('a redirect page keeps the query and the anchor of its URL, with a meta refresh as the fallback', () => {
-    const html = redirectPage('/v12/api');
+    const html = redirectPage('/api');
 
-    expect(html).toContain('window.location.replace("/v12/api" + window.location.search + window.location.hash);');
-    expect(html).toContain('<meta http-equiv="refresh" content="0; url=/v12/api">');
-    expect(html).toContain('<link rel="canonical" href="https://node.sqlane.com/v12/api">');
+    expect(html).toContain('window.location.replace("/api" + window.location.search + window.location.hash);');
+    expect(html).toContain('<meta http-equiv="refresh" content="0; url=/api">');
+    expect(html).toContain('<link rel="canonical" href="https://node.sqlane.com/api">');
 });
 
 test('a redirect page to another site takes that URL as its canonical', () => {
@@ -141,12 +143,49 @@ test('the root 404 page knows the listed majors, the newest first', () => {
     expect(notFoundPage([12, 11])).toContain('const majors = [12,11];');
 });
 
+test('the newest major is at the root, at URLs that stay; an older one under its major', () => {
+    expect(baseOf(12, [12, 11])).toBe('/');
+    expect(baseOf(11, [12, 11])).toBe('/v11/');
+});
+
 test('the root 404 page links pages of the newest major, which its script points at the major of the URL', () => {
     const html = notFoundPage([12, 11]);
 
-    expect(html).toContain('<a data-path="quick-start" href="/v12/quick-start">Quick start</a>');
-    expect(html).toContain('<img class="dark-only" src="/v12/logo_dark.svg" alt="sqlane">');
+    expect(html).toContain('<a data-path="quick-start" href="/quick-start">Quick start</a>');
+    expect(html).toContain('<img class="dark-only" src="/logo_dark.svg" alt="sqlane">');
     expect(html).toContain('<link rel="icon" href="/favicon.ico" sizes="32x32">');
+});
+
+/**
+ * @param {string} pathname The missing path that GitHub Pages answered with the 404 page.
+ * @returns {{ replaced?: string, home?: string }} Where the page's first script sent the visitor, or the home of the
+ *     major that its links point at.
+ */
+function visit404(pathname) {
+    const script = /<script>([\s\S]*?)<\/script>/u.exec(notFoundPage([12, 11]))?.[1] ?? '';
+    /** @type {{ replaced?: string, home?: string }} */
+    const result = {};
+    const window = {
+        location: { pathname, search: '?q', hash: '#h', replace: (/** @type {string} */ url) => { result.replaced = url; } },
+    };
+
+    runInNewContext(script, {
+        window,
+        localStorage: { getItem: () => null },
+        matchMedia: () => ({ matches: false }),
+        document: { documentElement: { classList: { add() {} } } },
+    });
+    result.home = /** @type {{ sqlaneHome?: string }} */ (window).sqlaneHome;
+
+    return result;
+}
+
+test('the root 404 page sends a path of the newest or an unlisted major to the root, and keeps an older one', () => {
+    expect(visit404('/v12/api')).toStrictEqual({ replaced: '/api?q#h', home: undefined });
+    expect(visit404('/v12')).toStrictEqual({ replaced: '/?q#h', home: undefined });
+    expect(visit404('/v9/api')).toStrictEqual({ replaced: '/api?q#h', home: undefined });
+    expect(visit404('/v11/gone')).toStrictEqual({ home: '/v11/' });
+    expect(visit404('/gone')).toStrictEqual({ home: undefined });
 });
 
 test('the keep-list of anchors: one page#anchor per line; comments and blank lines skipped', () => {

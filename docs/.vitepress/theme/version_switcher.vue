@@ -1,7 +1,7 @@
 <!--
-The major of this build, and a switch to the other majors of docs/versions.json. Each major is a separate build at
-/v<major>/ (scripts/build_site.js), so the switch is a full page load: to the same page in the other major when it
-has one, else to its home (the root 404.html sends a missing page there).
+The major of this build, and a switch to the other majors of docs/versions.json. Each major is a separate build, the
+newest at / and the others at /v<major>/ (scripts/build_site.js), so the switch is a full page load: to the same page
+in the other major when it has one, else to its home (the root 404.html sends a missing page there).
 -->
 <script setup>
 import { useData } from 'vitepress';
@@ -17,7 +17,9 @@ function go(event) {
     const target = Number(/** @type {HTMLSelectElement} */ (event.target).value);
     const page = globalThis.location.pathname.slice(site.value.base.length);
 
-    globalThis.location.href = `/v${target}/${page}${globalThis.location.hash}`;
+    const base = target === latest.value ? '/' : `/v${target}/`;
+
+    globalThis.location.href = `${base}${page}${globalThis.location.hash}`;
 }
 </script>
 
