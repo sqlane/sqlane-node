@@ -1,8 +1,7 @@
+<!-- One logo for light and dark pages: a <picture> follows the system's theme, not GitHub's, and npm shows both of a
+pair of #gh-*-mode-only images -->
 <h1>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/public/logo_dark.svg">
-    <img alt="sqlane" height="64" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/public/logo_light.svg">
-  </picture>
+  <img alt="sqlane" height="64" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/public/logo_readme.svg">
 </h1>
 
 [![npm](https://img.shields.io/npm/v/@sqlane/core)](https://www.npmjs.com/package/@sqlane/core)
