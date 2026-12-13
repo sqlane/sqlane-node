@@ -1,6 +1,8 @@
 ---
 layout: home
-title: sqlane
+# The title in search results and tabs: the name beside what it is, so that search engines tell sqlane from squalane
+title: 'sqlane: transactional job queue for Node.js in PostgreSQL and MySQL'
+titleTemplate: false
 
 hero:
   text: Background jobs that commit with your data
