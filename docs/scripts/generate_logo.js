@@ -1,12 +1,13 @@
-// The logo of the README and the website, from a font: the wordmark `sqlane` as outlines, in light and dark, and
-// the favicon. The tail of the `q` runs on as a lane under `lane`, where jobs of different sizes wait; the amber one,
-// at the front, is being served. `sq` is in the text colour, `lane` in the brand colour: SQL and lanes. The favicon
-// is the `q`, its tail and the served job on the brand colour. Outlines need no font on the reader's machine.
+// The logo of the README and the website, from a font: the wordmark `sqlane` as outlines, in light and dark, in
+// mid-tones for the README, and the favicon. The tail of the `q` runs on as a lane under `lane`, where jobs of
+// different sizes wait; the amber one, at the front, is being served. `sq` is in the text colour, `lane` in the brand
+// colour: SQL and lanes. The favicon is the `q`, its tail and the served job on the brand colour. Outlines need no
+// font on the reader's machine.
 // Run: pnpm docs:logo <font file>
 //
 // The font: Manrope Bold (https://github.com/googlefonts/manrope, SIL Open Font License), such as
 // static/Manrope-Bold.ttf from Google Fonts' download of Manrope.
-// Writes docs/public/logo_light.svg, logo_dark.svg, favicon.svg, and when ImageMagick is installed,
+// Writes docs/public/logo_light.svg, logo_dark.svg, logo_readme.svg, favicon.svg, and when ImageMagick is installed,
 // apple_touch_icon.png, favicon.ico (16, 32 and 48 px, for browsers that ask for /favicon.ico) and og.png (the picture
 // of a link preview).
 // The colours are the site's (docs/.vitepress/theme/custom.css), and amber for the served job.
@@ -28,6 +29,9 @@ const AMBER = '#f59e0b';
 const THEMES = {
     light: { text: '#1f2328', brand: BRAND, job: '#8c9eb2', served: AMBER },
     dark: { text: '#e2e2dc', brand: '#8c9eb2', job: '#5d7692', served: AMBER },
+    // One logo for light and dark pages, at least 4:1 on white and on GitHub's dark (#0d1117): the README shows one
+    // picture, as a <picture> follows the system's theme, not GitHub's, and npm shows both of a #gh-*-mode-only pair
+    readme: { text: '#6e7781', brand: '#5d7692', job: '#8c9eb2', served: AMBER },
 };
 /**
  * The lane: the height of its centre line, its thickness, and the radii of the turn from the `q`'s stem into it. The
@@ -272,7 +276,7 @@ function wordmarks(wordmark) {
         + `${paint(wordmark, colours)}\n`
         + '</svg>\n';
 
-    return { light: svg(THEMES.light), dark: svg(THEMES.dark) };
+    return { light: svg(THEMES.light), dark: svg(THEMES.dark), readme: svg(THEMES.readme) };
 }
 
 /**
@@ -401,10 +405,11 @@ const logos = wordmarks(wordmark);
 
 writeFileSync(join(PUBLIC, 'logo_light.svg'), logos.light);
 writeFileSync(join(PUBLIC, 'logo_dark.svg'), logos.dark);
+writeFileSync(join(PUBLIC, 'logo_readme.svg'), logos.readme);
 writeFileSync(join(PUBLIC, 'favicon.svg'), favicon(icon));
 const png = appleTouchIcon() && faviconIco() && ogImage(font, wordmark);
 
-process.stdout.write(`logo_light.svg, logo_dark.svg, favicon.svg${png ? ', apple_touch_icon.png, favicon.ico, og.png' : ''} in docs/public\n`);
+process.stdout.write(`logo_light.svg, logo_dark.svg, logo_readme.svg, favicon.svg${png ? ', apple_touch_icon.png, favicon.ico, og.png' : ''} in docs/public\n`);
 
 if (!png) {
     process.stdout.write('apple_touch_icon.png, favicon.ico and og.png unchanged: install ImageMagick (magick) to render them\n');
