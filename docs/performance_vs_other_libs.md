@@ -1,4 +1,4 @@
-# Performance vs other libraries
+# sqlane vs BullMQ, pg-boss, Graphile Worker and other queues: performance
 
 The cost of the queue itself: sqlane and seven other job queues for Node.js do the same work with empty handlers, on
 PostgreSQL 17 (BullMQ also on Redis), with a 1 ms round trip between each process and its database, as inside one

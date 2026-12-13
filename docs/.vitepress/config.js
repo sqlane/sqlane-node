@@ -308,6 +308,32 @@ const GUIDES = [
     },
 ];
 
+/**
+ * The structured data of the home page (schema.org, JSON-LD): the site's name for search results, which otherwise show
+ * the domain, and what sqlane is.
+ *
+ * @param {string} summary The description of the home page.
+ * @returns {string} The JSON of its `<script type="application/ld+json">`.
+ */
+function homeData(summary) {
+    return JSON.stringify({
+        '@context': 'https://schema.org',
+        '@graph': [
+            { '@type': 'WebSite', 'name': 'sqlane', 'url': `${SITE}${base}` },
+            {
+                '@type': 'SoftwareSourceCode',
+                'name': 'sqlane',
+                'description': summary,
+                'url': `${SITE}${base}`,
+                'codeRepository': REPOSITORY,
+                'programmingLanguage': 'TypeScript',
+                'runtimePlatform': 'Node.js',
+                'license': 'https://opensource.org/licenses/MIT',
+            },
+        ],
+    });
+}
+
 /** @type {import('vitepress').UserConfig<ThemeConfig>} */
 const config = {
     title: 'sqlane',
@@ -345,14 +371,17 @@ const config = {
     },
     // The description of a page, for search results and link previews: its first paragraph. Pages have no front
     // matter, so that they read as they are on GitHub.
+    // A title that starts with the name (`sqlane vs BullMQ, …`) has no ` | sqlane` after it.
     transformPageData(pageData, { siteConfig }) {
+        const titleTemplate = pageData.title.startsWith('sqlane ') ? { titleTemplate: false } : {};
+
         if (pageData.description || pageData.frontmatter.layout === 'home') {
-            return;
+            return titleTemplate;
         }
 
         const description = describePage(readFileSync(resolve(siteConfig.srcDir, pageData.filePath), 'utf8'));
 
-        return description ? { description } : undefined;
+        return { ...titleTemplate, ...(description ? { description } : {}) };
     },
     // The card of a link in a chat or a post: title, description, and the logo with the tagline (public/og.png)
     transformHead({ pageData, title, description }) {
@@ -368,6 +397,7 @@ const config = {
             ['meta', { property: 'og:image:width', content: '1200' }],
             ['meta', { property: 'og:image:height', content: '630' }],
             ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
+            ...(pageData.frontmatter.layout === 'home' ? [['script', { type: 'application/ld+json' }, homeData(description)]] : []),
         ];
     },
     sitemap: { hostname: `${SITE}${base}` },

@@ -1,4 +1,4 @@
-# Features vs other libraries
+# sqlane vs BullMQ, pg-boss, Graphile Worker and other queues: features
 
 sqlane and seven other job queues for Node.js, as a user of their public API sees them. Rows marked 🔬 were verified
 by running the same scenario against each library ([method](../bench/compare/README.md#checks)); the others come from
