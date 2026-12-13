@@ -6,11 +6,14 @@
 //   The domain is a setting of the repository (Pages), not a CNAME file: a deploy from a workflow ignores that file.
 // - Each page of each major names its page in the newest major as canonical, or itself when the newest has none, so
 //   search engines rank the newest docs, not an older major's copy of the same page.
-// Usage: node scripts/build_site.js [--working-tree] (`pnpm site:build`)
+// Usage: node scripts/build_site.js [--working-tree | --newest-from-head] (`pnpm site:build`)
 // --working-tree builds this checkout, uncommitted changes included, as its own major instead of the tags: the check of
 // a pull request. It also checks the relative links of the pages (the links of the Markdown), and that each anchor of
 // docs/check/anchors.txt still exists, which the tags are not held to. To write the docs, `pnpm docs:dev` serves this
 // checkout's docs with live reload.
+// --newest-from-head builds the newest major from this checkout's commit, and the others from their tags: a deploy of
+// main's docs before their release ("Run workflow" in docs.yml, source main). The newest is checked as with
+// --working-tree.
 import { execFileSync } from 'node:child_process';
 import {
     copyFileSync,
@@ -97,6 +100,35 @@ export function newestTag(tags, major) {
 
             return y[0] - x[0] || y[1] - x[1] || y[2] - x[2];
         })[0];
+}
+
+/**
+ * @param {number[]} majors The listed majors, newest first.
+ * @param {string[]} tags The git tags.
+ * @param {{ major: number, ref: string }} [head] The checkout's major and commit, when it builds the newest major
+ *     (--newest-from-head).
+ * @returns {{ major: number, ref: string, head: boolean }[]} What each major is built from: its newest release tag, or
+ *     the checkout.
+ */
+export function buildSources(majors, tags, head) {
+    if (head && head.major !== majors[0]) {
+        throw new Error(`the checkout is major ${head.major}, not the newest of docs/versions.json (${majors[0]}): `
+            + 'list its major there, or build from the tags');
+    }
+
+    return majors.map((major) => {
+        if (major === head?.major) {
+            return { major, ref: head.ref, head: true };
+        }
+
+        const tag = newestTag(tags, major);
+
+        if (!tag) {
+            throw new Error(`no release tag v${major}.x.y: remove ${major} from docs/versions.json`);
+        }
+
+        return { major, ref: tag, head: false };
+    });
 }
 
 /** The links of the 404 page: paths in a major's docs, which every listed major has, and their text */
@@ -482,36 +514,44 @@ function writeMovedPages(latest) {
     }
 }
 
+/** @returns {{ major: number, ref: string }} The major of this checkout's package.json, and its commit. */
+function checkout() {
+    const { version } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+
+    return { major: Number(version.split('.')[0]), ref: run('git', ['rev-parse', 'HEAD']) };
+}
+
 function main() {
     const workingTree = process.argv.includes('--working-tree');
+    const newestFromHead = process.argv.includes('--newest-from-head');
     const majors = parseVersions(JSON.parse(readFileSync(join(ROOT, 'docs/versions.json'), 'utf8')));
+
+    if (workingTree && newestFromHead) {
+        throw new Error('--working-tree or --newest-from-head, not both');
+    }
 
     rmSync(OUT, { recursive: true, force: true });
     mkdirSync(OUT, { recursive: true });
 
     if (workingTree) {
-        const { version } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-        const major = Number(version.split('.')[0]);
-
-        buildMajor({ dir: ROOT, major, majors, ref: run('git', ['rev-parse', 'HEAD']), relative: true });
+        buildMajor({ dir: ROOT, majors, ...checkout(), relative: true });
     } else {
         const tags = run('git', ['tag', '--list', 'v*']).split('\n');
         const worktrees = mkdtempSync(join(tmpdir(), 'sqlane-site-'));
 
         try {
-            for (const major of majors) {
-                const tag = newestTag(tags, major);
-
-                if (!tag) {
-                    throw new Error(`no release tag v${major}.x.y: remove ${major} from docs/versions.json`);
+            for (const { major, ref, head } of buildSources(majors, tags, newestFromHead ? checkout() : undefined)) {
+                if (head) {
+                    buildMajor({ dir: ROOT, major, majors, ref, relative: true });
+                    continue;
                 }
 
                 const dir = join(worktrees, `v${major}`);
 
-                run('git', ['worktree', 'add', '--detach', '--quiet', dir, tag]);
+                run('git', ['worktree', 'add', '--detach', '--quiet', dir, ref]);
 
                 try {
-                    buildMajor({ dir, major, majors, ref: tag });
+                    buildMajor({ dir, major, majors, ref });
                 } finally {
                     run('git', ['worktree', 'remove', '--force', dir]);
                 }

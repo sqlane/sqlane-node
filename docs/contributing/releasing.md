@@ -50,7 +50,9 @@ The release workflow deploys [node.sqlane.com](https://node.sqlane.com) after ea
 (`.github/workflows/docs.yml`; "Run workflow" there deploys again). Each major in `docs/versions.json` is built from its
 newest release tag, at `/v<major>/`, and the version switcher lists those majors; a path without a listed major goes to
 the newest one. To publish the docs of a new major, or to stop publishing an old one, edit the list. A docs fix reaches
-the website with the next release.
+the website with the next release, or before it, without a changeset: "Run workflow" on `main` with source `main`
+builds the newest major from `main` (`node scripts/build_site.js --newest-from-head`). The site then describes `main`,
+which may hold changes that are not on npm yet.
 
 GitHub Pages: Settings → Pages, source "GitHub Actions" and custom domain `node.sqlane.com`, with HTTPS enforced. The
 organization verified `sqlane.com`, which covers its subdomains. DNS: `node.sqlane.com` is a `CNAME` to

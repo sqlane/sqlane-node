@@ -2,6 +2,7 @@ import { expect, test } from 'vitest';
 import { readFileSync } from 'node:fs';
 import {
     brokenLinks,
+    buildSources,
     missingAnchors,
     newestTag,
     notFoundPage,
@@ -26,6 +27,31 @@ test('the newest release tag of a major: prereleases and other majors do not cou
     expect(newestTag(tags, 12)).toBe('v12.10.0');
     expect(newestTag(tags, 1)).toBe('v1.2.0');
     expect(newestTag(tags, 11)).toBeUndefined();
+});
+
+test('build sources: each major from its newest release tag', () => {
+    expect(buildSources([12, 11], ['v12.1.0', 'v12.0.0', 'v11.4.2'])).toStrictEqual([
+        { major: 12, ref: 'v12.1.0', head: false },
+        { major: 11, ref: 'v11.4.2', head: false },
+    ]);
+});
+
+test('build sources: the newest major from the checkout, which needs no tag; the others from their tags', () => {
+    expect(buildSources([13, 12], ['v12.1.0'], { major: 13, ref: 'abc123' })).toStrictEqual([
+        { major: 13, ref: 'abc123', head: true },
+        { major: 12, ref: 'v12.1.0', head: false },
+    ]);
+});
+
+test('build sources: the checkout builds only the newest listed major', () => {
+    expect(() => buildSources([12, 11], ['v12.1.0', 'v11.4.2'], { major: 11, ref: 'abc123' })).toThrow(
+        'the checkout is major 11, not the newest of docs/versions.json (12)',
+    );
+    expect(() => buildSources([12], ['v12.1.0'], { major: 13, ref: 'abc123' })).toThrow('not the newest');
+});
+
+test('build sources: a listed major without a release tag', () => {
+    expect(() => buildSources([12, 11], ['v12.1.0'])).toThrow('no release tag v11.x.y');
 });
 
 test('broken links: a missing page or anchor of the build; other builds, files and sites are not checked', () => {
