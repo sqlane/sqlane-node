@@ -170,8 +170,9 @@ html:not(.dark) .sqlane-chart .dark-only {
 }
 
 /* The home page's hero: code in the right half (theme/index.js, snippets/hero.md), where the default theme centres an
-   image in a square. Below 960 px the code comes after the text, not above it. The selectors outweigh the default
-   theme's scoped ones. */
+   image in a square. The right half holds the code's 60 columns from 1280 px (516 px in 13 px code: from about 1224
+   px); below that the code comes after the text, not above it, and from 960 to 1279 px the default theme's row is
+   undone. The selectors outweigh the default theme's scoped ones, or match them and come later. */
 .VPHero .container .image {
     min-width: 0;
 }
@@ -186,16 +187,17 @@ html:not(.dark) .sqlane-chart .dark-only {
     display: none;
 }
 
+/* A flex item of the image container: without min-width 0 it stays as wide as its longest line, past its box */
 .sqlane-hero-code {
+    width: 100%;
+    min-width: 0;
     text-align: left;
 }
 
+/* The size as a variable: the default theme sets code's font-size from it, in a selector that outweighs one here */
 .sqlane-hero-code div[class*='language-'] {
     margin: 0;
-}
-
-.sqlane-hero-code pre code {
-    font-size: 13px;
+    --vp-code-font-size: 13px;
 }
 
 /* On a phone the hero's code is 60 columns in a 37-column box: it runs edge to edge, as the default theme's code blocks
@@ -204,21 +206,40 @@ html:not(.dark) .sqlane-chart .dark-only {
     .sqlane-hero-code div[class*='language-'] {
         margin: 0 -24px;
         border-radius: 0;
-    }
-
-    .sqlane-hero-code pre code {
-        font-size: 12px;
+        --vp-code-font-size: 12px;
     }
 }
 
-@media (max-width: 959px) {
+@media (max-width: 1279px) {
     .VPHero .container .image {
         order: 3;
         margin: 40px 0 0;
+        min-height: 0;
     }
 }
 
-@media (min-width: 960px) {
+@media (min-width: 960px) and (max-width: 1279px) {
+    .VPHero.has-image .container {
+        flex-direction: column;
+    }
+
+    .VPHero.has-image .container .main {
+        order: 2;
+        width: auto;
+        max-width: none;
+        text-align: center;
+    }
+
+    .VPHero.has-image .main :is(.name, .text, .tagline) {
+        margin: 0 auto;
+    }
+
+    .VPHero.has-image .main .actions {
+        justify-content: center;
+    }
+}
+
+@media (min-width: 1280px) {
     .VPHero.has-image .container .main {
         max-width: 50%;
     }
@@ -226,6 +247,26 @@ html:not(.dark) .sqlane-chart .dark-only {
     .VPHero .container .image {
         flex: 1 1 0;
         padding-left: 32px;
+    }
+}
+
+/* The navigation bar holds its links, search and the extra menu from 768 px, by the default theme; they take 782 px,
+   more than the bar has up to about 950 px, and up to about 1090 px where the sidebar takes 272 px of it. There the
+   search shows as an icon, as on a phone, and the bar leaves out Quick start: the first link of the sidebar, and on
+   the home page the hero's first button. Not the phone's menu: the default theme closes it on any resize from 768 px,
+   which a tablet's browser makes as it scrolls. */
+@media (min-width: 768px) and (max-width: 1099px) {
+    .VPNavBarSearch .DocSearch-Button {
+        width: auto;
+        background-color: transparent;
+    }
+
+    .VPNavBarSearch .DocSearch-Button :is(.DocSearch-Button-Placeholder, .DocSearch-Button-Keys) {
+        display: none;
+    }
+
+    .VPNavBarMenu .VPNavBarMenuLink[href$='/quick-start'] {
+        display: none;
     }
 }
 
