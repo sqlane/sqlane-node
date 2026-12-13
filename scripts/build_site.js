@@ -1,11 +1,12 @@
 // Builds the website node.sqlane.com into site/, which GitHub Pages serves (.github/workflows/docs.yml):
-// - /v<major>/: the docs of each major of docs/versions.json, built from its newest release tag with the VitePress of
-//   that tag (docs/.vitepress), so a page shows what that major does. A major is published as long as it is listed.
-// - /: a path without a listed major goes to the newest one, with its `#anchor`: /<page> and /latest/<page> are pages
-//   that send there (`/api` → `/v12/api`), one per page of the newest major, and 404.html sends the others (`/v9/api`).
-//   The domain is a setting of the repository (Pages), not a CNAME file: a deploy from a workflow ignores that file.
-// - Each page of each major names its page in the newest major as canonical, or itself when the newest has none, so
-//   search engines rank the newest docs, not an older major's copy of the same page.
+// - Each major of docs/versions.json is built from its newest release tag with the VitePress of that tag
+//   (docs/.vitepress), so a page shows what that major does. A major is published as long as it is listed.
+// - /: the newest major, at URLs that stay when the next major comes out (`/api`), so search engines keep their
+//   ranking. /v<newest>/<page> and /latest/<page> are pages that send there, with the `#anchor`, and 404.html sends
+//   the other paths of an unlisted major (`/v9/api` → `/api`).
+// - /v<major>/: each older major. Each of its pages names the same page of the newest major as canonical, or itself
+//   when the newest has none, so search engines rank the newest docs, not an older major's copy of the same page.
+// The domain is a setting of the repository (Pages), not a CNAME file: a deploy from a workflow ignores that file.
 // Usage: node scripts/build_site.js [--working-tree | --newest-from-head] (`pnpm site:build`)
 // --working-tree builds this checkout, uncommitted changes included, as its own major instead of the tags: the check of
 // a pull request. It also checks the relative links of the pages (the links of the Markdown), and that each anchor of
@@ -22,6 +23,7 @@ import {
     mkdtempSync,
     readdirSync,
     readFileSync,
+    renameSync,
     rmSync,
     writeFileSync,
 } from 'node:fs';
@@ -131,6 +133,15 @@ export function buildSources(majors, tags, head) {
     });
 }
 
+/**
+ * @param {number} major A listed major.
+ * @param {number[]} majors The listed majors, newest first.
+ * @returns {string} The path of its docs: `/` for the newest, `/v11/` for an older one.
+ */
+export function baseOf(major, majors) {
+    return major === majors[0] ? '/' : `/v${major}/`;
+}
+
 /** The links of the 404 page: paths in a major's docs, which every listed major has, and their text */
 const NOT_FOUND_LINKS = [
     ['', 'Docs home'],
@@ -141,13 +152,14 @@ const NOT_FOUND_LINKS = [
 /**
  * @param {number[]} majors The listed majors, newest first.
  * @returns {string} The 404.html of the root. GitHub Pages serves it for every missing path, of every major: a path
- * without a listed major goes to the same path in the newest one, and a missing page of a listed major links its home,
- * a few of its pages, and a new issue that names the missing path. It looks like the docs: their logo, their colours,
- * and the colour theme that the docs' toggle chose (VitePress keeps it in localStorage).
+ * of the newest or an unlisted major (`/v12/api`, `/v9/api`) goes to the same path at the root, the newest one's, and
+ * a missing page links the home of its major, a few of its pages, and a new issue that names the missing path. It
+ * looks like the docs: their logo, their colours, and the colour theme that the docs' toggle chose (VitePress keeps it
+ * in localStorage).
  */
 export function notFoundPage(majors) {
     const links = NOT_FOUND_LINKS
-        .map(([path, text]) => `<li><a data-path="${path}" href="/v${majors[0]}/${path}">${text}</a></li>`)
+        .map(([path, text]) => `<li><a data-path="${path}" href="/${path}">${text}</a></li>`)
         .join('\n');
 
     return `<!DOCTYPE html>
@@ -158,17 +170,17 @@ export function notFoundPage(majors) {
 <meta name="robots" content="noindex">
 <title>Page not found | sqlane</title>
 <link rel="icon" href="/favicon.ico" sizes="32x32">
-<link rel="icon" type="image/svg+xml" href="/v${majors[0]}/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <script>
 (() => {
     const majors = ${JSON.stringify(majors)};
     const { pathname, search, hash } = window.location;
     const match = /^\\/v(\\d+)(\\/.*)?$/u.exec(pathname);
 
-    if (match && majors.includes(Number(match[1]))) {
+    if (match && majors.includes(Number(match[1])) && Number(match[1]) !== majors[0]) {
         window.sqlaneHome = '/v' + match[1] + '/';
-    } else {
-        window.location.replace('/v' + majors[0] + (match ? match[2] ?? '/' : pathname) + search + hash);
+    } else if (match) {
+        window.location.replace((match[2] ?? '/') + search + hash);
     }
 
     let theme = 'auto';
@@ -207,9 +219,9 @@ ul li:first-child a { border-color: #405e7f; background: #405e7f; color: #ffffff
 </head>
 <body>
 <header>
-<a data-path="" href="/v${majors[0]}/" aria-label="sqlane docs home">
-<img class="light-only" src="/v${majors[0]}/logo_light.svg" alt="sqlane">
-<img class="dark-only" src="/v${majors[0]}/logo_dark.svg" alt="sqlane">
+<a data-path="" href="/" aria-label="sqlane docs home">
+<img class="light-only" src="/logo_light.svg" alt="sqlane">
+<img class="dark-only" src="/logo_dark.svg" alt="sqlane">
 </a>
 </header>
 <main>
@@ -236,7 +248,7 @@ document.getElementById('report').href += '?title=' + encodeURIComponent('Broken
 }
 
 /**
- * @param {string} target A path of the site, such as `/v12/api` or `/v12/`, or a URL of another site.
+ * @param {string} target A path of the site, such as `/api` or `/`, or a URL of another site.
  * @returns {string} A page that sends its visitor to the target, with the query and the `#anchor` of its own URL. A
  * meta refresh alone would drop the anchor; it stays as the fallback without JavaScript.
  */
@@ -277,7 +289,7 @@ export function withCanonical(html, url) {
 
 /**
  * @param {Map<string, string>} pages The HTML of each page of a build, by its path in the build (`api.html`).
- * @param {string} base The path of the build, such as `/v12/`.
+ * @param {string} base The path of the build, such as `/` or `/v11/`.
  * @param {{ relative?: boolean }} [options] relative: also check the relative links (`./api#sqlaneenqueue`,
  * `../design`), which are the links of the Markdown. VitePress checks that their Markdown file exists, but not that
  * the URL it writes leads there: `features_vs_other_libs.md` became `./features_vs_other_libs`, a 404, as the page is
@@ -394,7 +406,8 @@ function readPages(dir, prefix = '') {
 }
 
 /**
- * Builds the docs of one checkout into site/v<major>/.
+ * Builds the docs of one checkout into site/v<major>/, at its path on the site (baseOf): the newest major's moves to
+ * the root after all the builds (promoteNewest), as VitePress empties the folder it builds into.
  *
  * @param {{ dir: string, major: number, majors: number[], ref: string, relative?: boolean }} build relative: also
  *     check the relative links (brokenLinks) and the anchors of the keep-list (missingAnchors)
@@ -409,18 +422,19 @@ function buildMajor({ dir, major, majors, ref, relative = false }) {
     run('pnpm', ['install', '--frozen-lockfile'], { cwd: docs });
 
     const out = join(OUT, `v${major}`);
+    const base = baseOf(major, majors);
 
     run('pnpm', ['exec', 'vitepress', 'build', '--outDir', out], {
         cwd: docs,
         env: {
-            SQLANE_DOCS_BASE: `/v${major}/`,
+            SQLANE_DOCS_BASE: base,
             SQLANE_DOCS_VERSIONS: JSON.stringify(majors),
             SQLANE_DOCS_REF: ref,
         },
     });
 
     const pages = readPages(out);
-    const broken = brokenLinks(pages, `/v${major}/`, { relative });
+    const broken = brokenLinks(pages, base, { relative });
 
     if (broken.length > 0) {
         throw new Error(`v${major} (${ref}): ${broken.length} broken links:\n${broken.join('\n')}`);
@@ -437,28 +451,42 @@ function buildMajor({ dir, major, majors, ref, relative = false }) {
 }
 
 /**
- * Writes /<page> and /latest/<page> for each page of the newest major: pages that send there, with the `#anchor`. The
- * README and the JSDoc link `node.sqlane.com/api#sqlaneenqueue`: such a path answers 200 and lands on its heading,
- * where the 404 page would answer 404 first. Nothing is written when the newest major was not built (--working-tree
- * of another major).
+ * Moves the newest major's build from site/v<newest>/ to the root, where its base (`/`) puts it.
  *
  * @param {number} latest The newest listed major.
+ * @returns {string[]} Its pages (`api.html`), or none when it was not built (--working-tree of another major).
  */
-function writeRedirects(latest) {
+function promoteNewest(latest) {
     const dir = join(OUT, `v${latest}`);
 
     if (!existsSync(dir)) {
-        return;
+        return [];
     }
 
-    for (const page of readPages(dir).keys()) {
-        if (page === '404.html') {
-            continue;
-        }
+    const pages = [...readPages(dir).keys()].filter(page => page !== '404.html');
 
-        const html = redirectPage(`/v${latest}/${routeOf(page)}`);
+    for (const entry of readdirSync(dir)) {
+        renameSync(join(dir, entry), join(OUT, entry));
+    }
 
-        for (const file of [...(page === 'index.html' ? [] : [page]), `latest/${page}`]) {
+    rmSync(dir, { recursive: true });
+
+    return pages;
+}
+
+/**
+ * Writes /v<newest>/<page> and /latest/<page> for each page of the newest major: pages that send to /<page>, with the
+ * `#anchor`. Links and search results from before the newest major moved to the root keep working, and so does a
+ * version switcher of an older major, which links `/v<newest>/<page>`.
+ *
+ * @param {number} latest The newest listed major.
+ * @param {string[]} pages Its pages (`api.html`).
+ */
+function writeRedirects(latest, pages) {
+    for (const page of pages) {
+        const html = redirectPage(`/${routeOf(page)}`);
+
+        for (const file of [`v${latest}/${page}`, `latest/${page}`]) {
             mkdirSync(dirname(join(OUT, file)), { recursive: true });
             writeFileSync(join(OUT, file), html);
         }
@@ -468,7 +496,7 @@ function writeRedirects(latest) {
 /**
  * Gives each page of each built major its canonical URL: the same page in the newest major, or itself when the newest
  * major has no such page. An older major is built from its tag, whose config cannot know a newer major, so the
- * canonical is set here, after all the builds.
+ * canonical is set here, after all the builds and before the newest moves to the root.
  *
  * @param {number[]} majors The listed majors, the newest first.
  */
@@ -489,21 +517,23 @@ function writeCanonicals(majors) {
             }
 
             const target = newestPages.has(page) ? majors[0] : major;
+            const url = `https://${DOMAIN}${baseOf(target, majors)}${routeOf(page)}`;
 
-            writeFileSync(join(dir, page), withCanonical(html, `https://${DOMAIN}/v${target}/${routeOf(page)}`));
+            writeFileSync(join(dir, page), withCanonical(html, url));
         }
     }
 }
 
 /**
  * Writes /<page>, /latest/<page> and /v<newest>/<page> for each page of MOVED_PAGES that the newest major does not
- * have: pages that send to its new home. A tag built before the page moved still has the page, which stays.
+ * have: pages that send to its new home. A tag built before the page moved still has the page, which stays. Call it
+ * once the newest major is at the root.
  *
  * @param {number} latest The newest listed major.
  */
 function writeMovedPages(latest) {
     for (const [page, target] of Object.entries(MOVED_PAGES)) {
-        if (existsSync(join(OUT, `v${latest}`, `${page}.html`))) {
+        if (existsSync(join(OUT, `${page}.html`))) {
             continue;
         }
 
@@ -561,12 +591,11 @@ function main() {
         }
     }
 
-    writeFileSync(join(OUT, 'index.html'), redirectPage(`/v${majors[0]}/`));
-    writeFileSync(join(OUT, '404.html'), notFoundPage(majors));
     writeCanonicals(majors);
-    writeRedirects(majors[0]);
+    writeRedirects(majors[0], promoteNewest(majors[0]));
     writeMovedPages(majors[0]);
-    writeFileSync(join(OUT, 'robots.txt'), `Sitemap: https://${DOMAIN}/v${majors[0]}/sitemap.xml\n`);
+    writeFileSync(join(OUT, '404.html'), notFoundPage(majors));
+    writeFileSync(join(OUT, 'robots.txt'), `Sitemap: https://${DOMAIN}/sitemap.xml\n`);
     // Browsers ask for /favicon.ico, at the root, whatever a page links. From this checkout: older tags lack it.
     copyFileSync(join(ROOT, 'docs/public/favicon.ico'), join(OUT, 'favicon.ico'));
 }
