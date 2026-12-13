@@ -4,7 +4,7 @@ import { PgDriver } from '@riverqueue/driver-pg';
 import { createMigrator } from '@riverqueue/migrate';
 import { Pool } from 'pg';
 import { Client, cron, defineJob, periodicJob, Workers } from 'riverqueue';
-import { queryRows, scheduleKeys, UnsupportedError } from './common.mjs';
+import { namesOnly, queryRows, scheduleKeys, UnsupportedError } from './common.mjs';
 
 const { version } = JSON.parse(readFileSync(new URL('../node_modules/riverqueue/package.json', import.meta.url), 'utf8'));
 
@@ -19,13 +19,19 @@ export const adapter = {
             .map(row => [row.key, row.scheduled_at.toISOString()]),
     }),
     async open({
-        url, names, handler, concurrency = 4, stall = false, pollIntervalMs = 500, role, schedules,
+        url, names, handler, concurrency = 4, nameConcurrency, stall = false, pollIntervalMs = 500, role, schedules,
     }) {
         /** @type {string[]} */
         const notes = [];
+        /** @type {string[]} */
+        const limits = [];
 
         if (Object.values(names).some(spec => spec.exclusive)) {
             throw new UnsupportedError('no exclusion of jobs by resource (concurrency limits by argument are River Pro, Go only)');
+        }
+
+        if (nameConcurrency) {
+            namesOnly({ names, stall, schedules });
         }
 
         // No idle timeout: a closed connection takes its CPU counters with it
@@ -73,13 +79,20 @@ export const adapter = {
                     schedule: cron(schedules.cron, { timeZone: 'UTC' }),
                 }))
             : [];
+        // nameConcurrency: a queue per kind, with its `maxWorkers`; no cap across the queues of a client
+        const queues = nameConcurrency
+            ? Object.fromEntries(Object.keys(names).map(name => [
+                    name, { maxWorkers: nameConcurrency, pollInterval: { milliseconds: pollIntervalMs } },
+                ]))
+            : { default: { maxWorkers: concurrency, pollInterval: { milliseconds: pollIntervalMs } } };
+
+        if (nameConcurrency) {
+            limits.push(`a queue per kind, \`maxWorkers: ${nameConcurrency}\` each; no cap across the queues of a `
+                + `client: ${Object.keys(names).length * nameConcurrency} slots`);
+        }
+
         const workerOptions = {
-            queues: {
-                default: {
-                    maxWorkers: concurrency,
-                    pollInterval: { milliseconds: pollIntervalMs },
-                },
-            },
+            queues,
             workers,
             ...periodicJobs.length && { periodicJobs },
         };
@@ -102,9 +115,11 @@ export const adapter = {
 
         return {
             notes,
+            limits,
             enqueue: async (name, payload, { delayMs, priority, client: tx } = {}) => {
                 await client.insert(definitions.get(name), payload, {
                     maxAttempts: names[name].maxAttempts ?? 1,
+                    ...nameConcurrency && { queue: name },
                     ...delayMs && { delay: { milliseconds: delayMs } },
                     // 1 is the highest
                     ...priority && { priority: priority === 'high' ? 1 : 4 },
@@ -112,7 +127,7 @@ export const adapter = {
                 });
             },
             enqueueMany: async (name, payloads) => {
-                const options = { maxAttempts: names[name].maxAttempts ?? 1 };
+                const options = { maxAttempts: names[name].maxAttempts ?? 1, ...nameConcurrency && { queue: name } };
 
                 await client.insertMany(payloads.map(args => ({ job: definitions.get(name), args, options })));
             },

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # The published runs on Linux, in the container of bench/compare/linux.dockerfile (the repository mounted at /work):
 #
-#   vs-other-libs
+#   vs-other-libs [<args>…]
 #       The comparison (bench/compare): the checks, the jobs, the throughput and the schedules, with a delay of 0.5 ms
 #       each way on the container's loopback (netem): a round trip between a client and its database costs about 1 ms,
-#       as over a network.
+#       as over a network. With args, only `pnpm bench:vs-other-libs <args>`, such as
+#       `bench/run_linux.sh vs-other-libs --only perf --parallel 9`.
 #   regression [<args>…]
 #       The A/B regression run (`pnpm bench:regression <args>`, bench/regression/ab.mjs), without a delay: it measures
 #       instructions and statements, not latencies. The published numbers:
@@ -28,9 +29,14 @@ userns=()
 
 case "$mode" in
     vs-other-libs)
+        shift
         delay="${DELAY:-0.5ms}"
         commands='pnpm bench:vs-other-libs --parallel 9
             pnpm bench:vs-other-libs --only cron --parallel 9'
+
+        if [ $# -gt 0 ]; then
+            commands="pnpm bench:vs-other-libs$(printf ' %q' "$@")"
+        fi
         ;;
     regression)
         shift
@@ -42,7 +48,7 @@ case "$mode" in
         fi
         ;;
     *)
-        echo "usage: $0 vs-other-libs | regression [<args of pnpm bench:regression>…]" >&2
+        echo "usage: $0 vs-other-libs [<args of pnpm bench:vs-other-libs>…] | regression [<args of pnpm bench:regression>…]" >&2
         exit 64
         ;;
 esac
@@ -56,7 +62,9 @@ started=$(date +%s)
 
 # The inner commands expand in the container
 # shellcheck disable=SC2016
-"$engine" run --rm --user 0 --cap-add NET_ADMIN --cap-add PERFMON "${userns[@]}" --shm-size=2g \
+# No cap on processes (podman's default: 2048): BullMQ's idle worker on PostgreSQL holds 2000 connections, a
+# backend process each
+"$engine" run --rm --user 0 --cap-add NET_ADMIN --cap-add PERFMON "${userns[@]}" --shm-size=2g --pids-limit=-1 \
     --ulimit nofile=65536:65536 -e CI=1 -e DELAY="$delay" -e COMMANDS="$commands" -v "$repo":/work \
     sqlane-bench:linux bash -c '
     set -euo pipefail

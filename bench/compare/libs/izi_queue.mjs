@@ -1,10 +1,10 @@
 // Izi Queue: one queue, a worker per job name, on PostgreSQL (a pg pool) or MySQL (a mysql2 pool); MariaDB is not
 // supported (no SKIP LOCKED, says its README). Its insert takes the caller's pg client or mysql2 connection (`tx`).
 //
-// Settings: `pollInterval: 100 ms` (default 1 s), a public option of its config: a queue fetches up to its free slots
-// once per poll, so with the default it starts at most `concurrency` jobs a second when they queue up; as River's
-// `fetchCooldown`. On PostgreSQL an insert also NOTIFYs the workers, but only from a started IziQueue: the producer
-// starts one without queues, as an app that inserts would.
+// Settings: its default `pollInterval` of 1 s in every run, the steady load, idle and the throughput alike: a queue
+// fetches up to its free slots once per poll, so it starts at most `concurrency` jobs a second when they queue up. A
+// shorter poll would raise its throughput and its idle cost together. On PostgreSQL an insert also NOTIFYs the workers,
+// but only from a started IziQueue: the producer starts one without queues, as an app that inserts would.
 //
 // Schedules: its CronPlugin in each worker, with a crontab entry per schedule. Only the leader (a lease in
 // `izi_peers`) evaluates a minute, and each insert is unique on (entry, minute) over every state. Its `interval: 1 s`
@@ -15,7 +15,7 @@ import {
 } from 'izi-queue';
 import { createPool } from 'mysql2/promise';
 import { Pool } from 'pg';
-import { queryRows, scheduleKeys, UnsupportedError } from './common.mjs';
+import { namesOnly, queryRows, scheduleKeys, UnsupportedError } from './common.mjs';
 
 /** Its logs go nowhere: the checks report the outcome */
 const SILENT = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
@@ -36,12 +36,24 @@ export const adapter = {
             .filter(([, meta]) => meta.cron)
             .map(([args, meta]) => [args.s, new Date(Date.parse(meta.cronMinute)).toISOString()]),
     }),
-    async open({ url, names, handler, concurrency = 4, stall = false, role, schedules }) {
+    async open({ url, names, handler, concurrency = 4, nameConcurrency, stall = false, role, schedules }) {
         /** @type {string[]} */
         const notes = [];
+        /** @type {string[]} */
+        const limits = [];
+
+        // nameConcurrency: a queue per worker, with its limit; no cap across the queues, and each polls on its own
+        if (nameConcurrency) {
+            limits.push(`a queue per worker, limit ${nameConcurrency} each; no cap across the queues: `
+                + `${Object.keys(names).length * nameConcurrency} slots`);
+        }
 
         if (Object.values(names).some(spec => spec.exclusive)) {
             throw new UnsupportedError('no exclusion of jobs by resource');
+        }
+
+        if (nameConcurrency) {
+            namesOnly({ names, stall, schedules });
         }
 
         const mysql = url.startsWith('mysql:');
@@ -61,14 +73,21 @@ export const adapter = {
             ...stall ? [new LifelinePlugin({ interval: 1000, rescueAfter: 10 })] : [],
             ...crontab.length ? [new CronPlugin({ interval: 1000, crontab })] : [],
         ];
+        /** @type {Record<string, number>} A producer runs no jobs: no queue */
+        let queues = {};
+
+        if (role !== 'producer') {
+            queues = nameConcurrency
+                ? Object.fromEntries(Object.keys(names).map(name => [name, nameConcurrency]))
+                : { default: concurrency };
+        }
+
         const queue = new IziQueue({
             database: mysqlPool
                 ? createMySQLAdapter(mysqlPool, SILENT)
                 : createPostgresAdapter(/** @type {Pool} */ (pgPool), SILENT),
             logger: SILENT,
-            // A producer runs no jobs: no queue
-            queues: role === 'producer' ? {} : { default: concurrency },
-            pollInterval: 100,
+            queues,
             // A dead node is presumed after 4 missed heartbeats, 60 s at least
             ...stall && { heartbeatInterval: 1000 },
             plugins,
@@ -89,6 +108,7 @@ export const adapter = {
 
                 return WorkerResults.ok();
             }, {
+                ...nameConcurrency && { queue: name },
                 maxAttempts: spec.maxAttempts ?? 1,
                 // Seconds
                 ...backoffMs !== undefined && { backoff: () => backoffMs / 1000 },
@@ -110,8 +130,10 @@ export const adapter = {
 
         return {
             notes,
+            limits,
             enqueue: async (name, payload, { delayMs, priority, client } = {}) => {
                 await queue.insert(name, {
+                    ...nameConcurrency && { queue: name },
                     args: payload,
                     maxAttempts: names[name].maxAttempts ?? 1,
                     ...delayMs && { scheduledAt: new Date(Date.now() + delayMs) },
@@ -123,7 +145,9 @@ export const adapter = {
             enqueueMany: async (name, payloads) => {
                 const maxAttempts = names[name].maxAttempts ?? 1;
 
-                await queue.insertAll(name, payloads.map(args => ({ args, maxAttempts })));
+                await queue.insertAll(name, payloads.map(args => ({
+                    args, maxAttempts, ...nameConcurrency && { queue: name },
+                })));
             },
             start: async () => {
                 await queue.start();

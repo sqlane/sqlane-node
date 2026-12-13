@@ -277,9 +277,14 @@ const POLLING = {
  * @type {Record<string, (names: number) => string>}
  */
 const IDLE_CAUSES = {
-    'pg-boss': names => `gives each of the ${names} names a queue of its own, with its own \`work()\` poll, where `
-        + 'the others poll their names together',
-    'izi-queue': () => 'polls every 100 ms, set for throughput (default 1 s)',
+    'pg-boss': () => 'runs its 100 slots as 100 workers on its one queue (`localConcurrency`), each polling on its own',
+    'river': names => `gives each of the ${names} kinds a queue of its own, each with its own poll`,
+    'graphile-worker': names => `gives each of the ${names} tasks a runner of its own, with its own LISTEN connection `
+        + 'and poll: 2000 connections',
+    'bullmq': names => `gives each of the ${names} names a worker of its own, with its own LISTEN connection and `
+        + 'poll: 2000 connections',
+    'izi-queue': names => `gives each of the ${names} workers a queue of its own, each polling every 1 s (its `
+        + 'default)',
 };
 
 /**
@@ -287,7 +292,7 @@ const IDLE_CAUSES = {
  * @type {Record<string, string>}
  */
 const THROUGHPUT_CAUSES = {
-    'izi-queue': 'fetches at most its free slots per poll, every 100 ms',
+    'izi-queue': 'fetches at most its free slots per poll, every 1 s (its default)',
 };
 
 /** The note of the charts with a `*` track */
@@ -395,11 +400,11 @@ function sum(values) {
 
 /**
  * @param {number} n millions
- * @returns {string} 1 decimal, 2 below 0.1, none from 100
+ * @returns {string} 1 decimal, 2 below 0.1, none from 100, with a comma from 1000: 3,560
  */
 function fixed(n) {
     if (n >= 100) {
-        return n.toFixed(0);
+        return Math.round(n).toLocaleString('en-US');
     }
 
     return n.toFixed(n < 0.1 ? 2 : 1);
@@ -667,11 +672,26 @@ function svg(chart, theme) {
         out.push(`<text ${label}>${escape(bar.track.label)}</text>`);
 
         let x = X0;
+        // The bar's total so far: a segment ends at the end of the axis, however far the total goes past it
+        let total = 0;
 
         for (const [j, v] of bar.parts.entries()) {
-            const last = j === bar.parts.length - 1;
-            const w = scale(v);
-            const cut = v > end;
+            const more = bar.parts.slice(j + 1).some(part => part > 0);
+            // Past the end, or at it with more to come
+            const cut = total + v > end || (total + v === end && more);
+            const w = cut ? scale(end) - scale(total) : scale(v);
+            const last = !more || cut;
+
+            total += v;
+
+            // A segment of 0 draws nothing; one that starts at the end, after a cut, neither
+            if (w <= 0) {
+                if (cut) {
+                    break;
+                }
+
+                continue;
+            }
 
             // A 2px gap between stacked segments
             out.push(barShape({ x, y, w: last ? w : Math.max(w - 2, 1), color: color(j), round: last && !cut }));
@@ -684,6 +704,8 @@ function svg(chart, theme) {
 
                     out.push(`<path d="${at}" stroke="${c.page}" stroke-width="2.5"/>`);
                 }
+
+                break;
             }
         }
 
@@ -738,6 +760,7 @@ const jobsTrip = roundTrip(compare.machines.perf);
 const cronTrip = roundTrip(compare.machines.cron);
 const throughputTrip = roundTrip(compare.machines.throughput);
 const mega = (/** @type {number} */ n) => n / 1e6;
+const kilo = (/** @type {number} */ n) => n / 1e3;
 
 /**
  * @param {string} workload
@@ -804,14 +827,26 @@ const statementsChart = {
 /** @type {Chart} */
 const idleChart = {
     name: 'perf_idle',
-    title: 'Database instructions per second, idle',
+    title: 'CPU instructions per second, idle',
     subtitle: `${pg}, 1000 names, no jobs.`,
+    legend: ['Worker', 'Producer', 'Database'],
     unit: 'M/s',
-    alt: 'Database instructions per second while idle with 1000 names on PostgreSQL',
+    alt: 'Worker, producer and database instructions per second while idle with 1000 names on PostgreSQL',
     bars: barsOf('idle', (_, row) => {
-        const perSecond = mega(row.db.instructions) / row.seconds;
+        // A library whose names share the worker's slots: no run, no bar
+        if (row.disqualified) {
+            return { parts: [], value: 'disqualified: one name can take every slot', alt: 'disqualified' };
+        }
 
-        return { parts: [perSecond], value: `${fixed(perSecond)} M/s`, alt: `${fixed(perSecond)} M/s` };
+        // On Redis, the database is Redis and the PostgreSQL of the business table
+        const parts = [row.worker, row.producer, row.db].map(p => mega(p.instructions) / row.seconds);
+        const total = fixed(sum(parts));
+
+        return {
+            parts,
+            value: `${total} M/s`,
+            alt: `${total} M/s: worker ${fixed(parts[0])}, producer ${fixed(parts[1])}, database ${fixed(parts[2])}`,
+        };
     }),
 };
 
@@ -989,8 +1024,9 @@ function totals(chart) {
 
     return {
         sqlane: /** @type {number} */ (total('sqlane/postgres')),
+        // A bar without parts has no number: a disqualified run
         others: chart.bars
-            .filter(bar => bar.track.dialect === 'postgres' && bar.track.id !== 'sqlane')
+            .filter(bar => bar.track.dialect === 'postgres' && bar.track.id !== 'sqlane' && bar.parts.length)
             .map(bar => sum(bar.parts)),
         redis: total('bullmq/redis'),
     };
@@ -1034,21 +1070,34 @@ function statementsText() {
 function idleText() {
     const { sqlane, others, redis } = totals(idleChart);
     const above = ascending(others.filter(value => value >= sqlane));
-    // Those whose database works less than sqlane's: named, not given as a ratio below 1×
+    // Those that work less than sqlane: named, not given as a ratio below 1×
     const below = idleChart.bars
-        .filter(({ track, parts }) => track.dialect === 'postgres' && track.id !== 'sqlane' && sum(parts) < sqlane)
+        .filter(({ track, parts }) => (
+            track.dialect === 'postgres' && track.id !== 'sqlane' && parts.length && sum(parts) < sqlane
+        ))
         .map(({ track, parts }) => `${track.name} (${fixed(sum(parts))} M)`);
-    let text = `sqlane's database uses ${fixed(sqlane)} M instructions per second; the other libraries' `
+    const [sqlaneWorker, sqlaneProducer, sqlaneDb] = /** @type {Bar} */ (barsBy(idleChart).get('sqlane/postgres')).parts;
+    let text = `sqlane's worker, producer and database use ${fixed(sqlane)} M instructions per second together (worker `
+        + `${fixed(sqlaneWorker)} M, producer ${fixed(sqlaneProducer)} M, database ${fixed(sqlaneDb)} M); the other `
+        + 'libraries\' '
         + `${range(above.map(fixed), ' M')} (${range(above.map(value => times(value / sqlane)))}×)`;
 
     text += below.length ? `, except ${and(below)}, which ${below.length > 1 ? 'use' : 'uses'} less.` : '.';
 
     if (redis !== undefined) {
-        text += ` BullMQ on Redis: ${fixed(redis)} M.`;
+        text += ` BullMQ on Redis: ${fixed(redis)} M, its worker, producer and Redis.`;
+    }
+
+    const out = disqualifiedIdle();
+
+    if (out.length) {
+        text += ` Disqualified, as one name's jobs can take every slot: `
+            + `${and(out.map(({ track, reason }) => `${track.name} (${reason})`))}. So 100 long jobs of one name would `
+            + 'keep the short jobs of all the others waiting.';
     }
 
     const causes = idleChart.bars.flatMap(({ track, parts }) => {
-        const cause = track.dialect === 'postgres' ? IDLE_CAUSES[track.id] : undefined;
+        const cause = track.dialect === 'postgres' && parts.length ? IDLE_CAUSES[track.id] : undefined;
         const row = /** @type {Row} */ (runOf(track, 'idle'));
 
         return cause ? [`${track.name} (${fixed(sum(parts))} M) ${cause(row.names)}`] : [];
@@ -1059,6 +1108,40 @@ function idleText() {
     }
 
     return text;
+}
+
+/**
+ * The connections that each process holds while idle: a table, as the footprint's of the steady load.
+ * @returns {string}
+ */
+function idleConnections() {
+    const rows = TRACKS.flatMap((track) => {
+        const row = runOf(track, 'idle');
+
+        if (!row || row.disqualified) {
+            return [];
+        }
+
+        // On Redis: its connections to Redis
+        const unit = (/** @type {number | undefined} */ n) => (n === undefined
+            ? '—'
+            : `${n.toLocaleString('en-US')}${track.dialect === 'redis' ? ' to Redis' : ''}`);
+
+        return [[track.name, unit(row.workerConnections), unit(row.producerConnections)]];
+    });
+
+    return table([['Library', 'Idle worker connections', 'Idle producer connections'], ...rows]);
+}
+
+/**
+ * @returns {{ track: Track, reason: string }[]} the tracks out of the idle run: their names share the worker's slots
+ */
+function disqualifiedIdle() {
+    return TRACKS.flatMap((track) => {
+        const reason = runOf(track, 'idle')?.disqualified;
+
+        return reason ? [{ track, reason }] : [];
+    });
 }
 
 /**
@@ -1350,6 +1433,126 @@ function footprint() {
 }
 
 /**
+ * @param {Row} row
+ * @param {string[]} roles
+ * @returns {number} the bytes that the processes sent to the lane's servers and received from them
+ */
+const networkBytes = (row, roles) => sum(roles.map(role => (row[`${role}SentBytes`] ?? 0)
+    + (row[`${role}ReceivedBytes`] ?? 0)));
+
+/**
+ * @param {Row} row
+ * @returns {number | null} the bytes of the write log: the WAL, and on Redis the append-only file too; null when
+ *     Redis rewrote its file in the window
+ */
+const logBytes = row => (row.aofBytes === null ? null : row.walBytes + (row.aofBytes ?? 0));
+
+/**
+ * @param {number | null | undefined} n
+ * @param {(n: number) => string} [format]
+ * @returns {string} n formatted, or a dash without it
+ */
+const cellOf = (n, format = fixed) => (typeof n === 'number' && Number.isFinite(n) ? format(n) : '—');
+/** @type {(n: number) => string} whole bytes, with a comma */
+const wholeBytes = n => Math.round(n).toLocaleString('en-US');
+/** @type {(n: number) => string} kB per second in Mbit/s */
+const mbits = n => (n * 8 / 1000).toFixed(1);
+
+/**
+ * The network and the disk of each library: per job at the steady load, per waiting job of the throughput's backlog,
+ * and per second idle with 1000 names. Two tables, and the ranges under them.
+ * @returns {string} empty before run.mjs measured them
+ */
+function networkAndDisk() {
+    const rows = TRACKS.flatMap((track) => {
+        const steady = runOf(track, 'steady');
+
+        return steady
+            ? [{ track, steady, idle: runOf(track, 'idle'), queued: runOf(track, 'throughput', { names: 1 }) }]
+            : [];
+    });
+
+    if (!rows.some(({ steady }) => has(steady, 'walBytes'))) {
+        return '';
+    }
+
+    const perJob = rows.map(({ track, steady, queued }) => {
+        const jobs = steady.completed;
+        const log = has(steady, 'walBytes') ? logBytes(steady) : null;
+
+        return {
+            track,
+            network: has(steady, 'workerSentBytes') ? kilo(networkBytes(steady, ['worker', 'producer'])) / jobs : null,
+            log: log === null ? null : kilo(log) / jobs,
+            dead: has(steady, 'rowChanges') ? steady.rowChanges / jobs : null,
+            storage: queued && has(queued, 'queueBytes') ? queued.queueBytes / queued.backlog : null,
+        };
+    });
+    const idle = rows.map(({ track, idle: row }) => {
+        const log = row && has(row, 'walBytes') ? logBytes(row) : null;
+
+        return {
+            track,
+            row,
+            network: row && has(row, 'workerSentBytes')
+                ? kilo(networkBytes(row, ['worker', 'producer'])) / row.seconds
+                : null,
+            log: row && log !== null ? kilo(log) / row.seconds : null,
+        };
+    });
+    const steadyTable = table([
+        ['Library', 'Network per job (kB)', 'Write log per job (kB)', 'Dead rows per job', 'Storage per waiting job (B)'],
+        ...perJob.map(({ track, network, log, dead, storage }) => [
+            track.name, cellOf(network), cellOf(log), cellOf(dead, n => n.toFixed(1)),
+            `${cellOf(storage, wholeBytes)}${track.dialect === 'redis' && storage !== null ? ' of memory' : ''}`,
+        ]),
+    ]);
+    const idleTable = table([
+        ['Library', 'Idle network (kB/s)', 'Idle write log (kB/s)'],
+        ...idle.map(({ track, row, network, log }) => (row?.disqualified
+            ? [track.name, 'disqualified', '']
+            : [track.name, cellOf(network), cellOf(log)])),
+    ]);
+    const sqlane = perJob.find(({ track }) => track.id === 'sqlane');
+    const others = perJob.filter(({ track }) => track.id !== 'sqlane');
+    /**
+     * @param {'network' | 'log' | 'dead' | 'storage'} field
+     * @param {(n: number) => string} format
+     * @returns {string} the range of the other libraries
+     */
+    const spanOf = (field, format) => range(ascending(/** @type {number[]} */ (others.map(entry => entry[field])
+        .filter(n => typeof n === 'number' && Number.isFinite(n)))).map(format));
+    const parts = [];
+
+    if (sqlane?.network !== null && sqlane?.network !== undefined) {
+        parts.push(`Per job, sqlane's worker and producer exchange ${fixed(sqlane.network)} kB with the database, the `
+            + `other libraries' ${spanOf('network', fixed)} kB`);
+    }
+
+    if (sqlane?.log !== null && sqlane?.log !== undefined) {
+        parts.push(`sqlane writes ${fixed(sqlane.log)} kB to the write log, the others ${spanOf('log', fixed)} kB`);
+    }
+
+    if (sqlane?.dead !== null && sqlane?.dead !== undefined) {
+        parts.push(`sqlane leaves ${sqlane.dead.toFixed(1)} dead rows, the others on PostgreSQL `
+            + `${spanOf('dead', n => n.toFixed(1))}`);
+    }
+
+    const loudest = idle.filter(entry => entry.network !== null).toSorted((a, b) => /** @type {number} */ (b.network)
+        - /** @type {number} */ (a.network))[0];
+    const idleSqlane = idle.find(({ track }) => track.id === 'sqlane');
+    let text = parts.length ? `${parts.join('; ')}.` : '';
+
+    if (loudest && idleSqlane?.network !== null && idleSqlane?.network !== undefined) {
+        text += ` Idle with 1000 names, ${loudest.track.name}'s processes exchange ${mbits(
+            /** @type {number} */ (loudest.network),
+        )} Mbit/s with their database, sqlane's ${fixed(idleSqlane.network)} kB/s.`;
+    }
+
+    return [steadyTable, idleTable, ...text ? [wrap(text.trim())] : []].join('\n\n');
+}
+
+/**
  * @param {number[]} values
  * @returns {number} how far apart they are: (largest − smallest) / smallest; 0 for fewer than 2
  */
@@ -1443,8 +1646,9 @@ function runsText() {
             ['in instructions per job', widest('steady', sample => (
                 sampleInstructions(sample, ['worker', 'producer', 'db']) / sample.completed
             ), spread)],
+            // The worker, the producer and the database, as the idle chart counts them
             ['in idle instructions per second', widest('idle', (sample, row) => (
-                sample.db / (sample.seconds ?? row.seconds)
+                sampleInstructions(sample, ['worker', 'producer', 'db']) / (sample.seconds ?? row.seconds)
             ), spread)],
         );
     }
@@ -1619,6 +1823,11 @@ function backends() {
  * @returns {string} "a–b", lowest first
  */
 const spanOf = (values, format) => range(ascending(values).map(format));
+/**
+ * @param {number} n
+ * @returns {string} n with a thousands separator
+ */
+const thousands = n => n.toLocaleString('en-US');
 
 /**
  * @param {{ others: number[], redis: number | undefined }} totals of a chart
@@ -1647,17 +1856,28 @@ function readme() {
     const rows = [
         ['CPU instructions per job', `**${fixed(cpu.sqlane)} M**`, `${spanOf(withRedis(cpu), fixed)} M`],
         ['SQL statements per job ¹', `**${statements.sqlane.toFixed(1)}**`, spanOf(statements.others, n => n.toFixed(1))],
-        ['Idle database CPU, 1000 names', `**${fixed(idle.sqlane)} M/s**`, `${spanOf(withRedis(idle), fixed)} M/s`],
+        [
+            `Idle CPU, all processes, 1000 names${disqualifiedIdle().length ? ' ²' : ''}`,
+            `**${fixed(idle.sqlane)} M/s**`,
+            `${spanOf(withRedis(idle), fixed)} M/s`,
+        ],
         [
             'Enqueue to handler start, p50 / p99',
             `**${sqlaneSteady.latencyP50Ms} / ${sqlaneSteady.latencyP99Ms} ms**`,
-            `${spanOf(p50s, String)} / ${spanOf(p99s, String)} ms`,
+            `${spanOf(p50s, thousands)} / ${spanOf(p99s, thousands)} ms`,
         ],
     ];
     const notes = [
         `${pg}, ${jobsTrip}, empty handlers. Lower is better${throughputChart ? ', except jobs per second' : ''}.`,
         '¹ The queues on PostgreSQL. BullMQ on Redis runs Redis commands, not SQL.',
     ];
+    const out = disqualifiedIdle();
+
+    if (out.length) {
+        notes.push(`² Each name runs at most 4 jobs at once, so one name's long jobs never hold the others' slots. `
+            + `${and(out.map(({ track }) => track.name))} cannot limit a name, so ${out.length > 1 ? 'they are' : 'it is'} `
+            + 'left out.');
+    }
 
     if (throughputChart) {
         const throughput = throughputChart.bars.map(({ track }) => ({
@@ -1668,14 +1888,16 @@ function readme() {
         const otherRates = throughput.filter(({ track }) => track.id !== 'sqlane').map(({ row }) => row.jobsPerSecond);
         const drained = throughput.filter(({ row }) => row.drained).map(({ track }) => track.name);
 
+        const mark = out.length ? '³' : '²';
+
         rows.push([
-            `Jobs per second, one worker with 8 slots${drained.length ? ' ²' : ''}`,
+            `Jobs per second, one worker with 8 slots${drained.length ? ` ${mark}` : ''}`,
             `**${rate(sqlane.jobsPerSecond)}**`,
             spanOf(otherRates, rate),
         ]);
 
         if (drained.length) {
-            notes.push(`² The backlog of ${backlog.toLocaleString('en-US')} jobs ran out before the end of the run `
+            notes.push(`${mark} The backlog of ${backlog.toLocaleString('en-US')} jobs ran out before the end of the run `
                 + `for ${and(drained)}, so ${drained.length > 1 ? 'their rates are lower bounds' : 'its rate is a lower bound'}.`);
         }
     }
@@ -1775,13 +1997,14 @@ changed += Number(fill(PERF_DOC, {
     conditions: conditions(),
     cpu: section(cpuChart, cpuText()),
     statements: section(statementsChart, statementsText()),
-    idle: section(idleChart, idleText()),
+    idle: `${section(idleChart, idleText())}\n\n${idleConnections()}`,
     latency: section(latencyChart, latencyText()),
     // Empty without throughput rows
     throughput: throughputChart ? section(throughputChart, throughputText(throughputChart)) : '',
     // Empty without the enqueue's times, the connections and the memory (results.json before they were measured)
     enqueue: enqueueChart ? section(enqueueChart, enqueueText(enqueueChart)) : '',
     footprint: footprint(),
+    network_and_disk: networkAndDisk(),
     schedules: section(cronChart, schedulesText()),
     backends: backends(),
 }));

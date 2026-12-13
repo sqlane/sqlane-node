@@ -2,11 +2,17 @@
 /* oxlint-disable no-await-in-loop -- queues and workers are created one after the other */
 import { readFileSync } from 'node:fs';
 import { PgBoss } from 'pg-boss';
-import { queryRows, scheduleKeys } from './common.mjs';
+import { namesOnly, queryRows, scheduleKeys } from './common.mjs';
 
 const { version } = JSON.parse(readFileSync(new URL('../node_modules/pg-boss/package.json', import.meta.url), 'utf8'));
 /** All the job names of an exclusion check share it: pg-boss groups jobs within a queue */
 const SHARED_QUEUE = 'shared';
+/**
+ * With `nameConcurrency` (the idle workload), all the names share it, a group per name: `localGroupConcurrency` limits
+ * each name and `localConcurrency` the process, its two options for this. A queue per name has no cap across its
+ * workers, and each of its `localConcurrency` units polls on its own
+ */
+const NAMES_QUEUE = 'names';
 
 /**
  * @param {string} slot pg-boss's slot: UTC wall time, `YYYY-MM-DD HH:MM:SS`
@@ -54,7 +60,7 @@ export const adapter = {
         return { jobs: jobs.map(row => [row.key, null]), filed, forwarded, forwardedAt };
     },
     async open({
-        url, names, handler, concurrency = 4, stall = false, pollIntervalMs = 500, role, schedules,
+        url, names, handler, concurrency = 4, nameConcurrency, stall = false, pollIntervalMs = 500, role, schedules,
     }) {
         /** @type {string[]} */
         const notes = [];
@@ -63,6 +69,10 @@ export const adapter = {
         // pg-boss passes its options to pg.Pool: no idle timeout, as the other adapters (CPU counters of closed
         // connections are lost)
         const poolOptions = { idleTimeoutMillis: 0 };
+        if (nameConcurrency) {
+            namesOnly({ names, stall, schedules });
+        }
+
         const boss = new PgBoss({
             connectionString: url,
             max: 5,
@@ -85,7 +95,13 @@ export const adapter = {
          * @param {string} name
          * @returns {string}
          */
-        const queueOf = name => (exclusive ? SHARED_QUEUE : name);
+        const queueOf = (name) => {
+            if (exclusive) {
+                return SHARED_QUEUE;
+            }
+
+            return nameConcurrency ? NAMES_QUEUE : name;
+        };
 
         const createQueues = role === undefined || role === 'setup';
 
@@ -94,8 +110,17 @@ export const adapter = {
             await boss.createQueue(SHARED_QUEUE, { notify: true });
         }
 
+        if (nameConcurrency) {
+            limits.push(`one queue, a group per job name: \`localGroupConcurrency: ${nameConcurrency}\`, `
+                + `\`localConcurrency: ${concurrency}\``);
+
+            if (createQueues) {
+                await boss.createQueue(NAMES_QUEUE, { notify: true });
+            }
+        }
+
         for (const [name, spec] of Object.entries(names)) {
-            if (exclusive || !createQueues) {
+            if (exclusive || nameConcurrency || !createQueues) {
                 continue;
             }
 
@@ -125,12 +150,13 @@ export const adapter = {
 
         /** @type {string[]} */
         const workers = [];
-        const queueNames = exclusive ? [SHARED_QUEUE] : Object.keys(names);
+        const queueNames = [...new Set(Object.keys(names).map(queueOf))];
         // A worker per queue: the process concurrency shared among them, at least 1 each
         const localConcurrency = Math.max(1, Math.floor(concurrency / queueNames.length));
         // Throughput: a fetch takes up to `concurrency` jobs, and a full batch fetches again at once (defaults:
-        // `batchSize: 1`, `burstWhenBatchFull: false`: a worker takes one job, then waits for the next poll or NOTIFY)
-        const batch = { batchSize: concurrency, burstWhenBatchFull: true };
+        // `batchSize: 1`, `burstWhenBatchFull: false`: a worker takes one job, then waits for the next poll or NOTIFY).
+        // A group per name: a job at a time per unit, so that one name's slow job never holds the others' slots
+        const batch = nameConcurrency ? {} : { batchSize: concurrency, burstWhenBatchFull: true };
 
         return {
             notes,
@@ -146,13 +172,17 @@ export const adapter = {
                     ...delayMs && { startAfter: delayMs / 1000 },
                     ...priority && { priority: priority === 'high' ? 10 : 0 },
                     ...groupId && { group: { id: groupId } },
+                    ...nameConcurrency && { group: { id: name } },
                     // The caller's transaction: pg-boss runs its INSERT through this
                     ...client && { db: { executeSql: (text, values) => client.query(text, values) } },
                 });
             },
             // One INSERT of all the jobs, with the queue's options
             enqueueMany: async (name, payloads) => {
-                await boss.insert(queueOf(name), payloads.map(payload => ({ data: { ...payload, name } })));
+                await boss.insert(queueOf(name), payloads.map(payload => ({
+                    data: { ...payload, name },
+                    ...nameConcurrency && { group: { id: name } },
+                })));
             },
             start: async () => {
                 for (const queue of queueNames) {
@@ -161,6 +191,7 @@ export const adapter = {
                         pollingIntervalSeconds: pollIntervalMs / 1000,
                         notifyPollingIntervalSeconds: pollIntervalMs / 1000,
                         ...exclusive && { groupConcurrency: 1 },
+                        ...nameConcurrency && { localGroupConcurrency: nameConcurrency },
                         ...batch,
                     }, async (jobs) => {
                         // A scheduled job's data is the schedule's: no name

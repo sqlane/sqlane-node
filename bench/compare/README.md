@@ -66,6 +66,11 @@ others). The counters come from `bench/lib/proc_usage.py` (`proc_pid_rusage`). N
 latencies are those of a bare loopback. Good for comparing two versions of sqlane on one machine; the documents don't
 use these numbers.
 
+BullMQ on PostgreSQL's idle run holds about 3000 connections: a process each on the server, and 2000 sockets in its
+worker. macOS's defaults are lower: raise the open files (`ulimit -n 10000`) and the processes per user
+(`sudo sysctl kern.maxproc=10000 kern.maxprocperuid=8000`) in the shell that runs it, or leave that library out
+(`--libs`).
+
 The libraries are installed apart from sqlane, from this directory's `package.json` and lockfile: the script installs
 them. sqlane runs from this checkout. The root type check skips this directory, which has its own dependencies:
 `pnpm --dir bench/compare install && pnpm exec tsc -p bench/compare` checks it.
@@ -129,9 +134,9 @@ Oxen Queue: not compared (it pins mysql2 3.16.3, which has a known high-severity
 
 - **Setup.** 1000 job names, as each library models them: sqlane lanes, pg-boss queues (a `work()` each), Graphile
   Worker tasks, River kinds in one queue, BullMQ job names in one queue, Sidequest job classes (`sidequest_jobs.mjs`),
-  Boring Node Queue job classes (`Locator.register`), Izi Queue workers. A worker process with 8 slots, empty
-  handlers, and each library's wakes: LISTEN/NOTIFY with a poll of 5 s as a fallback where the library has them. A
-  library that only polls keeps its default poll.
+  Boring Node Queue job classes (`Locator.register`), Izi Queue workers. A worker process with 8 slots (idle: see
+  below), empty handlers, and each library's wakes: LISTEN/NOTIFY with a poll of 5 s as a fallback where the library
+  has them. A library that only polls keeps its default poll.
 - **Settings.** Each adapter uses the settings that its library's documentation offers for throughput, and says in a
   comment which, why and the default. pg-boss: `batchSize` of the 8 slots and `burstWhenBatchFull`, so a full fetch
   fetches again at once instead of after the next poll (defaults 1 and off). River: `fetchCooldown` of 1 ms, its
@@ -143,7 +148,20 @@ Oxen Queue: not compared (it pins mysql2 3.16.3, which has a known high-severity
   table. 9 of 10 jobs go to 10 hot names. 5 s warm-up, 60 s window. A library whose enqueue cannot take the caller's
   transaction (`transactional: false` in its adapter) enqueues after the `COMMIT`, on its own connection: not atomic,
   and its rows say so. `keptUp`: the worker ran at least 95% of the window's jobs.
-- **Idle.** 1000 job names, no jobs, a 60 s window.
+- **Idle.** 1000 job names, no jobs, a 60 s window. The names must not block each other: with 100 one-hour jobs of
+  one name, the short jobs of the others still start. So the worker runs at most 4 jobs of a name at once, and at most
+  100 in the process (`nameConcurrency` and `concurrency` in `libs/common.mjs`), as an app with many kinds of jobs
+  sets them. Each adapter maps this as its library allows, and its row's `limits` say how:
+    - **Both limits:** sqlane (a local concurrency limit per lane, `localMaxConcurrency`), pg-boss (one queue, a group
+      per name: `localGroupConcurrency`, `localConcurrency`), Sidequest (a queue per name, `maxConcurrentJobs`).
+    - **No cap across the names:** BullMQ (a queue and a worker per name), Graphile Worker (a runner per name, with
+      only its task), River (a queue per kind, `maxWorkers`), Izi Queue (a queue per worker, with its limit): 4000
+      slots.
+    - **Disqualified:** a library without a limit per name (`sharedSlots` in its adapter): Boring Node Queue (the
+      worker's `concurrency`, and one worker per process). Its idle row has the reason, `disqualified`, and no numbers.
+    - BullMQ on PostgreSQL: each worker holds a LISTEN connection and a pool, of 1 here, the least that BullMQ allows (5
+      in the other runs), and the producer a pool of 1 per queue: 3000 connections. Graphile Worker: each runner a
+      pool of 2, one for its LISTEN: 2000. The servers allow 4000 (`max_connections`).
 - **Two phases.** Phase A, for instructions and statements: the tracks at once (in batches of `--parallel`), one
   workload at a time (steady, then idle), their windows started together; instructions barely depend on the load of
   the machine. Phase B, for times: one track at a time, the steady load, for the latency (enqueue to handler start, p50
@@ -181,6 +199,21 @@ Oxen Queue: not compared (it pins mysql2 3.16.3, which has a known high-severity
   transaction; after the `COMMIT`, on the library's own connection, for the others. With a 1 ms round trip, about
   the enqueue's round trips. The documents take phase B's rows (one library at a time): the time depends on the load
   of the machine.
+- **Network.** `workerSentBytes`, `workerReceivedBytes`, `producerSentBytes`, `producerReceivedBytes`: the bytes of
+  each process's TCP connections to the lane's servers in the window, from tcp_info's `bytes_sent` and
+  `bytes_received` (`ss -tie`), TCP's payload without its headers; the producer's business transactions included (on
+  Redis, its connections to the business table's PostgreSQL too). A connection that closes in the window takes its
+  bytes with it, as a process its counters. Linux only.
+- **Write log.** `walBytes`: how far the window moved the server's WAL insert position, every database of the server
+  and autovacuum included (on Redis, the business table's PostgreSQL); `aofBytes`: how much Redis's append-only file
+  grew, null when Redis rewrote it in the window. Before each window, `run.mjs` analyzes and freezes the system catalogs
+  (`settleCatalogs()`): else autovacuum's work on them after the window's `CHECKPOINT` writes about 260 KB a minute
+  of full pages to the WAL. About 50 KB stay in the first window of a new server; the median of the repeats leaves
+  them out.
+- **Dead rows.** `rowChanges`: the rows that the queue's tables updated or deleted in the window
+  (`pg_stat_user_tables`, the business table left out), each an old row version for vacuum. PostgreSQL's statistics:
+  a busy backend reports its changes at most once a second, an idle one up to 10 s later; at the steady load, both
+  readings of a window miss about as many. Not counted in the throughput, whose window ends as the backlog drains.
 
 ### Throughput
 
@@ -196,6 +229,9 @@ completes per second while they wait for it.
   `insertMany`, BullMQ `addBulk`, Boring Node Queue `dispatchMany`, Izi Queue `insertAll`. Sidequest has none: single
   enqueues, 50 at a time. Not in a caller's transaction, so enqueueing after the `COMMIT` changes nothing here. The row
   keeps how long it took (`fillSeconds`) and how (`bulk`), outside the window.
+- **Storage.** `queueBytes`: what the backlog took. The setup writes `filling` once it has migrated, and waits for
+  `run.mjs`'s `fill` before it enqueues; `run.mjs` reads the storage at both points: on PostgreSQL the database's files
+  (`pg_database_size`), on Redis its memory (`used_memory`).
 - **Worker.** One worker process with 8 slots, empty handlers, and the settings of the jobs (above).
 - **Window.** From the worker's first completion, 20 s, or until the backlog is empty: then `drained` is true, and the
   rate is a lower bound. `jobsPerSecond` is `completed` (the jobs after the first) over `seconds` (to the end of the

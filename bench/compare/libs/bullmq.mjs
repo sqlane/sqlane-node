@@ -10,7 +10,7 @@
 import { readFileSync } from 'node:fs';
 import { createPostgresBackend, Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
-import { queryRows, scheduleKeys, UnsupportedError } from './common.mjs';
+import { namesOnly, queryRows, scheduleKeys, UnsupportedError } from './common.mjs';
 
 const { version } = JSON.parse(readFileSync(new URL('../node_modules/bullmq/package.json', import.meta.url), 'utf8'));
 const QUEUE = 'bench';
@@ -44,9 +44,11 @@ export const adapter = {
                 .map(([, key, slot]) => [key, new Date(Number(slot)).toISOString()]),
         };
     },
-    async open({ url, names, handler, concurrency = 4, stall = false, role, schedules }) {
+    async open({ url, names, handler, concurrency = 4, nameConcurrency, stall = false, role, schedules }) {
         /** @type {string[]} */
         const notes = [];
+        /** @type {string[]} */
+        const limits = [];
 
         for (const spec of Object.values(names)) {
             if (spec.exclusive) {
@@ -67,6 +69,25 @@ export const adapter = {
             // No idle timeout: a closed connection takes its CPU counters with it
             // (see docs/contributing/benchmarks.md, pitfall 5)
             : { connection: { connectionString: url, max: 5, idleTimeoutMillis: 0, migrate: true } };
+        // nameConcurrency: a worker's `concurrency` covers all the names of its queue, and a concurrency per group is
+        // BullMQ Pro, so each name gets a queue and a worker of its own. Each opens its own connections (on Redis: a
+        // worker one for commands and one that blocks for the next job, a queue one). No cap across the workers of a
+        // process: its slots are the names times nameConcurrency
+        // On PostgreSQL, a pool of 1 per queue and worker, the least that BullMQ allows: each worker also holds a
+        // LISTEN connection of its own, so 1000 names take 2000 connections (with the pools of 5 of the other runs,
+        // more than 2500). The first queue or worker of a process migrates, the others open after it with
+        // `migrate: false`: each migration is a transaction behind one advisory lock (dist/cjs/postgres/migrator.js,
+        // runMigrations), and 1000 of them at once hold 1000 connections in it, one after the other
+        if (nameConcurrency) {
+            namesOnly({ names, stall, schedules });
+
+            return openQueuePerName({
+                redis,
+                options: redis ? options : { connection: { ...options.connection, max: 1 } },
+                names, handler, nameConcurrency, role, limits, notes,
+            });
+        }
+
         const queue = redis ? new Queue(QUEUE, options) : new Queue(QUEUE, options, createPostgresBackend);
         /** @type {import('bullmq').Processor} */
         // A job of a scheduler: its slot in `prevMillis`
@@ -139,3 +160,79 @@ export const adapter = {
         };
     },
 };
+
+/**
+ * A queue and a worker per name, each worker with `concurrency` nameConcurrency: how BullMQ runs each name on its own.
+ * The worker process creates the workers; the setup and the producer the queues; a process without a role both.
+ * @param {{ redis: boolean, options: any, names: Record<string, import('./common.mjs').JobSpec>,
+ *     handler: import('./common.mjs').OpenOptions['handler'], nameConcurrency: number,
+ *     role: import('./common.mjs').OpenOptions['role'], limits: string[], notes: string[] }} params
+ * @returns {Promise<import('./common.mjs').Queue>}
+ */
+async function openQueuePerName({ redis, options, names, handler, nameConcurrency, role, limits, notes }) {
+    const worker = role === undefined || role === 'worker';
+    const enqueues = role !== 'worker';
+    /** @type {Map<string, Queue<any, any, string, any, any, string, any, any>>} */
+    const queues = new Map();
+    /** @type {Worker<any, any, string, any, any, any>[]} */
+    const workers = [];
+
+    // PostgreSQL: the options of all but the first, which migrates
+    const migrated = redis ? options : { connection: { ...options.connection, migrate: false } };
+
+    for (const [index, name] of Object.keys(names).entries()) {
+        const optionsOf = index === 0 ? options : migrated;
+
+        if (worker) {
+            /** @type {import('bullmq').Processor} */
+            const processor = job => handler(name, job.data);
+            const workerOptions = { ...optionsOf, concurrency: nameConcurrency, autorun: false };
+            const each = redis
+                ? new Worker(name, processor, workerOptions)
+                : new Worker(name, processor, workerOptions, createPostgresBackend);
+
+            each.on('error', () => {});
+            workers.push(each);
+        }
+
+        if (enqueues) {
+            queues.set(name, redis ? new Queue(name, optionsOf) : new Queue(name, optionsOf, createPostgresBackend));
+        }
+
+        // The first migrates before the others open
+        if (index === 0 && !redis) {
+            await Promise.all([...queues.values(), ...workers].map(each => each.waitUntilReady()));
+        }
+    }
+
+    await Promise.all([...queues.values(), ...workers].map(each => each.waitUntilReady()));
+    limits.push(`a queue and a worker per name, \`concurrency: ${nameConcurrency}\` each; no cap across the `
+        + `workers of a process: ${Object.keys(names).length * nameConcurrency} slots`
+        + `${redis ? '' : '; a pool of 1 per worker, and its LISTEN connection'}`);
+
+    return {
+        notes,
+        limits,
+        enqueue: async (name, payload, { delayMs, priority } = {}) => {
+            if (delayMs || priority) {
+                throw new UnsupportedError('nameConcurrency maps the names alone, not a delay or a priority');
+            }
+
+            const queue = /** @type {Queue<any, any, string, any, any, string, any, any>} */ (queues.get(name));
+
+            await queue.add(name, payload, { attempts: names[name].maxAttempts ?? 1 });
+        },
+        start: async () => {
+            // Each resolves when its worker stops
+            for (const each of workers) {
+                void each.run();
+            }
+        },
+        stop: async () => {
+            await Promise.all([
+                ...workers.map(each => each.close(true)),
+                ...[...queues.values()].map(each => each.close()),
+            ]);
+        },
+    };
+}

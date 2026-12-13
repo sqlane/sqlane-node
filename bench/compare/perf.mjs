@@ -15,7 +15,7 @@
 // With `--schedules`, the worker (one of several: `--index`) runs the schedules of the first job name, notes the
 // slot and the start of each scheduled job, and on SIGUSR2 writes them to `<out>/worker-<index>.json` and exits.
 /* oxlint-disable no-await-in-loop -- a fixture, and a producer: one step after the other */
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -39,6 +39,9 @@ const { values: args } = parseArgs({
         'cron': { type: 'string', default: '* * * * *' },
         'index': { type: 'string', default: '0' },
         'backlog': { type: 'string', default: '0' },
+        // The slots of the worker; and of each name, 0: no limit per name (libs/common.mjs, `nameConcurrency`)
+        'concurrency': { type: 'string', default: '8' },
+        'name-concurrency': { type: 'string', default: '0' },
     },
 });
 const url = String(args.url);
@@ -49,11 +52,19 @@ const names = Array.from({ length: Number(args.names) }, (_, index) => `job_${St
 const { adapter } = await import(`./libs/${String(args.library).replaceAll('-', '_')}.mjs`);
 /** Each library's own wakes run, plus a poll of 5 s */
 const POLL_INTERVAL_MS = 5000;
-/** The worker and the producer outlive the window: run.mjs reads their counters at its end */
-const LINGER_MS = 3000;
-const CONCURRENCY = 8;
+/**
+ * The worker and the producer outlive the window: run.mjs reads their counters at its end, then writes `stop`. At most
+ * this long after its own window, a process stops anyway: a run.mjs that failed in the window writes none
+ */
+const STOP_TIMEOUT_MS = 120_000;
+const CONCURRENCY = Number(args.concurrency);
+const NAME_CONCURRENCY = Number(args['name-concurrency']);
 /** The worker reads its RSS this often in the window, for the peak: a few µs a reading */
 const RSS_INTERVAL_MS = 200;
+/** How often a ready worker looks for run.mjs's `go` */
+const GO_POLL_MS = 20;
+/** run.mjs: a wait for one of its files ends when it is gone */
+const PARENT = process.ppid;
 const MB = 2 ** 20;
 /** The backlog of the throughput: in batches of the library's bulk enqueue, or single enqueues this many at once */
 const FILL_BATCH = 1000;
@@ -107,6 +118,7 @@ const queue = await adapter.open({
     dialect: args.dialect,
     names: Object.fromEntries(names.map(name => [name, {}])),
     concurrency: CONCURRENCY,
+    ...NAME_CONCURRENCY && { nameConcurrency: NAME_CONCURRENCY },
     pollIntervalMs: POLL_INTERVAL_MS,
     role,
     ...scheduleCount && { schedules: { count: scheduleCount, cron: String(args.cron), index: Number(args.index) } },
@@ -157,6 +169,11 @@ if (role === 'setup') {
     }
 
     if (backlog) {
+        // run.mjs reads the queue's storage before the backlog, then writes `fill`
+        writeFileSync(join(String(args.out), 'filling'), '');
+
+        await untilParentWrites('fill');
+
         await fill();
     }
 
@@ -200,6 +217,11 @@ if (role === 'setup') {
     await queue.start();
     // run.mjs starts the producer and the window once the worker is ready
     writeFileSync(join(String(args.out), 'ready'), '');
+
+    // and says when: the windows of a phase start together, after the slowest worker is ready, so this one counts its
+    // warm-up and window from then, not from its own ready
+    await untilParentWrites('go');
+
     await sleep(warmupMs);
 
     const before = completed;
@@ -213,13 +235,26 @@ if (role === 'setup') {
     inWindow = false;
     clearInterval(rss);
     write({
+        // How the adapter mapped the settings, where its library differs: `nameConcurrency` of the idle workload
+        ...queue.limits?.length && { limits: queue.limits },
         completed: completed - before,
         latencyP50Ms: percentile(latencies, 0.5),
         latencyP99Ms: percentile(latencies, 0.99),
         // The most of the readings in the window, and at its ends
         workerPeakRssMB: Math.max(peakRss, process.memoryUsage.rss()) / MB,
     });
-    await sleep(LINGER_MS);
+    await untilParentWrites('stop', STOP_TIMEOUT_MS);
+    await queue.stop();
+} else if (Number(args.rate) === 0) {
+    // The idle producer: the library's enqueue side for the names, open through the window, with no jobs to send
+    writeFileSync(join(String(args.out), 'producer_ready'), '');
+
+    // run.mjs starts the windows of a phase together (see the worker)
+    await untilParentWrites('go');
+
+    await sleep((Number(args.warmup) + Number(args.measure)) * 1000);
+    write({ enqueued: 0, businessConnections: 0 });
+    await untilParentWrites('stop', STOP_TIMEOUT_MS);
     await queue.stop();
 } else {
     // The producer: each job in a transaction with an INSERT into orders, at a steady rate
@@ -307,7 +342,7 @@ if (role === 'setup') {
         // The connections of the business transactions (PostgreSQL), not the library's: run.mjs leaves them out
         businessConnections: pgPool?.totalCount ?? 0,
     });
-    await sleep(LINGER_MS);
+    await untilParentWrites('stop', STOP_TIMEOUT_MS);
     await queue.stop();
     await pgPool?.end();
     await mysqlPool?.end();
@@ -338,6 +373,25 @@ async function fill() {
     }
 
     write({ enqueued: backlog, fillSeconds: (performance.now() - startedAt) / 1000, bulk: Boolean(queue.enqueueMany) });
+}
+
+/**
+ * Waits for a file of run.mjs in the output directory. Exits when run.mjs is gone: its child would wait for ever.
+ * @param {string} name
+ * @param {number} [timeoutMs] then returns without it
+ * @returns {Promise<void>}
+ */
+async function untilParentWrites(name, timeoutMs = Number.POSITIVE_INFINITY) {
+    const deadline = Date.now() + timeoutMs;
+
+    while (!existsSync(join(String(args.out), name)) && Date.now() < deadline) {
+        if (process.ppid !== PARENT) {
+            // oxlint-disable-next-line unicorn/no-process-exit -- a script whose parent is gone
+            process.exit(1);
+        }
+
+        await sleep(GO_POLL_MS);
+    }
 }
 
 // The libraries can leave timers and sockets behind

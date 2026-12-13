@@ -175,8 +175,19 @@ const CONCURRENCY = 8;
 const FIRST_JOB_TIMEOUT_MS = 60_000;
 /** The workloads of a lane in phase A, one after the other */
 const JOB_WORKLOADS = /** @type {const} */ ([['steady', NAMES], ['idle', NAMES]]);
-/** The PostgreSQL servers' max_connections: the checks run the libraries in parallel on one */
-const PG_CONNECTIONS = 500;
+/**
+ * The worker of the idle workload: each name runs its jobs on its own, at most IDLE_NAME_CONCURRENCY at once, and at
+ * most IDLE_CONCURRENCY in the process, as an app with many kinds of jobs sets them. Each adapter maps it as its
+ * library allows (`nameConcurrency`, libs/common.mjs).
+ */
+const IDLE_CONCURRENCY = 100;
+const IDLE_NAME_CONCURRENCY = 4;
+/**
+ * The PostgreSQL servers' max_connections: the checks run the libraries in parallel on one, and BullMQ's idle processes
+ * on PostgreSQL hold 3 connections per name: the worker 2 (a worker per name, its pool of 1 and its LISTEN connection),
+ * the producer 1 (a queue per name, its pool of 1)
+ */
+const PG_CONNECTIONS = 4000;
 const tmp = mkdtempSync(join(tmpdir(), 'sqlane-compare-'));
 /** @type {(() => void)[]} */
 const cleanups = [];
@@ -284,6 +295,14 @@ async function postgresServer(port) {
 
     cleanups.push(() => server.kill());
 
+    // A new database is a copy of template1
+    for (const database of ['template1', 'postgres']) {
+        const url = new URL(server.url);
+
+        url.pathname = `/${database}`;
+        await settleCatalogs(String(url));
+    }
+
     return { url: server.url, pid: server.pid, stop: () => server.stop() };
 }
 
@@ -311,6 +330,34 @@ async function redisServer(port, businessPort) {
             await business.stop();
         },
     };
+}
+
+/**
+ * Analyzes, then vacuums and freezes, the system catalogs of a database, so that autovacuum finds little to do in them
+ * in a window: else it analyzes the catalogs that a new database or a migration changed, then vacuums the dead rows of
+ * that analysis, and after the window's CHECKPOINT each page it changes writes a full page to the WAL: about 260 KB a
+ * minute on an idle server. About 50 KB stay in the first window of a new server: autovacuum analyzes pg_statistic of
+ * template1 once. The queue's tables are left as they are.
+ * @param {string} url the database's
+ * @returns {Promise<void>}
+ */
+async function settleCatalogs(url) {
+    const client = new Client({ connectionString: url });
+
+    await client.connect();
+
+    try {
+        const { rows } = await client.query(`
+            SELECT format('%I.%I', n.nspname, c.relname) AS name
+            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'pg_catalog' AND c.relkind = 'r'`);
+        const catalogs = rows.map(row => row.name).join(', ');
+
+        await client.query(`ANALYZE ${catalogs}`);
+        await client.query(`VACUUM (FREEZE) ${catalogs}`);
+    } finally {
+        await client.end();
+    }
 }
 
 /**
@@ -456,18 +503,9 @@ async function connectionsOf(pid, port) {
         }
     }
 
-    /** @type {Set<string>} */
-    const inodes = new Set();
+    const inodes = await socketInodes(pid);
 
-    try {
-        for (const fd of await readdir(`/proc/${pid}/fd`)) {
-            const inode = /^socket:\[(\d+)\]$/u.exec(await readlink(`/proc/${pid}/fd/${fd}`).catch(() => ''))?.[1];
-
-            if (inode) {
-                inodes.add(inode);
-            }
-        }
-    } catch {
+    if (!inodes) {
         return 0;
     }
 
@@ -486,6 +524,237 @@ async function connectionsOf(pid, port) {
     }
 
     return count;
+}
+
+/**
+ * @param {number} pid
+ * @returns {Promise<Set<string> | null>} the inodes of the process's sockets (Linux: /proc/<pid>/fd); null for a
+ *     process that exited
+ */
+async function socketInodes(pid) {
+    /** @type {Set<string>} */
+    const inodes = new Set();
+
+    try {
+        for (const fd of await readdir(`/proc/${pid}/fd`)) {
+            const inode = /^socket:\[(\d+)\]$/u.exec(await readlink(`/proc/${pid}/fd/${fd}`).catch(() => ''))?.[1];
+
+            if (inode) {
+                inodes.add(inode);
+            }
+        }
+    } catch {
+        return null;
+    }
+
+    return inodes;
+}
+
+/** @typedef {{ sent: number, received: number }} Bytes */
+
+/**
+ * The bytes of each established TCP connection to the ports, by the inode of its socket: tcp_info's bytes_sent and
+ * bytes_received (`ss -tie`), TCP's payload without its headers. Linux.
+ * @param {number[]} ports
+ * @returns {Promise<Map<string, Bytes> | null>} null without ss
+ */
+async function tcpBytes(ports) {
+    const filter = ports.flatMap((port, index) => [...index ? ['or'] : [], 'dport', '=', `:${port}`]);
+    const { stdout } = await execFileAsync('ss', ['-tinHe', 'state', 'established', '(', ...filter, ')'], {
+        encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+    }).catch(() => ({ stdout: null }));
+
+    // No ss (iproute2): no network fields
+    if (stdout === null) {
+        return null;
+    }
+
+    /** @type {Map<string, Bytes>} */
+    const sockets = new Map();
+
+    // A socket per line, its tcp_info on the indented line after it
+    for (const entry of stdout.split(/\n(?!\s)/u)) {
+        const inode = /\bino:(\d+)/u.exec(entry)?.[1];
+
+        if (inode) {
+            sockets.set(inode, {
+                sent: Number(/\bbytes_sent:(\d+)/u.exec(entry)?.[1] ?? 0),
+                received: Number(/\bbytes_received:(\d+)/u.exec(entry)?.[1] ?? 0),
+            });
+        }
+    }
+
+    return sockets;
+}
+
+/**
+ * @param {Record<string, number | undefined>} pids a process per role
+ * @param {number[]} ports the servers'
+ * @returns {Promise<Record<string, Map<string, Bytes> | null> | null>} the bytes of each connection of each process to
+ *     the ports (tcpBytes()), null for a process that exited; null off Linux, or without ss
+ */
+async function networkReading(pids, ports) {
+    if (!LINUX) {
+        return null;
+    }
+
+    const roles = Object.keys(pids);
+    const [sockets, ...inodes] = await Promise.all([
+        tcpBytes(ports),
+        ...roles.map(role => (pids[role] ? socketInodes(/** @type {number} */ (pids[role])) : null)),
+    ]);
+
+    if (!sockets) {
+        return null;
+    }
+
+    /**
+     * @param {Set<string> | null} own a process's socket inodes
+     * @returns {Map<string, Bytes> | null} its connections to the ports; null for an exited process, not a reading of 0
+     */
+    const bytesOf = (own) => {
+        if (!own) {
+            return null;
+        }
+
+        return new Map([...own].flatMap((inode) => {
+            const bytes = sockets.get(inode);
+
+            return bytes ? [[inode, bytes]] : [];
+        }));
+    };
+
+    return Object.fromEntries(roles.map((role, index) => [role, bytesOf(inodes[index])]));
+}
+
+/**
+ * The bytes of a process's connections in a window: a connection opened in it counts from zero; one that closed in it
+ * is lost, as a process's counters (see docs/contributing/benchmarks.md, pitfall 5).
+ * @param {Record<string, Map<string, Bytes> | null> | null} before
+ * @param {Record<string, Map<string, Bytes> | null> | null} after
+ * @param {string} role
+ * @returns {Record<string, number>} `<role>SentBytes` and `<role>ReceivedBytes`; none off Linux
+ */
+function networkDelta(before, after, role) {
+    const first = before?.[role];
+    const last = after?.[role];
+
+    if (!first || !last) {
+        return {};
+    }
+
+    let sent = 0;
+    let received = 0;
+
+    for (const [inode, bytes] of last) {
+        sent += bytes.sent - (first.get(inode)?.sent ?? 0);
+        received += bytes.received - (first.get(inode)?.received ?? 0);
+    }
+
+    return { [`${role}SentBytes`]: sent, [`${role}ReceivedBytes`]: received };
+}
+
+/**
+ * @param {string} url
+ * @param {string} sql
+ * @param {unknown[]} [values]
+ * @returns {Promise<any>} the first column of the first row
+ */
+async function queryValue(url, sql, values = []) {
+    const client = new Client({ connectionString: url });
+
+    await client.connect();
+
+    try {
+        const { rows: [row] } = await client.query(sql, values);
+
+        return Object.values(row)[0];
+    } finally {
+        await client.end();
+    }
+}
+
+/**
+ * @param {string} url a Redis server's
+ * @param {string} section of INFO
+ * @returns {Promise<Record<string, string>>} its fields
+ */
+async function redisInfo(url, section) {
+    const { stdout } = await execFileAsync(join(REDIS_BIN, 'redis-cli'), ['-u', url, 'INFO', section], {
+        encoding: 'utf8',
+    });
+
+    return Object.fromEntries([...stdout.matchAll(/^(\w+):(.*?)\r?$/gmu)].map(match => [match[1], match[2]]));
+}
+
+/** @typedef {{ wal: number, aof?: { size: number, rewrites: string } }} WriteLog */
+
+/**
+ * The write log of a lane's servers: the WAL insert position of its PostgreSQL (of the business table, on a Redis
+ * lane), and the append-only file of its Redis.
+ * @param {string} sqlUrl
+ * @param {string | null} redisUrl
+ * @returns {Promise<WriteLog>}
+ */
+async function writeLogReading(sqlUrl, redisUrl) {
+    const [lsn, persistence] = await Promise.all([
+        queryValue(sqlUrl, 'SELECT pg_current_wal_insert_lsn()::text'),
+        redisUrl ? redisInfo(redisUrl, 'persistence') : null,
+    ]);
+    const [high, low] = String(lsn).split('/').map(part => Number.parseInt(part, 16));
+
+    return {
+        wal: (high * 2 ** 32) + low,
+        ...persistence && {
+            aof: {
+                size: Number(persistence.aof_current_size),
+                // A rewrite in the window, or one going on: its size is not what the window appended
+                rewrites: `${persistence.aof_rewrites}/${persistence.aof_rewrite_in_progress}`,
+            },
+        },
+    };
+}
+
+/**
+ * @param {WriteLog} before
+ * @param {WriteLog} after
+ * @returns {{ walBytes: number, aofBytes?: number | null }} the bytes the window wrote to the WAL, of every database
+ *     of the server and autovacuum included, and appended to Redis's file: null after a rewrite
+ */
+function writeLogDelta(before, after) {
+    return {
+        walBytes: after.wal - before.wal,
+        ...before.aof && after.aof && {
+            aofBytes: before.aof.rewrites === after.aof.rewrites && before.aof.rewrites.endsWith('/0')
+                ? after.aof.size - before.aof.size
+                : null,
+        },
+    };
+}
+
+/**
+ * The rows that the queue's tables updated or deleted: each leaves a dead row version for vacuum; the business table
+ * left out. PostgreSQL's statistics: a busy backend reports its counts at most once a second, an idle one up to 10 s
+ * later. At the steady load, both readings of a window miss about as many, and the difference holds; at the end of the
+ * throughput's backlog, the last second would be missing: that run does not count them.
+ * @param {string} databaseUrl
+ * @returns {Promise<number>}
+ */
+async function rowChanges(databaseUrl) {
+    return Number(await queryValue(databaseUrl, `
+        SELECT coalesce(sum(n_tup_upd + n_tup_del), 0)::bigint FROM pg_stat_user_tables WHERE relname <> 'orders'`));
+}
+
+/**
+ * @param {Server} server the lane's
+ * @param {string} database
+ * @returns {Promise<number>} the bytes of the queue's storage: on PostgreSQL, the files of the database; on Redis,
+ *     its memory (`used_memory`)
+ */
+async function storageOf(server, database) {
+    return server.business
+        ? Number((await redisInfo(server.url, 'memory')).used_memory)
+        : Number(await queryValue(server.url, 'SELECT pg_database_size($1)', [database]));
 }
 
 /**
@@ -657,23 +926,43 @@ async function prepareWorkload({
     const common = [
         join(HERE, 'perf.mjs'), '--library', library, '--url', url, '--business-url', businessUrl,
         '--names', String(names), '--out', out,
-        '--warmup', String(WARMUP_S), '--measure', String(measureS), '--rate', String(RATE),
+        // Idle: a producer that sends no jobs (rate 0)
+        '--warmup', String(WARMUP_S), '--measure', String(measureS), '--rate', String(workload === 'idle' ? 0 : RATE),
         ...dialect ? ['--dialect', dialect] : [],
         ...cron ? ['--schedules', String(schedules), '--cron', String(spec)] : [],
         ...backlog ? ['--backlog', String(backlog)] : [],
+        ...workload === 'idle'
+            ? ['--concurrency', String(IDLE_CONCURRENCY), '--name-concurrency', String(IDLE_NAME_CONCURRENCY)]
+            : [],
     ];
 
     // A repeat reuses the name: no `ready` or report of the run before it
     rmSync(out, { recursive: true, force: true });
     execFileSync('mkdir', ['-p', out]);
 
-    if (await exited(start(process.execPath, [...common, '--role', 'setup'], { log: join(out, 'setup.log') })) !== 0) {
+    const setup = start(process.execPath, [...common, '--role', 'setup'], { log: join(out, 'setup.log') });
+    // The throughput: the storage of the queue before and after the setup fills the backlog
+    let empty = 0;
+
+    if (backlog) {
+        await untilFile(join(out, 'filling'), setup);
+
+        try {
+            empty = await storageOf(server, database);
+        } finally {
+            // The setup fills, and exits, whether the reading worked or not
+            writeFileSync(join(out, 'fill'), '');
+        }
+    }
+
+    if (await exited(setup) !== 0) {
         throw new Error(`${database}: setup failed: ${readFileSync(join(out, 'setup.log'), 'utf8').slice(-2000)}`);
     }
 
     return {
-        library, workload, names, dialect, url, out, common, db: `${sql.pid}+`, server, database, schedules, processes,
-        spec, barrier, backlog, measureS,
+        library, workload, names, dialect, url, businessUrl, out, common, db: `${sql.pid}+`, server, database,
+        schedules, processes, spec, barrier, backlog, measureS,
+        ...backlog && { queueBytes: await storageOf(server, database) - empty },
     };
 }
 
@@ -735,29 +1024,65 @@ async function untilFile(file, child, { intervalMs = 50, timeoutMs = Number.POSI
 }
 
 /**
+ * Stops the processes of a run, and throws with the log of the one that exited before it was ready.
+ * @param {string} database
+ * @param {string} out
+ * @param {'worker' | 'producer'} role
+ * @param {import('node:child_process').ChildProcess[]} children
+ * @returns {Promise<never>}
+ */
+async function notReady(database, out, role, children) {
+    for (const child of children) {
+        child.kill('SIGKILL');
+    }
+
+    // A log is written at its process's exit
+    await Promise.all(children.map(child => exited(child)));
+    throw new Error(`${database}: the ${role} exited before it was ready: `
+        + `${readFileSync(join(out, `${role}.log`), 'utf8').slice(-2000)}`);
+}
+
+/**
  * Steady load or idle: a worker, and for steady a producer, with a window of MEASURE_S after WARMUP_S.
  * @param {Record<string, any>} run
  * @returns {Promise<Record<string, any>>}
  */
 async function measureWorkload({
-    library, workload, names, dialect, out, common, db, server, database, barrier, measureS = MEASURE_S,
+    library, workload, names, dialect, out, common, db, server, database, barrier, businessUrl, measureS = MEASURE_S,
 }) {
     const sql = server.business ?? server;
     const redis = server.business ? server.url : null;
+    // The queue's tables: PostgreSQL's, not the business table of a lane on Redis
+    const queueTables = redis ? null : businessUrl;
     // The database of a library on Redis: Redis and the PostgreSQL of the business table
     const servers = { db, ...redis && { redis: String(server.pid) } };
 
+    await settleCatalogs(businessUrl);
     await adminQuery(sql.url, 'CHECKPOINT');
 
     const worker = start(process.execPath, [...common, '--role', 'worker'], { log: join(out, 'worker.log') });
 
-    await untilFile(join(out, 'ready'), worker);
-    // The windows of a phase start together
+    if (!await untilFile(join(out, 'ready'), worker)) {
+        await notReady(database, out, 'worker', [worker]);
+    }
+
+    // Idle: the producer holds the library's enqueue side for the names through the window, ready before it starts.
+    // It opens after the worker: BullMQ on PostgreSQL opens 1000 connections in each
+    const idleProducer = workload === 'idle'
+        ? start(process.execPath, [...common, '--role', 'producer'], { log: join(out, 'producer.log') })
+        : null;
+
+    if (idleProducer && !await untilFile(join(out, 'producer_ready'), idleProducer)) {
+        await notReady(database, out, 'producer', [worker, idleProducer]);
+    }
+
+    // The windows of a phase start together; the worker and the idle producer time their warm-up and window from `go`
     await barrier?.arrive();
+    writeFileSync(join(out, 'go'), '');
 
     const producer = workload === 'steady'
         ? start(process.execPath, [...common, '--role', 'producer'], { log: join(out, 'producer.log') })
-        : null;
+        : idleProducer;
     const pids = { ...servers, worker: String(worker.pid), ...producer && { producer: String(producer.pid) } };
     // The connections of the queue: to Redis on its lane, else to the PostgreSQL of the window's database
     const port = Number(new URL(server.url).port);
@@ -766,10 +1091,18 @@ async function measureWorkload({
         connectionsOf(/** @type {number} */ (worker.pid), port),
         producer ? connectionsOf(/** @type {number} */ (producer.pid), port) : 0,
     ]);
+    // The traffic of each process to the lane's servers: on Redis, the producer's business transactions too, as on
+    // PostgreSQL, where they share the queue's server
+    const ports = [port, ...redis ? [Number(new URL(sql.url).port)] : []];
+    const network = () => networkReading({ worker: worker.pid, producer: producer?.pid }, ports);
 
     await sleep(WARMUP_S * 1000);
 
     // Without blocking the other lanes; the window is the time between the two readings
+    // Before the counters: these readings open connections to the database, whose backends it would count
+    const [networkBefore, logBefore, changesBefore] = await Promise.all([
+        network(), writeLogReading(sql.url, redis), queueTables ? rowChanges(queueTables) : null,
+    ]);
     const before = await countersAsync(pids);
     const startedAt = Date.now();
 
@@ -782,18 +1115,35 @@ async function measureWorkload({
 
     const after = await countersAsync(pids);
     const seconds = (Date.now() - startedAt) / 1000;
+    // With the counters: the processes exit after the window
+    const networkAfter = await network();
     const stats = await postgresStats(sql.url, database);
     const commands = redis && redisDelta(/** @type {Record<string, number>} */ (redisBefore),
         await redisCommandStats(redis));
+    // After the statements and the commands: these readings query the window's database and Redis
+    const [logAfter, changesAfter] = await Promise.all([
+        writeLogReading(sql.url, redis), queueTables ? rowChanges(queueTables) : null,
+    ]);
     const connectedLast = await connections();
 
+    // The last reading: the worker and the producer stop
+    writeFileSync(join(out, 'stop'), '');
     await Promise.all([exited(worker), producer && exited(producer)]);
 
     const result = readJson(join(out, 'worker.json'));
     const produced = producer ? readJson(join(out, 'producer.json')) : null;
 
+    // A process that died in the window counts nothing: its row would look cheap
+    for (const [role, written] of /** @type {const} */ ([['worker', result], ['producer', producer ? produced : true]])) {
+        if (!written) {
+            throw new Error(`${database}: the ${role} wrote no result: ${readFileSync(join(out, `${role}.log`), 'utf8')
+                .slice(-2000)}`);
+        }
+    }
+
     return {
         library, workload, names, dialect: dialect ?? 'postgres', seconds,
+        ...workload === 'idle' && { concurrency: IDLE_CONCURRENCY, nameConcurrency: IDLE_NAME_CONCURRENCY },
         ...result,
         // Steady: the worker ran the jobs of its window, 95% at least; else its cost per job is not a cost per job
         ...workload === 'steady' && { keptUp: (result?.completed ?? 0) >= 0.95 * RATE * measureS },
@@ -807,9 +1157,15 @@ async function measureWorkload({
             producerConnections: Math.max(connectedFirst[1], connectedLast[1])
                 - (redis ? 0 : produced?.businessConnections ?? 0),
             // The time of each enqueue call: in the caller's transaction, or after its COMMIT (transactional: false)
-            enqueueP50Ms: produced?.enqueueP50Ms ?? null,
-            enqueueP99Ms: produced?.enqueueP99Ms ?? null,
+            ...workload === 'steady' && {
+                enqueueP50Ms: produced?.enqueueP50Ms ?? null,
+                enqueueP99Ms: produced?.enqueueP99Ms ?? null,
+            },
         },
+        ...networkDelta(networkBefore, networkAfter, 'worker'),
+        ...producer && networkDelta(networkBefore, networkAfter, 'producer'),
+        ...writeLogDelta(logBefore, logAfter),
+        ...changesBefore !== null && { rowChanges: Number(changesAfter) - changesBefore },
         worker: delta(before, after, 'worker'),
         ...producer && { producer: delta(before, after, 'producer') },
         db: databaseDelta(before, after, Boolean(redis)),
@@ -841,11 +1197,14 @@ function databaseDelta(before, after, redis) {
  * @param {Record<string, any>} run
  * @returns {Promise<Record<string, any>>}
  */
-async function measureThroughput({ library, workload, names, dialect, out, common, db, server, database, backlog }) {
+async function measureThroughput({
+    library, workload, names, dialect, out, common, db, server, database, backlog, businessUrl, queueBytes,
+}) {
     const sql = server.business ?? server;
     const redis = server.business ? server.url : null;
     const fill = readJson(join(out, 'setup.json'));
 
+    await settleCatalogs(businessUrl);
     await adminQuery(sql.url, 'CHECKPOINT');
 
     const worker = start(process.execPath, [...common, '--role', 'worker'], { log: join(out, 'worker.log') });
@@ -860,7 +1219,11 @@ async function measureThroughput({ library, workload, names, dialect, out, commo
             + `${readFileSync(join(out, 'worker.log'), 'utf8').slice(-2000)}`);
     }
 
+    // The counters first: the window starts at the first completion. The write log's reading after them opens one
+    // connection, a cost next to nothing over the backlog's jobs
     const before = await countersAsync(pids);
+    const network = () => networkReading({ worker: worker.pid }, [Number(new URL(server.url).port)]);
+    const [networkBefore, logBefore] = await Promise.all([network(), writeLogReading(sql.url, redis)]);
 
     await postgresStats(sql.url, database, { reset: true });
 
@@ -869,9 +1232,12 @@ async function measureThroughput({ library, workload, names, dialect, out, commo
     await untilFile(join(out, 'worker.json'), worker, { intervalMs: 5 });
 
     const after = await countersAsync(pids);
+    const networkAfter = await network();
     const stats = await postgresStats(sql.url, database);
     const commands = redis && redisDelta(/** @type {Record<string, number>} */ (redisBefore),
         await redisCommandStats(redis));
+    // After the commands: this reading queries Redis
+    const logAfter = await writeLogReading(sql.url, redis);
 
     worker.kill('SIGUSR2');
     await exited(worker);
@@ -889,8 +1255,12 @@ async function measureThroughput({ library, workload, names, dialect, out, commo
         jobsPerSecond: result.completed / result.seconds,
         // How the setup filled the backlog: bulk, the library's bulk enqueue
         fillSeconds: fill?.fillSeconds, bulk: fill?.bulk,
+        // The storage that the backlog took: PostgreSQL's files, or Redis's memory
+        queueBytes,
         ...stats,
         ...commands,
+        ...networkDelta(networkBefore, networkAfter, 'worker'),
+        ...writeLogDelta(logBefore, logAfter),
         worker: delta(before, after, 'worker'),
         db: databaseDelta(before, after, Boolean(redis)),
     };
@@ -1227,11 +1597,16 @@ function tables(runs) {
     }
 
     lines.push(`\nIdle: no jobs. Per second of the window. Median of ${REPEATS} run(s).\n`);
-    lines.push('| Library | Database | Job names | Database instructions (M) | Worker instructions (M) | Queue statements | Connections |');
-    lines.push('| --- | --- | --- | --- | --- | --- | --- |');
+    lines.push('| Library | Database | Job names | Database instructions (M) | Worker instructions (M) | Producer instructions (M) | Queue statements | Connections, worker / producer |');
+    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- |');
 
     for (const row of runs.filter(entry => entry.workload === 'idle')) {
-        lines.push(`| ${row.library} | ${row.dialect} | ${row.names} | ${millions(row.db.instructions / row.seconds)} | ${millions(row.worker.instructions / row.seconds)} | ${queueWork(row, row.seconds)} | ${row.connections ?? '—'} |`);
+        if (row.disqualified) {
+            lines.push(`| ${row.library} | ${row.dialect} | ${row.names} | disqualified: ${row.disqualified} | | | | |`);
+            continue;
+        }
+
+        lines.push(`| ${row.library} | ${row.dialect} | ${row.names} | ${millions(row.db.instructions / row.seconds)} | ${millions(row.worker.instructions / row.seconds)} | ${row.producer ? millions(row.producer.instructions / row.seconds) : '—'} | ${queueWork(row, row.seconds)} | ${row.workerConnections ?? '—'} / ${row.producerConnections ?? '—'} |`);
     }
 
     lines.push(`\nThroughput: a backlog of ${THROUGHPUT_BACKLOG} jobs of one name, one worker with ${CONCURRENCY} `
@@ -1302,7 +1677,16 @@ async function runJobs(libraries) {
 
     for (let repeat = 1; repeat <= REPEATS; repeat++) {
         for (const [step, [workload, names]] of JOB_WORKLOADS.entries()) {
-            for (const batch of batches(lanes.map((_, index) => index), PARALLEL)) {
+            // Idle: a library whose names share their slots is out, its row says why (`sharedSlots` of its adapter)
+            const out = workload === 'idle' ? await disqualified(lanes) : new Map();
+
+            for (const [index, reason] of out) {
+                const { library, database } = lanes[index];
+
+                phaseA[step][index].push({ library, workload, names, dialect: database, disqualified: reason });
+            }
+
+            for (const batch of batches(lanes.map((_, index) => index).filter(index => !out.has(index)), PARALLEL)) {
                 process.stderr.write(`jobs, phase A ${repeat}/${REPEATS}: ${workload} ${names}, ${batch.length} of `
                     + `${lanes.length} lanes in parallel\n`);
 
@@ -1357,6 +1741,28 @@ async function runJobs(libraries) {
         ...phaseA.flatMap(byLane => byLane.map(medianRow)),
         ...phaseB.map(runs => Object.assign(medianRow(runs), { timing: true })),
     ];
+}
+
+/**
+ * @param {Lane[]} lanes
+ * @returns {Promise<Map<number, string>>} the lanes whose library cannot keep one name from taking every slot, by
+ *     index: why (its adapter's `sharedSlots`)
+ */
+async function disqualified(lanes) {
+    /** @type {Map<number, string>} */
+    const out = new Map();
+
+    for (const [index, { library }] of lanes.entries()) {
+        const { adapter } = /** @type {{ adapter: import('./libs/common.mjs').Adapter }} */ (
+            await import(`./libs/${library.replaceAll('-', '_')}.mjs`)
+        );
+
+        if (adapter.sharedSlots) {
+            out.set(index, adapter.sharedSlots);
+        }
+    }
+
+    return out;
 }
 
 /**
@@ -1469,7 +1875,8 @@ const MEDIAN_FIELDS = [
     'seconds', 'completed', 'latencyP50Ms', 'latencyP99Ms', 'statements', 'businessStatements', 'queueStatements',
     'redisCommands', 'connections', 'workerConnections', 'producerConnections', 'workerPeakRssMB', 'enqueueP50Ms',
     'enqueueP99Ms', 'decided', 'started', 'startedInWindow', 'forwardedInWindow', 'lagP50Ms', 'lagP99Ms', 'lagMaxMs',
-    'jobsPerSecond', 'fillSeconds',
+    'jobsPerSecond', 'fillSeconds', 'workerSentBytes', 'workerReceivedBytes', 'producerSentBytes',
+    'producerReceivedBytes', 'walBytes', 'aofBytes', 'rowChanges', 'queueBytes',
 ];
 /** The processes of a row, each with its counters */
 const ROLES = ['worker', 'producer', 'db'];
