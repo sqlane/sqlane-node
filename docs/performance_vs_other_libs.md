@@ -407,6 +407,56 @@ process and 0.2 M in the database: its rows count those too.
 
 <!-- /generated:load -->
 
+## Several workers
+
+One to eight worker processes on one backlog, as an application scales out: how far the jobs per second grow, and what
+each job costs the workers and the database as they compete for the same jobs. Each library alone on the machine.
+
+<!-- generated:workers -->
+
+| Library              | 1 worker        | 2 workers       | 4 workers       | 8 workers       |
+| -------------------- | --------------- | --------------- | --------------- | --------------- |
+| sqlane               | 2,620/s, 0.7 M  | 5,170/s, 0.9 M  | 9,010/s, 1.1 M  | 12,900/s, 1.3 M |
+| BullMQ on Redis      | 6,840/s, 0.8 M  | 11,200/s, 0.8 M | 16,000/s, 0.8 M | 16,900/s, 0.8 M |
+| BullMQ on PostgreSQL | 2,760/s, 5.2 M  | 4,610/s, 4.3 M  | 7,150/s, 4.4 M  | 6,790/s, 4.9 M  |
+| pg-boss              | 11,500/s, 1.0 M | 15,500/s, 1.6 M | 17,700/s, 2.4 M | 14,600/s, 2.5 M |
+| Graphile Worker      | 1,730/s, 1.2 M  | 3,380/s, 1.5 M  | 6,200/s, 2.0 M  | 9,600/s, 2.7 M  |
+| Boring Node Queue    | 87/s, 6.2 M     | 173/s, 6.2 M    | 340/s, 6.3 M    | 647/s, 6.4 M    |
+| River                | 3,720/s, 1.4 M  | 6,720/s, 1.5 M  | 11,000/s, 1.6 M | 15,200/s, 1.7 M |
+| Sidequest            | 24/s, 313 M     | 46/s, 313 M     | 81/s, 303 M     | 113/s, 305 M    |
+| Izi Queue            | 8/s, 112 M      | 16/s, 114 M     | 29/s, 124 M     | 59/s, 118 M     |
+
+Each cell: the jobs per second of all the workers, 8 slots each, on a backlog of 300,000 jobs, and the CPU instructions
+per job of the workers and the database. +: the backlog ran out in the window, a lower bound. On an AMD Ryzen 5 3600 (6
+cores, 12 threads).
+
+<!-- /generated:workers -->
+
+## One hour
+
+The steady load at 100 jobs per second for an hour: whether the queue's tables grow, how many dead rows wait for vacuum,
+and whether the latencies drift.
+
+<!-- generated:soak -->
+
+| Library                    | Storage, after 5 min → end | Dead rows, most | Autovacuum runs | p99, first → last 5 min | Worker memory, first → last |
+| -------------------------- | -------------------------- | --------------- | --------------- | ----------------------- | --------------------------- |
+| sqlane                     | 30.6 MB → 254.5 MB         | 33,696          | 38              | 6 → 6 ms                | 97 → 148 MB                 |
+| BullMQ on Redis            | 12.9 MB → 128.1 MB         | —               | —               | 6 → 5 ms                | 142 → 143 MB                |
+| BullMQ on PostgreSQL       | 27.1 MB → 160.8 MB         | 57,633          | 85              | 7 → 6 ms                | 113 → 145 MB                |
+| pg-boss                    | 26.5 MB → 213.9 MB         | 34,866          | 95              | 16 → 9 ms               | 155 → 157 MB                |
+| Graphile Worker            | 11.6 MB → 31.4 MB          | 9,849           | 59              | 7 → 7 ms                | 135 → 136 MB                |
+| Boring Node Queue (behind) | 16.2 MB → 69.7 MB          | 16,826          | 47              | 71,773 → 810,843 ms     | 150 → 179 MB                |
+| River                      | 31.0 MB → 254.6 MB         | 33,633          | 38              | 9 → 9 ms                | 156 → 162 MB                |
+| Sidequest (behind)         | 20.8 MB → 151.9 MB         | 35,122          | 14              | 38 → 628,529 ms         | 158 → 162 MB                |
+| Izi Queue                  | 18.7 MB → 127.9 MB         | 45,659          | 38              | 9 → 9 ms                | 85 → 133 MB                 |
+
+100 jobs per second on the 1000 names for 60 min, all the libraries at once, each with a server of its own. Read every 5
+min: the storage (PostgreSQL's files of the database, Redis's memory), the dead rows and the autovacuum runs of the
+queue's tables; the worker's latencies and memory of each 5 min.
+
+<!-- /generated:soak -->
+
 ## Resilience
 
 The steady load (20 jobs per second on the 1000 names, one worker with 8 slots), with something going wrong 15 s in.

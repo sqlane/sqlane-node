@@ -23,11 +23,15 @@
 // producer's jobs to `<out>/journal-<pid>.log`; the producer, each COMMIT of its business row (`c`) and each enqueue
 // that returned (`e`; with the COMMIT for a transactional enqueue). The producer goes on past a failed job (counted in
 // `failed`), as an application would. `--job-ms`: each of its jobs then waits that long in the worker.
+// `--stamps`, with `--backlog` and `--index`: one of several workers on a backlog. It writes `<out>/ready-<index>` once
+// started, and on SIGUSR2 the time of each of its completions to `<out>/worker-<index>.json`, then exits: run.mjs
+// counts them in its window. `--report-every S`: the steady worker appends the completions and latencies of each S
+// seconds of its window to `<out>/progress.jsonl`.
 // `--payload-bytes`: each job of the producer carries a random hex string of that many bytes. `--producers`: the
 // producer runs that many loops at once, each at `--rate` / `--producers`, for rates that one loop cannot keep.
 /* oxlint-disable no-await-in-loop -- a fixture, and a producer: one step after the other */
 import { createHash, randomBytes, randomFillSync } from 'node:crypto';
-import { existsSync, openSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, existsSync, openSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -64,6 +68,8 @@ const { values: args } = parseArgs({
         'leave-out-burst-name': { type: 'boolean', default: false },
         'journal': { type: 'boolean', default: false },
         'job-ms': { type: 'string', default: '0' },
+        'stamps': { type: 'boolean', default: false },
+        'report-every': { type: 'string', default: '0' },
         // `--role work`: how many times
         'jobs': { type: 'string', default: '500' },
     },
@@ -208,6 +214,10 @@ function write(data) {
 }
 
 let completed = 0;
+/** @type {number[]} `--stamps`: the time of each completion, in ms since the epoch */
+const stamps = [];
+/** @type {number[]} `--report-every`: the latencies since the last report */
+const recent = [];
 /** The burst's jobs that the worker completed in the window */
 let burstCompleted = 0;
 /** @type {number[]} The time from enqueue to handler start of the jobs of the window */
@@ -245,6 +255,7 @@ const queue = await adapter.open({
 
         if (inWindow && payload.t) {
             latencies.push(Date.now() - payload.t);
+            recent.push(Date.now() - payload.t);
         }
 
         if (payload.t) {
@@ -271,6 +282,10 @@ const queue = await adapter.open({
         }
 
         completed++;
+
+        if (args.stamps) {
+            stamps.push(performance.timeOrigin + performance.now());
+        }
 
         if (payload.t) {
             journal('d', Number(payload.index));
@@ -318,6 +333,17 @@ if (role === 'setup') {
         await fill(burst, { w: Number(args['burst-wait-ms']) });
     }
 
+    await queue.stop();
+} else if (role === 'worker' && args.stamps) {
+    // One of several workers on the backlog: run.mjs keeps the window
+    const done = new Promise((resolve) => {
+        process.once('SIGUSR2', resolve);
+    });
+
+    await queue.start();
+    writeFileSync(join(String(args.out), `ready-${args.index}`), '');
+    await done;
+    writeFileSync(join(String(args.out), `worker-${args.index}.json`), JSON.stringify({ stamps }));
     await queue.stop();
 } else if (role === 'worker' && backlog) {
     const done = new Promise((resolve) => {
@@ -372,7 +398,30 @@ if (role === 'setup') {
     }, RSS_INTERVAL_MS);
 
     inWindow = true;
+
+    // The completions and the latencies of each part of the window
+    const reportMs = Number(args['report-every']) * 1000;
+    let reported = completed;
+    let lastReportAt = Date.now();
+    const report = () => {
+        appendFileSync(join(String(args.out), 'progress.jsonl'), `${JSON.stringify({
+            at: Date.now(), completed: completed - reported, latencyP50Ms: percentile(recent, 0.5),
+            latencyP99Ms: percentile(recent, 0.99), rssMB: process.memoryUsage.rss() / MB,
+        })}\n`);
+        reported = completed;
+        recent.length = 0;
+        lastReportAt = Date.now();
+    };
+    const progress = reportMs ? setInterval(report, reportMs) : null;
+
     await sleep(measureMs);
+    clearInterval(progress ?? undefined);
+
+    // The window's last part: its tick may come after the window; unless it came just now
+    if (progress && Date.now() - lastReportAt > reportMs / 2) {
+        report();
+    }
+
     inWindow = false;
     clearInterval(rss);
     write({

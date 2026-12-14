@@ -5,7 +5,7 @@
 //
 //   pnpm bench:vs-other-libs                    # checks, perf and throughput
 //   pnpm bench:vs-other-libs --only checks      # or: perf (the jobs), throughput, cron (the schedules), load, names,
-//                                               # resilience
+//                                               # resilience, workers, soak
 //   pnpm bench:vs-other-libs --only cron --libs sqlane,river
 //   pnpm bench:vs-other-libs --parallel 4       # at most 4 runs at once: a machine with fewer cores than 8
 //   pnpm bench:vs-other-libs --repeats 1        # each run once, for a quick look (default 3)
@@ -41,6 +41,8 @@ const { values: args } = parseArgs({
         'cron-repeats': { type: 'string' },
         'throughput-repeats': { type: 'string' },
         'load-repeats': { type: 'string' },
+        // The soak's length: an hour by default, shorter for a quick look
+        'soak-seconds': { type: 'string', default: '3600' },
         'names-repeats': { type: 'string' },
     },
 });
@@ -115,10 +117,10 @@ const PERF_LIBRARIES = [
  * The feature checks run on PostgreSQL.
  */
 const PERF_DATABASES = new Set(['postgres', 'redis']);
-const ALL_PARTS = ['checks', 'perf', 'throughput', 'cron', 'load', 'work', 'names', 'resilience'];
+const ALL_PARTS = ['checks', 'perf', 'throughput', 'cron', 'load', 'work', 'names', 'resilience', 'workers', 'soak'];
 /**
- * The schedules, the load, the names and the resilience are parts of their own, outside the default; `work`: the
- * realistic job alone, of the load
+ * The parts after the throughput are parts of their own, outside the default; `work`: the realistic job alone, of the
+ * load
  */
 const PARTS = new Set(args.only ? [args.only] : ['checks', 'perf', 'throughput']);
 
@@ -231,6 +233,19 @@ const KILL_JOB_MS = 300;
 const RESTART_DELAY_MS = 1000;
 const WORKER_RESTARTS = 20;
 const PGBOUNCER_PORT = 56_600;
+/**
+ * The workers: WORKER_COUNTS worker processes of 8 slots each on a backlog of SCALE_BACKLOG jobs of one name, one lane
+ * at a time; the window of SCALE_WINDOW_S starts SCALE_WARM_S after the last worker is ready
+ */
+const WORKER_COUNTS = [1, 2, 4, 8];
+const SCALE_BACKLOG = 300_000;
+const SCALE_WINDOW_S = 10;
+const SCALE_WARM_S = 1;
+/** The soak: the steady load at SOAK_RATE for SOAK_S, the lanes at once; a reading of each lane every SOAK_EVERY_S */
+const SOAK_S = Number(args['soak-seconds']);
+const SOAK_RATE = 100;
+/** 12 readings: every 5 minutes of the hour */
+const SOAK_EVERY_S = Math.max(5, Math.round(SOAK_S / 12));
 /** Redis's maxclients, by default */
 const REDIS_CONNECTIONS = 10_000;
 /** The workloads whose worker limits each name (IDLE_NAME_CONCURRENCY), and the process (IDLE_CONCURRENCY) */
@@ -971,20 +986,21 @@ async function runWorkload(workload) {
  * @param {{ library: string, workload: string, names: number, server: Server, dialect?: string, schedules?: number,
  *     processes?: number, cron?: string, start?: Barrier, phase?: string, measureS?: number, backlog?: number,
  *     rate?: number, handler?: string, concurrency?: number, warmupS?: number, analyzeLeadS?: number,
- *     burst?: number, jobMs?: number }} args
+ *     burst?: number, jobMs?: number, reportEvery?: number }} args
  *     cron: the schedules' cron; start: the runs that start their windows together; phase: a suffix of its database;
  *     measureS: the window, MEASURE_S by default; backlog: the jobs that the setup enqueues (the throughput); rate:
  *     the producer's, RATE by default (0 idle); handler: what a job does (perf.mjs `--handler`); concurrency: the
  *     worker's slots; warmupS: the warm-up, WARMUP_S by default; analyzeLeadS: when set, a VACUUM ANALYZE of the
  *     database that long before the window; burst: the noisy neighbor's jobs, which the setup enqueues; jobMs: the
- *     resilience runs: the time of each job (0: none), and the journals of perf.mjs.
+ *     resilience runs: the time of each job (0: none), and the journals of perf.mjs; reportEvery: the worker's
+ *     reports, in seconds.
  * @returns {Promise<Record<string, any>>} What measure() takes.
  */
 async function prepareWorkload({
     library, workload, names, server, dialect, schedules = 0, processes = 1, cron: spec, start: barrier, phase = '',
     measureS = MEASURE_S, backlog = 0, rate = workload === 'idle' ? 0 : RATE, handler = 'empty',
     concurrency = NAMED_WORKLOADS.has(workload) ? IDLE_CONCURRENCY : CONCURRENCY, warmupS = WARMUP_S, analyzeLeadS = 0,
-    burst = 0, jobMs,
+    burst = 0, jobMs, reportEvery = 0,
 }) {
     const cron = workload.startsWith('cron-');
     // A name, and an output directory, per database server too: a stale `ready` would start a window early
@@ -1014,6 +1030,7 @@ async function prepareWorkload({
         // The run without the burst sends to the same names as the run with it
         ...workload === 'noisy' || workload === 'quiet' ? ['--leave-out-burst-name'] : [],
         ...jobMs === undefined ? [] : ['--journal', '--job-ms', String(jobMs)],
+        ...reportEvery ? ['--report-every', String(reportEvery)] : [],
         ...PAYLOAD_BYTES[workload] ? ['--payload-bytes', String(PAYLOAD_BYTES[workload])] : [],
         '--handler', handler, '--producers', String(Math.max(1, Math.ceil(rate / LOOP_RATE))),
     ];
@@ -1920,6 +1937,248 @@ async function runThroughput(libraries) {
 }
 
 /**
+ * The workers: each lane in turn, each count of WORKER_COUNTS on a new server, with a backlog of its own.
+ * @param {string[]} libraries
+ * @returns {Promise<Record<string, any>[]>}
+ */
+async function runWorkers(libraries) {
+    const lanes = await lanesOf(libraries);
+    /** @type {Record<string, any>[]} */
+    const rows = [];
+
+    for (const lane of lanes) {
+        const { library, database } = lane;
+
+        for (const count of WORKER_COUNTS) {
+            const [server] = await laneServers([lane], THROUGHPUT_PG_PORT, THROUGHPUT_REDIS_PORT);
+
+            try {
+                const run = await prepareWorkload({
+                    library, workload: `workers-${count}`, names: 1, server,
+                    ...database !== 'postgres' && { dialect: database }, backlog: SCALE_BACKLOG,
+                    measureS: SCALE_WINDOW_S,
+                });
+                const row = await measureWorkers(run, count).finally(() => finishWorkload(run));
+
+                rows.push(row);
+                process.stderr.write(`workers: ${library} on ${database}, ${count}: ${Math.round(row.jobsPerSecond)} `
+                    + `jobs/s${row.drained ? ' (drained)' : ''}\n`);
+            } finally {
+                await server.stop();
+            }
+        }
+    }
+
+    return rows;
+}
+
+/**
+ * @param {Record<string, any>} run from prepareWorkload(), with a backlog
+ * @param {number} count the worker processes
+ * @returns {Promise<Record<string, any>>} the completions of the window, the instructions of the workers and of the
+ *     database
+ */
+async function measureWorkers(run, count) {
+    const { library, dialect, out, common, db, server, database, businessUrl } = run;
+    const sql = server.business ?? server;
+    const redis = server.business ? server.url : null;
+
+    await settleCatalogs(businessUrl);
+    await adminQuery(sql.url, 'CHECKPOINT');
+
+    const workers = Array.from({ length: count }, (_, index) => start(process.execPath, [
+        ...common, '--role', 'worker', '--stamps', '--index', String(index),
+    ], { log: join(out, `worker-${index}.log`) }));
+
+    try {
+        for (const [index, worker] of workers.entries()) {
+            if (!await untilFile(join(out, `ready-${index}`), worker, { timeoutMs: 120_000 })) {
+                throw new Error(`${database}: worker ${index} did not start: `
+                    + `${readFileSync(join(out, `worker-${index}.log`), 'utf8').slice(-2000)}`);
+            }
+        }
+
+        await sleep(SCALE_WARM_S * 1000);
+
+        const pids = {
+            db, ...redis && { redis: String(server.pid) },
+            ...Object.fromEntries(workers.map((worker, index) => [`worker${index}`, String(worker.pid)])),
+        };
+        const before = await countersAsync(pids);
+        const startedAt = Date.now();
+
+        await postgresStats(sql.url, database, { reset: true });
+        await sleep(SCALE_WINDOW_S * 1000);
+
+        const after = await countersAsync(pids);
+        const endedAt = Date.now();
+        const stats = await postgresStats(sql.url, database);
+
+        for (const worker of workers) {
+            worker.kill('SIGUSR2');
+        }
+
+        await Promise.all(workers.map(worker => exited(worker)));
+
+        const written = workers.map((_, index) => readJson(join(out, `worker-${index}.json`)));
+        const missing = written.findIndex(file => !file);
+
+        // A worker that died counts nothing: the row would look like poor scaling
+        if (missing !== -1) {
+            throw new Error(`${database}: worker ${missing} wrote no result: ${readFileSync(join(out,
+                `worker-${missing}.log`), 'utf8').slice(-1000)}`);
+        }
+
+        /** @type {number[]} */
+        const stamps = written.flatMap(file => file.stamps);
+        // A loop: a spread of 300,000 arguments passes the stack's limit
+        let last = 0;
+
+        for (const ms of stamps) {
+            last = Math.max(last, ms);
+        }
+
+        const completed = stamps.filter(ms => ms >= startedAt && ms <= endedAt).length;
+        const seconds = (endedAt - startedAt) / 1000;
+        const roles = workers.map((_, index) => delta(before, after, `worker${index}`));
+
+        return {
+            library, workload: 'workers', processes: count, names: 1, dialect: dialect ?? 'postgres',
+            backlog: SCALE_BACKLOG, concurrency: CONCURRENCY, seconds, completed, jobsPerSecond: completed / seconds,
+            // The backlog ran out before the window's end: its rate is a lower bound
+            drained: stamps.length >= SCALE_BACKLOG && last < endedAt - 500,
+            ...stats,
+            worker: {
+                instructions: sum(roles.map(role => role.instructions)),
+                cycles: sum(roles.map(role => role.cycles)),
+                cpuSeconds: sum(roles.map(role => role.cpuSeconds)),
+            },
+            db: databaseDelta(before, after, Boolean(redis)),
+        };
+    } finally {
+        for (const worker of workers) {
+            worker.kill('SIGKILL');
+        }
+    }
+}
+
+/**
+ * The soak: the lanes at once on the jobs' servers, the steady load at SOAK_RATE for SOAK_S, with each lane's storage,
+ * dead rows and autovacuum runs read every SOAK_EVERY_S (`storage`), and the worker's completions and latencies of each
+ * part (`progress`).
+ * @param {string[]} libraries
+ * @returns {Promise<Record<string, any>[]>}
+ */
+async function runSoak(libraries) {
+    const lanes = await lanesOf(libraries);
+    const servers = await laneServers(lanes, PERF_PG_PORT, PERF_REDIS_PORT);
+
+    try {
+        const runs = await Promise.all(lanes.map(({ library, database }, index) => prepareWorkload({
+            library, workload: 'soak', names: NAMES, server: servers[index],
+            ...database !== 'postgres' && { dialect: database }, measureS: SOAK_S, rate: SOAK_RATE,
+            reportEvery: SOAK_EVERY_S,
+        })));
+        const barrier = barrierOf(runs.length);
+
+        process.stderr.write(`soak: ${runs.length} lanes for ${SOAK_S} s\n`);
+
+        return await Promise.all(runs.map(async (run) => {
+            const own = barrier();
+            const stop = new AbortController();
+            /** @type {Record<string, number | null>[]} */
+            const storage = [];
+            /** @type {{ startedAt: number }} The window's start, which soakReadings() sets */
+            const clock = { startedAt: Date.now() };
+            const reading = soakReadings(run, storage, stop.signal, clock);
+
+            try {
+                const row = await measure({ ...run, barrier: own });
+
+                // The end: after the window, not at its last moment, when its processes stop
+                stop.abort();
+                await reading;
+                storage.push(await storageReading(run, clock.startedAt));
+
+                const file = join(run.out, 'progress.jsonl');
+                const lines = existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+
+                return Object.assign(row, { rate: SOAK_RATE, storage, progress: lines.map(line => JSON.parse(line)) });
+            } finally {
+                stop.abort();
+                await reading;
+                own.leave();
+                await finishWorkload(run);
+            }
+        }));
+    } finally {
+        await Promise.all(servers.map(server => server.stop()));
+    }
+}
+
+/**
+ * Reads a soak run's storage every SOAK_EVERY_S until the signal: the database's files (Redis: its memory), and on
+ * PostgreSQL the dead rows and the autovacuum runs of the queue's tables.
+ * @param {Record<string, any>} run
+ * @param {Record<string, number | null>[]} storage the readings, appended
+ * @param {AbortSignal} signal
+ * @param {{ startedAt: number }} clock set to the window's start
+ * @returns {Promise<void>}
+ */
+async function soakReadings(run, storage, signal, clock) {
+    // From the worker's window: `go`, then its warm-up
+    while (!existsSync(join(run.out, 'go')) && !signal.aborted) {
+        await sleep(100);
+    }
+
+    clock.startedAt = Date.now() + (WARMUP_S * 1000);
+
+    // The readings in the window; the last one, at its end, runSoak() takes after the window
+    for (let reading = 1; reading * SOAK_EVERY_S < SOAK_S && !signal.aborted; reading++) {
+        try {
+            // On the window's clock: the readings' own time does not add up
+            await sleep(Math.max(0, clock.startedAt + (reading * SOAK_EVERY_S * 1000) - Date.now()), undefined,
+                { signal });
+        } catch {
+            return;
+        }
+
+        storage.push(await storageReading(run, clock.startedAt));
+    }
+}
+
+/**
+ * @param {Record<string, any>} run
+ * @param {number} startedAt the window's start
+ * @returns {Promise<Record<string, number | null>>} the storage of the run's database (Redis: its memory), and on
+ *     PostgreSQL the dead rows and the autovacuum runs of the queue's tables; nulls when the reading failed
+ */
+async function storageReading({ server, database, businessUrl }, startedAt) {
+    const seconds = Math.round((Date.now() - startedAt) / 1000);
+
+    try {
+        const queueTables = server.business
+            ? null
+            : await queryValue(businessUrl, `
+                SELECT json_build_object('dead', coalesce(sum(n_dead_tup), 0), 'autovacuums',
+                    coalesce(sum(autovacuum_count), 0))
+                FROM pg_stat_user_tables WHERE relname <> 'orders'`);
+
+        return {
+            seconds,
+            bytes: await storageOf(server, database),
+            deadRows: queueTables ? Number(queueTables.dead) : null,
+            autovacuums: queueTables ? Number(queueTables.autovacuums) : null,
+        };
+    } catch (error) {
+        // A failed reading is a gap, not the end of the hour's run
+        process.stderr.write(`soak: ${database}: a reading failed: ${String(error).slice(0, 200)}\n`);
+
+        return { seconds, bytes: null, deadRows: null, autovacuums: null };
+    }
+}
+
+/**
  * The resilience: each lane in turn, each scenario on a new server: `restart` (the queue's server), `kill` (the worker,
  * kill -9), and on PostgreSQL `pgbouncer`. A run that fails has `error` in its row.
  * @param {string[]} libraries
@@ -2491,9 +2750,14 @@ async function runSchedules(libraries) {
 
 /**
  * @param {Record<string, any>} row of `perf` in results.json
- * @returns {'perf' | 'throughput' | 'cron' | 'load' | 'names' | 'resilience'} the part that ran it
+ * @returns {'perf' | 'throughput' | 'cron' | 'load' | 'names' | 'resilience' | 'workers' | 'soak'} the part that ran
+ *     it
  */
 function partOf({ workload, names }) {
+    if (workload === 'workers' || workload === 'soak') {
+        return workload;
+    }
+
     if (workload.startsWith('resilience-')) {
         return 'resilience';
     }
@@ -2668,6 +2932,12 @@ try {
                 latency, kernelCounted: countsKernel(),
                 ...part === 'perf' && { repeats: REPEATS, timingRepeats: TIMING_REPEATS },
                 ...part === 'cron' && { repeats: CRON_REPEATS },
+                ...part === 'workers' && {
+                    counts: WORKER_COUNTS, backlog: SCALE_BACKLOG, windowSeconds: SCALE_WINDOW_S,
+                    concurrency: CONCURRENCY,
+                },
+                // `seconds` is the part's time, written after it
+                ...part === 'soak' && { soakSeconds: SOAK_S, rate: SOAK_RATE, everySeconds: SOAK_EVERY_S, names: NAMES },
                 ...part === 'resilience' && {
                     rate: RATE, eventSeconds: RESILIENCE_EVENT_S, sendSeconds: RESILIENCE_S, drainSeconds: DRAIN_S,
                     killJobMs: KILL_JOB_MS, restartDelayMs: RESTART_DELAY_MS, killDrainSeconds: KILL_DRAIN_S,
@@ -2708,7 +2978,7 @@ try {
 
     /** @type {[string, (libraries: string[]) => Promise<Record<string, any>[]>][]} The parts with rows in `perf` */
     const perfParts = [['perf', runJobs], ['throughput', runThroughput], ['cron', runSchedules], ['load', runLoad],
-        ['names', runNames], ['resilience', runResilience]];
+        ['names', runNames], ['resilience', runResilience], ['workers', runWorkers], ['soak', runSoak]];
 
     for (const [part, runPart] of perfParts.filter(([name]) => PARTS.has(name))) {
         const partStartedAt = Date.now();

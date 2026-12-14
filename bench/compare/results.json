@@ -17879,6 +17879,2856 @@
             "workerRestarts": 0,
             "latencyP50Ms": 15206,
             "latencyP99Ms": 26681
+        },
+        {
+            "library": "sqlane",
+            "workload": "workers",
+            "processes": 1,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.027,
+            "completed": 26256,
+            "jobsPerSecond": 2618.529969083475,
+            "drained": false,
+            "statements": 6564,
+            "businessStatements": 0,
+            "queueStatements": 6564,
+            "connections": 4,
+            "worker": {
+                "instructions": 3170763267,
+                "cycles": 4372235144,
+                "cpuSeconds": 1.06
+            },
+            "db": {
+                "instructions": 15454304634,
+                "cycles": 10347565720,
+                "cpuSeconds": 2.48
+            }
+        },
+        {
+            "library": "sqlane",
+            "workload": "workers",
+            "processes": 2,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.02,
+            "completed": 51816,
+            "jobsPerSecond": 5171.257485029941,
+            "drained": false,
+            "statements": 12958,
+            "businessStatements": 0,
+            "queueStatements": 12958,
+            "connections": 8,
+            "worker": {
+                "instructions": 6260218718,
+                "cycles": 7815755645,
+                "cpuSeconds": 1.8900000000000001
+            },
+            "db": {
+                "instructions": 37995745678,
+                "cycles": 22460409736,
+                "cpuSeconds": 5.38
+            }
+        },
+        {
+            "library": "sqlane",
+            "workload": "workers",
+            "processes": 4,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.018,
+            "completed": 90296,
+            "jobsPerSecond": 9013.375923337991,
+            "drained": false,
+            "statements": 22575,
+            "businessStatements": 0,
+            "queueStatements": 22575,
+            "connections": 16,
+            "worker": {
+                "instructions": 11308668214,
+                "cycles": 17033115540,
+                "cpuSeconds": 4.1499999999999995
+            },
+            "db": {
+                "instructions": 85723748018,
+                "cycles": 55300364931,
+                "cpuSeconds": 13.379999999999999
+            }
+        },
+        {
+            "library": "sqlane",
+            "workload": "workers",
+            "processes": 8,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.023,
+            "completed": 129240,
+            "jobsPerSecond": 12894.343011074528,
+            "drained": false,
+            "statements": 32325,
+            "businessStatements": 0,
+            "queueStatements": 32325,
+            "connections": 32,
+            "worker": {
+                "instructions": 17160834939,
+                "cycles": 37097647718,
+                "cpuSeconds": 9.02
+            },
+            "db": {
+                "instructions": 149516105974,
+                "cycles": 126092816898,
+                "cpuSeconds": 30.769999999999996
+            }
+        },
+        {
+            "library": "pg-boss",
+            "workload": "workers",
+            "processes": 1,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.016,
+            "completed": 114936,
+            "jobsPerSecond": 11475.239616613419,
+            "drained": false,
+            "statements": 28740,
+            "businessStatements": 0,
+            "queueStatements": 28740,
+            "connections": 6,
+            "worker": {
+                "instructions": 14706327718,
+                "cycles": 14859214812,
+                "cpuSeconds": 3.59
+            },
+            "db": {
+                "instructions": 101559850485,
+                "cycles": 72952383188,
+                "cpuSeconds": 17.689999999999998
+            }
+        },
+        {
+            "library": "pg-boss",
+            "workload": "workers",
+            "processes": 2,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.022,
+            "completed": 154976,
+            "jobsPerSecond": 15463.5801237278,
+            "drained": false,
+            "statements": 38759,
+            "businessStatements": 0,
+            "queueStatements": 38759,
+            "connections": 12,
+            "worker": {
+                "instructions": 21087196148,
+                "cycles": 27797390062,
+                "cpuSeconds": 6.76
+            },
+            "db": {
+                "instructions": 220550077689,
+                "cycles": 169751128667,
+                "cpuSeconds": 41.67
+            }
+        },
+        {
+            "library": "pg-boss",
+            "workload": "workers",
+            "processes": 4,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.029,
+            "completed": 177472,
+            "jobsPerSecond": 17695.881942367134,
+            "drained": false,
+            "statements": 44386,
+            "businessStatements": 0,
+            "queueStatements": 44386,
+            "connections": 24,
+            "worker": {
+                "instructions": 25443721952,
+                "cycles": 40472147647,
+                "cpuSeconds": 10
+            },
+            "db": {
+                "instructions": 403929195085,
+                "cycles": 321354391495,
+                "cpuSeconds": 80.55000000000001
+            }
+        },
+        {
+            "library": "pg-boss",
+            "workload": "workers",
+            "processes": 8,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.043,
+            "completed": 146976,
+            "jobsPerSecond": 14634.67091506522,
+            "drained": false,
+            "statements": 36811,
+            "businessStatements": 0,
+            "queueStatements": 36811,
+            "connections": 48,
+            "worker": {
+                "instructions": 22870742275,
+                "cycles": 44765127319,
+                "cpuSeconds": 11.150000000000002
+            },
+            "db": {
+                "instructions": 345505989834,
+                "cycles": 328312995963,
+                "cpuSeconds": 84.5
+            }
+        },
+        {
+            "library": "graphile-worker",
+            "workload": "workers",
+            "processes": 1,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.019,
+            "completed": 17329,
+            "jobsPerSecond": 1729.6137339055795,
+            "drained": false,
+            "statements": 34640,
+            "businessStatements": 0,
+            "queueStatements": 34640,
+            "connections": 5,
+            "worker": {
+                "instructions": 7275659207,
+                "cycles": 7605006833,
+                "cpuSeconds": 1.7700000000000002
+            },
+            "db": {
+                "instructions": 14336780509,
+                "cycles": 13516127295,
+                "cpuSeconds": 3.23
+            }
+        },
+        {
+            "library": "graphile-worker",
+            "workload": "workers",
+            "processes": 2,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.021,
+            "completed": 33873,
+            "jobsPerSecond": 3380.201576688953,
+            "drained": false,
+            "statements": 67715,
+            "businessStatements": 0,
+            "queueStatements": 67715,
+            "connections": 10,
+            "worker": {
+                "instructions": 14471583703,
+                "cycles": 16438527303,
+                "cpuSeconds": 3.91
+            },
+            "db": {
+                "instructions": 37458617643,
+                "cycles": 32713852879,
+                "cpuSeconds": 7.880000000000001
+            }
+        },
+        {
+            "library": "graphile-worker",
+            "workload": "workers",
+            "processes": 4,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.024,
+            "completed": 62118,
+            "jobsPerSecond": 6196.9273743016765,
+            "drained": false,
+            "statements": 124151,
+            "businessStatements": 0,
+            "queueStatements": 124151,
+            "connections": 20,
+            "worker": {
+                "instructions": 27412214487,
+                "cycles": 41726617024,
+                "cpuSeconds": 10.02
+            },
+            "db": {
+                "instructions": 98334115759,
+                "cycles": 92077225899,
+                "cpuSeconds": 22.210000000000004
+            }
+        },
+        {
+            "library": "graphile-worker",
+            "workload": "workers",
+            "processes": 8,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.03,
+            "completed": 96332,
+            "jobsPerSecond": 9604.386839481556,
+            "drained": false,
+            "statements": 192522,
+            "businessStatements": 0,
+            "queueStatements": 192522,
+            "connections": 40,
+            "worker": {
+                "instructions": 43833252261,
+                "cycles": 83624373445,
+                "cpuSeconds": 20.2
+            },
+            "db": {
+                "instructions": 213038640309,
+                "cycles": 215203109296,
+                "cpuSeconds": 52.87000000000001
+            }
+        },
+        {
+            "library": "river",
+            "workload": "workers",
+            "processes": 1,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.026,
+            "completed": 37280,
+            "jobsPerSecond": 3718.332335926591,
+            "drained": false,
+            "statements": 5053,
+            "businessStatements": 0,
+            "queueStatements": 5053,
+            "connections": 5,
+            "worker": {
+                "instructions": 22033906554,
+                "cycles": 16042014957,
+                "cpuSeconds": 3.91
+            },
+            "db": {
+                "instructions": 29865557407,
+                "cycles": 18361217341,
+                "cpuSeconds": 4.45
+            }
+        },
+        {
+            "library": "river",
+            "workload": "workers",
+            "processes": 2,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.026,
+            "completed": 67392,
+            "jobsPerSecond": 6721.723518850988,
+            "drained": false,
+            "statements": 9133,
+            "businessStatements": 0,
+            "queueStatements": 9133,
+            "connections": 9,
+            "worker": {
+                "instructions": 40068649074,
+                "cycles": 31635125031,
+                "cpuSeconds": 7.659999999999999
+            },
+            "db": {
+                "instructions": 59172942853,
+                "cycles": 38835011746,
+                "cpuSeconds": 9.4
+            }
+        },
+        {
+            "library": "river",
+            "workload": "workers",
+            "processes": 4,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.029,
+            "completed": 109956,
+            "jobsPerSecond": 10963.80496559976,
+            "drained": false,
+            "statements": 14883,
+            "businessStatements": 0,
+            "queueStatements": 14883,
+            "connections": 17,
+            "worker": {
+                "instructions": 66793317662,
+                "cycles": 63494058231,
+                "cpuSeconds": 15.49
+            },
+            "db": {
+                "instructions": 104972199728,
+                "cycles": 80417310815,
+                "cpuSeconds": 19.650000000000002
+            }
+        },
+        {
+            "library": "river",
+            "workload": "workers",
+            "processes": 8,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.033,
+            "completed": 152868,
+            "jobsPerSecond": 15236.5194856972,
+            "drained": false,
+            "statements": 20787,
+            "businessStatements": 0,
+            "queueStatements": 20787,
+            "connections": 33,
+            "worker": {
+                "instructions": 96510303113,
+                "cycles": 109420179809,
+                "cpuSeconds": 26.909999999999997
+            },
+            "db": {
+                "instructions": 166898261602,
+                "cycles": 144973757076,
+                "cpuSeconds": 35.71
+            }
+        },
+        {
+            "library": "bullmq",
+            "workload": "workers",
+            "processes": 1,
+            "names": 1,
+            "dialect": "redis",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.024,
+            "completed": 68553,
+            "jobsPerSecond": 6838.886671987231,
+            "drained": false,
+            "statements": 0,
+            "businessStatements": 0,
+            "queueStatements": 0,
+            "connections": 0,
+            "worker": {
+                "instructions": 25696311886,
+                "cycles": 18737371261,
+                "cpuSeconds": 4.3999999999999995
+            },
+            "db": {
+                "instructions": 31661213162,
+                "cycles": 21704047805,
+                "cpuSeconds": 5.02
+            }
+        },
+        {
+            "library": "bullmq",
+            "workload": "workers",
+            "processes": 2,
+            "names": 1,
+            "dialect": "redis",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.026,
+            "completed": 112527,
+            "jobsPerSecond": 11223.518850987433,
+            "drained": false,
+            "statements": 0,
+            "businessStatements": 0,
+            "queueStatements": 0,
+            "connections": 0,
+            "worker": {
+                "instructions": 41262444191,
+                "cycles": 30268284344,
+                "cpuSeconds": 7.220000000000001
+            },
+            "db": {
+                "instructions": 51109786245,
+                "cycles": 32506435076,
+                "cpuSeconds": 7.56
+            }
+        },
+        {
+            "library": "bullmq",
+            "workload": "workers",
+            "processes": 4,
+            "names": 1,
+            "dialect": "redis",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.025,
+            "completed": 159978,
+            "jobsPerSecond": 15957.90523690773,
+            "drained": false,
+            "statements": 0,
+            "businessStatements": 0,
+            "queueStatements": 0,
+            "connections": 0,
+            "worker": {
+                "instructions": 59523544241,
+                "cycles": 41287998620,
+                "cpuSeconds": 9.92
+            },
+            "db": {
+                "instructions": 70957256556,
+                "cycles": 40212801149,
+                "cpuSeconds": 9.490000000000002
+            }
+        },
+        {
+            "library": "bullmq",
+            "workload": "workers",
+            "processes": 8,
+            "names": 1,
+            "dialect": "redis",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.026,
+            "completed": 169629,
+            "jobsPerSecond": 16918.910831837224,
+            "drained": false,
+            "statements": 0,
+            "businessStatements": 0,
+            "queueStatements": 0,
+            "connections": 0,
+            "worker": {
+                "instructions": 66647627454,
+                "cycles": 48481214038,
+                "cpuSeconds": 11.88
+            },
+            "db": {
+                "instructions": 74973537435,
+                "cycles": 41044003768,
+                "cpuSeconds": 9.559999999999999
+            }
+        },
+        {
+            "library": "bullmq",
+            "workload": "workers",
+            "processes": 1,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.03,
+            "completed": 27709,
+            "jobsPerSecond": 2762.612163509472,
+            "drained": false,
+            "statements": 27677,
+            "businessStatements": 0,
+            "queueStatements": 27677,
+            "connections": 7,
+            "worker": {
+                "instructions": 10914512073,
+                "cycles": 10370291442,
+                "cpuSeconds": 2.5
+            },
+            "db": {
+                "instructions": 133627178054,
+                "cycles": 79153409792,
+                "cpuSeconds": 19.16
+            }
+        },
+        {
+            "library": "bullmq",
+            "workload": "workers",
+            "processes": 2,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.032,
+            "completed": 46201,
+            "jobsPerSecond": 4605.36283891547,
+            "drained": false,
+            "statements": 46159,
+            "businessStatements": 0,
+            "queueStatements": 46159,
+            "connections": 14,
+            "worker": {
+                "instructions": 18863012282,
+                "cycles": 24634455082,
+                "cpuSeconds": 5.97
+            },
+            "db": {
+                "instructions": 180659888504,
+                "cycles": 154826915546,
+                "cpuSeconds": 37.78999999999999
+            }
+        },
+        {
+            "library": "bullmq",
+            "workload": "workers",
+            "processes": 4,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.038,
+            "completed": 71793,
+            "jobsPerSecond": 7152.121936640765,
+            "drained": false,
+            "statements": 71732,
+            "businessStatements": 0,
+            "queueStatements": 71732,
+            "connections": 28,
+            "worker": {
+                "instructions": 30718535445,
+                "cycles": 46089779836,
+                "cpuSeconds": 11.270000000000001
+            },
+            "db": {
+                "instructions": 285877802665,
+                "cycles": 278601874387,
+                "cpuSeconds": 68.89
+            }
+        },
+        {
+            "library": "bullmq",
+            "workload": "workers",
+            "processes": 8,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.049,
+            "completed": 68243,
+            "jobsPerSecond": 6791.02398248582,
+            "drained": false,
+            "statements": 68173,
+            "businessStatements": 0,
+            "queueStatements": 68173,
+            "connections": 56,
+            "worker": {
+                "instructions": 28686064855,
+                "cycles": 57652898036,
+                "cpuSeconds": 14.280000000000001
+            },
+            "db": {
+                "instructions": 302810540857,
+                "cycles": 352764135658,
+                "cpuSeconds": 88.87999999999998
+            }
+        },
+        {
+            "library": "sidequest",
+            "workload": "workers",
+            "processes": 1,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.026,
+            "completed": 240,
+            "jobsPerSecond": 23.937761819269898,
+            "drained": false,
+            "statements": 930,
+            "businessStatements": 0,
+            "queueStatements": 930,
+            "connections": 10,
+            "worker": {
+                "instructions": 1628376760,
+                "cycles": 1772067147,
+                "cpuSeconds": 0.41999999999999993
+            },
+            "db": {
+                "instructions": 73463259912,
+                "cycles": 39014739435,
+                "cpuSeconds": 9.309999999999999
+            }
+        },
+        {
+            "library": "sidequest",
+            "workload": "workers",
+            "processes": 2,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.032,
+            "completed": 464,
+            "jobsPerSecond": 46.25199362041467,
+            "drained": false,
+            "statements": 1798,
+            "businessStatements": 0,
+            "queueStatements": 1798,
+            "connections": 20,
+            "worker": {
+                "instructions": 3182500114,
+                "cycles": 3727093137,
+                "cpuSeconds": 0.9
+            },
+            "db": {
+                "instructions": 141906938246,
+                "cycles": 75549001029,
+                "cpuSeconds": 18.299999999999997
+            }
+        },
+        {
+            "library": "sidequest",
+            "workload": "workers",
+            "processes": 4,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.032,
+            "completed": 816,
+            "jobsPerSecond": 81.33971291866028,
+            "drained": false,
+            "statements": 3162,
+            "businessStatements": 0,
+            "queueStatements": 3162,
+            "connections": 40,
+            "worker": {
+                "instructions": 5760577601,
+                "cycles": 7994939916,
+                "cpuSeconds": 1.97
+            },
+            "db": {
+                "instructions": 241293061694,
+                "cycles": 139472570271,
+                "cpuSeconds": 34.459999999999994
+            }
+        },
+        {
+            "library": "sidequest",
+            "workload": "workers",
+            "processes": 8,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.092,
+            "completed": 1136,
+            "jobsPerSecond": 112.56440745144668,
+            "drained": false,
+            "statements": 4259,
+            "businessStatements": 0,
+            "queueStatements": 4259,
+            "connections": 82,
+            "worker": {
+                "instructions": 9249732602,
+                "cycles": 15523421129,
+                "cpuSeconds": 3.95
+            },
+            "db": {
+                "instructions": 337425296739,
+                "cycles": 237410657416,
+                "cpuSeconds": 59.08999999999998
+            }
+        },
+        {
+            "library": "boring-node-queue",
+            "workload": "workers",
+            "processes": 1,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.025,
+            "completed": 875,
+            "jobsPerSecond": 87.28179551122194,
+            "drained": false,
+            "statements": 9618,
+            "businessStatements": 0,
+            "queueStatements": 9618,
+            "connections": 3,
+            "worker": {
+                "instructions": 3348964729,
+                "cycles": 3976023113,
+                "cpuSeconds": 0.9700000000000001
+            },
+            "db": {
+                "instructions": 2075947852,
+                "cycles": 2362345533,
+                "cpuSeconds": 0.58
+            }
+        },
+        {
+            "library": "boring-node-queue",
+            "workload": "workers",
+            "processes": 2,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.026,
+            "completed": 1734,
+            "jobsPerSecond": 172.950329144225,
+            "drained": false,
+            "statements": 19078,
+            "businessStatements": 0,
+            "queueStatements": 19078,
+            "connections": 6,
+            "worker": {
+                "instructions": 6692679596,
+                "cycles": 8647896474,
+                "cpuSeconds": 2.07
+            },
+            "db": {
+                "instructions": 4125231856,
+                "cycles": 5013090834,
+                "cpuSeconds": 1.2
+            }
+        },
+        {
+            "library": "boring-node-queue",
+            "workload": "workers",
+            "processes": 4,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.026,
+            "completed": 3410,
+            "jobsPerSecond": 340.1156991821265,
+            "drained": false,
+            "statements": 37483,
+            "businessStatements": 0,
+            "queueStatements": 37483,
+            "connections": 12,
+            "worker": {
+                "instructions": 13267308896,
+                "cycles": 19538175451,
+                "cpuSeconds": 4.700000000000001
+            },
+            "db": {
+                "instructions": 8137435068,
+                "cycles": 10720080478,
+                "cpuSeconds": 2.59
+            }
+        },
+        {
+            "library": "boring-node-queue",
+            "workload": "workers",
+            "processes": 8,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.029,
+            "completed": 6485,
+            "jobsPerSecond": 646.6247881144681,
+            "drained": false,
+            "statements": 71348,
+            "businessStatements": 0,
+            "queueStatements": 71348,
+            "connections": 24,
+            "worker": {
+                "instructions": 25454632123,
+                "cycles": 48010787730,
+                "cpuSeconds": 11.569999999999999
+            },
+            "db": {
+                "instructions": 15728905043,
+                "cycles": 25054332675,
+                "cpuSeconds": 6.08
+            }
+        },
+        {
+            "library": "izi-queue",
+            "workload": "workers",
+            "processes": 1,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.023,
+            "completed": 80,
+            "jobsPerSecond": 7.981642222887359,
+            "drained": false,
+            "statements": 181,
+            "businessStatements": 0,
+            "queueStatements": 181,
+            "connections": 5,
+            "worker": {
+                "instructions": 167448116,
+                "cycles": 219731744,
+                "cpuSeconds": 0.06
+            },
+            "db": {
+                "instructions": 8818961167,
+                "cycles": 3891467041,
+                "cpuSeconds": 0.92
+            }
+        },
+        {
+            "library": "izi-queue",
+            "workload": "workers",
+            "processes": 2,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.027,
+            "completed": 160,
+            "jobsPerSecond": 15.956916325920018,
+            "drained": false,
+            "statements": 354,
+            "businessStatements": 0,
+            "queueStatements": 354,
+            "connections": 10,
+            "worker": {
+                "instructions": 334902433,
+                "cycles": 454587549,
+                "cpuSeconds": 0.11000000000000003
+            },
+            "db": {
+                "instructions": 17889836572,
+                "cycles": 8087334646,
+                "cpuSeconds": 1.9
+            }
+        },
+        {
+            "library": "izi-queue",
+            "workload": "workers",
+            "processes": 4,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.029,
+            "completed": 288,
+            "jobsPerSecond": 28.71672150762788,
+            "drained": false,
+            "statements": 632,
+            "businessStatements": 0,
+            "queueStatements": 632,
+            "connections": 20,
+            "worker": {
+                "instructions": 635345330,
+                "cycles": 916497260,
+                "cpuSeconds": 0.24
+            },
+            "db": {
+                "instructions": 35068729856,
+                "cycles": 17025391783,
+                "cpuSeconds": 4.05
+            }
+        },
+        {
+            "library": "izi-queue",
+            "workload": "workers",
+            "processes": 8,
+            "names": 1,
+            "dialect": "postgres",
+            "backlog": 300000,
+            "concurrency": 8,
+            "seconds": 10.033,
+            "completed": 592,
+            "jobsPerSecond": 59.00528256752716,
+            "drained": false,
+            "statements": 1290,
+            "businessStatements": 0,
+            "queueStatements": 1290,
+            "connections": 40,
+            "worker": {
+                "instructions": 1288875287,
+                "cycles": 1940039895,
+                "cpuSeconds": 0.48999999999999994
+            },
+            "db": {
+                "instructions": 68295275682,
+                "cycles": 33707412278,
+                "cpuSeconds": 8.05
+            }
+        },
+        {
+            "library": "sqlane",
+            "workload": "soak",
+            "names": 1000,
+            "dialect": "postgres",
+            "seconds": 3600.111,
+            "completed": 360000,
+            "latencyP50Ms": 4,
+            "latencyP99Ms": 6,
+            "workerPeakRssMB": 168.07421875,
+            "businessConnections": 0,
+            "keptUp": true,
+            "statements": 2161878,
+            "businessStatements": 1080039,
+            "queueStatements": 1081839,
+            "connections": 6,
+            "workerConnections": 4,
+            "producerConnections": 1,
+            "enqueued": 360501,
+            "enqueueP50Ms": 1.4247350000077859,
+            "enqueueP99Ms": 2.3344539999961853,
+            "workerSentBytes": 111760099,
+            "workerReceivedBytes": 207208284,
+            "producerSentBytes": 196209714,
+            "producerReceivedBytes": 58322899,
+            "walBytes": 1121854008,
+            "rowChanges": 719906,
+            "worker": {
+                "instructions": 152287340888,
+                "cycles": 705444297170,
+                "cpuSeconds": 170.18
+            },
+            "producer": {
+                "instructions": 145385437683,
+                "cycles": 672981345560,
+                "cpuSeconds": 162.24
+            },
+            "db": {
+                "instructions": 667000012150,
+                "cycles": 1417806456231,
+                "cpuSeconds": 342.90999999999997
+            },
+            "transactional": true,
+            "rate": 100,
+            "storage": [
+                {
+                    "seconds": 300,
+                    "bytes": 30594739,
+                    "deadRows": 9801,
+                    "autovacuums": 8
+                },
+                {
+                    "seconds": 600,
+                    "bytes": 50484915,
+                    "deadRows": 9802,
+                    "autovacuums": 15
+                },
+                {
+                    "seconds": 900,
+                    "bytes": 71513779,
+                    "deadRows": 9773,
+                    "autovacuums": 20
+                },
+                {
+                    "seconds": 1200,
+                    "bytes": 91289267,
+                    "deadRows": 21486,
+                    "autovacuums": 23
+                },
+                {
+                    "seconds": 1500,
+                    "bytes": 112015027,
+                    "deadRows": 21660,
+                    "autovacuums": 26
+                },
+                {
+                    "seconds": 1800,
+                    "bytes": 131888819,
+                    "deadRows": 9753,
+                    "autovacuums": 29
+                },
+                {
+                    "seconds": 2100,
+                    "bytes": 152688307,
+                    "deadRows": 21606,
+                    "autovacuums": 30
+                },
+                {
+                    "seconds": 2400,
+                    "bytes": 172521139,
+                    "deadRows": 33678,
+                    "autovacuums": 32
+                },
+                {
+                    "seconds": 2700,
+                    "bytes": 193025715,
+                    "deadRows": 33696,
+                    "autovacuums": 33
+                },
+                {
+                    "seconds": 3000,
+                    "bytes": 213374643,
+                    "deadRows": 33503,
+                    "autovacuums": 35
+                },
+                {
+                    "seconds": 3300,
+                    "bytes": 234305203,
+                    "deadRows": 21386,
+                    "autovacuums": 36
+                },
+                {
+                    "seconds": 3601,
+                    "bytes": 254514867,
+                    "deadRows": 9581,
+                    "autovacuums": 38
+                }
+            ],
+            "progress": [
+                {
+                    "at": 1797297594872,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 96.75390625
+                },
+                {
+                    "at": 1797297894872,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 98.73046875
+                },
+                {
+                    "at": 1797298194873,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 105.8046875
+                },
+                {
+                    "at": 1797298494872,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 106.08984375
+                },
+                {
+                    "at": 1797298794872,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 119.6015625
+                },
+                {
+                    "at": 1797299094872,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 119.125
+                },
+                {
+                    "at": 1797299394874,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 120.2265625
+                },
+                {
+                    "at": 1797299694874,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 120.31640625
+                },
+                {
+                    "at": 1797299994873,
+                    "completed": 30001,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 119.59375
+                },
+                {
+                    "at": 1797300294873,
+                    "completed": 29999,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 147.328125
+                },
+                {
+                    "at": 1797300594873,
+                    "completed": 30001,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 147.39453125
+                },
+                {
+                    "at": 1797300894872,
+                    "completed": 29999,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 148.44921875
+                }
+            ]
+        },
+        {
+            "library": "pg-boss",
+            "workload": "soak",
+            "names": 1000,
+            "dialect": "postgres",
+            "seconds": 3600.146,
+            "completed": 360011,
+            "latencyP50Ms": 5,
+            "latencyP99Ms": 9,
+            "workerPeakRssMB": 174.5234375,
+            "businessConnections": 0,
+            "keptUp": true,
+            "statements": 3251514,
+            "businessStatements": 1080051,
+            "queueStatements": 2171463,
+            "connections": 10,
+            "workerConnections": 6,
+            "producerConnections": 3,
+            "enqueued": 360501,
+            "enqueueP50Ms": 2.001820999999836,
+            "enqueueP99Ms": 3.260571999941021,
+            "workerSentBytes": 1295228030,
+            "workerReceivedBytes": 635264205,
+            "producerSentBytes": 1360581552,
+            "producerReceivedBytes": 97171966,
+            "walBytes": 1137296272,
+            "rowChanges": 841342,
+            "worker": {
+                "instructions": 444796567948,
+                "cycles": 1198188810529,
+                "cpuSeconds": 288.75
+            },
+            "producer": {
+                "instructions": 151934423618,
+                "cycles": 705820909901,
+                "cpuSeconds": 170.61
+            },
+            "db": {
+                "instructions": 3285255051710,
+                "cycles": 4360927099457,
+                "cpuSeconds": 1055.02
+            },
+            "transactional": true,
+            "rate": 100,
+            "storage": [
+                {
+                    "seconds": 300,
+                    "bytes": 26547891,
+                    "deadRows": 9785,
+                    "autovacuums": 9
+                },
+                {
+                    "seconds": 600,
+                    "bytes": 43579059,
+                    "deadRows": 9724,
+                    "autovacuums": 20
+                },
+                {
+                    "seconds": 900,
+                    "bytes": 61216435,
+                    "deadRows": 9742,
+                    "autovacuums": 29
+                },
+                {
+                    "seconds": 1200,
+                    "bytes": 78558899,
+                    "deadRows": 21740,
+                    "autovacuums": 38
+                },
+                {
+                    "seconds": 1500,
+                    "bytes": 94647987,
+                    "deadRows": 21692,
+                    "autovacuums": 46
+                },
+                {
+                    "seconds": 1800,
+                    "bytes": 111531699,
+                    "deadRows": 9677,
+                    "autovacuums": 52
+                },
+                {
+                    "seconds": 2100,
+                    "bytes": 128677555,
+                    "deadRows": 21661,
+                    "autovacuums": 59
+                },
+                {
+                    "seconds": 2400,
+                    "bytes": 145381043,
+                    "deadRows": 33994,
+                    "autovacuums": 66
+                },
+                {
+                    "seconds": 2700,
+                    "bytes": 162698931,
+                    "deadRows": 34866,
+                    "autovacuums": 73
+                },
+                {
+                    "seconds": 3000,
+                    "bytes": 178976435,
+                    "deadRows": 34216,
+                    "autovacuums": 80
+                },
+                {
+                    "seconds": 3300,
+                    "bytes": 196294323,
+                    "deadRows": 22232,
+                    "autovacuums": 87
+                },
+                {
+                    "seconds": 3601,
+                    "bytes": 213915315,
+                    "deadRows": 10248,
+                    "autovacuums": 95
+                }
+            ],
+            "progress": [
+                {
+                    "at": 1797297594881,
+                    "completed": 30010,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 16,
+                    "rssMB": 155.29296875
+                },
+                {
+                    "at": 1797297894882,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 9,
+                    "rssMB": 151.5625
+                },
+                {
+                    "at": 1797298194882,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 9,
+                    "rssMB": 155.18359375
+                },
+                {
+                    "at": 1797298494882,
+                    "completed": 30001,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 9,
+                    "rssMB": 154.11328125
+                },
+                {
+                    "at": 1797298794881,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 9,
+                    "rssMB": 155.76953125
+                },
+                {
+                    "at": 1797299094881,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 9,
+                    "rssMB": 158.5078125
+                },
+                {
+                    "at": 1797299394882,
+                    "completed": 29999,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 9,
+                    "rssMB": 156.62109375
+                },
+                {
+                    "at": 1797299694881,
+                    "completed": 30001,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 9,
+                    "rssMB": 155.80078125
+                },
+                {
+                    "at": 1797299994882,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 9,
+                    "rssMB": 159.703125
+                },
+                {
+                    "at": 1797300294882,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 9,
+                    "rssMB": 157.1015625
+                },
+                {
+                    "at": 1797300594881,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 9,
+                    "rssMB": 154.8203125
+                },
+                {
+                    "at": 1797300894882,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 9,
+                    "rssMB": 156.8984375
+                }
+            ]
+        },
+        {
+            "library": "graphile-worker",
+            "workload": "soak",
+            "names": 1000,
+            "dialect": "postgres",
+            "seconds": 3600.138,
+            "completed": 360000,
+            "latencyP50Ms": 5,
+            "latencyP99Ms": 7,
+            "workerPeakRssMB": 152.921875,
+            "businessConnections": 0,
+            "keptUp": true,
+            "statements": 2525099,
+            "businessStatements": 1080021,
+            "queueStatements": 1445078,
+            "connections": 7,
+            "workerConnections": 5,
+            "producerConnections": 1,
+            "enqueued": 360501,
+            "enqueueP50Ms": 1.8166090000304393,
+            "enqueueP99Ms": 3.180445999838412,
+            "workerSentBytes": 4370051990,
+            "workerReceivedBytes": 577016849,
+            "producerSentBytes": 207371532,
+            "producerReceivedBytes": 112199623,
+            "walBytes": 435432248,
+            "rowChanges": 719979,
+            "worker": {
+                "instructions": 1640849845043,
+                "cycles": 1352770047123,
+                "cpuSeconds": 325.90999999999997
+            },
+            "producer": {
+                "instructions": 102302317273,
+                "cycles": 545481268956,
+                "cpuSeconds": 132.12
+            },
+            "db": {
+                "instructions": 1460531877820,
+                "cycles": 2097193020594,
+                "cpuSeconds": 508.7
+            },
+            "transactional": true,
+            "rate": 100,
+            "storage": [
+                {
+                    "seconds": 300,
+                    "bytes": 11589299,
+                    "deadRows": 9849,
+                    "autovacuums": 4
+                },
+                {
+                    "seconds": 600,
+                    "bytes": 13678259,
+                    "deadRows": 9715,
+                    "autovacuums": 9
+                },
+                {
+                    "seconds": 900,
+                    "bytes": 15513267,
+                    "deadRows": 9714,
+                    "autovacuums": 14
+                },
+                {
+                    "seconds": 1200,
+                    "bytes": 17209011,
+                    "deadRows": 9705,
+                    "autovacuums": 19
+                },
+                {
+                    "seconds": 1500,
+                    "bytes": 19044019,
+                    "deadRows": 9820,
+                    "autovacuums": 24
+                },
+                {
+                    "seconds": 1800,
+                    "bytes": 20805299,
+                    "deadRows": 9672,
+                    "autovacuums": 29
+                },
+                {
+                    "seconds": 2100,
+                    "bytes": 22640307,
+                    "deadRows": 9703,
+                    "autovacuums": 34
+                },
+                {
+                    "seconds": 2400,
+                    "bytes": 24385203,
+                    "deadRows": 9666,
+                    "autovacuums": 39
+                },
+                {
+                    "seconds": 2700,
+                    "bytes": 26154675,
+                    "deadRows": 9708,
+                    "autovacuums": 44
+                },
+                {
+                    "seconds": 3000,
+                    "bytes": 27850419,
+                    "deadRows": 9708,
+                    "autovacuums": 49
+                },
+                {
+                    "seconds": 3300,
+                    "bytes": 29677235,
+                    "deadRows": 9775,
+                    "autovacuums": 54
+                },
+                {
+                    "seconds": 3601,
+                    "bytes": 31438515,
+                    "deadRows": 9787,
+                    "autovacuums": 59
+                }
+            ],
+            "progress": [
+                {
+                    "at": 1797297594877,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 7,
+                    "rssMB": 134.78125
+                },
+                {
+                    "at": 1797297894876,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 7,
+                    "rssMB": 134.328125
+                },
+                {
+                    "at": 1797298194877,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 7,
+                    "rssMB": 134.62890625
+                },
+                {
+                    "at": 1797298494877,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 7,
+                    "rssMB": 135.6328125
+                },
+                {
+                    "at": 1797298794877,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 7,
+                    "rssMB": 135.76953125
+                },
+                {
+                    "at": 1797299094875,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 7,
+                    "rssMB": 135.33203125
+                },
+                {
+                    "at": 1797299394876,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 7,
+                    "rssMB": 135.95703125
+                },
+                {
+                    "at": 1797299694876,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 7,
+                    "rssMB": 135.9765625
+                },
+                {
+                    "at": 1797299994878,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 7,
+                    "rssMB": 110.46484375
+                },
+                {
+                    "at": 1797300294877,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 7,
+                    "rssMB": 135.49609375
+                },
+                {
+                    "at": 1797300594878,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 7,
+                    "rssMB": 135.18359375
+                },
+                {
+                    "at": 1797300894877,
+                    "completed": 30000,
+                    "latencyP50Ms": 5,
+                    "latencyP99Ms": 7,
+                    "rssMB": 136.421875
+                }
+            ]
+        },
+        {
+            "library": "river",
+            "workload": "soak",
+            "names": 1000,
+            "dialect": "postgres",
+            "seconds": 3600.146,
+            "completed": 360000,
+            "latencyP50Ms": 7,
+            "latencyP99Ms": 9,
+            "workerPeakRssMB": 177.6640625,
+            "businessConnections": 0,
+            "keptUp": true,
+            "statements": 2229902,
+            "businessStatements": 1080024,
+            "queueStatements": 1149878,
+            "connections": 7,
+            "workerConnections": 5,
+            "producerConnections": 1,
+            "enqueued": 360500,
+            "enqueueP50Ms": 3.4441590001806617,
+            "enqueueP99Ms": 5.182576999999583,
+            "workerSentBytes": 888376005,
+            "workerReceivedBytes": 473550539,
+            "producerSentBytes": 1152784052,
+            "producerReceivedBytes": 349750299,
+            "walBytes": 1470557584,
+            "rowChanges": 720911,
+            "worker": {
+                "instructions": 333598049736,
+                "cycles": 982290285446,
+                "cpuSeconds": 237.19
+            },
+            "producer": {
+                "instructions": 267441236008,
+                "cycles": 941525433361,
+                "cpuSeconds": 226.64
+            },
+            "db": {
+                "instructions": 2932410904487,
+                "cycles": 3172134013446,
+                "cpuSeconds": 767.6600000000001
+            },
+            "transactional": true,
+            "rate": 100,
+            "storage": [
+                {
+                    "seconds": 300,
+                    "bytes": 31037107,
+                    "deadRows": 9641,
+                    "autovacuums": 5
+                },
+                {
+                    "seconds": 600,
+                    "bytes": 50910899,
+                    "deadRows": 9826,
+                    "autovacuums": 11
+                },
+                {
+                    "seconds": 900,
+                    "bytes": 71161523,
+                    "deadRows": 9700,
+                    "autovacuums": 15
+                },
+                {
+                    "seconds": 1200,
+                    "bytes": 91682483,
+                    "deadRows": 21867,
+                    "autovacuums": 18
+                },
+                {
+                    "seconds": 1500,
+                    "bytes": 111842995,
+                    "deadRows": 21739,
+                    "autovacuums": 21
+                },
+                {
+                    "seconds": 1800,
+                    "bytes": 131602099,
+                    "deadRows": 9773,
+                    "autovacuums": 25
+                },
+                {
+                    "seconds": 2100,
+                    "bytes": 152712883,
+                    "deadRows": 21795,
+                    "autovacuums": 27
+                },
+                {
+                    "seconds": 2400,
+                    "bytes": 173577907,
+                    "deadRows": 33633,
+                    "autovacuums": 29
+                },
+                {
+                    "seconds": 2700,
+                    "bytes": 195270323,
+                    "deadRows": 33491,
+                    "autovacuums": 31
+                },
+                {
+                    "seconds": 3000,
+                    "bytes": 213767859,
+                    "deadRows": 33521,
+                    "autovacuums": 33
+                },
+                {
+                    "seconds": 3300,
+                    "bytes": 233445043,
+                    "deadRows": 21471,
+                    "autovacuums": 36
+                },
+                {
+                    "seconds": 3601,
+                    "bytes": 254629555,
+                    "deadRows": 9265,
+                    "autovacuums": 38
+                }
+            ],
+            "progress": [
+                {
+                    "at": 1797297594882,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 156.34375
+                },
+                {
+                    "at": 1797297894882,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 152.9453125
+                },
+                {
+                    "at": 1797298194882,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 158.30859375
+                },
+                {
+                    "at": 1797298494882,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 157.625
+                },
+                {
+                    "at": 1797298794882,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 158.0078125
+                },
+                {
+                    "at": 1797299094881,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 10,
+                    "rssMB": 162.20703125
+                },
+                {
+                    "at": 1797299394883,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 10,
+                    "rssMB": 159.1640625
+                },
+                {
+                    "at": 1797299694882,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 10,
+                    "rssMB": 162.0234375
+                },
+                {
+                    "at": 1797299994882,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 10,
+                    "rssMB": 161.18359375
+                },
+                {
+                    "at": 1797300294881,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 163.734375
+                },
+                {
+                    "at": 1797300594882,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 162.109375
+                },
+                {
+                    "at": 1797300894882,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 161.6640625
+                }
+            ]
+        },
+        {
+            "library": "bullmq",
+            "workload": "soak",
+            "names": 1000,
+            "dialect": "redis",
+            "seconds": 3600.127,
+            "completed": 360000,
+            "latencyP50Ms": 4,
+            "latencyP99Ms": 6,
+            "workerPeakRssMB": 160.05859375,
+            "businessConnections": 0,
+            "keptUp": true,
+            "statements": 1080045,
+            "businessStatements": 1080045,
+            "queueStatements": 0,
+            "connections": 1,
+            "redisCommands": 21600070,
+            "redisByCommand": {
+                "zadd": 1080048,
+                "info": 11,
+                "bzpopmin": 719848,
+                "incr": 360016,
+                "lrem": 360016,
+                "exists": 360136,
+                "scard": 360016,
+                "srem": 360016,
+                "lpush": 360016,
+                "get": 360016,
+                "zcard": 719989,
+                "hmset": 720032,
+                "zpopmin": 1079840,
+                "lrange": 120,
+                "set": 360136,
+                "xtrim": 360136,
+                "zrange": 1079840,
+                "hmget": 2159888,
+                "hget": 720152,
+                "hset": 360016,
+                "del": 1439856,
+                "zrangebyscore": 1439856,
+                "evalsha": 1799992,
+                "sadd": 33,
+                "hgetall": 360016,
+                "smembers": 120,
+                "llen": 719984,
+                "xadd": 1800037,
+                "hincrby": 720032,
+                "rpoplpush": 1439856
+            },
+            "workerConnections": 3,
+            "producerConnections": 1,
+            "enqueued": 360501,
+            "enqueueP50Ms": 1.378973999992013,
+            "enqueueP99Ms": 2.3114340000320226,
+            "workerSentBytes": 788125023,
+            "workerReceivedBytes": 139567736,
+            "producerSentBytes": 184329847,
+            "producerReceivedBytes": 30132075,
+            "walBytes": 62048376,
+            "aofBytes": null,
+            "worker": {
+                "instructions": 380294339932,
+                "cycles": 1043429396078,
+                "cpuSeconds": 251.44000000000003
+            },
+            "producer": {
+                "instructions": 130126524932,
+                "cycles": 622871970040,
+                "cpuSeconds": 151.36
+            },
+            "db": {
+                "instructions": 531422090280,
+                "cycles": 1376312910296,
+                "cpuSeconds": 332.96
+            },
+            "transactional": false,
+            "rate": 100,
+            "storage": [
+                {
+                    "seconds": 300,
+                    "bytes": 12860008,
+                    "deadRows": null,
+                    "autovacuums": null
+                },
+                {
+                    "seconds": 600,
+                    "bytes": 23088152,
+                    "deadRows": null,
+                    "autovacuums": null
+                },
+                {
+                    "seconds": 900,
+                    "bytes": 34113848,
+                    "deadRows": null,
+                    "autovacuums": null
+                },
+                {
+                    "seconds": 1200,
+                    "bytes": 43306272,
+                    "deadRows": null,
+                    "autovacuums": null
+                },
+                {
+                    "seconds": 1500,
+                    "bytes": 55765952,
+                    "deadRows": null,
+                    "autovacuums": null
+                },
+                {
+                    "seconds": 1800,
+                    "bytes": 65373888,
+                    "deadRows": null,
+                    "autovacuums": null
+                },
+                {
+                    "seconds": 2100,
+                    "bytes": 75163360,
+                    "deadRows": null,
+                    "autovacuums": null
+                },
+                {
+                    "seconds": 2400,
+                    "bytes": 83995960,
+                    "deadRows": null,
+                    "autovacuums": null
+                },
+                {
+                    "seconds": 2700,
+                    "bytes": 99434872,
+                    "deadRows": null,
+                    "autovacuums": null
+                },
+                {
+                    "seconds": 3000,
+                    "bytes": 109020544,
+                    "deadRows": null,
+                    "autovacuums": null
+                },
+                {
+                    "seconds": 3300,
+                    "bytes": 118602672,
+                    "deadRows": null,
+                    "autovacuums": null
+                },
+                {
+                    "seconds": 3601,
+                    "bytes": 128106040,
+                    "deadRows": null,
+                    "autovacuums": null
+                }
+            ],
+            "progress": [
+                {
+                    "at": 1797297594876,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 141.68359375
+                },
+                {
+                    "at": 1797297894875,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 5,
+                    "rssMB": 141.7109375
+                },
+                {
+                    "at": 1797298194876,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 5,
+                    "rssMB": 140.1875
+                },
+                {
+                    "at": 1797298494875,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 5,
+                    "rssMB": 141.12890625
+                },
+                {
+                    "at": 1797298794875,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 141.96875
+                },
+                {
+                    "at": 1797299094874,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 141.046875
+                },
+                {
+                    "at": 1797299394875,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 141.51171875
+                },
+                {
+                    "at": 1797299694876,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 141.71484375
+                },
+                {
+                    "at": 1797299994876,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 142.8359375
+                },
+                {
+                    "at": 1797300294876,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 5,
+                    "rssMB": 142.1796875
+                },
+                {
+                    "at": 1797300594875,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 6,
+                    "rssMB": 142.453125
+                },
+                {
+                    "at": 1797300894875,
+                    "completed": 30000,
+                    "latencyP50Ms": 4,
+                    "latencyP99Ms": 5,
+                    "rssMB": 142.93359375
+                }
+            ]
+        },
+        {
+            "library": "bullmq",
+            "workload": "soak",
+            "names": 1000,
+            "dialect": "postgres",
+            "seconds": 3600.148,
+            "completed": 360000,
+            "latencyP50Ms": 3,
+            "latencyP99Ms": 7,
+            "workerPeakRssMB": 166.515625,
+            "businessConnections": 0,
+            "keptUp": true,
+            "statements": 3959609,
+            "businessStatements": 1080051,
+            "queueStatements": 2879558,
+            "connections": 9,
+            "workerConnections": 7,
+            "producerConnections": 1,
+            "enqueued": 360501,
+            "enqueueP50Ms": 1.5612359999213368,
+            "enqueueP99Ms": 2.847362000029534,
+            "workerSentBytes": 1067711205,
+            "workerReceivedBytes": 1304141161,
+            "producerSentBytes": 187934083,
+            "producerReceivedBytes": 52814293,
+            "walBytes": 1249134800,
+            "rowChanges": 2512153,
+            "worker": {
+                "instructions": 459512003217,
+                "cycles": 1169847610032,
+                "cpuSeconds": 281.3
+            },
+            "producer": {
+                "instructions": 116809384219,
+                "cycles": 622198845209,
+                "cpuSeconds": 150.37
+            },
+            "db": {
+                "instructions": 2691027551731,
+                "cycles": 4367398282413,
+                "cpuSeconds": 1056.48
+            },
+            "transactional": false,
+            "rate": 100,
+            "storage": [
+                {
+                    "seconds": 300,
+                    "bytes": 27121331,
+                    "deadRows": 34777,
+                    "autovacuums": 8
+                },
+                {
+                    "seconds": 600,
+                    "bytes": 39286451,
+                    "deadRows": 34016,
+                    "autovacuums": 18
+                },
+                {
+                    "seconds": 900,
+                    "bytes": 51377843,
+                    "deadRows": 34027,
+                    "autovacuums": 26
+                },
+                {
+                    "seconds": 1200,
+                    "bytes": 63772339,
+                    "deadRows": 45998,
+                    "autovacuums": 33
+                },
+                {
+                    "seconds": 1500,
+                    "bytes": 75945651,
+                    "deadRows": 45759,
+                    "autovacuums": 41
+                },
+                {
+                    "seconds": 1800,
+                    "bytes": 88020659,
+                    "deadRows": 33702,
+                    "autovacuums": 48
+                },
+                {
+                    "seconds": 2100,
+                    "bytes": 100153011,
+                    "deadRows": 45697,
+                    "autovacuums": 54
+                },
+                {
+                    "seconds": 2400,
+                    "bytes": 112318131,
+                    "deadRows": 57581,
+                    "autovacuums": 60
+                },
+                {
+                    "seconds": 2700,
+                    "bytes": 124393139,
+                    "deadRows": 57321,
+                    "autovacuums": 66
+                },
+                {
+                    "seconds": 3000,
+                    "bytes": 136607411,
+                    "deadRows": 57633,
+                    "autovacuums": 72
+                },
+                {
+                    "seconds": 3300,
+                    "bytes": 148715187,
+                    "deadRows": 45447,
+                    "autovacuums": 79
+                },
+                {
+                    "seconds": 3601,
+                    "bytes": 160782003,
+                    "deadRows": 33649,
+                    "autovacuums": 85
+                }
+            ],
+            "progress": [
+                {
+                    "at": 1797297594890,
+                    "completed": 30000,
+                    "latencyP50Ms": 3,
+                    "latencyP99Ms": 7,
+                    "rssMB": 112.5078125
+                },
+                {
+                    "at": 1797297894889,
+                    "completed": 30000,
+                    "latencyP50Ms": 3,
+                    "latencyP99Ms": 6,
+                    "rssMB": 101.04296875
+                },
+                {
+                    "at": 1797298194889,
+                    "completed": 30000,
+                    "latencyP50Ms": 3,
+                    "latencyP99Ms": 6,
+                    "rssMB": 112.58203125
+                },
+                {
+                    "at": 1797298494890,
+                    "completed": 30000,
+                    "latencyP50Ms": 3,
+                    "latencyP99Ms": 6,
+                    "rssMB": 114.14453125
+                },
+                {
+                    "at": 1797298794889,
+                    "completed": 30000,
+                    "latencyP50Ms": 3,
+                    "latencyP99Ms": 6,
+                    "rssMB": 140.3203125
+                },
+                {
+                    "at": 1797299094889,
+                    "completed": 29999,
+                    "latencyP50Ms": 3,
+                    "latencyP99Ms": 7,
+                    "rssMB": 140.93359375
+                },
+                {
+                    "at": 1797299394890,
+                    "completed": 30001,
+                    "latencyP50Ms": 3,
+                    "latencyP99Ms": 7,
+                    "rssMB": 142.73046875
+                },
+                {
+                    "at": 1797299694889,
+                    "completed": 30000,
+                    "latencyP50Ms": 3,
+                    "latencyP99Ms": 7,
+                    "rssMB": 141.8828125
+                },
+                {
+                    "at": 1797299994890,
+                    "completed": 29999,
+                    "latencyP50Ms": 3,
+                    "latencyP99Ms": 7,
+                    "rssMB": 144.390625
+                },
+                {
+                    "at": 1797300294890,
+                    "completed": 30001,
+                    "latencyP50Ms": 3,
+                    "latencyP99Ms": 7,
+                    "rssMB": 143.57421875
+                },
+                {
+                    "at": 1797300594890,
+                    "completed": 30000,
+                    "latencyP50Ms": 3,
+                    "latencyP99Ms": 7,
+                    "rssMB": 143.80859375
+                },
+                {
+                    "at": 1797300894889,
+                    "completed": 30000,
+                    "latencyP50Ms": 3,
+                    "latencyP99Ms": 6,
+                    "rssMB": 144.515625
+                }
+            ]
+        },
+        {
+            "library": "sidequest",
+            "workload": "soak",
+            "names": 1000,
+            "dialect": "postgres",
+            "seconds": 3600.043,
+            "completed": 296978,
+            "latencyP50Ms": 92,
+            "latencyP99Ms": 594461,
+            "workerPeakRssMB": 216.05859375,
+            "businessConnections": 0,
+            "keptUp": false,
+            "statements": 2769967,
+            "businessStatements": 1080015,
+            "queueStatements": 1689952,
+            "connections": 12,
+            "workerConnections": 10,
+            "producerConnections": 1,
+            "enqueued": 360499,
+            "enqueueP50Ms": 2.0846939999610186,
+            "enqueueP99Ms": 3.6926720002666116,
+            "workerSentBytes": 799708600,
+            "workerReceivedBytes": 1248560695,
+            "producerSentBytes": 274332192,
+            "producerReceivedBytes": 389780453,
+            "walBytes": 782159808,
+            "rowChanges": 891057,
+            "worker": {
+                "instructions": 1418479598390,
+                "cycles": 1840622223681,
+                "cpuSeconds": 445.91
+            },
+            "producer": {
+                "instructions": 597296687377,
+                "cycles": 1618613828977,
+                "cpuSeconds": 394.83000000000004
+            },
+            "db": {
+                "instructions": 14758396749307,
+                "cycles": 11109848177800,
+                "cpuSeconds": 2714.26
+            },
+            "transactional": false,
+            "rate": 100,
+            "storage": [
+                {
+                    "seconds": 300,
+                    "bytes": 20756147,
+                    "deadRows": 1529,
+                    "autovacuums": 4
+                },
+                {
+                    "seconds": 600,
+                    "bytes": 33543859,
+                    "deadRows": 4072,
+                    "autovacuums": 6
+                },
+                {
+                    "seconds": 900,
+                    "bytes": 45192883,
+                    "deadRows": 4966,
+                    "autovacuums": 8
+                },
+                {
+                    "seconds": 1200,
+                    "bytes": 58070707,
+                    "deadRows": 9086,
+                    "autovacuums": 9
+                },
+                {
+                    "seconds": 1500,
+                    "bytes": 70514355,
+                    "deadRows": 11480,
+                    "autovacuums": 10
+                },
+                {
+                    "seconds": 1800,
+                    "bytes": 84915891,
+                    "deadRows": 7788,
+                    "autovacuums": 11
+                },
+                {
+                    "seconds": 2100,
+                    "bytes": 97121971,
+                    "deadRows": 32166,
+                    "autovacuums": 11
+                },
+                {
+                    "seconds": 2400,
+                    "bytes": 105903795,
+                    "deadRows": 17257,
+                    "autovacuums": 12
+                },
+                {
+                    "seconds": 2700,
+                    "bytes": 120395443,
+                    "deadRows": 35122,
+                    "autovacuums": 12
+                },
+                {
+                    "seconds": 3000,
+                    "bytes": 127686323,
+                    "deadRows": 10025,
+                    "autovacuums": 13
+                },
+                {
+                    "seconds": 3300,
+                    "bytes": 139212467,
+                    "deadRows": 22129,
+                    "autovacuums": 13
+                },
+                {
+                    "seconds": 3601,
+                    "bytes": 151885491,
+                    "deadRows": 3732,
+                    "autovacuums": 14
+                }
+            ],
+            "progress": [
+                {
+                    "at": 1797297594897,
+                    "completed": 29998,
+                    "latencyP50Ms": 21,
+                    "latencyP99Ms": 38,
+                    "rssMB": 157.53515625
+                },
+                {
+                    "at": 1797297894898,
+                    "completed": 30000,
+                    "latencyP50Ms": 36,
+                    "latencyP99Ms": 59,
+                    "rssMB": 157.72265625
+                },
+                {
+                    "at": 1797298194899,
+                    "completed": 29997,
+                    "latencyP50Ms": 50,
+                    "latencyP99Ms": 78,
+                    "rssMB": 159.78515625
+                },
+                {
+                    "at": 1797298494899,
+                    "completed": 29997,
+                    "latencyP50Ms": 65,
+                    "latencyP99Ms": 99,
+                    "rssMB": 162.421875
+                },
+                {
+                    "at": 1797298794899,
+                    "completed": 29999,
+                    "latencyP50Ms": 80,
+                    "latencyP99Ms": 120,
+                    "rssMB": 161.44921875
+                },
+                {
+                    "at": 1797299094898,
+                    "completed": 30003,
+                    "latencyP50Ms": 114,
+                    "latencyP99Ms": 1192,
+                    "rssMB": 205.75
+                },
+                {
+                    "at": 1797299394900,
+                    "completed": 26992,
+                    "latencyP50Ms": 7879,
+                    "latencyP99Ms": 29529,
+                    "rssMB": 161.66015625
+                },
+                {
+                    "at": 1797299694900,
+                    "completed": 23752,
+                    "latencyP50Ms": 59426,
+                    "latencyP99Ms": 91753,
+                    "rssMB": 161.484375
+                },
+                {
+                    "at": 1797299994900,
+                    "completed": 20104,
+                    "latencyP50Ms": 135378,
+                    "latencyP99Ms": 190311,
+                    "rssMB": 162.421875
+                },
+                {
+                    "at": 1797300294900,
+                    "completed": 17536,
+                    "latencyP50Ms": 253374,
+                    "latencyP99Ms": 314732,
+                    "rssMB": 162.40625
+                },
+                {
+                    "at": 1797300594900,
+                    "completed": 15184,
+                    "latencyP50Ms": 384684,
+                    "latencyP99Ms": 462777,
+                    "rssMB": 161.8359375
+                },
+                {
+                    "at": 1797300894899,
+                    "completed": 13416,
+                    "latencyP50Ms": 545165,
+                    "latencyP99Ms": 628529,
+                    "rssMB": 161.703125
+                }
+            ]
+        },
+        {
+            "library": "boring-node-queue",
+            "workload": "soak",
+            "names": 1000,
+            "dialect": "postgres",
+            "seconds": 3600.135,
+            "completed": 279105,
+            "latencyP50Ms": 408300,
+            "latencyP99Ms": 803706,
+            "workerPeakRssMB": 193.51171875,
+            "businessConnections": 0,
+            "keptUp": false,
+            "statements": 4511299,
+            "businessStatements": 1080039,
+            "queueStatements": 3431260,
+            "connections": 5,
+            "workerConnections": 4,
+            "producerConnections": 1,
+            "enqueued": 360501,
+            "enqueueP50Ms": 1.3510249997489154,
+            "enqueueP99Ms": 2.26358299999265,
+            "workerSentBytes": 404744974,
+            "workerReceivedBytes": 385001479,
+            "producerSentBytes": 213493652,
+            "producerReceivedBytes": 53283498,
+            "walBytes": 741438232,
+            "rowChanges": 558233,
+            "worker": {
+                "instructions": 837604530299,
+                "cycles": 2000768186418,
+                "cpuSeconds": 482.25
+            },
+            "producer": {
+                "instructions": 367350038114,
+                "cycles": 1033083187934,
+                "cpuSeconds": 249.69
+            },
+            "db": {
+                "instructions": 911100835337,
+                "cycles": 1876070996185,
+                "cpuSeconds": 453.48
+            },
+            "transactional": true,
+            "rate": 100,
+            "storage": [
+                {
+                    "seconds": 300,
+                    "bytes": 16152243,
+                    "deadRows": 7470,
+                    "autovacuums": 4
+                },
+                {
+                    "seconds": 600,
+                    "bytes": 20895411,
+                    "deadRows": 7608,
+                    "autovacuums": 9
+                },
+                {
+                    "seconds": 900,
+                    "bytes": 25491123,
+                    "deadRows": 7570,
+                    "autovacuums": 14
+                },
+                {
+                    "seconds": 1200,
+                    "bytes": 30045875,
+                    "deadRows": 7523,
+                    "autovacuums": 19
+                },
+                {
+                    "seconds": 1500,
+                    "bytes": 34772659,
+                    "deadRows": 7544,
+                    "autovacuums": 24
+                },
+                {
+                    "seconds": 1800,
+                    "bytes": 39384755,
+                    "deadRows": 7541,
+                    "autovacuums": 29
+                },
+                {
+                    "seconds": 2100,
+                    "bytes": 43923123,
+                    "deadRows": 7539,
+                    "autovacuums": 34
+                },
+                {
+                    "seconds": 2400,
+                    "bytes": 50820787,
+                    "deadRows": 7539,
+                    "autovacuums": 37
+                },
+                {
+                    "seconds": 2700,
+                    "bytes": 56129203,
+                    "deadRows": 16793,
+                    "autovacuums": 39
+                },
+                {
+                    "seconds": 3000,
+                    "bytes": 60724915,
+                    "deadRows": 7455,
+                    "autovacuums": 42
+                },
+                {
+                    "seconds": 3300,
+                    "bytes": 65402547,
+                    "deadRows": 16826,
+                    "autovacuums": 44
+                },
+                {
+                    "seconds": 3601,
+                    "bytes": 69727923,
+                    "deadRows": 7582,
+                    "autovacuums": 47
+                }
+            ],
+            "progress": [
+                {
+                    "at": 1797297594866,
+                    "completed": 23012,
+                    "latencyP50Ms": 38350,
+                    "latencyP99Ms": 71773,
+                    "rssMB": 150.30859375
+                },
+                {
+                    "at": 1797297894867,
+                    "completed": 23215,
+                    "latencyP50Ms": 106589,
+                    "latencyP99Ms": 139612,
+                    "rssMB": 180.98828125
+                },
+                {
+                    "at": 1797298194867,
+                    "completed": 23302,
+                    "latencyP50Ms": 173933,
+                    "latencyP99Ms": 206619,
+                    "rssMB": 180.64453125
+                },
+                {
+                    "at": 1797298494866,
+                    "completed": 23355,
+                    "latencyP50Ms": 240517,
+                    "latencyP99Ms": 273060,
+                    "rssMB": 164.921875
+                },
+                {
+                    "at": 1797298794867,
+                    "completed": 23351,
+                    "latencyP50Ms": 307120,
+                    "latencyP99Ms": 339576,
+                    "rssMB": 187.43359375
+                },
+                {
+                    "at": 1797299094867,
+                    "completed": 23220,
+                    "latencyP50Ms": 373770,
+                    "latencyP99Ms": 407321,
+                    "rssMB": 186.578125
+                },
+                {
+                    "at": 1797299394869,
+                    "completed": 23226,
+                    "latencyP50Ms": 441991,
+                    "latencyP99Ms": 475062,
+                    "rssMB": 148.98046875
+                },
+                {
+                    "at": 1797299694870,
+                    "completed": 23256,
+                    "latencyP50Ms": 509481,
+                    "latencyP99Ms": 542539,
+                    "rssMB": 188.31640625
+                },
+                {
+                    "at": 1797299994869,
+                    "completed": 23230,
+                    "latencyP50Ms": 577156,
+                    "latencyP99Ms": 610202,
+                    "rssMB": 188.50390625
+                },
+                {
+                    "at": 1797300294869,
+                    "completed": 23291,
+                    "latencyP50Ms": 644551,
+                    "latencyP99Ms": 677313,
+                    "rssMB": 152.51171875
+                },
+                {
+                    "at": 1797300594870,
+                    "completed": 23304,
+                    "latencyP50Ms": 711554,
+                    "latencyP99Ms": 744289,
+                    "rssMB": 187.7109375
+                },
+                {
+                    "at": 1797300894865,
+                    "completed": 23343,
+                    "latencyP50Ms": 778224,
+                    "latencyP99Ms": 810843,
+                    "rssMB": 178.5390625
+                }
+            ]
+        },
+        {
+            "library": "izi-queue",
+            "workload": "soak",
+            "names": 1000,
+            "dialect": "postgres",
+            "seconds": 3600.135,
+            "completed": 360000,
+            "latencyP50Ms": 7,
+            "latencyP99Ms": 9,
+            "workerPeakRssMB": 147.92578125,
+            "businessConnections": 0,
+            "keptUp": true,
+            "statements": 2886051,
+            "businessStatements": 1080018,
+            "queueStatements": 1806033,
+            "connections": 8,
+            "workerConnections": 5,
+            "producerConnections": 2,
+            "enqueued": 360501,
+            "enqueueP50Ms": 2.4737230001483113,
+            "enqueueP99Ms": 3.6081680001225322,
+            "workerSentBytes": 523313816,
+            "workerReceivedBytes": 903224473,
+            "producerSentBytes": 243345819,
+            "producerReceivedBytes": 347744584,
+            "walBytes": 739400000,
+            "rowChanges": 720878,
+            "worker": {
+                "instructions": 276351854822,
+                "cycles": 759060303341,
+                "cpuSeconds": 183.01
+            },
+            "producer": {
+                "instructions": 192081622088,
+                "cycles": 739144523441,
+                "cpuSeconds": 178.09
+            },
+            "db": {
+                "instructions": 1333934159016,
+                "cycles": 2161541232572,
+                "cpuSeconds": 523.01
+            },
+            "transactional": true,
+            "rate": 100,
+            "storage": [
+                {
+                    "seconds": 300,
+                    "bytes": 18708147,
+                    "deadRows": 10085,
+                    "autovacuums": 4
+                },
+                {
+                    "seconds": 600,
+                    "bytes": 28669619,
+                    "deadRows": 9841,
+                    "autovacuums": 11
+                },
+                {
+                    "seconds": 900,
+                    "bytes": 38663859,
+                    "deadRows": 9859,
+                    "autovacuums": 15
+                },
+                {
+                    "seconds": 1200,
+                    "bytes": 48690867,
+                    "deadRows": 21899,
+                    "autovacuums": 18
+                },
+                {
+                    "seconds": 1500,
+                    "bytes": 58529459,
+                    "deadRows": 21681,
+                    "autovacuums": 21
+                },
+                {
+                    "seconds": 1800,
+                    "bytes": 68466355,
+                    "deadRows": 9662,
+                    "autovacuums": 25
+                },
+                {
+                    "seconds": 2100,
+                    "bytes": 78599859,
+                    "deadRows": 21932,
+                    "autovacuums": 26
+                },
+                {
+                    "seconds": 2400,
+                    "bytes": 88389299,
+                    "deadRows": 33887,
+                    "autovacuums": 29
+                },
+                {
+                    "seconds": 2700,
+                    "bytes": 98064051,
+                    "deadRows": 45659,
+                    "autovacuums": 31
+                },
+                {
+                    "seconds": 3000,
+                    "bytes": 108345011,
+                    "deadRows": 45646,
+                    "autovacuums": 34
+                },
+                {
+                    "seconds": 3300,
+                    "bytes": 117970611,
+                    "deadRows": 45645,
+                    "autovacuums": 36
+                },
+                {
+                    "seconds": 3601,
+                    "bytes": 127915699,
+                    "deadRows": 33730,
+                    "autovacuums": 38
+                }
+            ],
+            "progress": [
+                {
+                    "at": 1797297594869,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 84.515625
+                },
+                {
+                    "at": 1797297894869,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 86.21484375
+                },
+                {
+                    "at": 1797298194870,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 92.81640625
+                },
+                {
+                    "at": 1797298494870,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 105.42578125
+                },
+                {
+                    "at": 1797298794869,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 106.3046875
+                },
+                {
+                    "at": 1797299094870,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 106.00390625
+                },
+                {
+                    "at": 1797299394871,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 107.5390625
+                },
+                {
+                    "at": 1797299694871,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 133.80078125
+                },
+                {
+                    "at": 1797299994870,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 133.5859375
+                },
+                {
+                    "at": 1797300294871,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 134.69921875
+                },
+                {
+                    "at": 1797300594871,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 133.1796875
+                },
+                {
+                    "at": 1797300894870,
+                    "completed": 30000,
+                    "latencyP50Ms": 7,
+                    "latencyP99Ms": 9,
+                    "rssMB": 133.30078125
+                }
+            ]
         }
     ],
     "dates": {
@@ -17890,6 +20740,8 @@
         "names": "2026-12-14T22:09:37.307Z",
         "work": "2026-12-14T21:32:26.568Z",
         "resilience": "2026-12-15T00:05:07.344Z",
+        "workers": "2026-12-15T00:54:44.579Z",
+        "soak": "2026-12-15T01:14:44.570Z",
         "libraries": {
             "sqlane": {
                 "cron": "2026-12-08T20:26:46.569Z"
@@ -18052,6 +20904,44 @@
             "killDrainSeconds": 300,
             "warmupSeconds": 5,
             "seconds": 2947
+        },
+        "workers": {
+            "platform": "linux",
+            "kernel": "7.3.6-17-omarchy",
+            "cpu": "AMD Ryzen 5 3600 6-Core Processor",
+            "cores": 12,
+            "memoryGiB": 63,
+            "parallel": null,
+            "latency": {
+                "oneWayMs": 0.5,
+                "roundTripMs": 1,
+                "qdisc": "qdisc netem 8034: root refcnt 2 limit 100000 delay 500us seed 6741609885542678761"
+            },
+            "kernelCounted": true,
+            "counts": [1, 2, 4, 8],
+            "backlog": 300000,
+            "windowSeconds": 10,
+            "concurrency": 8,
+            "seconds": 1183
+        },
+        "soak": {
+            "platform": "linux",
+            "kernel": "7.3.6-17-omarchy",
+            "cpu": "AMD Ryzen 5 3600 6-Core Processor",
+            "cores": 12,
+            "memoryGiB": 63,
+            "parallel": null,
+            "latency": {
+                "oneWayMs": 0.5,
+                "roundTripMs": 1,
+                "qdisc": "qdisc netem 8035: root refcnt 2 limit 100000 delay 500us seed 10146628481398339561"
+            },
+            "kernelCounted": true,
+            "soakSeconds": 3600,
+            "rate": 100,
+            "everySeconds": 300,
+            "names": 1000,
+            "seconds": 3612
         }
     },
     "work": {

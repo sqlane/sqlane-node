@@ -1876,6 +1876,105 @@ function resilience() {
 }
 
 /**
+ * @param {Row | undefined} row of the workers
+ * @returns {string} its jobs per second and its instructions per job
+ */
+function workersCell(row) {
+    if (!row) {
+        return '—';
+    }
+
+    const perJob = sum(['worker', 'db'].map(role => instructionsOf(row[role]) ?? 0)) / row.completed / 1e6;
+
+    return `${rate(row.jobsPerSecond)}${row.drained ? '+' : ''}/s, ${fixed(perJob)} M`;
+}
+
+/**
+ * The workers: jobs per second of 1 to 8 worker processes on one backlog.
+ * @returns {string} empty before run.mjs measured them
+ */
+function scaleOut() {
+    const setup = compare.machines.workers;
+
+    if (!setup) {
+        return '';
+    }
+
+    const counts = /** @type {number[]} */ (setup.counts);
+    const body = table([
+        ['Library', ...counts.map(count => `${count} ${count === 1 ? 'worker' : 'workers'}`)],
+        ...TRACKS.flatMap((track) => {
+            const rows = counts.map(processes => runOf(track, 'workers', { processes }));
+
+            return rows.some(Boolean) ? [[track.name].concat(rows.map(workersCell))] : [];
+        }),
+    ]);
+
+    // The workers share the machine's threads with the database: how far they scale depends on them
+    const machine = machineName({ cpu: setup.cpu, cores: setup.cores });
+
+    return `${body}\n\n${wrap(`Each cell: the jobs per second of all the workers, ${setup.concurrency} slots each, on a `
+        + `backlog of ${setup.backlog.toLocaleString('en-US')} jobs, and the CPU instructions per job of the workers and `
+        + `the database. +: the backlog ran out in the window, a lower bound.${machine ? ` On an ${machine}.` : ''}`)}`;
+}
+
+/** @type {(value: number | null) => string} a latency in ms, with thousands separators */
+const latencyMs = value => (value === null ? '—' : Math.round(value).toLocaleString('en-US'));
+
+/** @type {(seconds: number) => string} "5 min", or "10 s" below a minute */
+const span = seconds => (seconds < 60 ? `${seconds} s` : `${Math.round(seconds / 60)} min`);
+
+/** @type {(n: number) => string} bytes in MB */
+const megabytes = n => `${(n / 1e6).toFixed(1)} MB`;
+
+/**
+ * The soak: each library's storage, dead rows and latencies through an hour at the soak's rate.
+ * @returns {string} empty before run.mjs measured them
+ */
+function soak() {
+    const setup = compare.machines.soak;
+
+    if (!setup) {
+        return '';
+    }
+
+    // A reading's part of the soak: 5 min of the hour
+    const part = span(setup.everySeconds);
+    const body = table([
+        ['Library', `Storage, after ${part} → end`, 'Dead rows, most', 'Autovacuum runs', `p99, first → last ${part}`,
+            'Worker memory, first → last'],
+        ...TRACKS.flatMap((track) => {
+            const row = runOf(track, 'soak');
+
+            if (!row) {
+                return [];
+            }
+
+            const { storage = [], progress = [] } = row;
+            // The readings that worked: a failed one has no bytes
+            const read = storage.filter((/** @type {Row} */ entry) => Number.isFinite(entry.bytes));
+            const [first, last] = [read[0], read.at(-1)];
+            const [early, late] = [progress[0], progress.at(-1)];
+            const dead = storage.map((/** @type {Row} */ entry) => entry.deadRows).filter(Number.isFinite);
+
+            return [[
+                `${track.name}${row.keptUp ? '' : ' (behind)'}`,
+                first && last ? `${megabytes(first.bytes)} → ${megabytes(last.bytes)}` : '—',
+                dead.length ? Math.max(...dead).toLocaleString('en-US') : '—',
+                String(last?.autovacuums ?? '—'),
+                early && late ? `${latencyMs(early.latencyP99Ms)} → ${latencyMs(late.latencyP99Ms)} ms` : '—',
+                early && late ? `${Math.round(early.rssMB)} → ${Math.round(late.rssMB)} MB` : '—',
+            ]];
+        }),
+    ]);
+
+    return `${body}\n\n${wrap(`${setup.rate} jobs per second on the ${setup.names} names for `
+        + `${span(setup.soakSeconds ?? setup.seconds)}, all the libraries at once, each with a server of its own. `
+        + `Read every ${part}: the storage (PostgreSQL's files of the database, Redis's memory), the dead rows and the `
+        + `autovacuum runs of the queue's tables; the worker's latencies and memory of each ${part}.`)}`;
+}
+
+/**
  * @param {number[]} values
  * @returns {number} how far apart they are: (largest − smallest) / smallest; 0 for fewer than 2
  */
@@ -2333,6 +2432,8 @@ changed += Number(fill(PERF_DOC, {
     names: namesSweep(),
     noisy: noisyNeighbor(),
     resilience: resilience(),
+    workers: scaleOut(),
+    soak: soak(),
     schedules: section(cronChart, schedulesText()),
     backends: backends(),
 }));

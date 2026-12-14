@@ -15,6 +15,9 @@ pnpm bench:vs-other-libs --only load                    # each library at 3 rate
 pnpm bench:vs-other-libs --only work                    # the load's realistic job alone, without a queue
 pnpm bench:vs-other-libs --only names                   # idle at 10 to 10,000 names; the noisy neighbor
 pnpm bench:vs-other-libs --only resilience              # database restart, kill -9, PgBouncer
+pnpm bench:vs-other-libs --only workers                 # 1, 2, 4 and 8 worker processes on one backlog
+pnpm bench:vs-other-libs --only soak                    # an hour at 100 jobs per second, the lanes at once
+pnpm bench:vs-other-libs --only soak --soak-seconds 120 # the same for 2 minutes: a quick look
 pnpm bench:vs-other-libs --parallel 9                   # at most 9 runs at once
 pnpm bench:vs-other-libs --only perf --repeats 1        # phase A once: a quick look
 pnpm bench:vs-other-libs --only perf --libs sqlane      # sqlane's rows only, after a change of sqlane
@@ -285,6 +288,22 @@ Each run:
   second to the other names for a window of 30 s (`noisy`). The same without the burst (`quiet`). The latencies are the
   other names' jobs'; `burstCompleted` the burst's jobs that the window ran.
 - **Repeats.** `--names-repeats` (1 by default). The libraries that cannot limit a name are disqualified, as in phase A.
+
+### Workers
+
+`--only workers`, apart from the default run. Each lane in turn, for each of 1, 2, 4 and 8 worker processes
+(`WORKER_COUNTS`), a new server and a backlog of 300,000 jobs of one name. The workers start
+(perf.mjs `--stamps`), each writes `ready-<index>`; 1 s after the last, the counters and a window of 10 s. On SIGUSR2
+each writes the time of each of its completions; the row counts those in the window (`completed`, `jobsPerSecond`), with
+`drained` if the backlog ran out in it. `worker`: the instructions of all the workers.
+
+### Soak
+
+`--only soak`, apart from the default run: an hour. The lanes at once on the jobs' servers, the steady load at 100 jobs
+per second on the 1000 names (`SOAK_RATE`), a window of 3600 s. Every 5 minutes `run.mjs` reads each lane's storage
+(`pg_database_size`, Redis's `used_memory`), and the dead rows (`n_dead_tup`) and autovacuum runs of the queue's tables
+(`storage`); the worker appends its completions, latencies and memory of each 5 minutes (perf.mjs `--report-every`,
+`progress`). The row has the steady rows' numbers over the hour.
 
 ### Resilience
 
