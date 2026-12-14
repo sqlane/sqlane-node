@@ -135,6 +135,60 @@ its own, each polling every 1 s (its default).
 
 <!-- /generated:idle -->
 
+## Idle, from 10 to 10,000 names
+
+The idle run of the section above, with 10, 100 and 10,000 names too: what a library costs as an application adds
+kinds of jobs. A library that opens connections for each name sits out a count whose connections would pass its
+server's limit (4,000 on PostgreSQL, Redis's 10,000).
+
+<!-- generated:names -->
+
+| Library              | 10 names     | 100 names     | 1,000 names   | 10,000 names         |
+| -------------------- | ------------ | ------------- | ------------- | -------------------- |
+| sqlane               | 0.8 M/s, 4   | 1.0 M/s, 4    | 1.8 M/s, 4    | 5.0 M/s, 4           |
+| BullMQ on Redis      | 5.2 M/s, 30  | 17.5 M/s, 300 | 204 M/s, 3000 | too many connections |
+| BullMQ on PostgreSQL | 10.1 M/s, 30 | 85.6 M/s, 300 | 852 M/s, 3000 | too many connections |
+| pg-boss              | 38.2 M/s, 9  | 38.3 M/s, 9   | 37.2 M/s, 9   | 37.6 M/s, 9          |
+| Graphile Worker      | 7.3 M/s, 22  | 44.9 M/s, 202 | 378 M/s, 2002 | too many connections |
+| Boring Node Queue    | disqualified | disqualified  | disqualified  | disqualified         |
+| River                | 11.5 M/s, 6  | 66.3 M/s, 6   | 528 M/s, 6    | 3,863 M/s, 6         |
+| Sidequest            | 7.4 M/s, 4   | 6.6 M/s, 4    | 5.2 M/s, 4    | 5.6 M/s, 4           |
+| Izi Queue            | 18.8 M/s, 7  | 143 M/s, 7    | 1,365 M/s, 7  | 4,144 M/s, 7         |
+
+Each cell: the CPU instructions per second of the worker, the producer and the database, and the connections of the
+worker and the producer.
+
+Not run at 10,000 names: BullMQ on Redis: about 30,000 connections (1000 names: 2000 + 1000), over the server's 10,000;
+BullMQ on PostgreSQL: about 30,000 connections (1000 names: 2000 + 1000), over the server's 4,000; Graphile Worker:
+about 20,020 connections (1000 names: 2001 + 1), over the server's 4,000.
+
+<!-- /generated:names -->
+
+## Noisy neighbor
+
+The setup of the idle run (at most 4 jobs of a name at once, 100 in the worker), with 10,000 jobs of one name waiting,
+each taking 50 ms, while the producer sends 20 jobs per second to the 999 other names. A library that runs each name on
+its own keeps the other names' latencies as without the burst.
+
+<!-- generated:noisy -->
+
+| Library              | Other names, quiet: p50 / p99 | With the burst: p50 / p99 | Burst jobs run per second |
+| -------------------- | ----------------------------- | ------------------------- | ------------------------- |
+| sqlane               | 4 / 5 ms                      | 4 / 6 ms                  | 75                        |
+| BullMQ on Redis      | 4 / 41 ms                     | 4 / 23 ms                 | 78                        |
+| BullMQ on PostgreSQL | 17 / 53 ms                    | 21 / 130 ms               | 63                        |
+| pg-boss              | 5 / 6 ms                      | 7 / 36 ms                 | 20                        |
+| Graphile Worker      | 107 / 178 ms                  | 4230 / 5973 ms (behind)   | 5                         |
+| Boring Node Queue    | disqualified                  | disqualified              |                           |
+| River                | 6 / 7 ms                      | 6 / 7 ms                  | 73                        |
+| Sidequest            | 117 / 438 ms                  | 123 / 572 ms              | 18                        |
+| Izi Queue            | 6 / 11 ms                     | 6 / 14 ms                 | 4                         |
+
+Enqueue to handler start of the 20 jobs per second of the other names, in a window of 30 s. At most 4 jobs of a name run
+at once: the burst's 10,000 jobs of 50 ms each can run at most 80 per second.
+
+<!-- /generated:noisy -->
+
 ## Latency
 
 From the enqueue to the start of the handler, at the steady load, one library at a time. For BullMQ and Sidequest,

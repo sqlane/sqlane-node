@@ -17,6 +17,8 @@
 //
 // `--handler realistic`: each job does work() (below) instead of nothing: CPU, a query and a wait. `--role work` runs
 // work() alone, without a queue, `--jobs` times one after the other, and writes how long it took to `<out>/work.json`.
+// `--burst N --burst-wait-ms W`: the noisy neighbor. The setup enqueues N jobs of the first name, each of which waits
+// W ms in the worker; the producer sends its jobs to the other names only, and the worker's latencies are theirs.
 // `--payload-bytes`: each job of the producer carries a random hex string of that many bytes. `--producers`: the
 // producer runs that many loops at once, each at `--rate` / `--producers`, for rates that one loop cannot keep.
 /* oxlint-disable no-await-in-loop -- a fixture, and a producer: one step after the other */
@@ -52,6 +54,10 @@ const { values: args } = parseArgs({
         'handler': { type: 'string', default: 'empty' },
         'payload-bytes': { type: 'string', default: '0' },
         'producers': { type: 'string', default: '1' },
+        'burst': { type: 'string', default: '0' },
+        'burst-wait-ms': { type: 'string', default: '0' },
+        // The producer leaves out the first name, the burst's: set for the noisy neighbor, with its burst or without
+        'leave-out-burst-name': { type: 'boolean', default: false },
         // `--role work`: how many times
         'jobs': { type: 'string', default: '500' },
     },
@@ -135,6 +141,9 @@ if (role === 'work') {
 }
 
 const names = Array.from({ length: Number(args.names) }, (_, index) => `job_${String(index).padStart(4, '0')}`);
+const burst = Number(args.burst);
+/** The names of the producer's jobs: with a burst, and in the run without it, all but its name */
+const sent = burst || args['leave-out-burst-name'] ? names.slice(1) : names;
 const { adapter } = await import(`./libs/${String(args.library).replaceAll('-', '_')}.mjs`);
 /** Each library's own wakes run, plus a poll of 5 s */
 const POLL_INTERVAL_MS = 5000;
@@ -153,11 +162,11 @@ const FILL_CONCURRENCY = 50;
  * @returns {string}
  */
 function nameOf(index) {
-    const hot = Math.min(10, names.length);
+    const hot = Math.min(10, sent.length);
 
-    return index % 10 === 9 && names.length > hot
-        ? names[hot + (Math.floor(index / 10) % (names.length - hot))]
-        : names[(index - Math.floor(index / 10)) % hot];
+    return index % 10 === 9 && sent.length > hot
+        ? sent[hot + (Math.floor(index / 10) % (sent.length - hot))]
+        : sent[(index - Math.floor(index / 10)) % hot];
 }
 
 /**
@@ -177,6 +186,8 @@ function write(data) {
 }
 
 let completed = 0;
+/** The burst's jobs that the worker completed in the window */
+let burstCompleted = 0;
 /** @type {number[]} The time from enqueue to handler start of the jobs of the window */
 const latencies = [];
 let inWindow = false;
@@ -201,7 +212,7 @@ const queue = await adapter.open({
     ...scheduleCount && { schedules: { count: scheduleCount, cron: String(args.cron), index: Number(args.index) } },
     /**
      * @param {string} _name
-     * @param {{ t?: number, s?: string, index?: number }} payload
+     * @param {{ t?: number, s?: string, index?: number, w?: number }} payload
      * @param {AbortSignal} [_signal]
      * @param {number} [slotMs]
      */
@@ -216,6 +227,17 @@ const queue = await adapter.open({
 
         if (realistic) {
             await work(Number(payload.index ?? 0));
+        }
+
+        // A job of the burst: a slow one, apart from the others
+        if (payload.w) {
+            await sleep(payload.w);
+
+            if (inWindow) {
+                burstCompleted++;
+            }
+
+            return;
         }
 
         completed++;
@@ -255,7 +277,11 @@ if (role === 'setup') {
 
         await untilParentWrites('fill');
 
-        await fill();
+        await fill(backlog, {});
+    }
+
+    if (burst) {
+        await fill(burst, { w: Number(args['burst-wait-ms']) });
     }
 
     await queue.stop();
@@ -319,6 +345,7 @@ if (role === 'setup') {
         // How the adapter mapped the settings, where its library differs: `nameConcurrency` of the idle workload
         ...queue.limits?.length && { limits: queue.limits },
         completed: completed - before,
+        ...burst && { burstCompleted },
         latencyP50Ms: percentile(latencies, 0.5),
         latencyP99Ms: percentile(latencies, 0.99),
         // The most of the readings in the window, and at its ends
@@ -440,30 +467,32 @@ if (role === 'setup') {
 }
 
 /**
- * The backlog of the throughput: `backlog` jobs of the first name, with the library's bulk enqueue if it has one, in
- * batches; else single enqueues, FILL_CONCURRENCY at once. Not in a business transaction.
+ * The backlog of the throughput, or the burst: `count` jobs of the first name, with the library's bulk enqueue if it
+ * has one, in batches; else single enqueues, FILL_CONCURRENCY at once. Not in a business transaction.
+ * @param {number} count
+ * @param {Record<string, number>} extra of each payload
  * @returns {Promise<void>}
  */
-async function fill() {
+async function fill(count, extra) {
     const [name] = names;
-    const payloads = Array.from({ length: backlog }, (_, index) => ({ index }));
+    const payloads = Array.from({ length: count }, (_, index) => ({ index, ...extra }));
     const startedAt = performance.now();
 
     if (queue.enqueueMany) {
-        for (let first = 0; first < backlog; first += FILL_BATCH) {
+        for (let first = 0; first < count; first += FILL_BATCH) {
             await queue.enqueueMany(name, payloads.slice(first, first + FILL_BATCH));
         }
     } else {
         let next = 0;
 
         await Promise.all(Array.from({ length: FILL_CONCURRENCY }, async () => {
-            while (next < backlog) {
+            while (next < count) {
                 await queue.enqueue(name, payloads[next++]);
             }
         }));
     }
 
-    write({ enqueued: backlog, fillSeconds: (performance.now() - startedAt) / 1000, bulk: Boolean(queue.enqueueMany) });
+    write({ enqueued: count, fillSeconds: (performance.now() - startedAt) / 1000, bulk: Boolean(queue.enqueueMany) });
 }
 
 /**

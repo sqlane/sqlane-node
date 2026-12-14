@@ -13,6 +13,7 @@ pnpm bench:vs-other-libs --only throughput              # the highest rate of on
 pnpm bench:vs-other-libs --only cron                    # the schedules
 pnpm bench:vs-other-libs --only load                    # each library at 3 rates, two handlers, one at a time
 pnpm bench:vs-other-libs --only work                    # the load's realistic job alone, without a queue
+pnpm bench:vs-other-libs --only names                   # idle at 10 to 10,000 names; the noisy neighbor
 pnpm bench:vs-other-libs --parallel 9                   # at most 9 runs at once
 pnpm bench:vs-other-libs --only perf --repeats 1        # phase A once: a quick look
 pnpm bench:vs-other-libs --only perf --libs sqlane      # sqlane's rows only, after a change of sqlane
@@ -269,6 +270,20 @@ Each run:
   `keptUp` is false when the worker completed fewer than 95% of the window's jobs.
 - **Alone.** First, `perf.mjs --role work` runs the realistic job 500 times one after the other, without a queue, on a
   server of its own: `work` in `results.json`, its time and the instructions of its process and of the server.
+
+### Names
+
+`--only names`, apart from the default run, after a run of `perf` (it reads the idle rows' connections from
+`results.json`). The lanes' servers of the jobs, as phase A:
+
+- **Counts.** Idle as in phase A, with 10, 100 and 10,000 names (`NAME_COUNTS`), the lanes of a count in parallel. A
+  lane whose idle connections at 1000 names, times the count over 1000, would pass its server's limit
+  (`PG_CONNECTIONS`, or Redis's 10,000) sits out that count: its row has `skipped` and why.
+- **Noisy neighbor.** One lane at a time, the idle setup (`nameConcurrency` 4, 100 slots): the setup enqueues 10,000
+  jobs of the first name (perf.mjs `--burst`), each waiting 50 ms in the worker, then the producer sends 20 jobs per
+  second to the other names for a window of 30 s (`noisy`). The same without the burst (`quiet`). The latencies are the
+  other names' jobs'; `burstCompleted` the burst's jobs that the window ran.
+- **Repeats.** `--names-repeats` (1 by default). The libraries that cannot limit a name are disqualified, as in phase A.
 
 ### Schedules
 

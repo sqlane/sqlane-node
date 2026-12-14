@@ -1588,6 +1588,8 @@ function loadCell(row) {
         : `behind: ${rate(row.completed / row.seconds)}/s`;
 }
 
+/** The jobs of a name that run at once, in the idle and noisy runs (run.mjs IDLE_NAME_CONCURRENCY) */
+const IDLE_NAME_LIMIT = 4;
 /** The payload workloads of run.mjs, and the size of each payload in kB */
 const PAYLOADS = /** @type {const} */ ([['payload-1k', 1], ['payload-100k', 100]]);
 
@@ -1691,6 +1693,111 @@ function underLoad() {
     }
 
     return parts.join('\n\n');
+}
+
+/**
+ * @param {Row | undefined} row of idle
+ * @returns {string} its instructions per second of all its processes, and its connections; why it sat out
+ */
+function idleCell(row) {
+    if (!row) {
+        return '—';
+    }
+
+    if (row.disqualified) {
+        return 'disqualified';
+    }
+
+    if (row.skipped) {
+        return 'too many connections';
+    }
+
+    const perSecond = sum(['worker', 'producer', 'db'].map(role => instructionsOf(row[role]) ?? 0)) / row.seconds / 1e6;
+
+    return `${fixed(perSecond)} M/s, ${(row.workerConnections ?? 0) + (row.producerConnections ?? 0)}`;
+}
+
+/**
+ * Idle at each count of names: phase A's 1000 and the names part's.
+ * @returns {string} empty before run.mjs measured them
+ */
+function namesSweep() {
+    const counts = /** @type {number[]} */ (compare.machines.names?.counts);
+
+    if (!counts) {
+        return '';
+    }
+
+    const all = ascending([...counts, 1000]);
+    const body = table([
+        ['Library', ...all.map(count => `${count.toLocaleString('en-US')} names`)],
+        ...TRACKS.map(track => [track.name].concat(all.map(names => idleCell(runOf(track, 'idle', { names }))))),
+    ]);
+    const skipped = TRACKS.flatMap((track) => {
+        const row = runOf(track, 'idle', { names: Math.max(...all) });
+
+        return row?.skipped ? [`${track.name}: ${row.skipped}`] : [];
+    });
+
+    return [
+        body,
+        wrap('Each cell: the CPU instructions per second of the worker, the producer and the database, and the '
+            + 'connections of the worker and the producer.'),
+        ...skipped.length
+            ? [wrap(`Not run at ${Math.max(...all).toLocaleString('en-US')} names: ${skipped.join('; ')}.`)]
+            : [],
+    ].join('\n\n');
+}
+
+/**
+ * @param {Row | undefined} row of the noisy neighbor or its quiet run
+ * @returns {string} its latencies
+ */
+function latenciesOf(row) {
+    if (!row) {
+        return '—';
+    }
+
+    if (row.disqualified) {
+        return 'disqualified';
+    }
+
+    return `${row.latencyP50Ms} / ${row.latencyP99Ms} ms${row.keptUp ? '' : ' (behind)'}`;
+}
+
+/**
+ * @param {Row | undefined} row of the noisy neighbor
+ * @returns {string} the burst's jobs that it ran per second
+ */
+const burstRate = row => (row && !row.disqualified
+    // The worker's own window, which counted them: run.mjs's readings span a little more
+    ? rate(row.burstCompleted / Number(compare.machines.names?.windowSeconds ?? row.seconds))
+    : '');
+
+/**
+ * The noisy neighbor: the latencies of the other names' jobs, without and with the burst of one name.
+ * @returns {string} empty before run.mjs measured them
+ */
+function noisyNeighbor() {
+    const setup = compare.machines.names;
+
+    if (!setup) {
+        return '';
+    }
+
+    const body = table([
+        ['Library', 'Other names, quiet: p50 / p99', 'With the burst: p50 / p99', 'Burst jobs run per second'],
+        ...TRACKS.flatMap((track) => {
+            const [quiet, noisy] = [runOf(track, 'quiet'), runOf(track, 'noisy')];
+
+            return quiet || noisy ? [[track.name, latenciesOf(quiet), latenciesOf(noisy), burstRate(noisy)]] : [];
+        }),
+    ]);
+
+    return `${body}\n\n${wrap(`Enqueue to handler start of the ${setup.rate} jobs per second of the other names, in `
+        + `a window of ${setup.windowSeconds} s. At most ${IDLE_NAME_LIMIT} jobs of a name run at once: the burst's `
+        + `${setup.burst.toLocaleString('en-US')} jobs of ${setup.burstWaitMs} ms each can run at most `
+        + `${IDLE_NAME_LIMIT * 1000 / setup.burstWaitMs} per second.`)}`;
 }
 
 /**
@@ -2148,6 +2255,8 @@ changed += Number(fill(PERF_DOC, {
     network_and_disk: networkAndDisk(),
     payload: payloadSizes(),
     load: underLoad(),
+    names: namesSweep(),
+    noisy: noisyNeighbor(),
     schedules: section(cronChart, schedulesText()),
     backends: backends(),
 }));
