@@ -5,7 +5,8 @@
 #   podman build -f bench/compare/linux.dockerfile -t sqlane-bench:linux bench/compare
 #
 # PG_BIN, MYSQL_BIN, MARIADB_BIN and REDIS_BIN name the directories of the server binaries. The versions follow the
-# macOS runs (Homebrew): PostgreSQL 17.11, MySQL 8.4.13, MariaDB 11.8.9, Redis 8.10.3.
+# macOS runs (Homebrew): PostgreSQL 17.11, MySQL 8.4.13, MariaDB 11.8.9, Redis 8.10.3. PgBouncer 1.26.1, for the
+# resilience runs, at /usr/sbin/pgbouncer.
 ARG DEBIAN_IMAGE=debian:trixie-slim
 
 # MySQL and MariaDB: the vendors' generic Linux tarballs, unpacked and trimmed in a stage of their own
@@ -57,6 +58,7 @@ ARG PNPM_VERSION=12.18.0
 ARG PG_MAJOR=17
 ARG PG_VERSION=17.11-1.pgdg13+2
 ARG REDIS_VERSION=6:8.10.3-1rl1~trixie1
+ARG PGBOUNCER_VERSION=1.26.1-1.pgdg13+1
 ARG DEBIAN_FRONTEND=noninteractive
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -77,15 +79,15 @@ RUN apt-get update \
         > /etc/apt/sources.list.d/redis.list \
     && rm -rf /var/lib/apt/lists/*
 
-# PostgreSQL (with contrib: pg_stat_statements) and Redis, from their own repositories. The packaging must not create
-# a cluster or start a server.
+# PostgreSQL (with contrib: pg_stat_statements), PgBouncer and Redis, from their own repositories. The packaging must
+# not create a cluster or start a server.
 RUN apt-get update \
     && install -d /etc/postgresql-common/createcluster.d \
     && echo 'create_main_cluster = false' > /etc/postgresql-common/createcluster.d/no_main.conf \
     && printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d && chmod +x /usr/sbin/policy-rc.d \
     && apt-get install -y --no-install-recommends \
         "postgresql-${PG_MAJOR}=${PG_VERSION}" "postgresql-client-${PG_MAJOR}=${PG_VERSION}" \
-        "redis-server=${REDIS_VERSION}" "redis-tools=${REDIS_VERSION}" \
+        "pgbouncer=${PGBOUNCER_VERSION}" "redis-server=${REDIS_VERSION}" "redis-tools=${REDIS_VERSION}" \
     && rm -f /usr/sbin/policy-rc.d \
     && rm -rf /var/lib/apt/lists/*
 

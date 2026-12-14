@@ -72,6 +72,12 @@ export const adapter = {
         const pool = mysql
             ? createPool({ uri: url, connectionLimit: 5 })
             : new Pool({ connectionString: url, max: 5, idleTimeoutMillis: 0 });
+
+        // As an application does: an idle connection that the server closes (a restart) emits `error` on the pool
+        if (!mysql) {
+            /** @type {import('pg').Pool} */ (pool).on('error', () => {});
+        }
+
         /** @type {string[]} */
         const notes = [];
         const sqlane = createSqlane({

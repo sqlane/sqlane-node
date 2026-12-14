@@ -1801,6 +1801,81 @@ function noisyNeighbor() {
 }
 
 /**
+ * @param {Row} row of the resilience
+ * @param {string[]} fields
+ * @returns {string[]} its cells, or its error in the first and dashes
+ */
+function resilienceCells(row, fields) {
+    if (row.error) {
+        return [`failed: ${row.error.split('\n')[0].slice(0, 80)}`, ...fields.slice(1).map(() => '')];
+    }
+
+    return fields.map((field) => {
+        if (field === 'latency') {
+            return row.latencyP50Ms === null ? '—' : `${row.latencyP50Ms} / ${row.latencyP99Ms} ms`;
+        }
+
+        // No worker exited: none of their jobs in flight
+        const value = field === 'notRerun' && row.workerRestarts === 0 && !('inFlight' in row) ? 0 : row[field];
+
+        if (value === null || value === undefined) {
+            return '—';
+        }
+
+        return field.endsWith('Seconds') ? `${value.toFixed(1)} s` : String(value);
+    });
+}
+
+/**
+ * @param {string} scenario
+ * @param {string[]} header
+ * @param {string[]} fields
+ * @returns {string} the table of a scenario of the resilience
+ */
+function resilienceTable(scenario, header, fields) {
+    return table([
+        ['Library', ...header],
+        ...TRACKS.flatMap((track) => {
+            const row = runOf(track, `resilience-${scenario}`);
+
+            return row ? [[track.name, ...resilienceCells(row, fields)]] : [];
+        }),
+    ]);
+}
+
+/**
+ * The resilience: the database restart, the worker killed, and PgBouncer in transaction mode.
+ * @returns {string} empty before run.mjs measured them
+ */
+function resilience() {
+    const setup = compare.machines.resilience;
+
+    if (!setup) {
+        return '';
+    }
+
+    return [
+        `The database server restarts ${setup.eventSeconds + (setup.warmupSeconds ?? 5)} s into the load:`,
+        resilienceTable('restart', ['Lost', 'Ran twice', 'Rows without their job', 'Longest pause', 'Worker restarts',
+            'Their jobs in flight, not run again', 'Failed sends'], ['lost', 'duplicates', 'orphans', 'pauseSeconds',
+            'workerRestarts', 'notRerun', 'failed']),
+        `The worker is killed (kill -9) ${setup.eventSeconds + (setup.warmupSeconds ?? 5)} s into the load, while jobs `
+        + `of ${setup.killJobMs} ms `
+        + 'run, and starts again at once:',
+        resilienceTable(
+            'kill',
+            ['Jobs in flight', 'Ran again after', `Not run again in ${setup.killDrainSeconds ?? 300} s`, 'Lost', 'Ran twice'],
+            ['inFlight', 'rerunSeconds', 'notRerun', 'lost', 'duplicates'],
+        ),
+        wrap('Through PgBouncer in transaction mode, which gives a connection to a client for one transaction only: a '
+            + 'LISTEN does not stay, so a library that wakes on NOTIFY waits for its poll instead (every 5 s here, or '
+            + 'its own default):'),
+        resilienceTable('pgbouncer', ['Lost', 'p50 / p99', 'Worker restarts', 'Failed sends'],
+            ['lost', 'latency', 'workerRestarts', 'failed']),
+    ].join('\n\n');
+}
+
+/**
  * @param {number[]} values
  * @returns {number} how far apart they are: (largest − smallest) / smallest; 0 for fewer than 2
  */
@@ -2257,6 +2332,7 @@ changed += Number(fill(PERF_DOC, {
     load: underLoad(),
     names: namesSweep(),
     noisy: noisyNeighbor(),
+    resilience: resilience(),
     schedules: section(cronChart, schedulesText()),
     backends: backends(),
 }));

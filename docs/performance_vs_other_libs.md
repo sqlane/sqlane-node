@@ -407,6 +407,67 @@ process and 0.2 M in the database: its rows count those too.
 
 <!-- /generated:load -->
 
+## Resilience
+
+The steady load (20 jobs per second on the 1000 names, one worker with 8 slots), with something going wrong 15 s in.
+The producer goes on past a failed transaction or enqueue, as an application would, and the jobs then have 60 s to
+finish; after the kill, 300 s, as the killed worker's jobs wait for their lease to end. Each library keeps its default
+settings for connections, retries, leases and stalled jobs.
+
+- **Lost:** enqueued (the producer's call returned), never completed; apart from the jobs in flight in a worker that
+  exited (killed, or on its own), which have a column of their own: they wait for their lease.
+- **Ran twice:** completions of a job after its first.
+- **Rows without their job:** the business row committed, its enqueue failed: a library that enqueues after the
+  `COMMIT` loses the job, though the order exists.
+- **Longest pause:** the longest time without a completion, from the event until the jobs ran out.
+- **Worker restarts:** times the worker process exited on its own; a supervisor starts it again after 1 s.
+
+<!-- generated:resilience -->
+
+The database server restarts 15 s into the load:
+
+| Library              | Lost | Ran twice | Rows without their job | Longest pause | Worker restarts | Their jobs in flight, not run again | Failed sends |
+| -------------------- | ---- | --------- | ---------------------- | ------------- | --------------- | ----------------------------------- | ------------ |
+| sqlane               | 0    | 0         | 0                      | 1.1 s         | 0               | 0                                   | 4            |
+| BullMQ on Redis      | 0    | 0         | 0                      | 1.0 s         | 0               | 0                                   | 0            |
+| BullMQ on PostgreSQL | 0    | 0         | 0                      | 0.3 s         | 0               | 0                                   | 4            |
+| pg-boss              | 0    | 0         | 0                      | 0.8 s         | 0               | 0                                   | 4            |
+| Graphile Worker      | 0    | 0         | 0                      | 0.5 s         | 0               | 0                                   | 4            |
+| Boring Node Queue    | 0    | 0         | 0                      | 5.0 s         | 0               | 0                                   | 4            |
+| River                | 0    | 0         | 0                      | 0.3 s         | 0               | 0                                   | 4            |
+| Sidequest            | 0    | 0         | 0                      | 0.3 s         | 0               | 0                                   | 4            |
+| Izi Queue            | 0    | 0         | 0                      | 1.0 s         | 0               | 0                                   | 4            |
+
+The worker is killed (kill -9) 15 s into the load, while jobs of 300 ms run, and starts again at once:
+
+| Library              | Jobs in flight | Ran again after | Not run again in 300 s | Lost | Ran twice |
+| -------------------- | -------------- | --------------- | ---------------------- | ---- | --------- |
+| sqlane               | 6              | 273.7 s         | 0                      | 0    | 0         |
+| BullMQ on Redis      | 6              | 60.5 s          | 0                      | 0    | 0         |
+| BullMQ on PostgreSQL | 6              | 60.5 s          | 0                      | 0    | 0         |
+| pg-boss              | 5              | —               | 5                      | 0    | 0         |
+| Graphile Worker      | 6              | —               | 6                      | 0    | 0         |
+| Boring Node Queue    | 6              | 30.7 s          | 0                      | 0    | 0         |
+| River                | 6              | —               | 6                      | 0    | 0         |
+| Sidequest            | 7              | —               | 7                      | 0    | 0         |
+| Izi Queue            | 6              | —               | 6                      | 0    | 0         |
+
+Through PgBouncer in transaction mode, which gives a connection to a client for one transaction only: a LISTEN does not
+stay, so a library that wakes on NOTIFY waits for its poll instead (every 5 s here, or its own default):
+
+| Library              | Lost | p50 / p99        | Worker restarts | Failed sends |
+| -------------------- | ---- | ---------------- | --------------- | ------------ |
+| sqlane               | 0    | 2450 / 4907 ms   | 0               | 0            |
+| BullMQ on PostgreSQL | 0    | 2493 / 4958 ms   | 0               | 0            |
+| pg-boss              | 0    | 2389 / 4975 ms   | 0               | 0            |
+| Graphile Worker      | 0    | 2464 / 4940 ms   | 0               | 0            |
+| Boring Node Queue    | 0    | 885 / 2025 ms    | 0               | 0            |
+| River                | 0    | 2653 / 5283 ms   | 0               | 0            |
+| Sidequest            | 0    | 53 / 125 ms      | 0               | 0            |
+| Izi Queue            | 61   | 15206 / 26681 ms | 0               | 0            |
+
+<!-- /generated:resilience -->
+
 ## Schedules
 
 1000 cron schedules due every minute (`* * * * *`), with 3 worker processes. CPU instructions per fired job, in the

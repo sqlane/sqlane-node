@@ -4,7 +4,8 @@
 // each way on the loopback), or macOS with Homebrew.
 //
 //   pnpm bench:vs-other-libs                    # checks, perf and throughput
-//   pnpm bench:vs-other-libs --only checks      # or: perf (the jobs), throughput, cron (the schedules), load, names
+//   pnpm bench:vs-other-libs --only checks      # or: perf (the jobs), throughput, cron (the schedules), load, names,
+//                                               # resilience
 //   pnpm bench:vs-other-libs --only cron --libs sqlane,river
 //   pnpm bench:vs-other-libs --parallel 4       # at most 4 runs at once: a machine with fewer cores than 8
 //   pnpm bench:vs-other-libs --repeats 1        # each run once, for a quick look (default 3)
@@ -21,7 +22,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs, promisify } from 'node:util';
 import { Client } from 'pg';
 import { countersAsync, countsKernel, difference, startCounters, stopCounters } from '../lib/counters.mjs';
-import { postgresTemplate, startPostgres, startRedis } from '../lib/servers.mjs';
+import { postgresTemplate, startPgbouncer, startPostgres, startRedis } from '../lib/servers.mjs';
 
 const execFileAsync = promisify(execFile);
 const HERE = import.meta.dirname;
@@ -114,10 +115,10 @@ const PERF_LIBRARIES = [
  * The feature checks run on PostgreSQL.
  */
 const PERF_DATABASES = new Set(['postgres', 'redis']);
-const ALL_PARTS = ['checks', 'perf', 'throughput', 'cron', 'load', 'work', 'names'];
+const ALL_PARTS = ['checks', 'perf', 'throughput', 'cron', 'load', 'work', 'names', 'resilience'];
 /**
- * The schedules, the load and the names are parts of their own, outside the default; `work`: the realistic job alone,
- * of the load
+ * The schedules, the load, the names and the resilience are parts of their own, outside the default; `work`: the
+ * realistic job alone, of the load
  */
 const PARTS = new Set(args.only ? [args.only] : ['checks', 'perf', 'throughput']);
 
@@ -214,6 +215,22 @@ const BURST = 10_000;
 const BURST_WAIT_MS = 50;
 /** Their window: as phase B's, the latencies */
 const NOISY_MEASURE_S = 30;
+/**
+ * The resilience runs: the steady load (RATE on the 1000 names, 8 slots), with an event RESILIENCE_EVENT_S after the
+ * warm-up: the database server restarts, or the worker is killed (kill -9) while its jobs of KILL_JOB_MS run, and
+ * starts again at once, as a supervisor would start it. Or no event, through PgBouncer in transaction mode. The
+ * producer sends for RESILIENCE_S, then the jobs have DRAIN_S to finish.
+ */
+const RESILIENCE_EVENT_S = 10;
+const RESILIENCE_S = 40;
+const DRAIN_S = 60;
+/** The kill: the jobs that the killed worker ran wait for their lease (sqlane's: 240 s by default) */
+const KILL_DRAIN_S = 300;
+const KILL_JOB_MS = 300;
+/** A worker that exits on its own starts again after this long, at most WORKER_RESTARTS times */
+const RESTART_DELAY_MS = 1000;
+const WORKER_RESTARTS = 20;
+const PGBOUNCER_PORT = 56_600;
 /** Redis's maxclients, by default */
 const REDIS_CONNECTIONS = 10_000;
 /** The workloads whose worker limits each name (IDLE_NAME_CONCURRENCY), and the process (IDLE_CONCURRENCY) */
@@ -350,7 +367,10 @@ async function postgresServer(port) {
         await settleCatalogs(String(url));
     }
 
-    return { url: server.url, pid: server.pid, stop: () => server.stop() };
+    return {
+        url: server.url, pid: server.pid, restart: () => /** @type {() => Promise<void>} */ (server.restart)(),
+        stop: () => server.stop(),
+    };
 }
 
 /**
@@ -372,6 +392,7 @@ async function redisServer(port, businessPort) {
         url: server.url,
         pid: server.pid,
         business,
+        restart: () => /** @type {() => Promise<void>} */ (server.restart)(),
         stop: async () => {
             await server.stop();
             await business.stop();
@@ -866,8 +887,9 @@ function delta(before, after, role) {
 }
 
 /**
- * @typedef {{ url: string, pid: number, business?: Server, stop: () => Promise<void> }} Server A database server.
- *     Redis: its PostgreSQL for the business table in `business`; stop() stops both.
+ * @typedef {{ url: string, pid: number, business?: Server, restart?: () => Promise<void>, stop: () => Promise<void> }}
+ *     Server A database server. Redis: its PostgreSQL for the business table in `business`; stop() stops both,
+ *     restart() restarts Redis only.
  */
 
 /**
@@ -949,19 +971,20 @@ async function runWorkload(workload) {
  * @param {{ library: string, workload: string, names: number, server: Server, dialect?: string, schedules?: number,
  *     processes?: number, cron?: string, start?: Barrier, phase?: string, measureS?: number, backlog?: number,
  *     rate?: number, handler?: string, concurrency?: number, warmupS?: number, analyzeLeadS?: number,
- *     burst?: number }} args
+ *     burst?: number, jobMs?: number }} args
  *     cron: the schedules' cron; start: the runs that start their windows together; phase: a suffix of its database;
  *     measureS: the window, MEASURE_S by default; backlog: the jobs that the setup enqueues (the throughput); rate:
  *     the producer's, RATE by default (0 idle); handler: what a job does (perf.mjs `--handler`); concurrency: the
  *     worker's slots; warmupS: the warm-up, WARMUP_S by default; analyzeLeadS: when set, a VACUUM ANALYZE of the
- *     database that long before the window; burst: the noisy neighbor's jobs, which the setup enqueues.
+ *     database that long before the window; burst: the noisy neighbor's jobs, which the setup enqueues; jobMs: the
+ *     resilience runs: the time of each job (0: none), and the journals of perf.mjs.
  * @returns {Promise<Record<string, any>>} What measure() takes.
  */
 async function prepareWorkload({
     library, workload, names, server, dialect, schedules = 0, processes = 1, cron: spec, start: barrier, phase = '',
     measureS = MEASURE_S, backlog = 0, rate = workload === 'idle' ? 0 : RATE, handler = 'empty',
     concurrency = NAMED_WORKLOADS.has(workload) ? IDLE_CONCURRENCY : CONCURRENCY, warmupS = WARMUP_S, analyzeLeadS = 0,
-    burst = 0,
+    burst = 0, jobMs,
 }) {
     const cron = workload.startsWith('cron-');
     // A name, and an output directory, per database server too: a stale `ready` would start a window early
@@ -990,6 +1013,7 @@ async function prepareWorkload({
         ...burst ? ['--burst', String(burst), '--burst-wait-ms', String(BURST_WAIT_MS)] : [],
         // The run without the burst sends to the same names as the run with it
         ...workload === 'noisy' || workload === 'quiet' ? ['--leave-out-burst-name'] : [],
+        ...jobMs === undefined ? [] : ['--journal', '--job-ms', String(jobMs)],
         ...PAYLOAD_BYTES[workload] ? ['--payload-bytes', String(PAYLOAD_BYTES[workload])] : [],
         '--handler', handler, '--producers', String(Math.max(1, Math.ceil(rate / LOOP_RATE))),
     ];
@@ -1896,6 +1920,277 @@ async function runThroughput(libraries) {
 }
 
 /**
+ * The resilience: each lane in turn, each scenario on a new server: `restart` (the queue's server), `kill` (the worker,
+ * kill -9), and on PostgreSQL `pgbouncer`. A run that fails has `error` in its row.
+ * @param {string[]} libraries
+ * @returns {Promise<Record<string, any>[]>}
+ */
+async function runResilience(libraries) {
+    const lanes = await lanesOf(libraries);
+    /** @type {Record<string, any>[]} */
+    const rows = [];
+
+    for (const lane of lanes) {
+        const { library, database } = lane;
+
+        for (const scenario of ['restart', 'kill', ...database === 'postgres' ? ['pgbouncer'] : []]) {
+            const [server] = await laneServers([lane], THROUGHPUT_PG_PORT, THROUGHPUT_REDIS_PORT);
+            const workload = `resilience-${scenario}`;
+
+            try {
+                const row = await resilienceRun(lane, server, scenario);
+
+                rows.push(row);
+                process.stderr.write(`resilience: ${scenario} ${library} on ${database}: lost ${row.lost}, `
+                    + `duplicates ${row.duplicates}, pause ${row.pauseSeconds?.toFixed(1)} s, `
+                    + `restarts ${row.workerRestarts}\n`);
+            } catch (error) {
+                const message = /** @type {Error} */ (error).message.slice(0, 600);
+
+                rows.push({ library, workload, names: NAMES, dialect: database, error: message });
+                process.stderr.write(`resilience: ${scenario} ${library} on ${database}: ${message}\n`);
+            } finally {
+                await server.stop();
+            }
+        }
+    }
+
+    return rows;
+}
+
+/** @typedef {{ event: string, id: number, ms: number }} Entry A line of a journal of perf.mjs (`--journal`) */
+
+/** @typedef {{ pid: number, entries: Entry[] }} Journal The journal of one process: `journal-<pid>.log` */
+
+/**
+ * @param {string} out the run's directory
+ * @returns {Promise<Journal[]>} the journal of each process
+ */
+async function journals(out) {
+    const files = (await readdir(out)).filter(file => file.startsWith('journal-'));
+
+    return Promise.all(files.map(async (file) => {
+        const lines = (await readFile(join(out, file), 'utf8')).split('\n').filter(Boolean);
+
+        return {
+            pid: Number(file.slice('journal-'.length, -'.log'.length)),
+            entries: lines.map((line) => {
+                const [event, id, ms] = line.split(' ');
+
+                return { event, id: Number(id), ms: Number(ms) };
+            }),
+        };
+    }));
+}
+
+/**
+ * @param {Entry[]} entries
+ * @param {string} event
+ * @returns {Set<number>} the ids of the event's entries
+ */
+const idsOf = (entries, event) => new Set(entries.filter(entry => entry.event === event).map(entry => entry.id));
+
+/**
+ * One resilience run (runResilience()): the worker under a supervisor that starts it again when it exits, the
+ * producer that goes on past its failed jobs, and the event; then the journals of perf.mjs.
+ * @param {Lane} lane
+ * @param {Server} server
+ * @param {string} scenario
+ * @returns {Promise<Record<string, any>>} its row: `lost` (enqueued, never completed), `duplicates` (completions
+ *     after the first), `orphans` (a committed business row, its enqueue failed: not atomic), `ranUnsent` (completed,
+ *     its producer saw a failure), `pauseSeconds` (the longest time without a completion, from the event to the end of
+ *     the sending), `rerunSeconds` (kill: until the killed worker's jobs ran again), `workerRestarts` (exits of the
+ *     worker of its own)
+ */
+async function resilienceRun({ library, database }, server, scenario) {
+    const bouncer = scenario === 'pgbouncer'
+        ? await startPgbouncer({ port: PGBOUNCER_PORT, target: Number(new URL(server.url).port), dir: tmp })
+        : null;
+
+    try {
+        const run = await prepareWorkload({
+            library, workload: `resilience-${scenario}`, names: NAMES, server,
+            ...database !== 'postgres' && { dialect: database }, measureS: RESILIENCE_S,
+            jobMs: scenario === 'kill' ? KILL_JOB_MS : 0,
+        });
+        const { out, database: name } = run;
+        // PgBouncer: the worker and the producer through it, the setup (the migrations) on the server
+        /** @type {(arg: string) => string} */
+        const through = arg => (bouncer && (arg === run.url || arg === run.businessUrl) ? bouncer.url(name) : arg);
+        const common = run.common.map(through);
+        let restarts = 0;
+        let stopping = false;
+        /** @type {import('node:child_process').ChildProcess | null} The worker that the kill hit */
+        let killed = null;
+        /** @type {import('node:child_process').ChildProcess} The supervisor's current worker */
+        let worker;
+        let launches = 0;
+        /** @type {number[]} The workers that exited before the end, killed or on their own: their jobs in flight */
+        const gone = [];
+        /** @returns {import('node:child_process').ChildProcess} */
+        const launch = () => {
+            // A restart that was due when the run ended
+            if (stopping) {
+                return worker;
+            }
+
+            const log = join(out, `worker-${launches++}.log`);
+            const child = start(process.execPath, [...common, '--role', 'worker'], { log });
+
+            worker = child;
+            child.once('exit', (code, signal) => {
+                if (stopping) {
+                    return;
+                }
+
+                gone.push(/** @type {number} */ (child.pid));
+
+                if (restarts >= WORKER_RESTARTS) {
+                    return;
+                }
+
+                if (child !== killed) {
+                    const tail = existsSync(log) ? readFileSync(log, 'utf8').slice(-300).replaceAll('\n', ' ') : '';
+
+                    process.stderr.write(`resilience: ${scenario} ${library}: the worker exited (${code ?? signal}): `
+                        + `${tail}\n`);
+                }
+
+                if (child !== killed) {
+                    restarts++;
+                }
+
+                setTimeout(launch, child === killed ? 0 : RESTART_DELAY_MS);
+            });
+
+            return child;
+        };
+        worker = launch();
+
+        try {
+            if (!await untilFile(join(out, 'ready'), worker, { timeoutMs: 60_000 })) {
+                throw new Error(`the worker did not start: ${readFileSync(join(out, 'worker-0.log'), 'utf8')
+                    .slice(-1000)}`);
+            }
+
+            writeFileSync(join(out, 'go'), '');
+
+            const producer = start(process.execPath, [...common, '--role', 'producer'], {
+                log: join(out, 'producer.log'),
+            });
+
+            await sleep((WARMUP_S + RESILIENCE_EVENT_S) * 1000);
+
+            const eventAt = Date.now();
+
+            if (scenario === 'restart') {
+                await /** @type {() => Promise<void>} */ (server.restart)();
+            } else if (scenario === 'kill') {
+                killed = worker;
+                killed.kill('SIGKILL');
+            }
+
+            // Its result, written when it stops sending; then it waits for `stop`, which would stop the worker too
+            await untilFile(join(out, 'producer.json'), producer, { timeoutMs: (RESILIENCE_S + 60) * 1000 });
+            producer.kill('SIGTERM');
+            await exited(producer);
+
+            const produced = readJson(join(out, 'producer.json'));
+
+            if (!produced) {
+                throw new Error(`the producer wrote no result: ${readFileSync(join(out, 'producer.log'), 'utf8')
+                    .slice(-1000)}`);
+            }
+
+            /** @returns {Promise<{ files: Journal[], enqueued: Set<number>, done: Set<number> }>} */
+            const read = async () => {
+                const files = await journals(out);
+                const lines = files.flatMap(file => file.entries);
+
+                return { files, enqueued: idsOf(lines, 'e'), done: idsOf(lines, 'd') };
+            };
+            // The kill: its worker's jobs wait for their lease, KILL_DRAIN_S from the kill
+            const drainEnd = Math.max(Date.now() + (DRAIN_S * 1000),
+                scenario === 'kill' ? eventAt + (KILL_DRAIN_S * 1000) : 0);
+            let state = await read();
+
+            while ([...state.enqueued].some(id => !state.done.has(id)) && Date.now() < drainEnd) {
+                await sleep(500);
+                state = await read();
+            }
+
+            const all = state.files.flatMap(file => file.entries);
+            const committed = idsOf(all, 'c');
+            const completions = all.filter(entry => entry.event === 'd');
+            // The jobs in flight in a worker that exited before the end (the kill's, or one that exited on its own):
+            // started in its journal, not finished there; they wait for their lease, then run again
+            const stuck = new Set(state.files.filter(file => gone.includes(file.pid)).flatMap((file) => {
+                const finished = idsOf(file.entries, 'd');
+
+                return [...idsOf(file.entries, 's')].filter(id => !finished.has(id));
+            }));
+            const rerunAt = [...stuck].map(id => Math.min(...completions.filter(entry => entry.id === id)
+                .map(entry => entry.ms)));
+            // The longest time without a completion, from the event until the jobs ran out (the drain's included):
+            // the first completion of each job, the reruns after a lease left out; while jobs are left, until now
+            /** @type {Map<number, number>} */
+            const first = new Map();
+
+            for (const entry of completions) {
+                if (!stuck.has(entry.id) && !(first.get(entry.id) <= entry.ms)) {
+                    first.set(entry.id, entry.ms);
+                }
+            }
+
+            const times = [...first.values()].filter(ms => ms >= eventAt - 1000).toSorted((a, b) => a - b);
+            const left = [...state.enqueued].some(id => !state.done.has(id) && !stuck.has(id));
+            let pause = times.length ? Math.max(times[0] - eventAt, 0) : (Date.now() - eventAt);
+
+            for (let index = 1; index < times.length; index++) {
+                pause = Math.max(pause, times[index] - times[index - 1]);
+            }
+
+            if (left && times.length) {
+                pause = Math.max(pause, Date.now() - /** @type {number} */ (times.at(-1)));
+            }
+
+            const worked = readJson(join(out, 'worker.json'));
+
+            return {
+                library, workload: `resilience-${scenario}`, names: NAMES, dialect: database,
+                sent: committed.size, enqueued: state.enqueued.size, failed: produced.failed ?? 0,
+                // The jobs of an exited worker that did not run again: `notRerun`, not lost
+                lost: [...state.enqueued].filter(id => !state.done.has(id) && !stuck.has(id)).length,
+                duplicates: completions.filter(entry => state.enqueued.has(entry.id)).length
+                    - [...state.enqueued].filter(id => state.done.has(id)).length,
+                // The business row without its job: the enqueue failed, and the job never ran
+                orphans: [...committed].filter(id => !state.enqueued.has(id) && !state.done.has(id)).length,
+                ranUnsent: [...state.done].filter(id => !state.enqueued.has(id)).length,
+                pauseSeconds: pause / 1000,
+                ...(killed || gone.length) && {
+                    inFlight: stuck.size,
+                    rerunSeconds: rerunAt.length && rerunAt.every(Number.isFinite)
+                        ? (Math.max(...rerunAt) - eventAt) / 1000
+                        : null,
+                    notRerun: rerunAt.filter(ms => !Number.isFinite(ms)).length,
+                },
+                workerRestarts: restarts,
+                latencyP50Ms: worked?.latencyP50Ms ?? null,
+                latencyP99Ms: worked?.latencyP99Ms ?? null,
+            };
+        } finally {
+            stopping = true;
+            writeFileSync(join(out, 'stop'), '');
+            worker.kill('SIGTERM');
+            await exited(worker);
+            await finishWorkload(run);
+        }
+    } finally {
+        await bouncer?.stop();
+    }
+}
+
+/**
  * Measures runs with their windows started together, and finishes each.
  * @param {Record<string, any>[]} runs from prepareWorkload()
  * @returns {Promise<Record<string, any>[]>} their rows; throws the first failure
@@ -2196,9 +2491,13 @@ async function runSchedules(libraries) {
 
 /**
  * @param {Record<string, any>} row of `perf` in results.json
- * @returns {'perf' | 'throughput' | 'cron' | 'load' | 'names'} the part that ran it
+ * @returns {'perf' | 'throughput' | 'cron' | 'load' | 'names' | 'resilience'} the part that ran it
  */
 function partOf({ workload, names }) {
+    if (workload.startsWith('resilience-')) {
+        return 'resilience';
+    }
+
     if (workload === 'noisy' || workload === 'quiet' || (workload === 'idle' && names !== NAMES)) {
         return 'names';
     }
@@ -2369,6 +2668,11 @@ try {
                 latency, kernelCounted: countsKernel(),
                 ...part === 'perf' && { repeats: REPEATS, timingRepeats: TIMING_REPEATS },
                 ...part === 'cron' && { repeats: CRON_REPEATS },
+                ...part === 'resilience' && {
+                    rate: RATE, eventSeconds: RESILIENCE_EVENT_S, sendSeconds: RESILIENCE_S, drainSeconds: DRAIN_S,
+                    killJobMs: KILL_JOB_MS, restartDelayMs: RESTART_DELAY_MS, killDrainSeconds: KILL_DRAIN_S,
+                    warmupSeconds: WARMUP_S,
+                },
                 ...part === 'names' && {
                     repeats: NAMES_REPEATS, counts: NAME_COUNTS, burst: BURST, burstWaitMs: BURST_WAIT_MS,
                     windowSeconds: NOISY_MEASURE_S, rate: RATE,
@@ -2404,7 +2708,7 @@ try {
 
     /** @type {[string, (libraries: string[]) => Promise<Record<string, any>[]>][]} The parts with rows in `perf` */
     const perfParts = [['perf', runJobs], ['throughput', runThroughput], ['cron', runSchedules], ['load', runLoad],
-        ['names', runNames]];
+        ['names', runNames], ['resilience', runResilience]];
 
     for (const [part, runPart] of perfParts.filter(([name]) => PARTS.has(name))) {
         const partStartedAt = Date.now();

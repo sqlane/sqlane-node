@@ -14,6 +14,7 @@ pnpm bench:vs-other-libs --only cron                    # the schedules
 pnpm bench:vs-other-libs --only load                    # each library at 3 rates, two handlers, one at a time
 pnpm bench:vs-other-libs --only work                    # the load's realistic job alone, without a queue
 pnpm bench:vs-other-libs --only names                   # idle at 10 to 10,000 names; the noisy neighbor
+pnpm bench:vs-other-libs --only resilience              # database restart, kill -9, PgBouncer
 pnpm bench:vs-other-libs --parallel 9                   # at most 9 runs at once
 pnpm bench:vs-other-libs --only perf --repeats 1        # phase A once: a quick look
 pnpm bench:vs-other-libs --only perf --libs sqlane      # sqlane's rows only, after a change of sqlane
@@ -284,6 +285,30 @@ Each run:
   second to the other names for a window of 30 s (`noisy`). The same without the burst (`quiet`). The latencies are the
   other names' jobs'; `burstCompleted` the burst's jobs that the window ran.
 - **Repeats.** `--names-repeats` (1 by default). The libraries that cannot limit a name are disqualified, as in phase A.
+
+### Resilience
+
+`--only resilience`, apart from the default run. Each lane in turn, each scenario on new servers (the throughput's
+ports), the steady load (20 jobs per second on the 1000 names, 8 slots) with perf.mjs `--journal`: the worker appends
+each start and end of a job to a file of its own, the producer each `COMMIT` and each enqueue that returned, and goes on
+past a failure (`failed`). A supervisor in `run.mjs` starts the worker again 1 s after it exits on its own
+(`workerRestarts`, at most 20). 10 s after the warm-up:
+
+- **`resilience-restart`.** The queue's server restarts (PostgreSQL `pg_ctl restart -m fast`; Redis SIGTERM, which
+  writes its append-only file out, then a start on the same data).
+- **`resilience-kill`.** Each job waits 300 ms (`--job-ms`); the worker gets SIGKILL and starts again at once. `inFlight`:
+  the jobs that it started and did not finish; `rerunSeconds`: until the last of them completed, with the library's
+  default settings for stalled jobs (the feature check `stall` sets them short); `notRerun`: not within the drain.
+- **`resilience-pgbouncer`.** No event: the worker and the producer connect through PgBouncer 1.26 in transaction mode
+  (`bench/lib/servers.mjs`, `startPgbouncer`), the setup's migrations go to the server. PostgreSQL lanes only.
+
+The producer sends for 45 s (the warm-up of 5 s and 40 s), the event 15 s in; then the jobs have 60 s to complete,
+and after the kill until 300 s after it (`KILL_DRAIN_S`). The row counts from the journals (`journal-<pid>.log`):
+`lost`, `duplicates`, `orphans` (committed rows whose enqueue failed and whose job never ran: enqueue after the
+`COMMIT`), `ranUnsent` (completed jobs whose producer saw a failure), `pauseSeconds` (the longest time without a
+completion from the event until the jobs ran out, the drain included, the reruns of an exited worker's jobs left out).
+The jobs in flight in a worker that exited before the end, the killed one or one that exited on its own, are
+`inFlight`, not `lost`. A run that fails has `error` in its row.
 
 ### Schedules
 

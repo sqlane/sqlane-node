@@ -19,11 +19,15 @@
 // work() alone, without a queue, `--jobs` times one after the other, and writes how long it took to `<out>/work.json`.
 // `--burst N --burst-wait-ms W`: the noisy neighbor. The setup enqueues N jobs of the first name, each of which waits
 // W ms in the worker; the producer sends its jobs to the other names only, and the worker's latencies are theirs.
+// `--journal`: the resilience runs. The worker appends each start (`s <id> <ms>`) and each end (`d <id> <ms>`) of the
+// producer's jobs to `<out>/journal-<pid>.log`; the producer, each COMMIT of its business row (`c`) and each enqueue
+// that returned (`e`; with the COMMIT for a transactional enqueue). The producer goes on past a failed job (counted in
+// `failed`), as an application would. `--job-ms`: each of its jobs then waits that long in the worker.
 // `--payload-bytes`: each job of the producer carries a random hex string of that many bytes. `--producers`: the
 // producer runs that many loops at once, each at `--rate` / `--producers`, for rates that one loop cannot keep.
 /* oxlint-disable no-await-in-loop -- a fixture, and a producer: one step after the other */
 import { createHash, randomBytes, randomFillSync } from 'node:crypto';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, openSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -58,6 +62,8 @@ const { values: args } = parseArgs({
         'burst-wait-ms': { type: 'string', default: '0' },
         // The producer leaves out the first name, the burst's: set for the noisy neighbor, with its burst or without
         'leave-out-burst-name': { type: 'boolean', default: false },
+        'journal': { type: 'boolean', default: false },
+        'job-ms': { type: 'string', default: '0' },
         // `--role work`: how many times
         'jobs': { type: 'string', default: '500' },
     },
@@ -142,6 +148,22 @@ if (role === 'work') {
 
 const names = Array.from({ length: Number(args.names) }, (_, index) => `job_${String(index).padStart(4, '0')}`);
 const burst = Number(args.burst);
+/** The journal of the resilience runs: a file per process, appended line by line, which a kill -9 keeps */
+const journalFd = args.journal && (role === 'worker' || role === 'producer')
+    ? openSync(join(String(args.out), `journal-${process.pid}.log`), 'a')
+    : null;
+const JOB_MS = Number(args['job-ms']);
+
+/**
+ * @param {'s' | 'd' | 'c' | 'e'} event
+ * @param {number} id
+ */
+function journal(event, id) {
+    if (journalFd !== null) {
+        writeSync(journalFd, `${event} ${id} ${Date.now()}\n`);
+    }
+}
+
 /** The names of the producer's jobs: with a burst, and in the run without it, all but its name */
 const sent = burst || args['leave-out-burst-name'] ? names.slice(1) : names;
 const { adapter } = await import(`./libs/${String(args.library).replaceAll('-', '_')}.mjs`);
@@ -212,7 +234,7 @@ const queue = await adapter.open({
     ...scheduleCount && { schedules: { count: scheduleCount, cron: String(args.cron), index: Number(args.index) } },
     /**
      * @param {string} _name
-     * @param {{ t?: number, s?: string, index?: number, w?: number }} payload
+     * @param {{ t?: number, s?: string, index?: number, w?: number, d?: number }} payload
      * @param {AbortSignal} [_signal]
      * @param {number} [slotMs]
      */
@@ -223,6 +245,14 @@ const queue = await adapter.open({
 
         if (inWindow && payload.t) {
             latencies.push(Date.now() - payload.t);
+        }
+
+        if (payload.t) {
+            journal('s', Number(payload.index));
+        }
+
+        if (payload.d) {
+            await sleep(payload.d);
         }
 
         if (realistic) {
@@ -241,6 +271,10 @@ const queue = await adapter.open({
         }
 
         completed++;
+
+        if (payload.t) {
+            journal('d', Number(payload.index));
+        }
 
         if (backlog) {
             lastAt = performance.now();
@@ -353,7 +387,8 @@ if (role === 'setup') {
         // The realistic job's connections to the business table, not the library's: run.mjs leaves them out
         businessConnections: workPg?.totalCount ?? 0,
     });
-    await untilParentWrites('stop', STOP_TIMEOUT_MS);
+    // The resilience runs (journals): the jobs drain after the window, as long as run.mjs waits for them
+    await untilParentWrites('stop', args.journal ? Number.POSITIVE_INFINITY : STOP_TIMEOUT_MS);
     await queue.stop();
     await workPg?.end();
     await workMysql?.end();
@@ -390,6 +425,11 @@ if (role === 'setup') {
     };
     const loops = Number(args.producers);
     const pgPool = mysql ? null : new Pool({ connectionString: businessUrl, max: Math.max(2, loops) });
+    /** The jobs that threw, of the resilience runs: the producer goes on */
+    let failed = 0;
+
+    // A connection that the server closed, while idle in the pool
+    pgPool?.on('error', () => {});
     const mysqlPool = mysql ? createPool({ uri: businessUrl, connectionLimit: Math.max(2, loops) }) : null;
     // One string for every job: its bytes, not its making, are what the run measures
     const pad = Number(args['payload-bytes']) ? randomBytes(Number(args['payload-bytes']) / 2).toString('hex') : null;
@@ -403,55 +443,96 @@ if (role === 'setup') {
 
             const name = nameOf(index);
             const id = index;
+            // `t` at the call: the latency runs from the enqueue
+            const payload = () => ({ index: id, t: Date.now(), ...pad && { pad }, ...JOB_MS && { d: JOB_MS } });
             /**
              * Enqueues in the business transaction, when the library can.
              * @param {any} client
              * @returns {Promise<void> | undefined}
              */
             const enqueueIn = client => (adapter.transactional
-                ? timed(() => queue.enqueue(name, { index: id, t: Date.now(), ...pad && { pad } }, { client }))
+                ? timed(() => queue.enqueue(name, payload(), { client }))
                 : undefined);
 
-            if (queue.transaction) {
-                // The library's own client: a Knex transaction
-                /** @type {(client: any, query: (sql: string, values: any[]) => Promise<unknown>) => Promise<void>} */
-                const insertAndEnqueue = async (client, query) => {
-                    await query('INSERT INTO orders (id) VALUES (?)', [id]);
-                    await enqueueIn(client);
-                };
-
-                await queue.transaction(insertAndEnqueue);
-            } else if (pgPool) {
-                const client = await pgPool.connect();
-
-                try {
-                    await client.query('BEGIN');
-                    await client.query('INSERT INTO orders (id) VALUES ($1)', [id]);
-                    await enqueueIn(client);
-                    await client.query('COMMIT');
-                } finally {
-                    client.release();
+            try {
+                await send(id, enqueueIn);
+            } catch (error) {
+                if (!args.journal) {
+                    throw error;
                 }
-            } else if (mysqlPool) {
-                const connection = await mysqlPool.getConnection();
 
-                try {
-                    await connection.beginTransaction();
-                    await connection.query('INSERT INTO orders (id) VALUES (?)', [id]);
-                    await enqueueIn(connection);
-                    await connection.commit();
-                } finally {
-                    connection.release();
-                }
+                failed++;
+                continue;
             }
 
             // A library without transactional enqueue: after the COMMIT, on its own connection. A crash between the two
             // loses the job: not atomic
             if (!adapter.transactional) {
-                await timed(() => queue.enqueue(name, { index: id, t: Date.now(), ...pad && { pad } }));
+                try {
+                    await timed(() => queue.enqueue(name, payload()));
+                    journal('e', id);
+                } catch (error) {
+                    if (!args.journal) {
+                        throw error;
+                    }
+
+                    failed++;
+                }
             }
         }
     }));
+
+    /**
+     * The business row of a job, and its enqueue when the library takes the transaction.
+     * @param {number} id
+     * @param {(client: any) => Promise<void> | undefined} enqueueIn
+     * @returns {Promise<void>}
+     */
+    async function send(id, enqueueIn) {
+        if (queue.transaction) {
+            // The library's own client: a Knex transaction
+            /** @type {(client: any, query: (sql: string, values: any[]) => Promise<unknown>) => Promise<void>} */
+            const insertAndEnqueue = async (client, query) => {
+                await query('INSERT INTO orders (id) VALUES (?)', [id]);
+                await enqueueIn(client);
+            };
+
+            await queue.transaction(insertAndEnqueue);
+        } else if (pgPool) {
+            const client = await pgPool.connect();
+            /** @type {Error | undefined} A broken connection leaves the pool */
+            let broken;
+
+            try {
+                await client.query('BEGIN');
+                await client.query('INSERT INTO orders (id) VALUES ($1)', [id]);
+                await enqueueIn(client);
+                await client.query('COMMIT');
+            } catch (error) {
+                broken = /** @type {Error} */ (error);
+                throw error;
+            } finally {
+                client.release(broken);
+            }
+        } else if (mysqlPool) {
+            const connection = await mysqlPool.getConnection();
+
+            try {
+                await connection.beginTransaction();
+                await connection.query('INSERT INTO orders (id) VALUES (?)', [id]);
+                await enqueueIn(connection);
+                await connection.commit();
+            } finally {
+                connection.release();
+            }
+        }
+
+        journal('c', id);
+
+        if (adapter.transactional) {
+            journal('e', id);
+        }
+    }
 
     write({
         enqueued: index - (Number(process.pid) * 1_000_000),
@@ -459,6 +540,7 @@ if (role === 'setup') {
         enqueueP99Ms: percentile(enqueueMs, 0.99),
         // The connections of the business transactions (PostgreSQL), not the library's: run.mjs leaves them out
         businessConnections: pgPool?.totalCount ?? 0,
+        ...args.journal && { failed },
     });
     await untilParentWrites('stop', STOP_TIMEOUT_MS);
     await queue.stop();
