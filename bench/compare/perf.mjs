@@ -14,7 +14,13 @@
 //
 // With `--schedules`, the worker (one of several: `--index`) runs the schedules of the first job name, notes the
 // slot and the start of each scheduled job, and on SIGUSR2 writes them to `<out>/worker-<index>.json` and exits.
+//
+// `--handler realistic`: each job does work() (below) instead of nothing: CPU, a query and a wait. `--role work` runs
+// work() alone, without a queue, `--jobs` times one after the other, and writes how long it took to `<out>/work.json`.
+// `--payload-bytes`: each job of the producer carries a random hex string of that many bytes. `--producers`: the
+// producer runs that many loops at once, each at `--rate` / `--producers`, for rates that one loop cannot keep.
 /* oxlint-disable no-await-in-loop -- a fixture, and a producer: one step after the other */
+import { createHash, randomBytes, randomFillSync } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -42,29 +48,100 @@ const { values: args } = parseArgs({
         // The slots of the worker; and of each name, 0: no limit per name (libs/common.mjs, `nameConcurrency`)
         'concurrency': { type: 'string', default: '8' },
         'name-concurrency': { type: 'string', default: '0' },
+        // What a job does: nothing, or work() (`realistic`)
+        'handler': { type: 'string', default: 'empty' },
+        'payload-bytes': { type: 'string', default: '0' },
+        'producers': { type: 'string', default: '1' },
+        // `--role work`: how many times
+        'jobs': { type: 'string', default: '500' },
     },
 });
 const url = String(args.url);
 const businessUrl = args['business-url'] ?? url;
 const mysql = businessUrl.startsWith('mysql:');
-const role = /** @type {'setup' | 'worker' | 'producer'} */ (args.role);
-const names = Array.from({ length: Number(args.names) }, (_, index) => `job_${String(index).padStart(4, '0')}`);
-const { adapter } = await import(`./libs/${String(args.library).replaceAll('-', '_')}.mjs`);
-/** Each library's own wakes run, plus a poll of 5 s */
-const POLL_INTERVAL_MS = 5000;
+const role = /** @type {'setup' | 'worker' | 'producer' | 'work'} */ (args.role);
+/** The realistic job: this many fresh random bytes hashed, a query, then a wait */
+const WORK_BYTES = 2 ** 19;
+/** An HTTP call's stand-in */
+const WORK_WAIT_MS = 20;
+/** The worker's connections to the business table for the realistic job's query */
+const WORK_POOL = 10;
+/** `--role work`: the jobs before `ready`, out of its counters, as the start of Node.js and the first connection */
+const WORK_WARM_JOBS = 20;
 /**
  * The worker and the producer outlive the window: run.mjs reads their counters at its end, then writes `stop`. At most
  * this long after its own window, a process stops anyway: a run.mjs that failed in the window writes none
  */
 const STOP_TIMEOUT_MS = 120_000;
-const CONCURRENCY = Number(args.concurrency);
-const NAME_CONCURRENCY = Number(args['name-concurrency']);
-/** The worker reads its RSS this often in the window, for the peak: a few µs a reading */
-const RSS_INTERVAL_MS = 200;
 /** How often a ready worker looks for run.mjs's `go` */
 const GO_POLL_MS = 20;
 /** run.mjs: a wait for one of its files ends when it is gone */
 const PARENT = process.ppid;
+const realistic = args.handler === 'realistic' || role === 'work';
+const scratch = realistic ? Buffer.alloc(WORK_BYTES) : null;
+const workPg = realistic && (role === 'worker' || role === 'work') && !businessUrl.startsWith('mysql:')
+    ? new Pool({ connectionString: businessUrl, max: WORK_POOL, idleTimeoutMillis: 0 })
+    : null;
+const workMysql = realistic && (role === 'worker' || role === 'work') && businessUrl.startsWith('mysql:')
+    ? createPool({ uri: businessUrl, connectionLimit: WORK_POOL })
+    : null;
+
+workPg?.on('error', () => {});
+
+/**
+ * The realistic job: sha256 of fresh random bytes (the same bytes would be the same work, but warm in the CPU's
+ * caches), its digest written to the job's row of the business table (an upsert: a backlog's jobs have no row), then a
+ * wait, as for an HTTP call.
+ * @param {number} id
+ * @returns {Promise<void>}
+ */
+async function work(id) {
+    const digest = createHash('sha256').update(randomFillSync(/** @type {Buffer} */ (scratch))).digest('hex');
+
+    await (workPg
+        ? workPg.query('INSERT INTO orders (id, digest) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET digest = '
+            + 'EXCLUDED.digest', [id, digest])
+        : workMysql?.query('INSERT INTO orders (id, digest) VALUES (?, ?) ON DUPLICATE KEY UPDATE digest = '
+            + 'VALUES(digest)', [id, digest]));
+    await sleep(WORK_WAIT_MS);
+}
+
+if (role === 'work') {
+    // The job alone, no queue: one after the other, from run.mjs's `go` (its counters) to `work.json`. First a few, the
+    // pool connected, before `ready`: run.mjs reads the counters after it, so the start of the process is not a job's
+    for (let id = 1; id <= WORK_WARM_JOBS; id++) {
+        await work(-id);
+    }
+
+    writeFileSync(join(String(args.out), 'ready'), '');
+    await untilParentWrites('go');
+
+    const jobs = Number(args.jobs);
+    const startedAt = performance.now();
+
+    for (let id = 1; id <= jobs; id++) {
+        await work(id);
+    }
+
+    writeFileSync(join(String(args.out), 'work.json'), JSON.stringify({
+        jobs, seconds: (performance.now() - startedAt) / 1000, waitMs: WORK_WAIT_MS, bytes: WORK_BYTES,
+    }));
+
+    await untilParentWrites('stop', STOP_TIMEOUT_MS);
+    await workPg?.end();
+    await workMysql?.end();
+    // oxlint-disable-next-line unicorn/no-process-exit -- a script
+    process.exit(0);
+}
+
+const names = Array.from({ length: Number(args.names) }, (_, index) => `job_${String(index).padStart(4, '0')}`);
+const { adapter } = await import(`./libs/${String(args.library).replaceAll('-', '_')}.mjs`);
+/** Each library's own wakes run, plus a poll of 5 s */
+const POLL_INTERVAL_MS = 5000;
+const CONCURRENCY = Number(args.concurrency);
+const NAME_CONCURRENCY = Number(args['name-concurrency']);
+/** The worker reads its RSS this often in the window, for the peak: a few µs a reading */
+const RSS_INTERVAL_MS = 200;
 const MB = 2 ** 20;
 /** The backlog of the throughput: in batches of the library's bulk enqueue, or single enqueues this many at once */
 const FILL_BATCH = 1000;
@@ -124,7 +201,7 @@ const queue = await adapter.open({
     ...scheduleCount && { schedules: { count: scheduleCount, cron: String(args.cron), index: Number(args.index) } },
     /**
      * @param {string} _name
-     * @param {{ t?: number, s?: string }} payload
+     * @param {{ t?: number, s?: string, index?: number }} payload
      * @param {AbortSignal} [_signal]
      * @param {number} [slotMs]
      */
@@ -135,6 +212,10 @@ const queue = await adapter.open({
 
         if (inWindow && payload.t) {
             latencies.push(Date.now() - payload.t);
+        }
+
+        if (realistic) {
+            await work(Number(payload.index ?? 0));
         }
 
         completed++;
@@ -159,12 +240,12 @@ if (role === 'setup') {
     if (mysql) {
         const pool = createPool({ uri: businessUrl });
 
-        await pool.query('CREATE TABLE IF NOT EXISTS orders (id BIGINT PRIMARY KEY)');
+        await pool.query('CREATE TABLE IF NOT EXISTS orders (id BIGINT PRIMARY KEY, digest TEXT)');
         await pool.end();
     } else {
         const pool = new Pool({ connectionString: businessUrl });
 
-        await pool.query('CREATE TABLE IF NOT EXISTS orders (id bigint PRIMARY KEY)');
+        await pool.query('CREATE TABLE IF NOT EXISTS orders (id bigint PRIMARY KEY, digest text)');
         await pool.end();
     }
 
@@ -242,9 +323,13 @@ if (role === 'setup') {
         latencyP99Ms: percentile(latencies, 0.99),
         // The most of the readings in the window, and at its ends
         workerPeakRssMB: Math.max(peakRss, process.memoryUsage.rss()) / MB,
+        // The realistic job's connections to the business table, not the library's: run.mjs leaves them out
+        businessConnections: workPg?.totalCount ?? 0,
     });
     await untilParentWrites('stop', STOP_TIMEOUT_MS);
     await queue.stop();
+    await workPg?.end();
+    await workMysql?.end();
 } else if (Number(args.rate) === 0) {
     // The idle producer: the library's enqueue side for the names, open through the window, with no jobs to send
     writeFileSync(join(String(args.out), 'producer_ready'), '');
@@ -276,64 +361,70 @@ if (role === 'setup') {
             enqueueMs.push(performance.now() - startedAt);
         }
     };
-    const pgPool = mysql ? null : new Pool({ connectionString: businessUrl, max: 2 });
-    const mysqlPool = mysql ? createPool({ uri: businessUrl, connectionLimit: 2 }) : null;
+    const loops = Number(args.producers);
+    const pgPool = mysql ? null : new Pool({ connectionString: businessUrl, max: Math.max(2, loops) });
+    const mysqlPool = mysql ? createPool({ uri: businessUrl, connectionLimit: Math.max(2, loops) }) : null;
+    // One string for every job: its bytes, not its making, are what the run measures
+    const pad = Number(args['payload-bytes']) ? randomBytes(Number(args['payload-bytes']) / 2).toString('hex') : null;
     let index = Number(process.pid) * 1_000_000;
 
-    for (let next = Date.now(); Date.now() < endAt; next += 1000 / rate) {
-        await sleep(Math.max(0, next - Date.now()));
-        index++;
+    // Each loop at rate / loops, staggered
+    await Promise.all(Array.from({ length: loops }, async (_, loop) => {
+        for (let next = Date.now() + (loop * 1000 / rate); Date.now() < endAt; next += loops * 1000 / rate) {
+            await sleep(Math.max(0, next - Date.now()));
+            index++;
 
-        const name = nameOf(index);
-        const id = index;
-        /**
-         * Enqueues in the business transaction, when the library can.
-         * @param {any} client
-         * @returns {Promise<void> | undefined}
-         */
-        const enqueueIn = client => (adapter.transactional
-            ? timed(() => queue.enqueue(name, { index: id, t: Date.now() }, { client }))
-            : undefined);
+            const name = nameOf(index);
+            const id = index;
+            /**
+             * Enqueues in the business transaction, when the library can.
+             * @param {any} client
+             * @returns {Promise<void> | undefined}
+             */
+            const enqueueIn = client => (adapter.transactional
+                ? timed(() => queue.enqueue(name, { index: id, t: Date.now(), ...pad && { pad } }, { client }))
+                : undefined);
 
-        if (queue.transaction) {
-            // The library's own client: a Knex transaction
-            /** @type {(client: any, query: (sql: string, values: any[]) => Promise<unknown>) => Promise<void>} */
-            const work = async (client, query) => {
-                await query('INSERT INTO orders (id) VALUES (?)', [id]);
-                await enqueueIn(client);
-            };
+            if (queue.transaction) {
+                // The library's own client: a Knex transaction
+                /** @type {(client: any, query: (sql: string, values: any[]) => Promise<unknown>) => Promise<void>} */
+                const insertAndEnqueue = async (client, query) => {
+                    await query('INSERT INTO orders (id) VALUES (?)', [id]);
+                    await enqueueIn(client);
+                };
 
-            await queue.transaction(work);
-        } else if (pgPool) {
-            const client = await pgPool.connect();
+                await queue.transaction(insertAndEnqueue);
+            } else if (pgPool) {
+                const client = await pgPool.connect();
 
-            try {
-                await client.query('BEGIN');
-                await client.query('INSERT INTO orders (id) VALUES ($1)', [index]);
-                await enqueueIn(client);
-                await client.query('COMMIT');
-            } finally {
-                client.release();
+                try {
+                    await client.query('BEGIN');
+                    await client.query('INSERT INTO orders (id) VALUES ($1)', [id]);
+                    await enqueueIn(client);
+                    await client.query('COMMIT');
+                } finally {
+                    client.release();
+                }
+            } else if (mysqlPool) {
+                const connection = await mysqlPool.getConnection();
+
+                try {
+                    await connection.beginTransaction();
+                    await connection.query('INSERT INTO orders (id) VALUES (?)', [id]);
+                    await enqueueIn(connection);
+                    await connection.commit();
+                } finally {
+                    connection.release();
+                }
             }
-        } else if (mysqlPool) {
-            const connection = await mysqlPool.getConnection();
 
-            try {
-                await connection.beginTransaction();
-                await connection.query('INSERT INTO orders (id) VALUES (?)', [index]);
-                await enqueueIn(connection);
-                await connection.commit();
-            } finally {
-                connection.release();
+            // A library without transactional enqueue: after the COMMIT, on its own connection. A crash between the two
+            // loses the job: not atomic
+            if (!adapter.transactional) {
+                await timed(() => queue.enqueue(name, { index: id, t: Date.now(), ...pad && { pad } }));
             }
         }
-
-        // A library without transactional enqueue: after the COMMIT, on its own connection. A crash between the two
-        // loses the job: not atomic
-        if (!adapter.transactional) {
-            await timed(() => queue.enqueue(name, { index: id, t: Date.now() }));
-        }
-    }
+    }));
 
     write({
         enqueued: index - (Number(process.pid) * 1_000_000),

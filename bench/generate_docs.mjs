@@ -1553,6 +1553,147 @@ function networkAndDisk() {
 }
 
 /**
+ * @param {Row} row
+ * @returns {number} the instructions per job of its processes, in millions
+ */
+const cpuPerJob = row => sum(['worker', 'producer', 'db'].map(role => instructionsOf(row[role]) ?? 0)) / 1e6
+    / row.completed;
+/** @type {(row: Row) => number} the kB that a run's processes exchanged with its servers, per job */
+const networkPerJob = row => kilo(networkBytes(row, ['worker', 'producer'])) / row.completed;
+
+/**
+ * @param {Row} row
+ * @returns {number | null} the kB of the write log per job
+ */
+function logPerJob(row) {
+    const bytes = logBytes(row);
+
+    return bytes === null ? null : kilo(bytes) / row.completed;
+}
+
+/** @type {(values: (number | null)[]) => string} the values of a cell, apart */
+const cellsOf = values => values.map(value => cellOf(value)).join(' / ');
+
+/**
+ * @param {Row | undefined} row of the load
+ * @returns {string} its latencies and its instructions per job; how fast it ran when behind the load
+ */
+function loadCell(row) {
+    if (!row) {
+        return '—';
+    }
+
+    return row.keptUp
+        ? `${row.latencyP50Ms} / ${row.latencyP99Ms} ms, ${fixed(cpuPerJob(row))} M`
+        : `behind: ${rate(row.completed / row.seconds)}/s`;
+}
+
+/** The payload workloads of run.mjs, and the size of each payload in kB */
+const PAYLOADS = /** @type {const} */ ([['payload-1k', 1], ['payload-100k', 100]]);
+
+/**
+ * The steady load with payloads of 1 kB and 100 kB: the network, the write log and the CPU per job of each library,
+ * next to its steady run's, and how many times a payload crosses the network and reaches the write log.
+ * @returns {string} empty before run.mjs measured them
+ */
+function payloadSizes() {
+    const rows = TRACKS.flatMap((track) => {
+        const runs = [runOf(track, 'steady'), ...PAYLOADS.map(([workload]) => runOf(track, workload))];
+
+        return runs.every(Boolean) ? [{ track, runs: /** @type {Row[]} */ (runs) }] : [];
+    });
+
+    if (!rows.length) {
+        return '';
+    }
+
+    const body = table([
+        ['Library', 'Network per job (kB)', 'Write log per job (kB)', 'CPU instructions per job (M)'],
+        ...rows.map(({ track, runs }) => [
+            `${track.name}${runs.every(row => row.keptUp !== false) ? '' : ' (behind)'}`,
+            cellsOf(runs.map(networkPerJob)), cellsOf(runs.map(logPerJob)), cellsOf(runs.map(cpuPerJob)),
+        ]),
+    ]);
+    // Each 100 kB payload: the kB above the steady run's, per 100 kB
+    const [, [, largest]] = PAYLOADS;
+    const copies = rows.map(({ track, runs: [steady, , big] }) => {
+        const [steadyLog, bigLog] = [logPerJob(steady), logPerJob(big)];
+
+        return {
+            track,
+            network: (networkPerJob(big) - networkPerJob(steady)) / largest,
+            log: steadyLog === null || bigLog === null ? null : (bigLog - steadyLog) / largest,
+        };
+    });
+    const sqlane = copies.find(({ track }) => track.id === 'sqlane');
+    const others = copies.filter(({ track }) => track.id !== 'sqlane');
+    /** @type {(field: 'network' | 'log') => string} */
+    const spanOf = field => range(ascending(/** @type {number[]} */ (others.map(entry => entry[field])
+        .filter(n => typeof n === 'number' && Number.isFinite(n)))).map(n => n.toFixed(1)));
+
+    if (!sqlane) {
+        return body;
+    }
+
+    let text = `With sqlane, each ${largest} kB payload crosses the network ${sqlane.network.toFixed(1)} times, with the `
+        + `other libraries ${spanOf('network')} times`;
+
+    if (sqlane.log !== null) {
+        text += `; it reaches the write log ${sqlane.log.toFixed(1)} times, ${spanOf('log')} times with the others`;
+    }
+
+    const rewrote = rows.some(({ runs }) => runs.some(row => logBytes(row) === null))
+        ? ' —: Redis rewrote its append-only file in the window, which leaves its growth unknown.'
+        : '';
+
+    return `${body}\n\n${wrap(`Each cell: no payload / 1 kB / 100 kB.${rewrote} ${text}.`)}`;
+}
+
+/**
+ * The load: each library at each rate of run.mjs, with the empty job and the realistic one, and the realistic job
+ * alone.
+ * @returns {string} empty before run.mjs measured them
+ */
+function underLoad() {
+    /** @type {Row[]} */
+    const rows = compare.perf.filter((/** @type {Row} */ row) => row.workload.startsWith('load-'));
+
+    if (!rows.length) {
+        return '';
+    }
+
+    const rates = /** @type {number[]} */ (compare.machines.load?.rates
+        ?? ascending([...new Set(rows.map(row => row.rate))]));
+    /** @type {(track: Track, handler: string, offered: number) => Row | undefined} */
+    const find = (track, handler, offered) => rows.find(row => row.library === track.id
+        && rowDialect(row) === track.dialect && row.handler === handler && row.rate === offered);
+    /** @type {(handler: string) => string} */
+    const tableOf = handler => table([
+        ['Library', ...rates.map(offered => `${offered.toLocaleString('en-US')} jobs/s`)],
+        ...TRACKS.filter(track => rates.some(offered => find(track, handler, offered)))
+            .map(track => [track.name].concat(rates.map(offered => loadCell(find(track, handler, offered))))),
+    ]);
+    const parts = [`Empty jobs, ${compare.machines.load?.handlers?.empty ?? 8} slots:`, tableOf('empty'),
+        `Realistic jobs, ${compare.machines.load?.handlers?.realistic ?? 50} slots:`, tableOf('realistic')];
+    const { work } = compare;
+
+    // The job's own instructions: in its process, and in the database for its upsert
+    const workWorker = instructionsOf(work?.worker);
+    const workDb = instructionsOf(work?.db);
+
+    if (work && workWorker !== undefined && workDb !== undefined) {
+        const repeats = Number(compare.machines.load?.repeats ?? 1);
+
+        parts.push(wrap(`Each cell: enqueue to handler start, p50 / p99, and the CPU instructions per job of the worker, `
+            + `the producer and the database${repeats > 1 ? `, the medians of ${repeats} runs` : ''}. The realistic job alone, without a queue, takes ${work.msPerJob.toFixed(1)} `
+            + `ms, ${fixed(workWorker / work.jobs / 1e6)} M instructions in its process and `
+            + `${fixed(workDb / work.jobs / 1e6)} M in the database: its rows count those too.`));
+    }
+
+    return parts.join('\n\n');
+}
+
+/**
  * @param {number[]} values
  * @returns {number} how far apart they are: (largest − smallest) / smallest; 0 for fewer than 2
  */
@@ -2005,6 +2146,8 @@ changed += Number(fill(PERF_DOC, {
     enqueue: enqueueChart ? section(enqueueChart, enqueueText(enqueueChart)) : '',
     footprint: footprint(),
     network_and_disk: networkAndDisk(),
+    payload: payloadSizes(),
+    load: underLoad(),
     schedules: section(cronChart, schedulesText()),
     backends: backends(),
 }));

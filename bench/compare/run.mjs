@@ -4,7 +4,7 @@
 // each way on the loopback), or macOS with Homebrew.
 //
 //   pnpm bench:vs-other-libs                    # checks, perf and throughput
-//   pnpm bench:vs-other-libs --only checks      # or: perf (the jobs), throughput, cron (the schedules)
+//   pnpm bench:vs-other-libs --only checks      # or: perf (the jobs), throughput, cron (the schedules), load
 //   pnpm bench:vs-other-libs --only cron --libs sqlane,river
 //   pnpm bench:vs-other-libs --parallel 4       # at most 4 runs at once: a machine with fewer cores than 8
 //   pnpm bench:vs-other-libs --repeats 1        # each run once, for a quick look (default 3)
@@ -39,6 +39,7 @@ const { values: args } = parseArgs({
         'timing-repeats': { type: 'string' },
         'cron-repeats': { type: 'string' },
         'throughput-repeats': { type: 'string' },
+        'load-repeats': { type: 'string' },
     },
 });
 const PG_BIN = args['pg-bin'];
@@ -54,7 +55,7 @@ if (!(PARALLEL >= 1)) {
 }
 
 /**
- * @param {'repeats' | 'timing-repeats' | 'cron-repeats' | 'throughput-repeats'} flag
+ * @param {'repeats' | 'timing-repeats' | 'cron-repeats' | 'throughput-repeats' | 'load-repeats'} flag
  * @param {number} fallback
  * @returns {number} the runs that the flag asks for: a whole number of 1 or more
  */
@@ -80,6 +81,8 @@ const TIMING_REPEATS = repeatsOf('timing-repeats', 1);
 const CRON_REPEATS = repeatsOf('cron-repeats', 1);
 /** The runs of the throughput (`--throughput-repeats`): one by default, each lane in turn */
 const THROUGHPUT_REPEATS = repeatsOf('throughput-repeats', 1);
+/** The runs of each rate of the load (`--load-repeats`): one by default, each lane in turn */
+const LOAD_REPEATS = repeatsOf('load-repeats', 1);
 
 /**
  * @template T
@@ -108,8 +111,10 @@ const PERF_LIBRARIES = [
  * The feature checks run on PostgreSQL.
  */
 const PERF_DATABASES = new Set(['postgres', 'redis']);
-const ALL_PARTS = ['checks', 'perf', 'throughput', 'cron'];
-/** The schedules are a part of their own, outside the default */
+const ALL_PARTS = ['checks', 'perf', 'throughput', 'cron', 'load', 'work'];
+/**
+ * The schedules and the load are parts of their own, outside the default; `work`: the realistic job alone, of the load
+ */
 const PARTS = new Set(args.only ? [args.only] : ['checks', 'perf', 'throughput']);
 
 if (!ALL_PARTS.includes(args.only ?? 'checks')) {
@@ -174,7 +179,31 @@ const CONCURRENCY = 8;
 /** A worker that completes no job of its backlog within this long fails the run */
 const FIRST_JOB_TIMEOUT_MS = 60_000;
 /** The workloads of a lane in phase A, one after the other */
-const JOB_WORKLOADS = /** @type {const} */ ([['steady', NAMES], ['idle', NAMES]]);
+const JOB_WORKLOADS = /** @type {const} */ ([
+    ['steady', NAMES], ['idle', NAMES], ['payload-1k', NAMES], ['payload-100k', NAMES],
+]);
+/** The payload workloads: steady, each job with a random string of this many bytes, which the producer sends */
+const PAYLOAD_BYTES = /** @type {Record<string, number>} */ ({ 'payload-1k': 1000, 'payload-100k': 100_000 });
+/**
+ * The load: each lane in turn, at each rate, with each handler: empty, or the realistic job (perf.mjs work(): 512 KiB
+ * hashed, an upsert, a wait of 20 ms), on 8 slots, as the throughput, or 50: the realistic job waits most of its time
+ */
+const LOAD_RATES = [50, 200, 800];
+const LOAD_HANDLERS = /** @type {const} */ ([['empty', 8], ['realistic', 50]]);
+/** Its window: shorter than the steady's, as for the throughput, with a run per rate and handler */
+const LOAD_MEASURE_S = 20;
+/**
+ * The load's warm-up: long enough for the tables to hold rows of the rate, then a VACUUM ANALYZE of the run's database,
+ * LOAD_ANALYZE_LEAD_S before the window. A fresh database has no statistics: a plan made on its empty tables lasts
+ * until autovacuum's first ANALYZE, about a minute in (sqlane's batched completion read its whole jobs table until
+ * then). As after minutes of running, the window starts with statistics of the tables, alike for each library.
+ */
+const LOAD_WARMUP_S = 90;
+const LOAD_ANALYZE_LEAD_S = 20;
+/** A producer loop keeps about this rate (a transaction of 4 round trips per job): the load runs enough of them */
+const LOOP_RATE = 100;
+/** The realistic job alone, no queue: this many, one after the other */
+const WORK_JOBS = 500;
 /**
  * The worker of the idle workload: each name runs its jobs on its own, at most IDLE_NAME_CONCURRENCY at once, and at
  * most IDLE_CONCURRENCY in the process, as an app with many kinds of jobs sets them. Each adapter maps it as its
@@ -900,14 +929,19 @@ async function runWorkload(workload) {
 /**
  * The database and the setup of one workload of one library.
  * @param {{ library: string, workload: string, names: number, server: Server, dialect?: string, schedules?: number,
- *     processes?: number, cron?: string, start?: Barrier, phase?: string, measureS?: number, backlog?: number }} args
+ *     processes?: number, cron?: string, start?: Barrier, phase?: string, measureS?: number, backlog?: number,
+ *     rate?: number, handler?: string, concurrency?: number, warmupS?: number, analyzeLeadS?: number }} args
  *     cron: the schedules' cron; start: the runs that start their windows together; phase: a suffix of its database;
- *     measureS: the window, MEASURE_S by default; backlog: the jobs that the setup enqueues (the throughput).
+ *     measureS: the window, MEASURE_S by default; backlog: the jobs that the setup enqueues (the throughput); rate:
+ *     the producer's, RATE by default (0 idle); handler: what a job does (perf.mjs `--handler`); concurrency: the
+ *     worker's slots; warmupS: the warm-up, WARMUP_S by default; analyzeLeadS: when set, a VACUUM ANALYZE of the
+ *     database that long before the window.
  * @returns {Promise<Record<string, any>>} What measure() takes.
  */
 async function prepareWorkload({
     library, workload, names, server, dialect, schedules = 0, processes = 1, cron: spec, start: barrier, phase = '',
-    measureS = MEASURE_S, backlog = 0,
+    measureS = MEASURE_S, backlog = 0, rate = workload === 'idle' ? 0 : RATE, handler = 'empty',
+    concurrency = workload === 'idle' ? IDLE_CONCURRENCY : CONCURRENCY, warmupS = WARMUP_S, analyzeLeadS = 0,
 }) {
     const cron = workload.startsWith('cron-');
     // A name, and an output directory, per database server too: a stale `ready` would start a window early
@@ -927,13 +961,14 @@ async function prepareWorkload({
         join(HERE, 'perf.mjs'), '--library', library, '--url', url, '--business-url', businessUrl,
         '--names', String(names), '--out', out,
         // Idle: a producer that sends no jobs (rate 0)
-        '--warmup', String(WARMUP_S), '--measure', String(measureS), '--rate', String(workload === 'idle' ? 0 : RATE),
+        '--warmup', String(warmupS), '--measure', String(measureS), '--rate', String(rate),
         ...dialect ? ['--dialect', dialect] : [],
         ...cron ? ['--schedules', String(schedules), '--cron', String(spec)] : [],
         ...backlog ? ['--backlog', String(backlog)] : [],
-        ...workload === 'idle'
-            ? ['--concurrency', String(IDLE_CONCURRENCY), '--name-concurrency', String(IDLE_NAME_CONCURRENCY)]
-            : [],
+        '--concurrency', String(concurrency),
+        ...workload === 'idle' ? ['--name-concurrency', String(IDLE_NAME_CONCURRENCY)] : [],
+        ...PAYLOAD_BYTES[workload] ? ['--payload-bytes', String(PAYLOAD_BYTES[workload])] : [],
+        '--handler', handler, '--producers', String(Math.max(1, Math.ceil(rate / LOOP_RATE))),
     ];
 
     // A repeat reuses the name: no `ready` or report of the run before it
@@ -961,7 +996,7 @@ async function prepareWorkload({
 
     return {
         library, workload, names, dialect, url, businessUrl, out, common, db: `${sql.pid}+`, server, database,
-        schedules, processes, spec, barrier, backlog, measureS,
+        schedules, processes, spec, barrier, backlog, measureS, rate, handler, concurrency, warmupS, analyzeLeadS,
         ...backlog && { queueBytes: await storageOf(server, database) - empty },
     };
 }
@@ -1043,12 +1078,13 @@ async function notReady(database, out, role, children) {
 }
 
 /**
- * Steady load or idle: a worker, and for steady a producer, with a window of MEASURE_S after WARMUP_S.
+ * Steady load or idle: a worker, and for steady a producer, with a window of `measureS` after `warmupS`.
  * @param {Record<string, any>} run
  * @returns {Promise<Record<string, any>>}
  */
 async function measureWorkload({
     library, workload, names, dialect, out, common, db, server, database, barrier, businessUrl, measureS = MEASURE_S,
+    rate = RATE, handler = 'empty', concurrency = CONCURRENCY, warmupS = WARMUP_S, analyzeLeadS = 0,
 }) {
     const sql = server.business ?? server;
     const redis = server.business ? server.url : null;
@@ -1080,9 +1116,10 @@ async function measureWorkload({
     await barrier?.arrive();
     writeFileSync(join(out, 'go'), '');
 
-    const producer = workload === 'steady'
-        ? start(process.execPath, [...common, '--role', 'producer'], { log: join(out, 'producer.log') })
-        : idleProducer;
+    const goAt = Date.now();
+
+    const producer = idleProducer
+        ?? start(process.execPath, [...common, '--role', 'producer'], { log: join(out, 'producer.log') });
     const pids = { ...servers, worker: String(worker.pid), ...producer && { producer: String(producer.pid) } };
     // The connections of the queue: to Redis on its lane, else to the PostgreSQL of the window's database
     const port = Number(new URL(server.url).port);
@@ -1096,7 +1133,25 @@ async function measureWorkload({
     const ports = [port, ...redis ? [Number(new URL(sql.url).port)] : []];
     const network = () => networkReading({ worker: worker.pid, producer: producer?.pid }, ports);
 
-    await sleep(WARMUP_S * 1000);
+    /** @type {number | null} The VACUUM ANALYZE's time, before the window */
+    let analyzeSeconds = null;
+
+    if (analyzeLeadS) {
+        await sleep((warmupS - analyzeLeadS) * 1000);
+
+        const analyzeAt = Date.now();
+
+        // On PostgreSQL the queue's tables and the business table; on Redis the business table
+        await adminQuery(businessUrl, 'VACUUM ANALYZE');
+        analyzeSeconds = (Date.now() - analyzeAt) / 1000;
+
+        if (analyzeSeconds > analyzeLeadS) {
+            throw new Error(`${database}: VACUUM ANALYZE took ${analyzeSeconds.toFixed(1)} s, into the window`);
+        }
+    }
+
+    // The worker's and the producer's windows start warmupS after `go`
+    await sleep(Math.max(0, goAt + (warmupS * 1000) - Date.now()));
 
     // Without blocking the other lanes; the window is the time between the two readings
     // Before the counters: these readings open connections to the database, whose backends it would count
@@ -1144,20 +1199,25 @@ async function measureWorkload({
     return {
         library, workload, names, dialect: dialect ?? 'postgres', seconds,
         ...workload === 'idle' && { concurrency: IDLE_CONCURRENCY, nameConcurrency: IDLE_NAME_CONCURRENCY },
+        ...workload.startsWith('load-') && { rate, handler, concurrency, warmupSeconds: warmupS, analyzeSeconds },
+        ...PAYLOAD_BYTES[workload] && { payloadBytes: PAYLOAD_BYTES[workload] },
         ...result,
-        // Steady: the worker ran the jobs of its window, 95% at least; else its cost per job is not a cost per job
-        ...workload === 'steady' && { keptUp: (result?.completed ?? 0) >= 0.95 * RATE * measureS },
+        // With a load: the worker ran the jobs of its window, 95% at least; else its cost per job is not a cost per job
+        ...workload !== 'idle' && { keptUp: (result?.completed ?? 0) >= 0.95 * rate * measureS },
         // Redis: the statements of the business table's PostgreSQL
         ...stats,
         ...commands,
         // The most of two readings, at the start and the end of the window; the producer's without the connections
         // of its business transactions
-        workerConnections: Math.max(connectedFirst[0], connectedLast[0]),
+        // The worker's without those of the realistic job's queries
+        workerConnections: Math.max(connectedFirst[0], connectedLast[0])
+            - (redis ? 0 : result?.businessConnections ?? 0),
         ...producer && {
             producerConnections: Math.max(connectedFirst[1], connectedLast[1])
                 - (redis ? 0 : produced?.businessConnections ?? 0),
             // The time of each enqueue call: in the caller's transaction, or after its COMMIT (transactional: false)
-            ...workload === 'steady' && {
+            ...workload !== 'idle' && {
+                enqueued: produced?.enqueued ?? null,
                 enqueueP50Ms: produced?.enqueueP50Ms ?? null,
                 enqueueP99Ms: produced?.enqueueP99Ms ?? null,
             },
@@ -1808,6 +1868,108 @@ async function runThroughput(libraries) {
     return samples.map(medianRow);
 }
 
+/** @type {Record<string, any> | null} The realistic job alone, of a load run: `work` in results.json */
+let workAlone = null;
+
+/**
+ * The load: each lane in turn, on a server of its own, at each rate of LOAD_RATES with each handler of LOAD_HANDLERS,
+ * the producer's jobs on the 1000 names as at steady load. LOAD_REPEATS times; a row has the median of each number.
+ * First the realistic job alone, without a queue: what the rows' realistic jobs cost on their own.
+ * @param {string[]} libraries
+ * @returns {Promise<Record<string, any>[]>}
+ */
+async function runLoad(libraries) {
+    const lanes = await lanesOf(libraries);
+
+    workAlone = await measureWork();
+    process.stderr.write(`load: the realistic job alone: ${workAlone.msPerJob.toFixed(1)} ms, `
+        + `${(workAlone.worker.instructions / WORK_JOBS / 1e6).toFixed(1)} M instructions\n`);
+
+    /** @type {Map<string, Record<string, any>[]>} the runs of each lane, handler and rate */
+    const samples = new Map();
+    const steps = LOAD_HANDLERS.flatMap(([handler, concurrency]) => LOAD_RATES.map(rate => (
+        /** @type {const} */ ([handler, concurrency, rate]))));
+
+    for (let repeat = 1; repeat <= LOAD_REPEATS; repeat++) {
+        for (const lane of lanes) {
+            const { library, database } = lane;
+            const [server] = await laneServers([lane], THROUGHPUT_PG_PORT, THROUGHPUT_REDIS_PORT);
+
+            try {
+                for (const [handler, concurrency, rate] of steps) {
+                    const run = await prepareWorkload({
+                        library, workload: `load-${handler}`, names: NAMES, server,
+                        ...database !== 'postgres' && { dialect: database }, phase: `_r${rate}`,
+                        measureS: LOAD_MEASURE_S, rate, handler, concurrency, warmupS: LOAD_WARMUP_S,
+                        analyzeLeadS: LOAD_ANALYZE_LEAD_S,
+                    });
+                    const row = await measure(run).finally(() => finishWorkload(run));
+                    const key = `${library}/${database}/${handler}/${rate}`;
+
+                    samples.set(key, [...samples.get(key) ?? [], row]);
+                    process.stderr.write(`load ${repeat}/${LOAD_REPEATS}: ${library} on ${database}, ${handler} at `
+                        + `${rate}/s: ${(row.completed / row.seconds).toFixed(0)} jobs/s, p99 ${row.latencyP99Ms} ms`
+                        + `${row.keptUp ? '' : ', behind'}\n`);
+                }
+            } finally {
+                await server.stop();
+            }
+        }
+    }
+
+    return [...samples.values()].map(medianRow);
+}
+
+/**
+ * The realistic job alone (perf.mjs `--role work`): WORK_JOBS one after the other on a server of its own, counted from
+ * run.mjs's `go` to the process's `work.json`, after its warm-up jobs (perf.mjs WORK_WARM_JOBS).
+ * @returns {Promise<Record<string, any>>} its time and its instructions per job, of the process and of the server
+ */
+async function measureWork() {
+    const [server] = await laneServers([{ library: 'work', database: 'postgres' }], THROUGHPUT_PG_PORT,
+        THROUGHPUT_REDIS_PORT);
+
+    try {
+        const url = await freshDatabase(server.url, 'work_alone');
+        const out = join(tmp, 'work_alone');
+
+        await adminQuery(url, 'CREATE TABLE orders (id bigint PRIMARY KEY, digest text)');
+        rmSync(out, { recursive: true, force: true });
+        execFileSync('mkdir', ['-p', out]);
+
+        const child = start(process.execPath, [
+            join(HERE, 'perf.mjs'), '--role', 'work', '--url', url, '--out', out, '--jobs', String(WORK_JOBS),
+        ], { log: join(out, 'work.log') });
+        const pids = { db: `${server.pid}+`, worker: String(child.pid) };
+
+        // After its warm-up jobs: the start of Node.js, its imports and its connection are not the job's
+        if (!await untilFile(join(out, 'ready'), child)) {
+            throw new Error(`the realistic job alone failed: ${readFileSync(join(out, 'work.log'), 'utf8').slice(-2000)}`);
+        }
+
+        const before = await countersAsync(pids);
+
+        writeFileSync(join(out, 'go'), '');
+
+        if (!await untilFile(join(out, 'work.json'), child)) {
+            throw new Error(`the realistic job alone failed: ${readFileSync(join(out, 'work.log'), 'utf8').slice(-2000)}`);
+        }
+
+        const after = await countersAsync(pids);
+        const done = /** @type {Record<string, any>} */ (readJson(join(out, 'work.json')));
+
+        writeFileSync(join(out, 'stop'), '');
+        await exited(child);
+
+        return {
+            ...done, msPerJob: done.seconds * 1000 / done.jobs,
+            worker: delta(before, after, 'worker'), db: databaseDelta(before, after, false),
+        };
+    } finally {
+        await server.stop();
+    }
+}
+
 /**
  * The firing schedules: a run per library on PostgreSQL, and BullMQ's on Redis, each with a server and a database of
  * its own and CRON_PROCESSES workers. The runs go in parallel (in batches of PARALLEL): instructions do not depend on
@@ -1860,11 +2022,15 @@ async function runSchedules(libraries) {
 
 /**
  * @param {Record<string, any>} row of `perf` in results.json
- * @returns {'perf' | 'throughput' | 'cron'} the part that ran it
+ * @returns {'perf' | 'throughput' | 'cron' | 'load'} the part that ran it
  */
 function partOf({ workload }) {
     if (workload.startsWith('cron-')) {
         return 'cron';
+    }
+
+    if (workload.startsWith('load-')) {
+        return 'load';
     }
 
     return workload === 'throughput' ? 'throughput' : 'perf';
@@ -1876,7 +2042,7 @@ const MEDIAN_FIELDS = [
     'redisCommands', 'connections', 'workerConnections', 'producerConnections', 'workerPeakRssMB', 'enqueueP50Ms',
     'enqueueP99Ms', 'decided', 'started', 'startedInWindow', 'forwardedInWindow', 'lagP50Ms', 'lagP99Ms', 'lagMaxMs',
     'jobsPerSecond', 'fillSeconds', 'workerSentBytes', 'workerReceivedBytes', 'producerSentBytes',
-    'producerReceivedBytes', 'walBytes', 'aofBytes', 'rowChanges', 'queueBytes',
+    'producerReceivedBytes', 'walBytes', 'aofBytes', 'rowChanges', 'queueBytes', 'enqueued',
 ];
 /** The processes of a row, each with its counters */
 const ROLES = ['worker', 'producer', 'db'];
@@ -2025,6 +2191,11 @@ try {
                 latency, kernelCounted: countsKernel(),
                 ...part === 'perf' && { repeats: REPEATS, timingRepeats: TIMING_REPEATS },
                 ...part === 'cron' && { repeats: CRON_REPEATS },
+                ...part === 'load' && {
+                    repeats: LOAD_REPEATS, rates: LOAD_RATES, windowSeconds: LOAD_MEASURE_S,
+                    warmupSeconds: LOAD_WARMUP_S, analyzeLeadSeconds: LOAD_ANALYZE_LEAD_S,
+                    handlers: Object.fromEntries(LOAD_HANDLERS), names: NAMES,
+                },
                 ...part === 'throughput' && {
                     repeats: THROUGHPUT_REPEATS, backlog: THROUGHPUT_BACKLOG, windowSeconds: THROUGHPUT_WINDOW_S,
                     concurrency: CONCURRENCY,
@@ -2050,7 +2221,7 @@ try {
     }
 
     /** @type {[string, (libraries: string[]) => Promise<Record<string, any>[]>][]} The parts with rows in `perf` */
-    const perfParts = [['perf', runJobs], ['throughput', runThroughput], ['cron', runSchedules]];
+    const perfParts = [['perf', runJobs], ['throughput', runThroughput], ['cron', runSchedules], ['load', runLoad]];
 
     for (const [part, runPart] of perfParts.filter(([name]) => PARTS.has(name))) {
         const partStartedAt = Date.now();
@@ -2062,6 +2233,17 @@ try {
 
         results.perf = [...kept, ...runs];
         partSeconds[part] = Math.round((Date.now() - partStartedAt) / 1000);
+    }
+
+    if (PARTS.has('work')) {
+        const partStartedAt = Date.now();
+
+        workAlone = await measureWork();
+        partSeconds.work = Math.round((Date.now() - partStartedAt) / 1000);
+    }
+
+    if (workAlone) {
+        results.work = workAlone;
     }
 
     for (const [part, seconds] of Object.entries(partSeconds)) {

@@ -20,25 +20,25 @@
 <text x="166" y="127" font-size="14" fill="#1f2328" text-anchor="end">BullMQ (Redis)*</text>
 <text x="174.0" y="127" font-size="14" fill="#59636e">60 Redis commands, most inside 5 Lua script calls: another unit</text>
 <text x="166" y="163" font-size="14" fill="#1f2328" text-anchor="end">BullMQ (PostgreSQL)*</text>
-<path d="M174,149H289.3A4,4 0 0 1 293.3,153V163A4,4 0 0 1 289.3,167H174Z" fill="#405e7f"/>
-<text x="299.3" y="163" font-size="14" fill="#1f2328">8.0</text>
+<path d="M174,149H289.2A4,4 0 0 1 293.2,153V163A4,4 0 0 1 289.2,167H174Z" fill="#405e7f"/>
+<text x="299.2" y="163" font-size="14" fill="#1f2328">8.0</text>
 <text x="166" y="199" font-size="14" fill="#1f2328" text-anchor="end">pg-boss</text>
-<path d="M174,185H551.2A4,4 0 0 1 555.2,189V199A4,4 0 0 1 551.2,203H174Z" fill="#405e7f"/>
-<text x="561.2" y="199" font-size="14" fill="#1f2328">25.6</text>
+<path d="M174,185H547.8A4,4 0 0 1 551.8,189V199A4,4 0 0 1 547.8,203H174Z" fill="#405e7f"/>
+<text x="557.8" y="199" font-size="14" fill="#1f2328">25.4</text>
 <text x="166" y="235" font-size="14" fill="#1f2328" text-anchor="end">Graphile Worker</text>
 <path d="M174,221H230.7A4,4 0 0 1 234.7,225V235A4,4 0 0 1 230.7,239H174Z" fill="#405e7f"/>
 <text x="240.7" y="235" font-size="14" fill="#1f2328">4.1</text>
 <text x="166" y="271" font-size="14" fill="#1f2328" text-anchor="end">Boring Node Queue</text>
-<path d="M174,257H572.8A4,4 0 0 1 576.8,261V271A4,4 0 0 1 572.8,275H174Z" fill="#405e7f"/>
-<text x="582.8" y="271" font-size="14" fill="#1f2328">27.0</text>
+<path d="M174,257H572.9A4,4 0 0 1 576.9,261V271A4,4 0 0 1 572.9,275H174Z" fill="#405e7f"/>
+<text x="582.9" y="271" font-size="14" fill="#1f2328">27.0</text>
 <text x="166" y="307" font-size="14" fill="#1f2328" text-anchor="end">River</text>
 <path d="M174,293H224.9A4,4 0 0 1 228.9,297V307A4,4 0 0 1 224.9,311H174Z" fill="#405e7f"/>
 <text x="234.9" y="307" font-size="14" fill="#1f2328">3.7</text>
 <text x="166" y="343" font-size="14" fill="#1f2328" text-anchor="end">Sidequest*</text>
-<path d="M174,329H309.8A4,4 0 0 1 313.8,333V343A4,4 0 0 1 309.8,347H174Z" fill="#405e7f"/>
-<text x="319.8" y="343" font-size="14" fill="#1f2328">9.4</text>
+<path d="M174,329H310.2A4,4 0 0 1 314.2,333V343A4,4 0 0 1 310.2,347H174Z" fill="#405e7f"/>
+<text x="320.2" y="343" font-size="14" fill="#1f2328">9.4</text>
 <text x="166" y="379" font-size="14" fill="#1f2328" text-anchor="end">Izi Queue</text>
-<path d="M174,365H245.7A4,4 0 0 1 249.7,369V379A4,4 0 0 1 245.7,383H174Z" fill="#405e7f"/>
-<text x="255.7" y="379" font-size="14" fill="#1f2328">5.1</text>
+<path d="M174,365H245.8A4,4 0 0 1 249.8,369V379A4,4 0 0 1 245.8,383H174Z" fill="#405e7f"/>
+<text x="255.8" y="379" font-size="14" fill="#1f2328">5.1</text>
 </g>
 </svg>

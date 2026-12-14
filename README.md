@@ -258,10 +258,10 @@ How sqlane compares with BullMQ, pg-boss and 5 more:
 
 |                                            | sqlane       | 7 other queues  |
 | ------------------------------------------ | ------------ | --------------- |
-| CPU instructions per job                   | **3.3 M**    | 3.9–29.5 M      |
+| CPU instructions per job                   | **3.3 M**    | 3.9–29.3 M      |
 | SQL statements per job ¹                   | **3.0**      | 3.7–27.0        |
-| Idle CPU, all processes, 1000 names ²      | **2.0 M/s**  | 5.3–1,364 M/s   |
-| Enqueue to handler start, p50 / p99        | **4 / 5 ms** | 3–58 / 3–235 ms |
+| Idle CPU, all processes, 1000 names ²      | **1.8 M/s**  | 5.2–1,365 M/s   |
+| Enqueue to handler start, p50 / p99        | **4 / 6 ms** | 3–60 / 4–213 ms |
 | Jobs per second, one worker with 8 slots ³ | **2,720**    | 8–6,840         |
 
 PostgreSQL 17, 1 ms round trip, empty handlers. Lower is better, except jobs per second.

@@ -11,6 +11,8 @@ pnpm bench:vs-other-libs --only perf                    # the jobs
 pnpm bench:vs-other-libs --only perf --libs sqlane,river
 pnpm bench:vs-other-libs --only throughput              # the highest rate of one worker, about 3 minutes
 pnpm bench:vs-other-libs --only cron                    # the schedules
+pnpm bench:vs-other-libs --only load                    # each library at 3 rates, two handlers, one at a time
+pnpm bench:vs-other-libs --only work                    # the load's realistic job alone, without a queue
 pnpm bench:vs-other-libs --parallel 9                   # at most 9 runs at once
 pnpm bench:vs-other-libs --only perf --repeats 1        # phase A once: a quick look
 pnpm bench:vs-other-libs --only perf --libs sqlane      # sqlane's rows only, after a change of sqlane
@@ -20,8 +22,8 @@ pnpm bench:vs-other-libs --only perf --libs sqlane      # sqlane's rows only, af
 machine: phase A of the jobs and the schedule runs go in batches of that size (unlimited by default); phase B and the
 throughput run one track at a time. With too many runs per core, the libraries fall behind the load and the numbers are
 wrong: on 4 cores, unlimited runs missed slots. `--repeats` (3 by default) runs phase A of the jobs that many times,
-`--timing-repeats` phase B (1 by default), `--throughput-repeats` the throughput (1 by default) and `--cron-repeats`
-the schedules (1 by default): a row has the median of each number, and each run in `samples`.
+`--timing-repeats` phase B (1 by default), `--throughput-repeats` the throughput (1 by default), `--load-repeats` the
+load (1 by default) and `--cron-repeats` the schedules (1 by default): a row has the median of each number, and each run in `samples`.
 The run starts private servers (`bench/lib/servers.mjs`) on ports from 55442 (PostgreSQL) and 56380 (Redis), with data
 in a temporary directory, and stops them at the end. It writes `results.json` here, with the machine of each part
 (`machines`: also the loopback's delay, `latency`, whether the counters count the kernel, `kernelCounted`, the
@@ -241,6 +243,32 @@ completes per second while they wait for it.
   any run drained, and each run in `samples`.
 - **Time.** 3.1 minutes on the Ryzen 5 3600: up to 20 s per track, plus its fill and its start. River's
   `insertMany` and Sidequest's single enqueues fill the slowest.
+
+### Payload size
+
+In phase A, after idle: `payload-1k` and `payload-100k`, the steady load with each job's payload carrying a random hex
+string of 1,000 or 100,000 bytes (perf.mjs `--payload-bytes`; one string for all jobs, made before the window). The rows
+have `payloadBytes`, and the numbers of the steady rows: the network, the write log and the CPU per job.
+
+### Load
+
+`--only load`, apart from the default run. Each track in turn, on a server of its own (the throughput's ports), runs at
+each rate of `LOAD_RATES` (50, 200 and 800 jobs per second) with each handler, a window of 20 s after a warm-up of 90 s
+(`LOAD_WARMUP_S`). 20 s before the window (`LOAD_ANALYZE_LEAD_S`), run.mjs runs `VACUUM ANALYZE` on the run's database
+(on Redis tracks, the business table's): plans made on a fresh database's empty tables last until autovacuum's first
+`ANALYZE`, about a minute in, so a short run would measure that minute. A row's `analyzeSeconds` is how long it took.
+Each run:
+
+- **Handlers.** `empty` on 8 slots; `realistic` on 50 (perf.mjs `--handler realistic`, `work()`): SHA-256 of 512 KiB of
+  random bytes, fresh for each job (the same bytes would stay in the CPU's caches); an upsert of the digest into the
+  job's row of `orders` (a business table, the backlog's jobs have no row), on a pool of 10 connections of its own,
+  which `workerConnections` leaves out; then a wait of 20 ms, for an HTTP call.
+- **Producer.** `--producers` loops in one process, each at its share of the rate: one per 100 jobs per second, as a
+  loop keeps about that many transactions of 4 round trips. `enqueued` is how many it sent, warm-up included.
+- **Rows.** `load-empty` and `load-realistic`, with `rate`, `handler` and `concurrency`, and the steady rows' numbers.
+  `keptUp` is false when the worker completed fewer than 95% of the window's jobs.
+- **Alone.** First, `perf.mjs --role work` runs the realistic job 500 times one after the other, without a queue, on a
+  server of its own: `work` in `results.json`, its time and the instructions of its process and of the server.
 
 ### Schedules
 
