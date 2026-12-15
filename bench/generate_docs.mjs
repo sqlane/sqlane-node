@@ -978,6 +978,24 @@ const latencyMs = value => (value === null ? '—' : Math.round(value).toLocaleS
 /** @type {(seconds: number) => string} "5 min", or "10 s" below a minute */
 const span = seconds => (seconds < 60 ? `${seconds} s` : `${Math.round(seconds / 60)} min`);
 
+/**
+ * @param {Row | undefined} row
+ * @param {string} field
+ * @returns {boolean} the row has the number
+ */
+const has = (row, field) => typeof row?.[field] === 'number';
+
+/**
+ * @param {Row} row
+ * @param {string[]} roles
+ * @returns {number} the bytes that the processes sent to the lane's servers and received from them
+ */
+const networkBytes = (row, roles) => sum(roles.map(role => (row[`${role}SentBytes`] ?? 0)
+    + (row[`${role}ReceivedBytes`] ?? 0)));
+
+/** @type {(n: number) => string} kB per second in Mbit/s */
+const mbits = n => (n * 8 / 1000).toFixed(1);
+
 /** Where a plot starts: under the title and the subtitle */
 const PLOT_Y = 60;
 /** A line of a plot's note: 13 px text in the plot's width */
@@ -1141,11 +1159,13 @@ function plotPicture(plot) {
  * @property {(number | undefined)[]} values One per x; none: no point there.
  * @property {string} value After its label, at its last point.
  * @property {(Row | undefined)[]} [rows] Its rows, one per x.
+ * @property {number} [off] The x where it leaves the plot: a dashed rise from its last point to a × above the top
+ *     tick, and its label at the top of the labels.
  */
 
 /**
- * A line per library over a few x values, evenly apart, each labeled at its last point: sqlane's in the brand color,
- * the others' in gray.
+ * A line per library over a few x values, evenly apart, each labeled right of the last x, at the height of its last
+ * point: sqlane's in the brand color, the others' in gray.
  * @param {{ name: string, title: string, subtitle: string, alt: string, xs: string[], xTitle: string, unit: string,
  *     log: boolean, lines: Line[], note?: string }} options
  * @returns {Plot | null} null without anything to draw
@@ -1166,6 +1186,8 @@ function linePlot({ name, title, subtitle, alt, xs, xTitle, unit, log, lines, no
     const [y0, y1] = [PLOT_Y + top, PLOT_Y + top + plotH];
     const xAt = (/** @type {number} */ index) => left + 16 + ((right - left - 32) * index / (xs.length - 1));
     const yAt = (/** @type {number} */ value) => axis.at(value, y1, y0);
+    // Where a line that left the plot ends: above the top tick, which it didn't reach
+    const above = y0 - 14;
 
     return {
         name, title, subtitle, alt, height: top + plotH + 48 + (notes.length * 18),
@@ -1201,30 +1223,61 @@ function linePlot({ name, title, subtitle, alt, xs, xTitle, unit, log, lines, no
                 const points = line.values.flatMap((value, index) => (value === undefined
                     ? []
                     : [`${px(xAt(index))},${px(yAt(value))}`]));
+                // A missing x breaks the line: no segment across it
+                /** @type {string[][]} */
+                const runs = [[]];
 
-                out.push(`<polyline points="${points.join(' ')}" fill="none" stroke="${color}" `
-                    + `stroke-width="${ours ? 3 : 1.5}" stroke-linejoin="round"/>`);
+                for (const [index, value] of line.values.entries()) {
+                    if (value === undefined) {
+                        runs.push([]);
+                    } else {
+                        /** @type {string[]} */ (runs.at(-1)).push(`${px(xAt(index))},${px(yAt(value))}`);
+                    }
+                }
+
+                for (const run of runs.filter(segment => segment.length > 1)) {
+                    out.push(`<polyline points="${run.join(' ')}" fill="none" stroke="${color}" `
+                        + `stroke-width="${ours ? 3 : 1.5}" stroke-linejoin="round"/>`);
+                }
 
                 for (const point of points) {
                     const [x, y] = point.split(',');
 
                     out.push(`<circle cx="${x}" cy="${y}" r="${ours ? 4 : 3}" fill="${color}"/>`);
                 }
+
+                if (line.off !== undefined) {
+                    const last = /** @type {number} */ (line.values.findLast(value => value !== undefined));
+                    const from = line.values.findLastIndex(value => value !== undefined);
+
+                    out.push(
+                        `<line x1="${px(xAt(from))}" y1="${px(yAt(last))}" x2="${px(xAt(line.off))}" y2="${above}" `
+                        + `stroke="${color}" stroke-width="1.5" stroke-dasharray="4 3"/>`,
+                        `<path d="M${px(xAt(line.off) - 4)},${above - 4}l8,8m0,-8l-8,8" stroke="${color}" stroke-width="2"/>`,
+                    );
+                }
             }
 
-            // Each label at its line's last point. All of them apart, whatever their x: a label that ends before the
-            // last x runs on into the labels there
-            const ends = lines.map(line => line.values.findLastIndex(value => value !== undefined));
-            const ys = separate(lines.map((line, index) => yAt(/** @type {number} */ (line.values[ends[index]]))), 15,
-                y0, y1);
+            // The labels right of the last x, apart: each at the height of its line's last point, or at the top when it
+            // left the plot; of those, the one that left at the last x on top, next to its ×
+            const ys = separate(lines.map(line => (line.off === undefined
+                ? yAt(/** @type {number} */ (line.values.findLast(value => value !== undefined)))
+                : above + ((xs.length - 1 - line.off) / xs.length))), 15,
+            lines.some(line => line.off !== undefined) ? above : y0, y1);
 
             for (const [index, line] of lines.entries()) {
                 const ours = line.track.id === 'sqlane';
                 const style = ours ? ` font-weight="600" fill="${c.series[0]}"` : ` fill="${c.text}"`;
 
-                // A label before the last x: a halo in the page color keeps it legible over the lines
-                out.push(svgText(xAt(ends[index]) + 10, ys[index] + 4, labels[index], ` font-size="13"${style}${
-                    ends[index] < xs.length - 1 ? ` stroke="${c.page}" stroke-width="4" paint-order="stroke"` : ''}`));
+                const end = line.values.findLastIndex(value => value !== undefined);
+
+                // A line that stops before the last x, still in the plot: a dotted lead from its end to its label
+                if (line.off === undefined && end < xs.length - 1) {
+                    out.push(`<line x1="${px(xAt(end) + 6)}" y1="${px(yAt(/** @type {number} */ (line.values[end])))}" `
+                        + `x2="${px(xAt(xs.length - 1) + 4)}" y2="${px(ys[index])}" stroke="${c.other}" stroke-dasharray="1 3"/>`);
+                }
+
+                out.push(svgText(xAt(xs.length - 1) + 10, ys[index] + 4, labels[index], ` font-size="13"${style}`));
             }
 
             return out;
@@ -1242,19 +1295,22 @@ function linePlot({ name, title, subtitle, alt, xs, xTitle, unit, log, lines, no
 /**
  * A row per library with one dot, or two joined (a before and an after), on a shared axis.
  * @param {{ name: string, title: string, subtitle: string, alt: string, rows: DotRow[], log: boolean, unit: string,
- *     legend?: { name: string, hollow: boolean }[], note?: string, extent?: number[] }} options The axis spans the
- *     dots and `extent`.
+ *     legend?: { name: string, hollow: boolean }[], note?: string, extent?: number[],
+ *     marks?: { value: number, label: string }[] }} options The axis spans the dots, `extent` and `marks`: dashed
+ *     lines across the rows, each labeled above them.
  * @returns {Plot | null} null without anything to draw
  */
-function dotPlot({ name, title, subtitle, alt, rows, log, unit, legend, note = '', extent = [] }) {
+function dotPlot({ name, title, subtitle, alt, rows, log, unit, legend, note = '', extent = [], marks = [] }) {
     if (!rows.some(row => row.dots.length)) {
         return null;
     }
 
-    const top = legend ? 34 : 8;
+    const top = legend || marks.length ? 34 : 8;
     const plotH = rows.length * ROW;
     const notes = noteLines(note);
-    const values = [...extent, ...rows.flatMap(row => row.dots.map(dot => dot.value))];
+    const values = [
+        ...extent, ...marks.map(mark => mark.value), ...rows.flatMap(row => row.dots.map(dot => dot.value)),
+    ];
     const axis = log ? logAxis(values) : linearAxis(values);
     const room = Math.max(...rows.map(row => row.value.length * CHAR_W), 22 + (unit.length * 6.5));
     const x1 = W - Math.ceil(room) - 18;
@@ -1288,6 +1344,17 @@ function dotPlot({ name, title, subtitle, alt, rows, log, unit, legend, note = '
 
             out.push(svgText(x1 + 22, y0 + plotH + 19, unit, ` font-size="12" fill="${c.muted}"`));
 
+            // The first mark's label left of its line, the others' right of theirs: two marks a decade apart don't meet
+            for (const [index, mark] of marks.entries()) {
+                const x = xAt(mark.value);
+
+                out.push(
+                    `<line x1="${px(x)}" y1="${y0 - 4}" x2="${px(x)}" y2="${y0 + plotH}" stroke="${c.muted}" stroke-dasharray="4 3"/>`,
+                    svgText(index ? x + 4 : x - 4, PLOT_Y + 15, mark.label,
+                        ` font-size="12" fill="${c.muted}" text-anchor="${index ? 'start' : 'end'}"`),
+                );
+            }
+
             for (const [index, line] of notes.entries()) {
                 out.push(svgText(0, y0 + plotH + 44 + (index * 18), line, ` font-size="13" fill="${c.muted}"`));
             }
@@ -1313,7 +1380,14 @@ function dotPlot({ name, title, subtitle, alt, rows, log, unit, legend, note = '
                 const vx = xs.length ? Math.max(...xs) + 14 : X0 + 16;
 
                 // A note crosses the grid: a halo in the page color keeps it legible
-                const ink = xs.length ? ` fill="${c.text}"` : ` fill="${c.muted}" stroke="${c.page}" stroke-width="4" paint-order="stroke"`;
+                const halo = ` stroke="${c.page}" stroke-width="4" paint-order="stroke"`;
+                const ink = xs.length ? ` fill="${c.text}"` : ` fill="${c.muted}"${halo}`;
+
+                // Over a mark's dashed line: a box in the page color under the value
+                if (marks.length && xs.length) {
+                    out.push(`<rect x="${px(vx - 3)}" y="${px(y - 9)}" width="${px((row.value.length * CHAR_W) + 6)}" `
+                        + `height="18" fill="${c.page}"/>`);
+                }
 
                 out.push(svgText(vx, y + 5, row.value, ` font-size="14"${ink}${bold}`));
             }
@@ -1661,6 +1735,164 @@ function soakPlot(metric) {
                 : latencyMs(point[1]))).join(' → ')} ${storage ? 'MB' : 'ms'}${panel.value.endsWith('behind') ? ', behind' : ''}`)
                 .join(', ')}`,
         panels, xEnd: minutes, xUnit: 'min', unit: storage ? 'MB' : 'ms', log: !storage,
+    });
+}
+
+/**
+ * The load: the p99 of the realistic job at each rate, a line per library that ends where it fell behind.
+ * @returns {Plot | null} null before run.mjs measured it
+ */
+function loadPlot() {
+    const setup = compare.machines.load;
+    /** @type {Row[]} */
+    const rows = compare.perf.filter((/** @type {Row} */ row) => row.workload.startsWith('load-')
+        && row.handler === 'realistic');
+
+    if (!setup || !rows.length) {
+        return null;
+    }
+
+    const rates = /** @type {number[]} */ (setup.rates ?? ascending([...new Set(rows.map(row => row.rate))]));
+    /** @type {Line[]} */
+    const lines = [];
+    /** @type {string[]} */
+    const never = [];
+
+    for (const track of TRACKS) {
+        const runs = rates.map(offered => rows.find(row => row.library === track.id && rowDialect(row) === track.dialect
+            && row.rate === offered));
+
+        if (!runs.some(Boolean)) {
+            continue;
+        }
+
+        // Behind the load, its latency only says how long the window was: the line ends before
+        const behind = runs.findIndex(row => row && !row.keptUp);
+        const values = runs.map((row, index) => (row && (behind === -1 || index < behind)
+            && Number.isFinite(row.latencyP99Ms)
+            ? Math.max(row.latencyP99Ms, 1)
+            : undefined));
+        const last = values.findLastIndex(value => value !== undefined);
+
+        if (last === -1) {
+            // Behind from the first rate; without a p99 anywhere, nothing to say
+            if (behind === 0) {
+                never.push(track.name);
+            }
+
+            continue;
+        }
+
+        lines.push(behind === -1
+            ? { track, rows: runs, values, value: `${latencyMs(/** @type {Row} */ (runs[last]).latencyP99Ms)} ms` }
+            : { track, rows: runs, values, off: behind, value: `behind at ${rates[behind].toLocaleString('en-US')}/s` });
+    }
+
+    const ratio = rates[1] / rates[0];
+    const note = [
+        ...lines.some(line => line.off !== undefined)
+            ? ['×: the rate where a library fell behind the load, and its latency grew with the window.']
+            : [],
+        ...never.length ? [`Behind at every rate: ${never.join(', ')}.`] : [],
+    ].join(' ');
+
+    return linePlot({
+        name: 'perf_load_p99',
+        title: 'p99 of a realistic job, by the rate',
+        subtitle: `${pg}, ${roundTrip(setup)}, ${(setup.names ?? 1000).toLocaleString('en-US')} names, ${
+            setup.handlers?.realistic ?? 50} slots; enqueue to handler `
+            + 'start, a log scale.',
+        alt: `p99 from enqueue to handler start of a realistic job at ${rates.join(', ')} jobs per second: ${lines.map(line => (
+            `${line.track.name} ${line.values.map((value, index) => {
+                if (value !== undefined) {
+                    return `${latencyMs(value)} ms`;
+                }
+
+                return line.off !== undefined && index >= line.off ? 'behind' : '—';
+            }).join(' → ')}`
+        )).join(', ')}.${never.length ? ` Behind at every rate: ${never.join(', ')}.` : ''}`,
+        xs: rates.map(offered => offered.toLocaleString('en-US')),
+        xTitle: `Jobs per second${rates.every((offered, index) => !index || offered === ratio * rates[index - 1])
+            ? ` (each ${ratio} times the one before)`
+            : ''}`,
+        unit: 'ms', log: true, lines, note,
+    });
+}
+
+/**
+ * Idle with 1000 names: the connections of the worker and the producer, a row per library.
+ * @returns {Plot | null} null before perf.mjs counted them
+ */
+function connectionsPlot() {
+    const rows = TRACKS.flatMap((track) => {
+        const row = runOf(track, 'idle');
+
+        if (row?.disqualified) {
+            return [{ track, dots: [], value: 'disqualified' }];
+        }
+
+        if (!has(row, 'workerConnections') || !has(row, 'producerConnections')) {
+            return [];
+        }
+
+        const { workerConnections: worker, producerConnections: producer } = /** @type {Row} */ (row);
+
+        return [{
+            // A log axis: 1 at the least
+            track, dots: [{ value: Math.max(worker + producer, 1) }],
+            value: `${(worker + producer).toLocaleString('en-US')} (${worker.toLocaleString('en-US')} + ${
+                producer.toLocaleString('en-US')})${track.dialect === 'redis' ? ' to Redis' : ''}`,
+        }];
+    });
+
+    return dotPlot({
+        name: 'perf_idle_connections',
+        title: 'Connections, idle with 1000 names',
+        subtitle: `${pg}, no jobs; worker + producer connections, a log scale.`,
+        alt: `Connections of the worker and the producer while idle with 1000 names: ${rows.map(row => `${row.track.name} `
+            + `${row.value}`).join(', ')}`,
+        rows, log: true, unit: 'conn.',
+    });
+}
+
+/** Links to the database, in Mbit/s */
+const LINKS = [[100, '100 Mbit/s link'], [1000, '1 Gbit/s link']];
+
+/**
+ * Idle with 1000 names: the network of the worker and the producer, a row per library, next to the links.
+ * @returns {Plot | null} null before perf.mjs counted the bytes
+ */
+function idleNetworkPlot() {
+    const rows = TRACKS.flatMap((track) => {
+        const row = runOf(track, 'idle');
+
+        if (row?.disqualified) {
+            return [{ track, dots: [], value: 'disqualified' }];
+        }
+
+        if (!has(row, 'workerSentBytes')) {
+            return [];
+        }
+
+        const perSecond = kilo(networkBytes(/** @type {Row} */ (row), ['worker', 'producer'])) / /** @type {Row} */ (row)
+            .seconds;
+
+        return [{
+            track,
+            // A log axis: 0.01 kB/s at the least
+            dots: [{ value: Math.max(perSecond, 0.01) }],
+            value: `${fixed(perSecond)} kB/s${perSecond >= 100 ? ` (${mbits(perSecond)} Mbit/s)` : ''}`,
+        }];
+    });
+
+    return dotPlot({
+        name: 'perf_idle_network',
+        title: 'Network, idle with 1000 names',
+        subtitle: `${pg}, no jobs; the worker and the producer, sent and received, a log scale.`,
+        alt: `Network of the worker and the producer while idle with 1000 names: ${rows.map(row => `${row.track.name} `
+            + `${row.value}`).join(', ')}. For scale, a 100 Mbit/s link carries 12,500 kB/s`,
+        rows, log: true, unit: 'kB/s',
+        marks: LINKS.map(([mbit, label]) => ({ value: /** @type {number} */ (mbit) * 1000 / 8, label: String(label) })),
     });
 }
 
@@ -2075,13 +2307,6 @@ function enqueueText(chart) {
 }
 
 /**
- * @param {Row | undefined} row
- * @param {string} field
- * @returns {boolean} the row has the number
- */
-const has = (row, field) => typeof row?.[field] === 'number';
-
-/**
  * @param {number} n megabytes
  * @returns {string}
  */
@@ -2150,14 +2375,6 @@ function footprint() {
 
 /**
  * @param {Row} row
- * @param {string[]} roles
- * @returns {number} the bytes that the processes sent to the lane's servers and received from them
- */
-const networkBytes = (row, roles) => sum(roles.map(role => (row[`${role}SentBytes`] ?? 0)
-    + (row[`${role}ReceivedBytes`] ?? 0)));
-
-/**
- * @param {Row} row
  * @returns {number | null} the bytes of the write log: the WAL, and on Redis the append-only file too; null when
  *     Redis rewrote its file in the window
  */
@@ -2171,15 +2388,44 @@ const logBytes = row => (row.aofBytes === null ? null : row.walBytes + (row.aofB
 const cellOf = (n, format = fixed) => (typeof n === 'number' && Number.isFinite(n) ? format(n) : '—');
 /** @type {(n: number) => string} whole bytes, with a comma */
 const wholeBytes = n => Math.round(n).toLocaleString('en-US');
-/** @type {(n: number) => string} kB per second in Mbit/s */
-const mbits = n => (n * 8 / 1000).toFixed(1);
+
+/**
+ * The network per job at the steady load: the worker's and the producer's, a bar per library.
+ * @returns {Chart | null} null before perf.mjs counted the bytes
+ */
+function networkChartOf() {
+    if (!compare.perf.some((/** @type {Row} */ row) => row.workload === 'steady' && has(row, 'workerSentBytes'))) {
+        return null;
+    }
+
+    return {
+        name: 'perf_network_per_job',
+        title: 'Network per job, steady load',
+        subtitle: `${pg}, ${jobsTrip}, 20 jobs/s over 1000 names; sent and received.`,
+        legend: ['Worker', 'Producer'],
+        unit: 'kB',
+        alt: `Network bytes per job of the worker and the producer at steady load on PostgreSQL with a ${jobsTrip}`,
+        bars: barsOf('steady', (_, row) => {
+            if (!has(row, 'workerSentBytes')) {
+                return { parts: [], value: 'not counted', alt: 'not counted' };
+            }
+
+            const parts = ['worker', 'producer'].map(role => kilo(networkBytes(row, [role])) / row.completed);
+            const total = fixed(sum(parts));
+
+            return { parts, value: `${total} kB`, alt: `${total} kB: worker ${fixed(parts[0])}, producer ${fixed(parts[1])}` };
+        }),
+    };
+}
 
 /**
  * The network and the disk of each library: per job at the steady load, per waiting job of the throughput's backlog,
- * and per second idle with 1000 names. Two tables, and the ranges under them.
+ * and per second idle with 1000 names. Two tables, each after its chart, and the ranges under them.
+ * @param {string} steadyPicture before the first table: empty for none
+ * @param {string} idlePicture before the second
  * @returns {string} empty before run.mjs measured them
  */
-function networkAndDisk() {
+function networkAndDisk(steadyPicture, idlePicture) {
     const rows = TRACKS.flatMap((track) => {
         const steady = runOf(track, 'steady');
 
@@ -2265,7 +2511,8 @@ function networkAndDisk() {
         )} Mbit/s with their database, sqlane's ${fixed(idleSqlane.network)} kB/s.`;
     }
 
-    return [steadyTable, idleTable, ...text ? [wrap(text.trim())] : []].join('\n\n');
+    return [steadyPicture, steadyTable, idlePicture, idleTable, ...text ? [wrap(text.trim())] : []].filter(Boolean)
+        .join('\n\n');
 }
 
 /**
@@ -3108,8 +3355,14 @@ mkdirSync(IMAGES, { recursive: true });
 
 const plots = {
     names: namesPlot(), noisy: noisyPlot(), kill: killPlot(), workers: workersPlot(), soakStorage: soakPlot('storage'),
-    soakP99: soakPlot('p99'),
+    soakP99: soakPlot('p99'), load: loadPlot(), connections: connectionsPlot(), idleNetwork: idleNetworkPlot(),
 };
+const networkChart = networkChartOf();
+
+if (networkChart) {
+    CHARTS.push(networkChart);
+}
+
 /** @type {Plot[]} */
 const PLOTS = Object.values(plots).filter(plot => plot !== null);
 /**
@@ -3152,16 +3405,17 @@ changed += Number(fill(PERF_DOC, {
     conditions: conditions(),
     cpu: section(cpuChart, cpuText()),
     statements: section(statementsChart, statementsText()),
-    idle: `${section(idleChart, idleText())}\n\n${idleConnections()}`,
+    idle: `${section(idleChart, idleText())}\n\n${withPlot(plots.connections, idleConnections())}`,
     latency: section(latencyChart, latencyText()),
     // Empty without throughput rows
     throughput: throughputChart ? section(throughputChart, throughputText(throughputChart)) : '',
     // Empty without the enqueue's times, the connections and the memory (results.json before they were measured)
     enqueue: enqueueChart ? section(enqueueChart, enqueueText(enqueueChart)) : '',
     footprint: footprint(),
-    network_and_disk: networkAndDisk(),
+    network_and_disk: networkAndDisk(networkChart ? picture(networkChart) : '',
+        plots.idleNetwork ? plotPicture(plots.idleNetwork) : ''),
     payload: payloadSizes(),
-    load: underLoad(),
+    load: withPlot(plots.load, underLoad()),
     names: withPlot(plots.names, namesSweep()),
     noisy: withPlot(plots.noisy, noisyNeighbor()),
     resilience: resilience(plots.kill ? plotPicture(plots.kill) : ''),

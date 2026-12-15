@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="752" height="482" viewBox="0 0 752 482" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="p99 of a realistic job, by the rate">
+<title>p99 of a realistic job, by the rate</title>
+<rect width="752" height="482" rx="6" fill="#ffffff"/>
+<g transform="translate(16 16)">
+<text x="0" y="22" font-size="18" font-weight="600" fill="#1f2328">p99 of a realistic job, by the rate</text>
+<text x="0" y="46" font-size="14" fill="#59636e">PostgreSQL 17, 1 ms round trip, 1,000 names, 50 slots; enqueue to handler start, a log scale.</text>
+<text x="0" y="70" font-size="12" fill="#59636e">ms</text>
+<line x1="64" y1="384" x2="461" y2="384" stroke="#c3c2b7"/>
+<text x="56" y="388" font-size="12" fill="#59636e" text-anchor="end">1</text>
+<line x1="64" y1="284" x2="461" y2="284" stroke="#e1e0d9"/>
+<text x="56" y="288" font-size="12" fill="#59636e" text-anchor="end">10</text>
+<line x1="64" y1="184" x2="461" y2="184" stroke="#e1e0d9"/>
+<text x="56" y="188" font-size="12" fill="#59636e" text-anchor="end">100</text>
+<line x1="64" y1="84" x2="461" y2="84" stroke="#e1e0d9"/>
+<text x="56" y="88" font-size="12" fill="#59636e" text-anchor="end">1k</text>
+<text x="80" y="403" font-size="12" fill="#59636e" text-anchor="middle">50</text>
+<text x="262.5" y="403" font-size="12" fill="#59636e" text-anchor="middle">200</text>
+<text x="445" y="403" font-size="12" fill="#59636e" text-anchor="middle">800</text>
+<text x="262.5" y="424" font-size="13" fill="#59636e" text-anchor="middle">Jobs per second (each 4 times the one before)</text>
+<text x="0" y="446" font-size="13" fill="#59636e">×: the rate where a library fell behind the load, and its latency grew with the window.</text>
+<polyline points="80,336.3 262.5,323.8 445,232.1" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-linejoin="round"/>
+<circle cx="80" cy="336.3" r="3" fill="#8c959f"/>
+<circle cx="262.5" cy="323.8" r="3" fill="#8c959f"/>
+<circle cx="445" cy="232.1" r="3" fill="#8c959f"/>
+<polyline points="80,323.8 262.5,314.1 445,215" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-linejoin="round"/>
+<circle cx="80" cy="323.8" r="3" fill="#8c959f"/>
+<circle cx="262.5" cy="314.1" r="3" fill="#8c959f"/>
+<circle cx="445" cy="215" r="3" fill="#8c959f"/>
+<polyline points="80,191.1 262.5,306.2 445,236.3" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-linejoin="round"/>
+<circle cx="80" cy="191.1" r="3" fill="#8c959f"/>
+<circle cx="262.5" cy="306.2" r="3" fill="#8c959f"/>
+<circle cx="445" cy="236.3" r="3" fill="#8c959f"/>
+<polyline points="80,314.1 262.5,314.1 445,314.1" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-linejoin="round"/>
+<circle cx="80" cy="314.1" r="3" fill="#8c959f"/>
+<circle cx="262.5" cy="314.1" r="3" fill="#8c959f"/>
+<circle cx="445" cy="314.1" r="3" fill="#8c959f"/>
+<circle cx="80" cy="253.9" r="3" fill="#8c959f"/>
+<line x1="80" y1="253.9" x2="262.5" y2="70" stroke="#8c959f" stroke-width="1.5" stroke-dasharray="4 3"/>
+<path d="M258.5,66l8,8m0,-8l-8,8" stroke="#8c959f" stroke-width="2"/>
+<polyline points="80,306.2 262.5,306.2 445,288.6" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-linejoin="round"/>
+<circle cx="80" cy="306.2" r="3" fill="#8c959f"/>
+<circle cx="262.5" cy="306.2" r="3" fill="#8c959f"/>
+<circle cx="445" cy="288.6" r="3" fill="#8c959f"/>
+<polyline points="80,177.6 262.5,237.8" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-linejoin="round"/>
+<circle cx="80" cy="177.6" r="3" fill="#8c959f"/>
+<circle cx="262.5" cy="237.8" r="3" fill="#8c959f"/>
+<line x1="262.5" y1="237.8" x2="445" y2="70" stroke="#8c959f" stroke-width="1.5" stroke-dasharray="4 3"/>
+<path d="M441,66l8,8m0,-8l-8,8" stroke="#8c959f" stroke-width="2"/>
+<polyline points="80,306.2 262.5,306.2 445,293.7" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-linejoin="round"/>
+<circle cx="80" cy="306.2" r="3" fill="#8c959f"/>
+<circle cx="262.5" cy="306.2" r="3" fill="#8c959f"/>
+<circle cx="445" cy="293.7" r="3" fill="#8c959f"/>
+<polyline points="80,323.8 262.5,323.8 445,288.6" fill="none" stroke="#405e7f" stroke-width="3" stroke-linejoin="round"/>
+<circle cx="80" cy="323.8" r="4" fill="#405e7f"/>
+<circle cx="262.5" cy="323.8" r="4" fill="#405e7f"/>
+<circle cx="445" cy="288.6" r="4" fill="#405e7f"/>
+<text x="455" y="292.6" font-size="13" font-weight="600" fill="#405e7f">sqlane 9 ms</text>
+<text x="455" y="236.1" font-size="13" fill="#1f2328">BullMQ (Redis) 33 ms</text>
+<text x="455" y="219" font-size="13" fill="#1f2328">BullMQ (PostgreSQL) 49 ms</text>
+<text x="455" y="251.1" font-size="13" fill="#1f2328">pg-boss 30 ms</text>
+<text x="455" y="337.6" font-size="13" fill="#1f2328">Graphile Worker 5 ms</text>
+<text x="455" y="89" font-size="13" fill="#1f2328">Boring Node Queue behind at 200/s</text>
+<text x="455" y="307.6" font-size="13" fill="#1f2328">River 9 ms</text>
+<text x="455" y="74" font-size="13" fill="#1f2328">Sidequest behind at 800/s</text>
+<text x="455" y="322.6" font-size="13" fill="#1f2328">Izi Queue 8 ms</text>
+</g>
+</svg>

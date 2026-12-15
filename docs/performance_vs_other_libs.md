@@ -122,6 +122,11 @@ a worker of its own, with its own LISTEN connection and poll: 2000 connections; 
 the 1000 kinds a queue of its own, each with its own poll; Izi Queue (1,365 M) gives each of the 1000 workers a queue of
 its own, each polling every 1 s (its default).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_connections_dark.svg">
+  <img alt="Connections of the worker and the producer while idle with 1000 names: sqlane 4 (3 + 1), BullMQ on Redis 3,000 (2,000 + 1,000) to Redis, BullMQ on PostgreSQL 3,000 (2,000 + 1,000), pg-boss 9 (6 + 3), Graphile Worker 2,002 (2,001 + 1), Boring Node Queue disqualified, River 6 (5 + 1), Sidequest 4 (3 + 1), Izi Queue 7 (5 + 2)" width="752" height="454" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_connections_light.svg">
+</picture>
+
 | Library              | Idle worker connections | Idle producer connections |
 | -------------------- | ----------------------- | ------------------------- |
 | sqlane               | 3                       | 1                         |
@@ -311,6 +316,11 @@ What a library costs the network and the disk, per job at the steady load and pe
 
 <!-- generated:network_and_disk -->
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_network_per_job_dark.svg">
+  <img alt="Network bytes per job of the worker and the producer at steady load on PostgreSQL with a 1 ms round trip: sqlane 1.6 kB: worker 0.9, producer 0.7, BullMQ on Redis 3.2 kB: worker 2.6, producer 0.6 (after the commit), BullMQ on PostgreSQL 7.3 kB: worker 6.6, producer 0.7 (after the commit), pg-boss 25.5 kB: worker 21.3, producer 4.2, Graphile Worker 15.0 kB: worker 14.1, producer 0.9, Boring Node Queue 6.4 kB: worker 5.6, producer 0.7, River 10.0 kB: worker 5.8, producer 4.2, Sidequest 10.2 kB: worker 8.3, producer 1.8 (after the commit), Izi Queue 5.6 kB: worker 4.0, producer 1.7" width="752" height="498" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_network_per_job_light.svg">
+</picture>
+
 | Library              | Network per job (kB) | Write log per job (kB) | Dead rows per job | Storage per waiting job (B) |
 | -------------------- | -------------------- | ---------------------- | ----------------- | --------------------------- |
 | sqlane               | 1.6                  | 2.7                    | 2.0               | 615                         |
@@ -322,6 +332,11 @@ What a library costs the network and the disk, per job at the steady load and pe
 | River                | 10.0                 | 3.1                    | 2.0               | 289                         |
 | Sidequest            | 10.2                 | 1.7                    | 3.0               | 238                         |
 | Izi Queue            | 5.6                  | 1.8                    | 2.0               | 194                         |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_network_dark.svg">
+  <img alt="Network of the worker and the producer while idle with 1000 names: sqlane 0.1 kB/s, BullMQ on Redis 126 kB/s (1.0 Mbit/s), BullMQ on PostgreSQL 538 kB/s (4.3 Mbit/s), pg-boss 29.0 kB/s, Graphile Worker 589 kB/s (4.7 Mbit/s), Boring Node Queue disqualified, River 577 kB/s (4.6 Mbit/s), Sidequest 1.0 kB/s, Izi Queue 1,136 kB/s (9.1 Mbit/s). For scale, a 100 Mbit/s link carries 12,500 kB/s" width="752" height="480" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_network_light.svg">
+</picture>
 
 | Library              | Idle network (kB/s) | Idle write log (kB/s) |
 | -------------------- | ------------------- | --------------------- |
@@ -382,6 +397,11 @@ whole tables until then. Two jobs:
 A library behind the load ran fewer than 95% of its jobs in the window: its cell says how many per second it ran.
 
 <!-- generated:load -->
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_load_p99_dark.svg">
+  <img alt="p99 from enqueue to handler start of a realistic job at 50, 200, 800 jobs per second: sqlane 4 ms → 4 ms → 9 ms, BullMQ on Redis 3 ms → 4 ms → 33 ms, BullMQ on PostgreSQL 4 ms → 5 ms → 49 ms, pg-boss 85 ms → 6 ms → 30 ms, Graphile Worker 5 ms → 5 ms → 5 ms, Boring Node Queue 20 ms → behind → behind, River 6 ms → 6 ms → 9 ms, Sidequest 116 ms → 29 ms → behind, Izi Queue 6 ms → 6 ms → 8 ms." width="752" height="482" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_load_p99_light.svg">
+</picture>
 
 Empty jobs, 8 slots:
 

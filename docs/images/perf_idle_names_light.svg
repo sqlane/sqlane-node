@@ -62,10 +62,13 @@
 <circle cx="353.3" cy="308.6" r="4" fill="#405e7f"/>
 <circle cx="490" cy="281.8" r="4" fill="#405e7f"/>
 <text x="500" y="298" font-size="13" font-weight="600" fill="#405e7f">sqlane 5.0 M/s</text>
-<text x="363.3" y="189.5" font-size="13" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">BullMQ (Redis) 204 M/s</text>
-<text x="363.3" y="152.2" font-size="13" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">BullMQ (PostgreSQL) 852 M/s</text>
+<line x1="359.3" y1="185.5" x2="494" y2="185.5" stroke="#8c959f" stroke-dasharray="1 3"/>
+<text x="500" y="189.5" font-size="13" fill="#1f2328">BullMQ (Redis) 204 M/s</text>
+<line x1="359.3" y1="148.2" x2="494" y2="148.2" stroke="#8c959f" stroke-dasharray="1 3"/>
+<text x="500" y="152.2" font-size="13" fill="#1f2328">BullMQ (PostgreSQL) 852 M/s</text>
 <text x="500" y="233.5" font-size="13" fill="#1f2328">pg-boss 37.6 M/s</text>
-<text x="363.3" y="173.3" font-size="13" fill="#1f2328" stroke="#ffffff" stroke-width="4" paint-order="stroke">Graphile Worker 378 M/s</text>
+<line x1="359.3" y1="169.3" x2="494" y2="169.3" stroke="#8c959f" stroke-dasharray="1 3"/>
+<text x="500" y="173.3" font-size="13" fill="#1f2328">Graphile Worker 378 M/s</text>
 <text x="500" y="126" font-size="13" fill="#1f2328">River 3,863 M/s</text>
 <text x="500" y="283" font-size="13" fill="#1f2328">Sidequest 5.6 M/s</text>
 <text x="500" y="111" font-size="13" fill="#1f2328">Izi Queue 4,144 M/s</text>

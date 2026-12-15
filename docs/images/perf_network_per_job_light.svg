@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="752" height="498" viewBox="0 0 752 498" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Network per job, steady load">
+<title>Network per job, steady load</title>
+<rect width="752" height="498" rx="6" fill="#ffffff"/>
+<g transform="translate(16 16)">
+<text x="0" y="22" font-size="18" font-weight="600" fill="#1f2328">Network per job, steady load</text>
+<text x="0" y="46" font-size="14" fill="#59636e">PostgreSQL 17, 1 ms round trip, 20 jobs/s over 1000 names; sent and received.</text>
+<rect x="0" y="61" width="11" height="11" rx="2" fill="#405e7f"/>
+<text x="16" y="71" font-size="13" fill="#59636e">Worker</text>
+<rect x="79" y="61" width="11" height="11" rx="2" fill="#eb6834"/>
+<text x="95" y="71" font-size="13" fill="#59636e">Producer</text>
+<line x1="174.0" y1="86" x2="174.0" y2="414" stroke="#c3c2b7"/>
+<text x="174.0" y="433" font-size="12" fill="#59636e" text-anchor="middle">0</text>
+<line x1="333.7" y1="86" x2="333.7" y2="414" stroke="#e1e0d9"/>
+<text x="333.7" y="433" font-size="12" fill="#59636e" text-anchor="middle">10</text>
+<line x1="493.3" y1="86" x2="493.3" y2="414" stroke="#e1e0d9"/>
+<text x="493.3" y="433" font-size="12" fill="#59636e" text-anchor="middle">20</text>
+<line x1="653.0" y1="86" x2="653.0" y2="414" stroke="#e1e0d9"/>
+<text x="653.0" y="433" font-size="12" fill="#59636e" text-anchor="middle">30</text>
+<text x="675" y="433" font-size="12" fill="#59636e">kB</text>
+<text x="0" y="458" font-size="13" fill="#59636e">*: enqueue after the COMMIT, not in the caller's transaction.</text>
+<text x="166" y="113" font-size="14" fill="#1f2328" text-anchor="end" font-weight="600">sqlane</text>
+<rect x="174" y="99" width="12.3" height="18" fill="#405e7f"/>
+<path d="M188.30745058333332,99H195.6A4,4 0 0 1 199.6,103V113A4,4 0 0 1 195.6,117H188.30745058333332Z" fill="#eb6834"/>
+<text x="205.6" y="113" font-size="14" fill="#1f2328" font-weight="600">1.6 kB</text>
+<text x="166" y="149" font-size="14" fill="#1f2328" text-anchor="end">BullMQ (Redis)*</text>
+<rect x="174" y="135" width="39.0" height="18" fill="#405e7f"/>
+<path d="M214.97189036111112,135H220.5A4,4 0 0 1 224.5,139V149A4,4 0 0 1 220.5,153H214.97189036111112Z" fill="#eb6834"/>
+<text x="230.5" y="149" font-size="14" fill="#1f2328">3.2 kB</text>
+<text x="166" y="185" font-size="14" fill="#1f2328" text-anchor="end">BullMQ (PostgreSQL)*</text>
+<rect x="174" y="171" width="103.2" height="18" fill="#405e7f"/>
+<path d="M279.20793255555554,171H285.9A4,4 0 0 1 289.9,175V185A4,4 0 0 1 285.9,189H279.20793255555554Z" fill="#eb6834"/>
+<text x="295.9" y="185" font-size="14" fill="#1f2328">7.3 kB</text>
+<text x="166" y="221" font-size="14" fill="#1f2328" text-anchor="end">pg-boss</text>
+<rect x="174" y="207" width="338.1" height="18" fill="#405e7f"/>
+<path d="M514.1204165,207H577.7A4,4 0 0 1 581.7,211V221A4,4 0 0 1 577.7,225H514.1204165Z" fill="#eb6834"/>
+<text x="587.7" y="221" font-size="14" fill="#1f2328">25.5 kB</text>
+<text x="166" y="257" font-size="14" fill="#1f2328" text-anchor="end">Graphile Worker</text>
+<rect x="174" y="243" width="223.6" height="18" fill="#405e7f"/>
+<path d="M399.64241025,243H409.9A4,4 0 0 1 413.9,247V257A4,4 0 0 1 409.9,261H399.64241025Z" fill="#eb6834"/>
+<text x="419.9" y="257" font-size="14" fill="#1f2328">15.0 kB</text>
+<text x="166" y="293" font-size="14" fill="#1f2328" text-anchor="end">Boring Node Queue</text>
+<rect x="174" y="279" width="88.0" height="18" fill="#405e7f"/>
+<path d="M264.002184,279H271.9A4,4 0 0 1 275.9,283V293A4,4 0 0 1 271.9,297H264.002184Z" fill="#eb6834"/>
+<text x="281.9" y="293" font-size="14" fill="#1f2328">6.4 kB</text>
+<text x="166" y="329" font-size="14" fill="#1f2328" text-anchor="end">River</text>
+<rect x="174" y="315" width="90.2" height="18" fill="#405e7f"/>
+<path d="M266.2275248611111,315H329.0A4,4 0 0 1 333.0,319V329A4,4 0 0 1 329.0,333H266.2275248611111Z" fill="#eb6834"/>
+<text x="339.0" y="329" font-size="14" fill="#1f2328">10.0 kB</text>
+<text x="166" y="365" font-size="14" fill="#1f2328" text-anchor="end">Sidequest*</text>
+<rect x="174" y="351" width="131.1" height="18" fill="#405e7f"/>
+<path d="M307.0619590618929,351H332.5A4,4 0 0 1 336.5,355V365A4,4 0 0 1 332.5,369H307.0619590618929Z" fill="#eb6834"/>
+<text x="342.5" y="365" font-size="14" fill="#1f2328">10.2 kB</text>
+<text x="166" y="401" font-size="14" fill="#1f2328" text-anchor="end">Izi Queue</text>
+<rect x="174" y="387" width="61.4" height="18" fill="#405e7f"/>
+<path d="M237.42224780555557,387H259.8A4,4 0 0 1 263.8,391V401A4,4 0 0 1 259.8,405H237.42224780555557Z" fill="#eb6834"/>
+<text x="269.8" y="401" font-size="14" fill="#1f2328">5.6 kB</text>
+</g>
+</svg>
