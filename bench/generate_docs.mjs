@@ -509,6 +509,8 @@ const THEMES = {
         grid: '#e1e0d9',
         axis: '#c3c2b7',
         series: ['#405e7f', '#eb6834', '#1baf7a'],
+        // The other libraries' lines, next to sqlane's
+        other: '#8c959f',
     },
     dark: {
         page: '#21252b',
@@ -517,6 +519,7 @@ const THEMES = {
         grid: '#343a45',
         axis: '#4b5263',
         series: ['#798ea5', '#d95926', '#199e70'],
+        other: '#7d8590',
     },
 };
 
@@ -947,6 +950,719 @@ const CHARTS = [
     cpuChart, statementsChart, idleChart, latencyChart, cronChart, ...throughputChart ? [throughputChart] : [],
     ...enqueueChart ? [enqueueChart] : [],
 ];
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Plots: lines, rows of dots and small multiples, for the parts that a bar per library cannot show
+
+/** @typedef {typeof THEMES.light} Theme */
+
+/**
+ * @typedef {object} Plot
+ * @property {string} name The files: `<name>_light.svg`, `<name>_dark.svg`.
+ * @property {string} title
+ * @property {string} subtitle
+ * @property {string} alt The whole alt text.
+ * @property {number} height Below PLOT_Y.
+ * @property {(c: Theme) => string[]} draw Its elements, from PLOT_Y down.
+ */
+
+/**
+ * @param {Track} track
+ * @returns {string} its label in a plot: without the `*` of an enqueue after the COMMIT, which no plot is about
+ */
+const plain = track => track.label.replace(/\*$/u, '');
+
+/** @type {(value: number | null) => string} a latency in ms, with thousands separators */
+const latencyMs = value => (value === null ? '—' : Math.round(value).toLocaleString('en-US'));
+
+/** @type {(seconds: number) => string} "5 min", or "10 s" below a minute */
+const span = seconds => (seconds < 60 ? `${seconds} s` : `${Math.round(seconds / 60)} min`);
+
+/** Where a plot starts: under the title and the subtitle */
+const PLOT_Y = 60;
+/** A line of a plot's note: 13 px text in the plot's width */
+const NOTE_CHARS = 100;
+
+/**
+ * @param {number} value
+ * @returns {string} a coordinate, at most one decimal
+ */
+const px = value => String(Math.round(value * 10) / 10);
+
+/**
+ * @param {number} x
+ * @param {number} y
+ * @param {string} content
+ * @param {string} attributes such as ` font-size="12" fill="…"`
+ * @returns {string} an SVG <text>
+ */
+const svgText = (x, y, content, attributes) => `<text x="${px(x)}" y="${px(y)}"${attributes}>${escape(content)}</text>`;
+
+/**
+ * @param {number} value a power of ten
+ * @returns {string} "100", "10k", "1M"
+ */
+function short(value) {
+    if (value >= 1e6) {
+        return `${value / 1e6}M`;
+    }
+
+    return value >= 1e3 ? `${value / 1e3}k` : String(value);
+}
+
+/**
+ * @param {number[]} values all positive
+ * @param {number} [every] a tick every this many decades
+ * @returns {{ ticks: number[], at: (value: number, from: number, to: number) => number }} the decades around the
+ *     values, and the place of a value between two coordinates
+ */
+function logAxis(values, every = 1) {
+    // log10 of 0 or less: no decade to start from, and the ticks' loop would never end
+    if (values.some(value => !(value > 0) || !Number.isFinite(value))) {
+        throw new Error(`a log axis takes positive values, not ${values.find(value => !(value > 0) || !Number.isFinite(value))}`);
+    }
+
+    const low = Math.floor(Math.log10(Math.min(...values)) / every) * every;
+    const high = Math.max(Math.ceil(Math.log10(Math.max(...values)) / every) * every, low + every);
+    const marks = [];
+
+    for (let exponent = low; exponent <= high; exponent += every) {
+        marks.push(10 ** exponent);
+    }
+
+    return { ticks: marks, at: (value, from, to) => from + ((to - from) * (Math.log10(value) - low) / (high - low)) };
+}
+
+/**
+ * @param {number[]} values all 0 or more
+ * @returns {{ ticks: number[], at: (value: number, from: number, to: number) => number }} round ticks from 0, and the
+ *     place of a value between two coordinates
+ */
+function linearAxis(values) {
+    const all = ticks(Math.max(...values));
+    const end = /** @type {number} */ (all.at(-1));
+
+    return { ticks: all, at: (value, from, to) => from + ((to - from) * value / end) };
+}
+
+/**
+ * @param {number[]} ys the wanted places of labels
+ * @param {number} gap the least room between two
+ * @param {number} min
+ * @param {number} max
+ * @returns {number[]} the places, in the same order, moved apart as little as the gap needs, within min and max
+ */
+function separate(ys, gap, min, max) {
+    const order = ys.map((y, index) => ({ y: Math.min(Math.max(y, min), max), index })).toSorted((a, b) => a.y - b.y);
+
+    for (let k = 1; k < order.length; k++) {
+        order[k].y = Math.max(order[k].y, order[k - 1].y + gap);
+    }
+
+    for (let k = order.length - 1; k >= 0; k--) {
+        order[k].y = Math.min(order[k].y, k === order.length - 1 ? max : order[k + 1].y - gap);
+    }
+
+    // More labels than room: they overlap at the top rather than run into the titles
+    for (const entry of order) {
+        entry.y = Math.max(entry.y, min);
+    }
+
+    const out = ys.map(() => 0);
+
+    for (const { y, index } of order) {
+        out[index] = y;
+    }
+
+    return out;
+}
+
+/**
+ * @param {string} note
+ * @returns {string[]} its lines, at most NOTE_CHARS each
+ */
+function noteLines(note) {
+    const lines = [''];
+
+    for (const word of note.split(' ')) {
+        const line = /** @type {string} */ (lines.at(-1));
+
+        if (line && line.length + 1 + word.length > NOTE_CHARS) {
+            lines.push(word);
+        } else {
+            lines[lines.length - 1] = line ? `${line} ${word}` : word;
+        }
+    }
+
+    return note ? lines : [];
+}
+
+/**
+ * @param {Plot} plot
+ * @param {keyof typeof THEMES} theme
+ * @returns {string} the SVG document, with the page and the titles of the bar charts
+ */
+function plotSvg(plot, theme) {
+    const c = THEMES[theme];
+    const [pageW, pageH] = [W + (2 * PAD), PLOT_Y + plot.height + (2 * PAD)];
+
+    return `${[
+        `<svg xmlns="${SVG_NS}" width="${pageW}" height="${pageH}" viewBox="0 0 ${pageW} ${pageH}" ${FONT} role="img" `
+        + `aria-label="${escape(plot.title)}">`,
+        `<title>${escape(plot.title)}</title>`,
+        `<rect width="${pageW}" height="${pageH}" rx="6" fill="${c.page}"/>`,
+        `<g transform="translate(${PAD} ${PAD})">`,
+        `<text x="0" y="22" font-size="18" font-weight="600" fill="${c.text}">${escape(plot.title)}</text>`,
+        `<text x="0" y="46" font-size="14" fill="${c.muted}">${escape(plot.subtitle)}</text>`,
+        ...plot.draw(c),
+        '</g>',
+        '</svg>',
+    ].join('\n')}\n`;
+}
+
+/**
+ * @param {Plot} plot
+ * @returns {string} the <picture> of the plot, light and dark
+ */
+function plotPicture(plot) {
+    const [width, height] = [W + (2 * PAD), PLOT_Y + plot.height + (2 * PAD)];
+
+    return [
+        '<picture>',
+        `  <source media="(prefers-color-scheme: dark)" srcset="${RAW}/${plot.name}_dark.svg">`,
+        `  <img alt="${escape(plot.alt)}" width="${width}" height="${height}" src="${RAW}/${plot.name}_light.svg">`,
+        '</picture>',
+    ].join('\n');
+}
+
+/**
+ * @typedef {object} Line
+ * @property {Track} track
+ * @property {(number | undefined)[]} values One per x; none: no point there.
+ * @property {string} value After its label, at its last point.
+ * @property {(Row | undefined)[]} [rows] Its rows, one per x.
+ */
+
+/**
+ * A line per library over a few x values, evenly apart, each labeled at its last point: sqlane's in the brand color,
+ * the others' in gray.
+ * @param {{ name: string, title: string, subtitle: string, alt: string, xs: string[], xTitle: string, unit: string,
+ *     log: boolean, lines: Line[], note?: string }} options
+ * @returns {Plot | null} null without anything to draw
+ */
+function linePlot({ name, title, subtitle, alt, xs, xTitle, unit, log, lines, note = '' }) {
+    if (!lines.length || xs.length < 2) {
+        return null;
+    }
+
+    const top = 24;
+    const plotH = 300;
+    const left = 64;
+    const labels = lines.map(line => `${plain(line.track)} ${line.value}`);
+    const right = W - Math.ceil(Math.max(...labels.map(label => label.length)) * 7.4) - 14;
+    const notes = noteLines(note);
+    const values = lines.flatMap(line => line.values.filter(value => value !== undefined));
+    const axis = log ? logAxis(/** @type {number[]} */ (values)) : linearAxis(/** @type {number[]} */ (values));
+    const [y0, y1] = [PLOT_Y + top, PLOT_Y + top + plotH];
+    const xAt = (/** @type {number} */ index) => left + 16 + ((right - left - 32) * index / (xs.length - 1));
+    const yAt = (/** @type {number} */ value) => axis.at(value, y1, y0);
+
+    return {
+        name, title, subtitle, alt, height: top + plotH + 48 + (notes.length * 18),
+        draw: (c) => {
+            const out = [svgText(0, PLOT_Y + 10, unit, ` font-size="12" fill="${c.muted}"`)];
+
+            for (const tick of axis.ticks) {
+                const y = px(yAt(tick));
+
+                out.push(
+                    `<line x1="${left}" y1="${y}" x2="${px(right)}" y2="${y}" stroke="${tick === axis.ticks[0] ? c.axis : c.grid}"/>`,
+                    svgText(left - 8, yAt(tick) + 4, log ? short(tick) : tick.toLocaleString('en-US'),
+                        ` font-size="12" fill="${c.muted}" text-anchor="end"`),
+                );
+            }
+
+            for (const [index, x] of xs.entries()) {
+                out.push(svgText(xAt(index), y1 + 19, x, ` font-size="12" fill="${c.muted}" text-anchor="middle"`));
+            }
+
+            out.push(svgText((left + right) / 2, y1 + 40, xTitle, ` font-size="13" fill="${c.muted}" text-anchor="middle"`));
+
+            for (const [index, line] of notes.entries()) {
+                out.push(svgText(0, y1 + 62 + (index * 18), line, ` font-size="13" fill="${c.muted}"`));
+            }
+
+            // sqlane last: on top of the others
+            const order = lines.toSorted((a, b) => Number(a.track.id === 'sqlane') - Number(b.track.id === 'sqlane'));
+
+            for (const line of order) {
+                const ours = line.track.id === 'sqlane';
+                const color = ours ? c.series[0] : c.other;
+                const points = line.values.flatMap((value, index) => (value === undefined
+                    ? []
+                    : [`${px(xAt(index))},${px(yAt(value))}`]));
+
+                out.push(`<polyline points="${points.join(' ')}" fill="none" stroke="${color}" `
+                    + `stroke-width="${ours ? 3 : 1.5}" stroke-linejoin="round"/>`);
+
+                for (const point of points) {
+                    const [x, y] = point.split(',');
+
+                    out.push(`<circle cx="${x}" cy="${y}" r="${ours ? 4 : 3}" fill="${color}"/>`);
+                }
+            }
+
+            // Each label at its line's last point. All of them apart, whatever their x: a label that ends before the
+            // last x runs on into the labels there
+            const ends = lines.map(line => line.values.findLastIndex(value => value !== undefined));
+            const ys = separate(lines.map((line, index) => yAt(/** @type {number} */ (line.values[ends[index]]))), 15,
+                y0, y1);
+
+            for (const [index, line] of lines.entries()) {
+                const ours = line.track.id === 'sqlane';
+                const style = ours ? ` font-weight="600" fill="${c.series[0]}"` : ` fill="${c.text}"`;
+
+                // A label before the last x: a halo in the page color keeps it legible over the lines
+                out.push(svgText(xAt(ends[index]) + 10, ys[index] + 4, labels[index], ` font-size="13"${style}${
+                    ends[index] < xs.length - 1 ? ` stroke="${c.page}" stroke-width="4" paint-order="stroke"` : ''}`));
+            }
+
+            return out;
+        },
+    };
+}
+
+/**
+ * @typedef {object} DotRow
+ * @property {Track} track
+ * @property {{ value: number, hollow?: boolean }[]} dots None: a row with a note instead.
+ * @property {string} value After the last dot, or the note.
+ */
+
+/**
+ * A row per library with one dot, or two joined (a before and an after), on a shared axis.
+ * @param {{ name: string, title: string, subtitle: string, alt: string, rows: DotRow[], log: boolean, unit: string,
+ *     legend?: { name: string, hollow: boolean }[], note?: string, extent?: number[] }} options The axis spans the
+ *     dots and `extent`.
+ * @returns {Plot | null} null without anything to draw
+ */
+function dotPlot({ name, title, subtitle, alt, rows, log, unit, legend, note = '', extent = [] }) {
+    if (!rows.some(row => row.dots.length)) {
+        return null;
+    }
+
+    const top = legend ? 34 : 8;
+    const plotH = rows.length * ROW;
+    const notes = noteLines(note);
+    const values = [...extent, ...rows.flatMap(row => row.dots.map(dot => dot.value))];
+    const axis = log ? logAxis(values) : linearAxis(values);
+    const room = Math.max(...rows.map(row => row.value.length * CHAR_W), 22 + (unit.length * 6.5));
+    const x1 = W - Math.ceil(room) - 18;
+    const xAt = (/** @type {number} */ value) => axis.at(value, X0 + 8, x1);
+    const y0 = PLOT_Y + top;
+
+    return {
+        name, title, subtitle, alt, height: top + plotH + 30 + (notes.length * 18),
+        draw: (c) => {
+            const out = [];
+            let lx = 0;
+
+            for (const entry of legend ?? []) {
+                out.push(
+                    `<circle cx="${lx + 6}" cy="${PLOT_Y + 10}" r="5" fill="${entry.hollow ? c.page : c.series[0]}" `
+                    + `stroke="${c.series[0]}" stroke-width="2"/>`,
+                    svgText(lx + 16, PLOT_Y + 15, entry.name, ` font-size="13" fill="${c.muted}"`),
+                );
+                lx += 16 + (entry.name.length * 7.5) + 18;
+            }
+
+            for (const tick of axis.ticks) {
+                const x = px(xAt(tick));
+
+                out.push(
+                    `<line x1="${x}" y1="${y0 - 4}" x2="${x}" y2="${y0 + plotH}" stroke="${tick === axis.ticks[0] && !log ? c.axis : c.grid}"/>`,
+                    svgText(xAt(tick), y0 + plotH + 19, log ? short(tick) : tick.toLocaleString('en-US'),
+                        ` font-size="12" fill="${c.muted}" text-anchor="middle"`),
+                );
+            }
+
+            out.push(svgText(x1 + 22, y0 + plotH + 19, unit, ` font-size="12" fill="${c.muted}"`));
+
+            for (const [index, line] of notes.entries()) {
+                out.push(svgText(0, y0 + plotH + 44 + (index * 18), line, ` font-size="13" fill="${c.muted}"`));
+            }
+
+            for (const [index, row] of rows.entries()) {
+                const y = y0 + (index * ROW) + (ROW / 2);
+                const bold = row.track.id === 'sqlane' ? ' font-weight="600"' : '';
+                const xs = row.dots.map(dot => xAt(dot.value));
+
+                out.push(svgText(LABEL_W, y + 5, plain(row.track), ` font-size="14" fill="${c.text}" text-anchor="end"${bold}`));
+
+                if (xs.length > 1) {
+                    out.push(`<line x1="${px(Math.min(...xs))}" y1="${px(y)}" x2="${px(Math.max(...xs))}" y2="${px(y)}" `
+                        + `stroke="${c.series[0]}" stroke-width="2"/>`);
+                }
+
+                for (const [k, dot] of row.dots.entries()) {
+                    out.push(`<circle cx="${px(xs[k])}" cy="${px(y)}" r="6" fill="${dot.hollow ? c.page : c.series[0]}" `
+                        + `stroke="${c.series[0]}" stroke-width="2"/>`);
+                }
+
+                // A note: clear of the axis's first line
+                const vx = xs.length ? Math.max(...xs) + 14 : X0 + 16;
+
+                // A note crosses the grid: a halo in the page color keeps it legible
+                const ink = xs.length ? ` fill="${c.text}"` : ` fill="${c.muted}" stroke="${c.page}" stroke-width="4" paint-order="stroke"`;
+
+                out.push(svgText(vx, y + 5, row.value, ` font-size="14"${ink}${bold}`));
+            }
+
+            return out;
+        },
+    };
+}
+
+/**
+ * @typedef {object} Panel
+ * @property {Track} track
+ * @property {number[][]} points [x, y]
+ * @property {string} value In its header, at the right: its last.
+ */
+
+/**
+ * A small plot per library, three in a row, on shared axes.
+ * @param {{ name: string, title: string, subtitle: string, alt: string, panels: Panel[], xEnd: number,
+ *     xUnit: string, unit: string, log: boolean }} options
+ * @returns {Plot | null} null without anything to draw
+ */
+function panelsPlot({ name, title, subtitle, alt, panels, xEnd, xUnit, unit, log }) {
+    if (!panels.length) {
+        return null;
+    }
+
+    const columns = 3;
+    const [left, gap, header, plotH, below] = [40, 20, 22, 80, 26];
+    const width = (W - left - ((columns - 1) * gap)) / columns;
+    const rowH = header + plotH + below;
+    const rows = Math.ceil(panels.length / columns);
+    const values = panels.flatMap(panel => panel.points.map(point => point[1]));
+    const axis = log ? logAxis(values, 3) : linearAxis(values);
+    const xTicks = [0, xEnd / 2, xEnd];
+
+    return {
+        name, title, subtitle, alt, height: 20 + (rows * rowH),
+        draw: (c) => {
+            const out = [svgText(0, PLOT_Y + 10, unit, ` font-size="12" fill="${c.muted}"`)];
+
+            for (const [index, panel] of panels.entries()) {
+                const [column, row] = [index % columns, Math.floor(index / columns)];
+                const x0 = left + (column * (width + gap));
+                const y0 = PLOT_Y + 20 + (row * rowH) + header;
+                const xAt = (/** @type {number} */ x) => x0 + ((width - 4) * x / xEnd);
+                const yAt = (/** @type {number} */ y) => axis.at(y, y0 + plotH, y0);
+                const ours = panel.track.id === 'sqlane';
+
+                out.push(
+                    svgText(x0, y0 - 8, plain(panel.track), ` font-size="13" fill="${c.text}"${ours ? ' font-weight="600"' : ''}`),
+                    svgText(x0 + width, y0 - 8, panel.value, ` font-size="12" fill="${c.muted}" text-anchor="end"`),
+                );
+
+                for (const tick of axis.ticks) {
+                    const y = px(yAt(tick));
+
+                    out.push(`<line x1="${px(x0)}" y1="${y}" x2="${px(x0 + width)}" y2="${y}" `
+                        + `stroke="${tick === axis.ticks[0] ? c.axis : c.grid}"/>`);
+
+                    if (column === 0) {
+                        out.push(svgText(x0 - 6, yAt(tick) + 4, log ? short(tick) : tick.toLocaleString('en-US'),
+                            ` font-size="11" fill="${c.muted}" text-anchor="end"`));
+                    }
+                }
+
+                for (const tick of xTicks) {
+                    let anchor = tick === 0 ? 'start' : 'middle';
+
+                    if (tick === xEnd) {
+                        anchor = 'end';
+                    }
+
+                    out.push(svgText(xAt(tick), y0 + plotH + 15, `${tick}${tick === xEnd ? ` ${xUnit}` : ''}`,
+                        ` font-size="11" fill="${c.muted}" text-anchor="${anchor}"`));
+                }
+
+                const color = ours ? c.series[0] : c.other;
+                const points = panel.points.map(([x, y]) => `${px(xAt(x))},${px(yAt(y))}`);
+
+                out.push(`<polyline points="${points.join(' ')}" fill="none" stroke="${color}" stroke-width="2" `
+                    + 'stroke-linejoin="round"/>');
+
+                const last = points.at(-1)?.split(',');
+
+                if (last) {
+                    out.push(`<circle cx="${last[0]}" cy="${last[1]}" r="3" fill="${color}"/>`);
+                }
+            }
+
+            return out;
+        },
+    };
+}
+
+/**
+ * The workers: jobs per second of 1 to 8 worker processes, a line per library.
+ * @returns {Plot | null} null before run.mjs measured them
+ */
+function workersPlot() {
+    const setup = compare.machines.workers;
+
+    if (!setup) {
+        return null;
+    }
+
+    const counts = /** @type {number[]} */ (setup.counts);
+    const lines = TRACKS.flatMap((track) => {
+        const rows = counts.map(processes => runOf(track, 'workers', { processes }));
+        const last = rows.findLast(Boolean);
+
+        if (!last) {
+            return [];
+        }
+
+        return [{ track, rows, values: rows.map(row => row?.jobsPerSecond),
+            value: `${rate(last.jobsPerSecond)}${last.drained ? '+' : ''}/s` }];
+    });
+
+    return linePlot({
+        name: 'perf_workers',
+        title: `Jobs per second, ${counts[0]} to ${counts.at(-1)} worker processes`,
+        subtitle: `${pg}, one backlog of ${setup.backlog.toLocaleString('en-US')} jobs, ${setup.concurrency} slots per `
+            + 'worker, each library alone.',
+        alt: `Jobs per second of ${counts.join(', ')} worker processes on one backlog: ${lines.map(line => `${line.track.name} `
+            + `${line.rows.map(row => (row ? `${rate(row.jobsPerSecond)}${row.drained ? '+' : ''}` : '—')).join(' → ')}`)
+            .join(', ')}`,
+        xs: counts.map(String), xTitle: `Worker processes${counts.every((count, index) => !index || count === 2 * counts[index - 1])
+            ? ' (each twice the one before)'
+            : ''}`, unit: 'jobs/s', log: false, lines,
+    });
+}
+
+/**
+ * @param {Row | undefined} row of the idle
+ * @returns {number | undefined} the millions of instructions per second of its processes; none when not run
+ */
+function idlePerSecond(row) {
+    return !row || row.disqualified || row.skipped
+        ? undefined
+        : (sum(['worker', 'producer', 'db'].map(role => instructionsOf(row[role]) ?? 0)) / row.seconds / 1e6) || undefined;
+}
+
+/**
+ * Idle at each count of names: the instructions per second of all the processes, a line per library.
+ * @returns {Plot | null} null before run.mjs measured them
+ */
+function namesPlot() {
+    const counts = /** @type {number[] | undefined} */ (compare.machines.names?.counts);
+
+    if (!counts) {
+        return null;
+    }
+
+    const all = ascending([...counts, 1000]);
+    /** @type {Line[]} */
+    const lines = [];
+    /** @type {string[][]} */
+    const [stopped, disqualified] = [[], []];
+
+    for (const track of TRACKS) {
+        const values = all.map(names => idlePerSecond(runOf(track, 'idle', { names })));
+        const last = values.findLast(value => value !== undefined);
+
+        if (last === undefined) {
+            disqualified.push(track.name);
+            continue;
+        }
+
+        lines.push({ track, values, value: `${fixed(last)} M/s` });
+
+        if (values.at(-1) === undefined) {
+            stopped.push(track.name);
+        }
+    }
+
+    const most = /** @type {number} */ (all.at(-1)).toLocaleString('en-US');
+    const left = [
+        ...stopped.length ? [`Not run at ${most} names (too many connections): ${stopped.join(', ')}.`] : [],
+        ...disqualified.length ? [`Disqualified: ${disqualified.join(', ')}.`] : [],
+    ];
+
+    return linePlot({
+        name: 'perf_idle_names',
+        title: 'Idle: CPU instructions per second, by the number of names',
+        subtitle: `${pg}, ${jobsTrip}, no jobs; the worker, the producer and the database.`,
+        alt: `Instructions per second while idle with ${all.map(count => count.toLocaleString('en-US')).join(', ')} names: ${
+            lines.map(line => `${line.track.name} ${line.values.map(value => (value === undefined ? '—' : fixed(value)))
+                .join(' → ')} M`).join(', ')}. ${left.join(' ')}`.trim(),
+        xs: all.map(count => count.toLocaleString('en-US')), xTitle: 'Names (a log scale on both axes)',
+        unit: 'M instr./s', log: true, lines, note: left.join(' '),
+    });
+}
+
+/**
+ * The noisy neighbor: the p99 of the other names, quiet and with the burst.
+ * @returns {Plot | null} null before run.mjs measured them
+ */
+function noisyPlot() {
+    const setup = compare.machines.names;
+
+    if (!setup) {
+        return null;
+    }
+
+    const rows = TRACKS.flatMap((track) => {
+        const [quiet, noisy] = [runOf(track, 'quiet'), runOf(track, 'noisy')];
+
+        if (!quiet || !noisy) {
+            return [];
+        }
+
+        if (quiet.disqualified || noisy.disqualified) {
+            return [{ track, dots: [], value: 'disqualified' }];
+        }
+
+        return [{
+            track,
+            // A log axis: 1 ms at the least
+            dots: [
+                { value: Math.max(quiet.latencyP99Ms, 1), hollow: true },
+                { value: Math.max(noisy.latencyP99Ms, 1) },
+            ],
+            value: `${latencyMs(quiet.latencyP99Ms)} → ${latencyMs(noisy.latencyP99Ms)} ms${
+                quiet.keptUp && noisy.keptUp ? '' : ' (behind)'}`,
+        }];
+    });
+
+    return dotPlot({
+        name: 'perf_noisy_neighbor',
+        title: 'A noisy neighbor: the p99 of the other names',
+        subtitle: `${pg}, ${setup.rate} jobs/s on the other names; then ${setup.burst.toLocaleString('en-US')} jobs `
+            + 'on one name.',
+        alt: `p99 of the other names, quiet and with a burst on one name: ${rows.map(row => `${row.track.name} `
+            + `${row.value}`).join(', ')}`,
+        rows, log: true, unit: 'ms', legend: [{ name: 'Quiet', hollow: true }, { name: 'With the burst', hollow: false }],
+    });
+}
+
+/**
+ * The kill: when the killed worker's jobs ran again.
+ * @returns {Plot | null} null before run.mjs measured it
+ */
+function killPlot() {
+    const setup = compare.machines.resilience;
+
+    if (!setup) {
+        return null;
+    }
+
+    const drain = setup.killDrainSeconds ?? 300;
+    const rows = TRACKS.flatMap((track) => {
+        const row = runOf(track, 'resilience-kill');
+
+        if (!row || row.error) {
+            return [];
+        }
+
+        if (!row.inFlight) {
+            return [{ track, dots: [], value: 'no jobs in flight' }];
+        }
+
+        // All of them ran again: when the last one did
+        if (row.rerunSeconds !== null && row.rerunSeconds !== undefined && !row.notRerun) {
+            return [{ track, dots: [{ value: row.rerunSeconds }], value: `${row.rerunSeconds.toFixed(0)} s` }];
+        }
+
+        return [{ track, dots: [], value: row.notRerun === row.inFlight
+            ? `not run again in ${drain} s`
+            : `${row.notRerun} of ${row.inFlight} not run again in ${drain} s` }];
+    });
+
+    return dotPlot({
+        name: 'perf_kill_rerun',
+        title: 'kill -9: when the killed worker\'s jobs ran again',
+        subtitle: `${pg}, the worker killed ${setup.eventSeconds + (setup.warmupSeconds ?? 5)} s into the load; `
+            + 'each library\'s own lease.',
+        alt: `Seconds until the jobs of a worker killed with kill -9 ran again: ${rows.map(row => `${row.track.name} `
+            + `${row.value}`).join(', ')}`,
+        rows, log: false, unit: 's', extent: [0, drain],
+    });
+}
+
+/**
+ * @param {number} value in ms
+ * @returns {string} "6 ms", or from 10 s "811 s"
+ */
+const duration = value => (value < 10_000
+    ? `${latencyMs(value)} ms`
+    : `${Math.round(value / 1000).toLocaleString('en-US')} s`);
+
+/**
+ * @param {number[][]} points [x, y], at least one
+ * @returns {number} the last y
+ */
+const lastOf = points => /** @type {number[]} */ (points.at(-1))[1];
+
+/**
+ * The soak: a small plot per library of its storage, or of its p99, over the hour.
+ * @param {'storage' | 'p99'} metric
+ * @returns {Plot | null} null before run.mjs measured it
+ */
+function soakPlot(metric) {
+    const setup = compare.machines.soak;
+
+    if (!setup) {
+        return null;
+    }
+
+    const minutes = (setup.soakSeconds ?? setup.seconds) / 60;
+    const panels = TRACKS.flatMap((track) => {
+        const row = runOf(track, 'soak');
+
+        if (!row) {
+            return [];
+        }
+
+        const behind = row.keptUp ? '' : ', behind';
+
+        if (metric === 'storage') {
+            const points = (row.storage ?? []).filter((/** @type {Row} */ entry) => Number.isFinite(entry.bytes))
+                .map((/** @type {Row} */ entry) => [entry.seconds / 60, entry.bytes / 1e6]);
+
+            return points.length ? [{ track, points, value: `${lastOf(points).toFixed(0)} MB${behind}` }] : [];
+        }
+
+        const points = (row.progress ?? []).flatMap((/** @type {Row} */ entry, /** @type {number} */ index) => (
+            Number.isFinite(entry.latencyP99Ms)
+                ? [[(index + 1) * setup.everySeconds / 60, Math.max(entry.latencyP99Ms, 1)]]
+                : []));
+
+        return points.length ? [{ track, points, value: `${duration(lastOf(points))}${behind}` }] : [];
+    });
+    const storage = metric === 'storage';
+
+    return panelsPlot({
+        name: storage ? 'perf_soak_storage' : 'perf_soak_p99',
+        title: storage ? `Storage over ${minutes} minutes` : `p99 over ${minutes} minutes`,
+        subtitle: `${pg}, ${setup.rate} jobs/s on ${setup.names.toLocaleString('en-US')} names, ${storage
+            ? 'the database\'s files (Redis: its memory)'
+            : `the p99 of each ${span(setup.everySeconds)}, a log scale`}.`,
+        alt: `${storage ? 'Storage' : 'p99 latency'} every ${span(setup.everySeconds)} of a ${minutes}-minute soak: `
+            + `${panels.map(panel => `${panel.track.name} ${panel.points.map((/** @type {number[]} */ point) => (storage
+                ? point[1].toFixed(0)
+                : latencyMs(point[1]))).join(' → ')} ${storage ? 'MB' : 'ms'}${panel.value.endsWith('behind') ? ', behind' : ''}`)
+                .join(', ')}`,
+        panels, xEnd: minutes, xUnit: 'min', unit: storage ? 'MB' : 'ms', log: !storage,
+    });
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Markdown
@@ -1845,9 +2561,10 @@ function resilienceTable(scenario, header, fields) {
 
 /**
  * The resilience: the database restart, the worker killed, and PgBouncer in transaction mode.
+ * @param {string} [killChart] the kill's chart, before its table
  * @returns {string} empty before run.mjs measured them
  */
-function resilience() {
+function resilience(killChart = '') {
     const setup = compare.machines.resilience;
 
     if (!setup) {
@@ -1862,6 +2579,7 @@ function resilience() {
         `The worker is killed (kill -9) ${setup.eventSeconds + (setup.warmupSeconds ?? 5)} s into the load, while jobs `
         + `of ${setup.killJobMs} ms `
         + 'run, and starts again at once:',
+        ...killChart ? [killChart] : [],
         resilienceTable(
             'kill',
             ['Jobs in flight', 'Ran again after', `Not run again in ${setup.killDrainSeconds ?? 300} s`, 'Lost', 'Ran twice'],
@@ -1917,12 +2635,6 @@ function scaleOut() {
         + `backlog of ${setup.backlog.toLocaleString('en-US')} jobs, and the CPU instructions per job of the workers and `
         + `the database. +: the backlog ran out in the window, a lower bound.${machine ? ` On an ${machine}.` : ''}`)}`;
 }
-
-/** @type {(value: number | null) => string} a latency in ms, with thousands separators */
-const latencyMs = value => (value === null ? '—' : Math.round(value).toLocaleString('en-US'));
-
-/** @type {(seconds: number) => string} "5 min", or "10 s" below a minute */
-const span = seconds => (seconds < 60 ? `${seconds} s` : `${Math.round(seconds / 60)} min`);
 
 /** @type {(n: number) => string} bytes in MB */
 const megabytes = n => `${(n / 1e6).toFixed(1)} MB`;
@@ -2394,6 +3106,18 @@ function fill(file, blocks) {
 
 mkdirSync(IMAGES, { recursive: true });
 
+const plots = {
+    names: namesPlot(), noisy: noisyPlot(), kill: killPlot(), workers: workersPlot(), soakStorage: soakPlot('storage'),
+    soakP99: soakPlot('p99'),
+};
+/** @type {Plot[]} */
+const PLOTS = Object.values(plots).filter(plot => plot !== null);
+/**
+ * @param {Plot | null} plot
+ * @param {string} rest the block's text after it
+ * @returns {string} the plot's picture before the text; the text alone without the plot
+ */
+const withPlot = (plot, rest) => (plot && rest ? `${plotPicture(plot)}\n\n${rest}` : rest);
 const written = new Set();
 let changed = 0;
 
@@ -2403,6 +3127,15 @@ for (const chart of CHARTS) {
 
         written.add(file);
         changed += Number(update(join(IMAGES, file), svg(chart, theme)));
+    }
+}
+
+for (const plot of PLOTS) {
+    for (const theme of /** @type {const} */ (['light', 'dark'])) {
+        const file = `${plot.name}_${theme}.svg`;
+
+        written.add(file);
+        changed += Number(update(join(IMAGES, file), plotSvg(plot, theme)));
     }
 }
 
@@ -2429,16 +3162,16 @@ changed += Number(fill(PERF_DOC, {
     network_and_disk: networkAndDisk(),
     payload: payloadSizes(),
     load: underLoad(),
-    names: namesSweep(),
-    noisy: noisyNeighbor(),
-    resilience: resilience(),
-    workers: scaleOut(),
-    soak: soak(),
+    names: withPlot(plots.names, namesSweep()),
+    noisy: withPlot(plots.noisy, noisyNeighbor()),
+    resilience: resilience(plots.kill ? plotPicture(plots.kill) : ''),
+    workers: withPlot(plots.workers, scaleOut()),
+    soak: withPlot(plots.soakStorage, withPlot(plots.soakP99, soak())),
     schedules: section(cronChart, schedulesText()),
     backends: backends(),
 }));
 changed += Number(fill(README, { readme: readme() }));
 
-console.log(`${changed} file(s) changed; ${CHARTS.length * 2} charts in docs/images${regression
+console.log(`${changed} file(s) changed; ${(CHARTS.length + PLOTS.length) * 2} charts in docs/images${regression
     ? ''
     : '; no bench/regression/results.json: the instructions of the backends table are —'}`);

@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="752" height="480" viewBox="0 0 752 480" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="A noisy neighbor: the p99 of the other names">
+<title>A noisy neighbor: the p99 of the other names</title>
+<rect width="752" height="480" rx="6" fill="#ffffff"/>
+<g transform="translate(16 16)">
+<text x="0" y="22" font-size="18" font-weight="600" fill="#1f2328">A noisy neighbor: the p99 of the other names</text>
+<text x="0" y="46" font-size="14" fill="#59636e">PostgreSQL 17, 20 jobs/s on the other names; then 10,000 jobs on one name.</text>
+<circle cx="6" cy="70" r="5" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
+<text x="16" y="75" font-size="13" fill="#59636e">Quiet</text>
+<circle cx="77.5" cy="70" r="5" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<text x="87.5" y="75" font-size="13" fill="#59636e">With the burst</text>
+<line x1="182" y1="90" x2="182" y2="418" stroke="#e1e0d9"/>
+<text x="182" y="437" font-size="12" fill="#59636e" text-anchor="middle">1</text>
+<line x1="267" y1="90" x2="267" y2="418" stroke="#e1e0d9"/>
+<text x="267" y="437" font-size="12" fill="#59636e" text-anchor="middle">10</text>
+<line x1="352" y1="90" x2="352" y2="418" stroke="#e1e0d9"/>
+<text x="352" y="437" font-size="12" fill="#59636e" text-anchor="middle">100</text>
+<line x1="437" y1="90" x2="437" y2="418" stroke="#e1e0d9"/>
+<text x="437" y="437" font-size="12" fill="#59636e" text-anchor="middle">1k</text>
+<line x1="522" y1="90" x2="522" y2="418" stroke="#e1e0d9"/>
+<text x="522" y="437" font-size="12" fill="#59636e" text-anchor="middle">10k</text>
+<text x="544" y="437" font-size="12" fill="#59636e">ms</text>
+<text x="166" y="117" font-size="14" fill="#1f2328" text-anchor="end" font-weight="600">sqlane</text>
+<line x1="241.4" y1="112" x2="248.1" y2="112" stroke="#405e7f" stroke-width="2"/>
+<circle cx="241.4" cy="112" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
+<circle cx="248.1" cy="112" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<text x="262.1" y="117" font-size="14" fill="#1f2328" font-weight="600">5 → 6 ms</text>
+<text x="166" y="153" font-size="14" fill="#1f2328" text-anchor="end">BullMQ (Redis)</text>
+<line x1="297.7" y1="148" x2="319.1" y2="148" stroke="#405e7f" stroke-width="2"/>
+<circle cx="319.1" cy="148" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
+<circle cx="297.7" cy="148" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<text x="333.1" y="153" font-size="14" fill="#1f2328">41 → 23 ms</text>
+<text x="166" y="189" font-size="14" fill="#1f2328" text-anchor="end">BullMQ (PostgreSQL)</text>
+<line x1="328.6" y1="184" x2="361.7" y2="184" stroke="#405e7f" stroke-width="2"/>
+<circle cx="328.6" cy="184" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
+<circle cx="361.7" cy="184" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<text x="375.7" y="189" font-size="14" fill="#1f2328">53 → 130 ms</text>
+<text x="166" y="225" font-size="14" fill="#1f2328" text-anchor="end">pg-boss</text>
+<line x1="248.1" y1="220" x2="314.3" y2="220" stroke="#405e7f" stroke-width="2"/>
+<circle cx="248.1" cy="220" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
+<circle cx="314.3" cy="220" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<text x="328.3" y="225" font-size="14" fill="#1f2328">6 → 36 ms</text>
+<text x="166" y="261" font-size="14" fill="#1f2328" text-anchor="end">Graphile Worker</text>
+<line x1="373.3" y1="256" x2="503" y2="256" stroke="#405e7f" stroke-width="2"/>
+<circle cx="373.3" cy="256" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
+<circle cx="503" cy="256" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<text x="517" y="261" font-size="14" fill="#1f2328">178 → 5,973 ms (behind)</text>
+<text x="166" y="297" font-size="14" fill="#1f2328" text-anchor="end">Boring Node Queue</text>
+<text x="190" y="297" font-size="14" fill="#59636e" stroke="#ffffff" stroke-width="4" paint-order="stroke">disqualified</text>
+<text x="166" y="333" font-size="14" fill="#1f2328" text-anchor="end">River</text>
+<line x1="253.8" y1="328" x2="253.8" y2="328" stroke="#405e7f" stroke-width="2"/>
+<circle cx="253.8" cy="328" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
+<circle cx="253.8" cy="328" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<text x="267.8" y="333" font-size="14" fill="#1f2328">7 → 7 ms</text>
+<text x="166" y="369" font-size="14" fill="#1f2328" text-anchor="end">Sidequest</text>
+<line x1="406.5" y1="364" x2="416.4" y2="364" stroke="#405e7f" stroke-width="2"/>
+<circle cx="406.5" cy="364" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
+<circle cx="416.4" cy="364" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<text x="430.4" y="369" font-size="14" fill="#1f2328">438 → 572 ms</text>
+<text x="166" y="405" font-size="14" fill="#1f2328" text-anchor="end">Izi Queue</text>
+<line x1="270.5" y1="400" x2="279.4" y2="400" stroke="#405e7f" stroke-width="2"/>
+<circle cx="270.5" cy="400" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
+<circle cx="279.4" cy="400" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<text x="293.4" y="405" font-size="14" fill="#1f2328">11 → 14 ms</text>
+</g>
+</svg>

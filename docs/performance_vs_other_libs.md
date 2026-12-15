@@ -143,6 +143,11 @@ server's limit (4,000 on PostgreSQL, Redis's 10,000).
 
 <!-- generated:names -->
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_names_dark.svg">
+  <img alt="Instructions per second while idle with 10, 100, 1,000, 10,000 names: sqlane 0.8 → 1.0 → 1.8 → 5.0 M, BullMQ on Redis 5.2 → 17.5 → 204 → — M, BullMQ on PostgreSQL 10.1 → 85.6 → 852 → — M, pg-boss 38.2 → 38.3 → 37.2 → 37.6 M, Graphile Worker 7.3 → 44.9 → 378 → — M, River 11.5 → 66.3 → 528 → 3,863 M, Sidequest 7.4 → 6.6 → 5.2 → 5.6 M, Izi Queue 18.8 → 143 → 1,365 → 4,144 M. Not run at 10,000 names (too many connections): BullMQ on Redis, BullMQ on PostgreSQL, Graphile Worker. Disqualified: Boring Node Queue." width="752" height="500" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_names_light.svg">
+</picture>
+
 | Library              | 10 names     | 100 names     | 1,000 names   | 10,000 names         |
 | -------------------- | ------------ | ------------- | ------------- | -------------------- |
 | sqlane               | 0.8 M/s, 4   | 1.0 M/s, 4    | 1.8 M/s, 4    | 5.0 M/s, 4           |
@@ -171,6 +176,11 @@ each taking 50 ms, while the producer sends 20 jobs per second to the 999 other 
 its own keeps the other names' latencies as without the burst.
 
 <!-- generated:noisy -->
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_noisy_neighbor_dark.svg">
+  <img alt="p99 of the other names, quiet and with a burst on one name: sqlane 5 → 6 ms, BullMQ on Redis 41 → 23 ms, BullMQ on PostgreSQL 53 → 130 ms, pg-boss 6 → 36 ms, Graphile Worker 178 → 5,973 ms (behind), Boring Node Queue disqualified, River 7 → 7 ms, Sidequest 438 → 572 ms, Izi Queue 11 → 14 ms" width="752" height="480" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_noisy_neighbor_light.svg">
+</picture>
 
 | Library              | Other names, quiet: p50 / p99 | With the burst: p50 / p99 | Burst jobs run per second |
 | -------------------- | ----------------------------- | ------------------------- | ------------------------- |
@@ -414,6 +424,11 @@ each job costs the workers and the database as they compete for the same jobs. E
 
 <!-- generated:workers -->
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_workers_dark.svg">
+  <img alt="Jobs per second of 1, 2, 4, 8 worker processes on one backlog: sqlane 2,620 → 5,170 → 9,010 → 12,900, BullMQ on Redis 6,840 → 11,200 → 16,000 → 16,900, BullMQ on PostgreSQL 2,760 → 4,610 → 7,150 → 6,790, pg-boss 11,500 → 15,500 → 17,700 → 14,600, Graphile Worker 1,730 → 3,380 → 6,200 → 9,600, Boring Node Queue 87 → 173 → 340 → 647, River 3,720 → 6,720 → 11,000 → 15,200, Sidequest 24 → 46 → 81 → 113, Izi Queue 8 → 16 → 29 → 59" width="752" height="464" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_workers_light.svg">
+</picture>
+
 | Library              | 1 worker        | 2 workers       | 4 workers       | 8 workers       |
 | -------------------- | --------------- | --------------- | --------------- | --------------- |
 | sqlane               | 2,620/s, 0.7 M  | 5,170/s, 0.9 M  | 9,010/s, 1.1 M  | 12,900/s, 1.3 M |
@@ -438,6 +453,16 @@ The steady load at 100 jobs per second for an hour: whether the queue's tables g
 and whether the latencies drift.
 
 <!-- generated:soak -->
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_soak_storage_dark.svg">
+  <img alt="Storage every 5 min of a 60-minute soak: sqlane 31 → 50 → 72 → 91 → 112 → 132 → 153 → 173 → 193 → 213 → 234 → 255 MB, BullMQ on Redis 13 → 23 → 34 → 43 → 56 → 65 → 75 → 84 → 99 → 109 → 119 → 128 MB, BullMQ on PostgreSQL 27 → 39 → 51 → 64 → 76 → 88 → 100 → 112 → 124 → 137 → 149 → 161 MB, pg-boss 27 → 44 → 61 → 79 → 95 → 112 → 129 → 145 → 163 → 179 → 196 → 214 MB, Graphile Worker 12 → 14 → 16 → 17 → 19 → 21 → 23 → 24 → 26 → 28 → 30 → 31 MB, Boring Node Queue 16 → 21 → 25 → 30 → 35 → 39 → 44 → 51 → 56 → 61 → 65 → 70 MB, behind, River 31 → 51 → 71 → 92 → 112 → 132 → 153 → 174 → 195 → 214 → 233 → 255 MB, Sidequest 21 → 34 → 45 → 58 → 71 → 85 → 97 → 106 → 120 → 128 → 139 → 152 MB, behind, Izi Queue 19 → 29 → 39 → 49 → 59 → 68 → 79 → 88 → 98 → 108 → 118 → 128 MB" width="752" height="496" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_soak_storage_light.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_soak_p99_dark.svg">
+  <img alt="p99 latency every 5 min of a 60-minute soak: sqlane 6 → 6 → 6 → 6 → 6 → 6 → 6 → 6 → 6 → 6 → 6 → 6 ms, BullMQ on Redis 6 → 5 → 5 → 5 → 6 → 6 → 6 → 6 → 6 → 5 → 6 → 5 ms, BullMQ on PostgreSQL 7 → 6 → 6 → 6 → 6 → 7 → 7 → 7 → 7 → 7 → 7 → 6 ms, pg-boss 16 → 9 → 9 → 9 → 9 → 9 → 9 → 9 → 9 → 9 → 9 → 9 ms, Graphile Worker 7 → 7 → 7 → 7 → 7 → 7 → 7 → 7 → 7 → 7 → 7 → 7 ms, Boring Node Queue 71,773 → 139,612 → 206,619 → 273,060 → 339,576 → 407,321 → 475,062 → 542,539 → 610,202 → 677,313 → 744,289 → 810,843 ms, behind, River 9 → 9 → 9 → 9 → 9 → 10 → 10 → 10 → 10 → 9 → 9 → 9 ms, Sidequest 38 → 59 → 78 → 99 → 120 → 1,192 → 29,529 → 91,753 → 190,311 → 314,732 → 462,777 → 628,529 ms, behind, Izi Queue 9 → 9 → 9 → 9 → 9 → 9 → 9 → 9 → 9 → 9 → 9 → 9 ms" width="752" height="496" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_soak_p99_light.svg">
+</picture>
 
 | Library                    | Storage, after 5 min → end | Dead rows, most | Autovacuum runs | p99, first → last 5 min | Worker memory, first → last |
 | -------------------------- | -------------------------- | --------------- | --------------- | ----------------------- | --------------------------- |
@@ -489,6 +514,11 @@ The database server restarts 15 s into the load:
 | Izi Queue            | 0    | 0         | 0                      | 1.0 s         | 0               | 0                                   | 4            |
 
 The worker is killed (kill -9) 15 s into the load, while jobs of 300 ms run, and starts again at once:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_kill_rerun_dark.svg">
+  <img alt="Seconds until the jobs of a worker killed with kill -9 ran again: sqlane 274 s, BullMQ on Redis 61 s, BullMQ on PostgreSQL 61 s, pg-boss not run again in 300 s, Graphile Worker not run again in 300 s, Boring Node Queue 31 s, River not run again in 300 s, Sidequest not run again in 300 s, Izi Queue not run again in 300 s" width="752" height="454" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_kill_rerun_light.svg">
+</picture>
 
 | Library              | Jobs in flight | Ran again after | Not run again in 300 s | Lost | Ran twice |
 | -------------------- | -------------- | --------------- | ---------------------- | ---- | --------- |
