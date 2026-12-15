@@ -25,8 +25,8 @@
 <circle cx="430.6" cy="158" r="6" fill="#798ea5" stroke="#798ea5" stroke-width="2"/>
 <text x="444.6" y="163" font-size="14" fill="#f0f6fc">3,000 (2,000 + 1,000)</text>
 <text x="166" y="199" font-size="14" fill="#f0f6fc" text-anchor="end">pg-boss</text>
-<circle cx="250.2" cy="194" r="6" fill="#798ea5" stroke="#798ea5" stroke-width="2"/>
-<text x="264.2" y="199" font-size="14" fill="#f0f6fc">9 (6 + 3)</text>
+<circle cx="246.6" cy="194" r="6" fill="#798ea5" stroke="#798ea5" stroke-width="2"/>
+<text x="260.6" y="199" font-size="14" fill="#f0f6fc">8 (6 + 2)</text>
 <text x="166" y="235" font-size="14" fill="#f0f6fc" text-anchor="end">Graphile Worker</text>
 <circle cx="418.1" cy="230" r="6" fill="#798ea5" stroke="#798ea5" stroke-width="2"/>
 <text x="432.1" y="235" font-size="14" fill="#f0f6fc">2,002 (2,001 + 1)</text>

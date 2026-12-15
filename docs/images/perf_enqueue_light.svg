@@ -17,31 +17,31 @@
 <text x="581" y="411" font-size="12" fill="#59636e">ms</text>
 <text x="0" y="436" font-size="13" fill="#59636e">*: enqueue after the COMMIT, on its own connection: this time is not inside the caller's transaction.</text>
 <text x="166" y="91" font-size="14" fill="#1f2328" text-anchor="end" font-weight="600">sqlane</text>
-<path d="M174,77H305.0A4,4 0 0 1 309.0,81V91A4,4 0 0 1 305.0,95H174Z" fill="#405e7f"/>
-<text x="315.0" y="91" font-size="14" fill="#1f2328" font-weight="600">1.4 ms · p99 1.7 ms</text>
+<path d="M174,77H296.0A4,4 0 0 1 300.0,81V91A4,4 0 0 1 296.0,95H174Z" fill="#405e7f"/>
+<text x="306.0" y="91" font-size="14" fill="#1f2328" font-weight="600">1.3 ms · p99 1.7 ms</text>
 <text x="166" y="127" font-size="14" fill="#1f2328" text-anchor="end">BullMQ (Redis)*</text>
-<path d="M174,113H299.8A4,4 0 0 1 303.8,117V127A4,4 0 0 1 299.8,131H174Z" fill="#405e7f"/>
-<text x="309.8" y="127" font-size="14" fill="#1f2328">1.3 ms · p99 1.6 ms</text>
+<path d="M174,113H287.4A4,4 0 0 1 291.4,117V127A4,4 0 0 1 287.4,131H174Z" fill="#405e7f"/>
+<text x="297.4" y="127" font-size="14" fill="#1f2328">1.2 ms · p99 1.4 ms</text>
 <text x="166" y="163" font-size="14" fill="#1f2328" text-anchor="end">BullMQ (PostgreSQL)*</text>
-<path d="M174,149H311.5A4,4 0 0 1 315.5,153V163A4,4 0 0 1 311.5,167H174Z" fill="#405e7f"/>
-<text x="321.5" y="163" font-size="14" fill="#1f2328">1.5 ms · p99 1.6 ms</text>
+<path d="M174,149H301.5A4,4 0 0 1 305.5,153V163A4,4 0 0 1 301.5,167H174Z" fill="#405e7f"/>
+<text x="311.5" y="163" font-size="14" fill="#1f2328">1.4 ms · p99 1.5 ms</text>
 <text x="166" y="199" font-size="14" fill="#1f2328" text-anchor="end">pg-boss</text>
-<path d="M174,185H342.8A4,4 0 0 1 346.8,189V199A4,4 0 0 1 342.8,203H174Z" fill="#405e7f"/>
-<text x="352.8" y="199" font-size="14" fill="#1f2328">1.8 ms · p99 2.2 ms</text>
+<path d="M174,185H330.6A4,4 0 0 1 334.6,189V199A4,4 0 0 1 330.6,203H174Z" fill="#405e7f"/>
+<text x="340.6" y="199" font-size="14" fill="#1f2328">1.7 ms · p99 2.0 ms</text>
 <text x="166" y="235" font-size="14" fill="#1f2328" text-anchor="end">Graphile Worker</text>
-<path d="M174,221H328.4A4,4 0 0 1 332.4,225V235A4,4 0 0 1 328.4,239H174Z" fill="#405e7f"/>
-<text x="338.4" y="235" font-size="14" fill="#1f2328">1.6 ms · p99 1.9 ms</text>
+<path d="M174,221H318.2A4,4 0 0 1 322.2,225V235A4,4 0 0 1 318.2,239H174Z" fill="#405e7f"/>
+<text x="328.2" y="235" font-size="14" fill="#1f2328">1.5 ms · p99 1.7 ms</text>
 <text x="166" y="271" font-size="14" fill="#1f2328" text-anchor="end">Boring Node Queue</text>
-<path d="M174,257H296.8A4,4 0 0 1 300.8,261V271A4,4 0 0 1 296.8,275H174Z" fill="#405e7f"/>
-<text x="306.8" y="271" font-size="14" fill="#1f2328">1.3 ms · p99 1.5 ms</text>
+<path d="M174,257H290.1A4,4 0 0 1 294.1,261V271A4,4 0 0 1 290.1,275H174Z" fill="#405e7f"/>
+<text x="300.1" y="271" font-size="14" fill="#1f2328">1.2 ms · p99 1.4 ms</text>
 <text x="166" y="307" font-size="14" fill="#1f2328" text-anchor="end">River</text>
-<path d="M174,293H469.5A4,4 0 0 1 473.5,297V307A4,4 0 0 1 469.5,311H174Z" fill="#405e7f"/>
-<text x="479.5" y="307" font-size="14" fill="#1f2328">3.1 ms · p99 3.4 ms</text>
+<path d="M174,293H460.9A4,4 0 0 1 464.9,297V307A4,4 0 0 1 460.9,311H174Z" fill="#405e7f"/>
+<text x="470.9" y="307" font-size="14" fill="#1f2328">3.0 ms · p99 3.4 ms</text>
 <text x="166" y="343" font-size="14" fill="#1f2328" text-anchor="end">Sidequest*</text>
-<path d="M174,329H360.2A4,4 0 0 1 364.2,333V343A4,4 0 0 1 360.2,347H174Z" fill="#405e7f"/>
-<text x="370.2" y="343" font-size="14" fill="#1f2328">2.0 ms · p99 2.5 ms</text>
+<path d="M174,329H342.4A4,4 0 0 1 346.4,333V343A4,4 0 0 1 342.4,347H174Z" fill="#405e7f"/>
+<text x="352.4" y="343" font-size="14" fill="#1f2328">1.8 ms · p99 2.3 ms</text>
 <text x="166" y="379" font-size="14" fill="#1f2328" text-anchor="end">Izi Queue</text>
-<path d="M174,365H399.4A4,4 0 0 1 403.4,369V379A4,4 0 0 1 399.4,383H174Z" fill="#405e7f"/>
-<text x="409.4" y="379" font-size="14" fill="#1f2328">2.4 ms · p99 2.5 ms</text>
+<path d="M174,365H398.2A4,4 0 0 1 402.2,369V379A4,4 0 0 1 398.2,383H174Z" fill="#405e7f"/>
+<text x="408.2" y="379" font-size="14" fill="#1f2328">2.4 ms · p99 2.6 ms</text>
 </g>
 </svg>

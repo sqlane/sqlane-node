@@ -25,25 +25,25 @@
 <circle cx="248.1" cy="112" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
 <text x="262.1" y="117" font-size="14" fill="#1f2328" font-weight="600">5 → 6 ms</text>
 <text x="166" y="153" font-size="14" fill="#1f2328" text-anchor="end">BullMQ (Redis)</text>
-<line x1="297.7" y1="148" x2="319.1" y2="148" stroke="#405e7f" stroke-width="2"/>
-<circle cx="319.1" cy="148" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
-<circle cx="297.7" cy="148" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
-<text x="333.1" y="153" font-size="14" fill="#1f2328">41 → 23 ms</text>
+<line x1="288.7" y1="148" x2="292.6" y2="148" stroke="#405e7f" stroke-width="2"/>
+<circle cx="288.7" cy="148" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
+<circle cx="292.6" cy="148" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<text x="306.6" y="153" font-size="14" fill="#1f2328">18 → 20 ms</text>
 <text x="166" y="189" font-size="14" fill="#1f2328" text-anchor="end">BullMQ (PostgreSQL)</text>
-<line x1="328.6" y1="184" x2="361.7" y2="184" stroke="#405e7f" stroke-width="2"/>
+<line x1="328.6" y1="184" x2="371.2" y2="184" stroke="#405e7f" stroke-width="2"/>
 <circle cx="328.6" cy="184" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
-<circle cx="361.7" cy="184" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
-<text x="375.7" y="189" font-size="14" fill="#1f2328">53 → 130 ms</text>
+<circle cx="371.2" cy="184" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<text x="385.2" y="189" font-size="14" fill="#1f2328">53 → 168 ms</text>
 <text x="166" y="225" font-size="14" fill="#1f2328" text-anchor="end">pg-boss</text>
-<line x1="248.1" y1="220" x2="314.3" y2="220" stroke="#405e7f" stroke-width="2"/>
+<line x1="248.1" y1="220" x2="321.7" y2="220" stroke="#405e7f" stroke-width="2"/>
 <circle cx="248.1" cy="220" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
-<circle cx="314.3" cy="220" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
-<text x="328.3" y="225" font-size="14" fill="#1f2328">6 → 36 ms</text>
+<circle cx="321.7" cy="220" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<text x="335.7" y="225" font-size="14" fill="#1f2328">6 → 44 ms</text>
 <text x="166" y="261" font-size="14" fill="#1f2328" text-anchor="end">Graphile Worker</text>
-<line x1="373.3" y1="256" x2="503" y2="256" stroke="#405e7f" stroke-width="2"/>
-<circle cx="373.3" cy="256" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
-<circle cx="503" cy="256" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
-<text x="517" y="261" font-size="14" fill="#1f2328">178 → 5,973 ms (behind)</text>
+<line x1="372.9" y1="256" x2="505.4" y2="256" stroke="#405e7f" stroke-width="2"/>
+<circle cx="372.9" cy="256" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
+<circle cx="505.4" cy="256" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<text x="519.4" y="261" font-size="14" fill="#1f2328">176 → 6,379 ms (behind)</text>
 <text x="166" y="297" font-size="14" fill="#1f2328" text-anchor="end">Boring Node Queue</text>
 <text x="190" y="297" font-size="14" fill="#59636e" stroke="#ffffff" stroke-width="4" paint-order="stroke">disqualified</text>
 <text x="166" y="333" font-size="14" fill="#1f2328" text-anchor="end">River</text>
@@ -52,10 +52,10 @@
 <circle cx="253.8" cy="328" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
 <text x="267.8" y="333" font-size="14" fill="#1f2328">7 → 7 ms</text>
 <text x="166" y="369" font-size="14" fill="#1f2328" text-anchor="end">Sidequest</text>
-<line x1="406.5" y1="364" x2="416.4" y2="364" stroke="#405e7f" stroke-width="2"/>
-<circle cx="406.5" cy="364" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
-<circle cx="416.4" cy="364" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
-<text x="430.4" y="369" font-size="14" fill="#1f2328">438 → 572 ms</text>
+<line x1="411.5" y1="364" x2="418.1" y2="364" stroke="#405e7f" stroke-width="2"/>
+<circle cx="411.5" cy="364" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>
+<circle cx="418.1" cy="364" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<text x="432.1" y="369" font-size="14" fill="#1f2328">501 → 600 ms</text>
 <text x="166" y="405" font-size="14" fill="#1f2328" text-anchor="end">Izi Queue</text>
 <line x1="270.5" y1="400" x2="279.4" y2="400" stroke="#405e7f" stroke-width="2"/>
 <circle cx="270.5" cy="400" r="6" fill="#ffffff" stroke="#405e7f" stroke-width="2"/>

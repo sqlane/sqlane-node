@@ -60,7 +60,7 @@ bench/run_linux.sh vs-other-libs        # ENGINE=docker for Docker
   every thread of the container (`perf_event_open`). It counts the kernel too with `CAP_PERFMON` in the host's user
   namespace, or with `kernel.perf_event_paranoid` of 1 or less on the host: a rootless container's `CAP_PERFMON` is
   not enough (`sudo sysctl kernel.perf_event_paranoid=1`). Without it, the run warns, counts user space only, and
-  records `kernelCounted: false`.
+  records `kernelCounted: false`; the CPU time counts the kernel's time either way.
 
 On a Ryzen 5 3600 (6 cores, 12 threads), the whole run took 19 minutes on 26 November 2026: the checks 1.4, the jobs
 10.8 (phases A and B), the throughput 3.2, the schedules 2.8. `--only perf --libs sqlane` takes about 5
@@ -177,8 +177,10 @@ Oxen Queue: not compared (it pins mysql2 3.16.3, which has a known high-severity
   with the same runs as before, and a slow stretch of the machine falls on a whole pass, not on one library's runs.
   Then phase B, `--timing-repeats` times (each track in turn), with 15 s windows: the latencies don't need longer ones. A row has the median of each number (the latency's p50 and p99 too), `keptUp` only
   if every run kept up, and each run in `samples`: its numbers, the instructions of each process, and their CPU time.
-- **Counters.** Instructions retired, cycles and CPU time of each process, the database with all its processes. Compare
-  instructions: see [the three numbers](../../docs/contributing/benchmarks.md#the-three-numbers).
+- **Counters.** Instructions retired, cycles and CPU time of each process, the database with all its processes. The
+  CPU time is each thread's task clock (`perf_event_open`, in ns), not `/proc/<pid>/stat`'s 10 ms ticks, which round
+  the few ms of each of a server's thousands of backends down to zero (the parts measured before 15 December 2026 have
+  those ticks; the documents use the CPU time of the idle runs only). Compare instructions: see [the three numbers](../../docs/contributing/benchmarks.md#the-three-numbers).
 - **Statements per job.** `pg_stat_statements` counts the statements of the window's database (`statements`).
   `queueStatements` leaves out the benchmark's own business work: each job of the
   producer is `BEGIN`, `INSERT INTO orders`, the library's enqueue, `COMMIT`. The statements that name the business

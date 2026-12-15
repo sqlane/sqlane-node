@@ -26,9 +26,9 @@
 <line x1="478.1" y1="90" x2="478.1" y2="418" stroke="#59636e" stroke-dasharray="4 3"/>
 <text x="482.1" y="75" font-size="12" fill="#59636e" text-anchor="start">1 Gbit/s link</text>
 <text x="166" y="117" font-size="14" fill="#1f2328" text-anchor="end" font-weight="600">sqlane</text>
-<circle cx="184.3" cy="112" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
-<rect x="195.3" y="103" width="68.4" height="18" fill="#ffffff"/>
-<text x="198.3" y="117" font-size="14" fill="#1f2328" font-weight="600">0.1 kB/s</text>
+<circle cx="184.2" cy="112" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<rect x="195.2" y="103" width="68.4" height="18" fill="#ffffff"/>
+<text x="198.2" y="117" font-size="14" fill="#1f2328" font-weight="600">0.1 kB/s</text>
 <text x="166" y="153" font-size="14" fill="#1f2328" text-anchor="end">BullMQ (Redis)</text>
 <circle cx="332.7" cy="148" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
 <rect x="343.7" y="139" width="169.8" height="18" fill="#ffffff"/>
@@ -42,22 +42,22 @@
 <rect x="312.6" y="211" width="76.2" height="18" fill="#ffffff"/>
 <text x="315.6" y="225" font-size="14" fill="#1f2328">29.0 kB/s</text>
 <text x="166" y="261" font-size="14" fill="#1f2328" text-anchor="end">Graphile Worker</text>
-<circle cx="365.1" cy="256" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
-<rect x="376.1" y="247" width="169.8" height="18" fill="#ffffff"/>
-<text x="379.1" y="261" font-size="14" fill="#1f2328">589 kB/s (4.7 Mbit/s)</text>
+<circle cx="365.2" cy="256" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<rect x="376.2" y="247" width="169.8" height="18" fill="#ffffff"/>
+<text x="379.2" y="261" font-size="14" fill="#1f2328">591 kB/s (4.7 Mbit/s)</text>
 <text x="166" y="297" font-size="14" fill="#1f2328" text-anchor="end">Boring Node Queue</text>
 <text x="190" y="297" font-size="14" fill="#59636e" stroke="#ffffff" stroke-width="4" paint-order="stroke">disqualified</text>
 <text x="166" y="333" font-size="14" fill="#1f2328" text-anchor="end">River</text>
-<circle cx="364.7" cy="328" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
-<rect x="375.7" y="319" width="169.8" height="18" fill="#ffffff"/>
-<text x="378.7" y="333" font-size="14" fill="#1f2328">577 kB/s (4.6 Mbit/s)</text>
+<circle cx="364.6" cy="328" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<rect x="375.6" y="319" width="169.8" height="18" fill="#ffffff"/>
+<text x="378.6" y="333" font-size="14" fill="#1f2328">574 kB/s (4.6 Mbit/s)</text>
 <text x="166" y="369" font-size="14" fill="#1f2328" text-anchor="end">Sidequest</text>
-<circle cx="230.9" cy="364" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
-<rect x="241.9" y="355" width="68.4" height="18" fill="#ffffff"/>
-<text x="244.9" y="369" font-size="14" fill="#1f2328">1.0 kB/s</text>
+<circle cx="231.1" cy="364" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<rect x="242.1" y="355" width="68.4" height="18" fill="#ffffff"/>
+<text x="245.1" y="369" font-size="14" fill="#1f2328">1.0 kB/s</text>
 <text x="166" y="405" font-size="14" fill="#1f2328" text-anchor="end">Izi Queue</text>
-<circle cx="379" cy="400" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
-<rect x="390" y="391" width="185.4" height="18" fill="#ffffff"/>
-<text x="393" y="405" font-size="14" fill="#1f2328">1,136 kB/s (9.1 Mbit/s)</text>
+<circle cx="378.8" cy="400" r="6" fill="#405e7f" stroke="#405e7f" stroke-width="2"/>
+<rect x="389.8" y="391" width="185.4" height="18" fill="#ffffff"/>
+<text x="392.8" y="405" font-size="14" fill="#1f2328">1,128 kB/s (9.0 Mbit/s)</text>
 </g>
 </svg>

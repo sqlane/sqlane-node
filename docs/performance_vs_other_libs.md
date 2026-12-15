@@ -16,24 +16,26 @@ cloud availability zone. For features, see [features vs other libraries](feature
 
 <!-- generated:conditions -->
 
-- **Measured** on 14 December 2026 and 8 December 2026, on an AMD Ryzen 5 3600 (6 cores, 12 threads), 64 GB, Linux 7.3.
-  The databases and the libraries run in one container ([linux.dockerfile](../bench/compare/linux.dockerfile)): Debian
-  13, Node.js 26.13.0, PostgreSQL 17.11 and Redis 8.10.3.
-- **Versions:** sqlane (measured on 14 December 2026 and 8 December 2026), BullMQ 6.7.4, pg-boss 12.38.2, Graphile
-  Worker 0.18.0, Boring Node Queue 0.10.0, River for JavaScript 0.3.2, Sidequest 1.17.0, Izi Queue 0.10.0.
-- **sqlane's rows** come from a later run than those of the other libraries, the same day, on the same machine, with the
-  same procedure.
-- **Izi Queue's rows** come from a later run than those of the other libraries, on 14 December 2026, on the same
+- **Measured** on 15 December 2026, 14 December 2026 and 8 December 2026, on an AMD Ryzen 5 3600 (6 cores, 12 threads),
+  64 GB, Linux 7.3. The databases and the libraries run in one container
+  ([linux.dockerfile](../bench/compare/linux.dockerfile)): Debian 13, Node.js 26.13.0, PostgreSQL 17.11 and Redis
+  8.10.3.
+- **Versions:** sqlane (measured on 15 December 2026, 14 December 2026 and 8 December 2026), BullMQ 6.7.4, pg-boss
+  12.38.2, Graphile Worker 0.18.0, Boring Node Queue 0.10.0, River for JavaScript 0.3.2, Sidequest 1.17.0, Izi Queue
+  0.10.0.
+- **sqlane's schedules rows** come from a later run than those of the other libraries, the same day, on the same
   machine, with the same procedure.
+- **Izi Queue's throughput and schedules rows** come from a later run than those of the other libraries, on 14 December
+  2026, on the same machine, with the same procedure.
 - **Network:** 0.5 ms each way on the container's loopback (netem), so each round trip between a process and its
   database takes 1 ms.
 - **Workers:** one worker process with 8 concurrent jobs; pg-boss has its slots per queue, so up to 8 per job name.
 - **Instructions** are user and kernel instructions of every process of a library and of its database. They come from up
   to 9 runs at once (the schedules: 1); times come from one library at a time.
 - **Runs:** 3 of each workload for the instructions and statements, one for the latencies, 3 for the throughput, 3 for
-  the schedules; the numbers of several runs are medians. The runs of a library differ by at most 44% in instructions
-  per job (BullMQ on PostgreSQL), 13% in idle instructions per second (BullMQ on Redis), 3% in jobs per second (River)
-  and 26% in instructions per schedule slot (BullMQ on PostgreSQL).
+  the schedules; the numbers of several runs are medians. The runs of a library differ by at most 95% in instructions
+  per job (sqlane), 16% in idle instructions per second (sqlane), 3% in jobs per second (River) and 26% in instructions
+  per schedule slot (BullMQ on PostgreSQL).
 - **BullMQ on Redis** syncs its append-only file every second (`appendfsync everysec`), so a crash can lose up to a
   second of jobs.
 
@@ -67,10 +69,10 @@ names. CPU instructions per job, in the worker, the producer and the database:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_cpu_per_job_dark.svg">
-  <img alt="CPU instructions per job at steady load on PostgreSQL with a 1 ms round trip: sqlane 3.3 M, BullMQ on Redis 3.9 M (after the commit), BullMQ on PostgreSQL 9.4 M (after the commit), pg-boss 29.3 M, Graphile Worker 9.4 M, Boring Node Queue 15.2 M, River 13.1 M, Sidequest 16.2 M (after the commit), Izi Queue 5.7 M" width="752" height="498" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_cpu_per_job_light.svg">
+  <img alt="CPU instructions per job at steady load on PostgreSQL with a 1 ms round trip: sqlane 3.3 M, BullMQ on Redis 3.9 M (after the commit), BullMQ on PostgreSQL 9.4 M (after the commit), pg-boss 29.4 M, Graphile Worker 9.4 M, Boring Node Queue 15.1 M, River 13.2 M, Sidequest 16.2 M (after the commit), Izi Queue 5.7 M" width="752" height="498" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_cpu_per_job_light.svg">
 </picture>
 
-On PostgreSQL, the other libraries use 1.7–8.9× as many instructions per job as sqlane (3.3 M). BullMQ on Redis uses
+On PostgreSQL, the other libraries use 1.8–9.0× as many instructions per job as sqlane (3.3 M). BullMQ on Redis uses
 3.9 M (1.2×), after the commit.
 
 <!-- /generated:cpu -->
@@ -101,30 +103,32 @@ at once, and the worker at most 100, as each library allows ([the setup](../benc
 BullMQ, Graphile Worker, River and Izi Queue have no cap across names; a library without a limit per name is left
 out. Next to the
 worker, a producer holds the library's enqueue side for the 1000 names and sends no jobs, as a web server between
-requests. CPU instructions per second of the worker, the producer and the database (BullMQ on Redis: of Redis), and
-the connections of each process:
+requests. CPU instructions per second of the worker, the producer and the database (BullMQ on Redis: of Redis and of
+the business table's PostgreSQL), and the connections of each process. Next to the instructions, their CPU time as a
+share of one core, as `top` shows it, from the same counters: it depends on the processor's speed, which the
+instructions hardly do, and it comes from runs of several libraries at once, which share the machine's cores and caches:
 
 <!-- generated:idle -->
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_dark.svg">
-  <img alt="Worker, producer and database instructions per second while idle with 1000 names on PostgreSQL: sqlane 1.8 M/s: worker 1.6, producer 0.07, database 0.2, BullMQ on Redis 204 M/s: worker 160, producer 0.3, database 43.2 (after the commit), BullMQ on PostgreSQL 852 M/s: worker 163, producer 0.1, database 688 (after the commit), pg-boss 37.2 M/s: worker 8.4, producer 0.9, database 27.9, Graphile Worker 378 M/s: worker 178, producer 0.2, database 200, Boring Node Queue disqualified, River 528 M/s: worker 154, producer 0.1, database 374, Sidequest 5.2 M/s: worker 3.6, producer 0.1, database 1.5 (after the commit), Izi Queue 1,365 M/s: worker 175, producer 0.4, database 1,190" width="752" height="498" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_light.svg">
+  <img alt="Worker, producer and database instructions per second while idle with 1000 names on PostgreSQL: sqlane 1.9 M/s (0.1% of one core): worker 1.7, producer 0.09, database 0.2, BullMQ on Redis 203 M/s (5.9% of one core): worker 160, producer 0.2, database 43.4 (after the commit), BullMQ on PostgreSQL 843 M/s (33% of one core): worker 154, producer 0.2, database 688 (after the commit), pg-boss 37.3 M/s (1.3% of one core): worker 8.5, producer 0.9, database 27.9, Graphile Worker 386 M/s (15% of one core): worker 186, producer 0.2, database 200, Boring Node Queue disqualified, River 529 M/s (17% of one core): worker 153, producer 0.09, database 376, Sidequest 5.3 M/s (0.5% of one core): worker 3.6, producer 0.2, database 1.5 (after the commit), Izi Queue 1,362 M/s (35% of one core): worker 175, producer 0.3, database 1,187" width="752" height="498" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_light.svg">
 </picture>
 
-sqlane's worker, producer and database use 1.8 M instructions per second together (worker 1.6 M, producer 0.07 M,
-database 0.2 M); the other libraries' 5.2–1,365 M (2.9–760×). BullMQ on Redis: 204 M, its worker, producer and Redis.
-Disqualified, as one name's jobs can take every slot: Boring Node Queue (its worker's `concurrency` is shared by all job
-classes and queues, and a process runs one worker: a limit per name would take a process per name). So 100 long jobs of
-one name would keep the short jobs of all the others waiting. BullMQ on PostgreSQL (852 M) gives each of the 1000 names
-a worker of its own, with its own LISTEN connection and poll: 2000 connections; pg-boss (37.2 M) runs its 100 slots as
-100 workers on its one queue (`localConcurrency`), each polling on its own; Graphile Worker (378 M) gives each of the
-1000 tasks a runner of its own, with its own LISTEN connection and poll: 2000 connections; River (528 M) gives each of
-the 1000 kinds a queue of its own, each with its own poll; Izi Queue (1,365 M) gives each of the 1000 workers a queue of
-its own, each polling every 1 s (its default).
+sqlane's worker, producer and database use 1.9 M instructions per second together, 0.1% of one core (worker 1.7 M,
+producer 0.09 M, database 0.2 M); the other libraries' 5.3–1,362 M (2.8–710×). BullMQ on Redis: 203 M, its worker,
+producer and Redis. Disqualified, as one name's jobs can take every slot: Boring Node Queue (its worker's `concurrency`
+is shared by all job classes and queues, and a process runs one worker: a limit per name would take a process per name).
+So 100 long jobs of one name would keep the short jobs of all the others waiting. BullMQ on PostgreSQL (843 M) gives
+each of the 1000 names a worker of its own, with its own LISTEN connection and poll: 2000 connections; pg-boss (37.3 M)
+runs its 100 slots as 100 workers on its one queue (`localConcurrency`), each polling on its own; Graphile Worker
+(386 M) gives each of the 1000 tasks a runner of its own, with its own LISTEN connection and poll: 2000 connections;
+River (529 M) gives each of the 1000 kinds a queue of its own, each with its own poll; Izi Queue (1,362 M) gives each of
+the 1000 workers a queue of its own, each polling every 1 s (its default).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_connections_dark.svg">
-  <img alt="Connections of the worker and the producer while idle with 1000 names: sqlane 4 (3 + 1), BullMQ on Redis 3,000 (2,000 + 1,000) to Redis, BullMQ on PostgreSQL 3,000 (2,000 + 1,000), pg-boss 9 (6 + 3), Graphile Worker 2,002 (2,001 + 1), Boring Node Queue disqualified, River 6 (5 + 1), Sidequest 4 (3 + 1), Izi Queue 7 (5 + 2)" width="752" height="454" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_connections_light.svg">
+  <img alt="Connections of the worker and the producer while idle with 1000 names: sqlane 4 (3 + 1), BullMQ on Redis 3,000 (2,000 + 1,000) to Redis, BullMQ on PostgreSQL 3,000 (2,000 + 1,000), pg-boss 8 (6 + 2), Graphile Worker 2,002 (2,001 + 1), Boring Node Queue disqualified, River 6 (5 + 1), Sidequest 4 (3 + 1), Izi Queue 7 (5 + 2)" width="752" height="454" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_connections_light.svg">
 </picture>
 
 | Library              | Idle worker connections | Idle producer connections |
@@ -132,7 +136,7 @@ its own, each polling every 1 s (its default).
 | sqlane               | 3                       | 1                         |
 | BullMQ on Redis      | 2,000 to Redis          | 1,000 to Redis            |
 | BullMQ on PostgreSQL | 2,000                   | 1,000                     |
-| pg-boss              | 6                       | 3                         |
+| pg-boss              | 6                       | 2                         |
 | Graphile Worker      | 2,001                   | 1                         |
 | River                | 5                       | 1                         |
 | Sidequest            | 3                       | 1                         |
@@ -150,23 +154,23 @@ server's limit (4,000 on PostgreSQL, Redis's 10,000).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_names_dark.svg">
-  <img alt="Instructions per second while idle with 10, 100, 1,000, 10,000 names: sqlane 0.8 → 1.0 → 1.8 → 5.0 M, BullMQ on Redis 5.2 → 17.5 → 204 → — M, BullMQ on PostgreSQL 10.1 → 85.6 → 852 → — M, pg-boss 38.2 → 38.3 → 37.2 → 37.6 M, Graphile Worker 7.3 → 44.9 → 378 → — M, River 11.5 → 66.3 → 528 → 3,863 M, Sidequest 7.4 → 6.6 → 5.2 → 5.6 M, Izi Queue 18.8 → 143 → 1,365 → 4,144 M. Not run at 10,000 names (too many connections): BullMQ on Redis, BullMQ on PostgreSQL, Graphile Worker. Disqualified: Boring Node Queue." width="752" height="500" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_names_light.svg">
+  <img alt="Instructions per second while idle with 10, 100, 1,000, 10,000 names: sqlane 0.8 → 1.1 → 1.9 → 5.2 M (0.2% of one core at 10,000 names), BullMQ on Redis 5.1 → 24.8 → 203 → — M (5.9% of one core at 1,000 names), BullMQ on PostgreSQL 10.1 → 88.1 → 843 → — M (33% of one core at 1,000 names), pg-boss 38.1 → 38.2 → 37.3 → 37.6 M (1.3% of one core at 10,000 names), Graphile Worker 7.4 → 46.2 → 386 → — M (15% of one core at 1,000 names), River 11.6 → 66.1 → 529 → 3,852 M (115% of one core at 10,000 names), Sidequest 7.4 → 6.4 → 5.3 → 5.6 M (0.5% of one core at 10,000 names), Izi Queue 18.9 → 143 → 1,362 → 4,143 M (107% of one core at 10,000 names). %: CPU time of one core of an AMD Ryzen 5 3600; above 100%, more than one core. Not run at 10,000 names (too many connections): BullMQ on Redis, BullMQ on PostgreSQL, Graphile Worker. Disqualified: Boring Node Queue." width="752" height="518" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_names_light.svg">
 </picture>
 
-| Library              | 10 names     | 100 names     | 1,000 names   | 10,000 names         |
-| -------------------- | ------------ | ------------- | ------------- | -------------------- |
-| sqlane               | 0.8 M/s, 4   | 1.0 M/s, 4    | 1.8 M/s, 4    | 5.0 M/s, 4           |
-| BullMQ on Redis      | 5.2 M/s, 30  | 17.5 M/s, 300 | 204 M/s, 3000 | too many connections |
-| BullMQ on PostgreSQL | 10.1 M/s, 30 | 85.6 M/s, 300 | 852 M/s, 3000 | too many connections |
-| pg-boss              | 38.2 M/s, 9  | 38.3 M/s, 9   | 37.2 M/s, 9   | 37.6 M/s, 9          |
-| Graphile Worker      | 7.3 M/s, 22  | 44.9 M/s, 202 | 378 M/s, 2002 | too many connections |
-| Boring Node Queue    | disqualified | disqualified  | disqualified  | disqualified         |
-| River                | 11.5 M/s, 6  | 66.3 M/s, 6   | 528 M/s, 6    | 3,863 M/s, 6         |
-| Sidequest            | 7.4 M/s, 4   | 6.6 M/s, 4    | 5.2 M/s, 4    | 5.6 M/s, 4           |
-| Izi Queue            | 18.8 M/s, 7  | 143 M/s, 7    | 1,365 M/s, 7  | 4,144 M/s, 7         |
+| Library              | 10 names            | 100 names            | 1,000 names          | 10,000 names         |
+| -------------------- | ------------------- | -------------------- | -------------------- | -------------------- |
+| sqlane               | 0.8 M/s (0.1%), 4   | 1.1 M/s (0.1%), 4    | 1.9 M/s (0.1%), 4    | 5.2 M/s (0.2%), 4    |
+| BullMQ on Redis      | 5.1 M/s (0.2%), 30  | 24.8 M/s (0.7%), 300 | 203 M/s (5.9%), 3000 | too many connections |
+| BullMQ on PostgreSQL | 10.1 M/s (0.4%), 30 | 88.1 M/s (3.1%), 300 | 843 M/s (33%), 3000  | too many connections |
+| pg-boss              | 38.1 M/s (1.3%), 9  | 38.2 M/s (1.1%), 9   | 37.3 M/s (1.3%), 8   | 37.6 M/s (1.3%), 9   |
+| Graphile Worker      | 7.4 M/s (0.3%), 22  | 46.2 M/s (1.7%), 202 | 386 M/s (15%), 2002  | too many connections |
+| Boring Node Queue    | disqualified        | disqualified         | disqualified         | disqualified         |
+| River                | 11.6 M/s (0.6%), 6  | 66.1 M/s (2.0%), 6   | 529 M/s (17%), 6     | 3,852 M/s (115%), 6  |
+| Sidequest            | 7.4 M/s (0.7%), 4   | 6.4 M/s (0.4%), 4    | 5.3 M/s (0.5%), 4    | 5.6 M/s (0.5%), 4    |
+| Izi Queue            | 18.9 M/s (0.7%), 7  | 143 M/s (3.6%), 7    | 1,362 M/s (35%), 7   | 4,143 M/s (107%), 7  |
 
-Each cell: the CPU instructions per second of the worker, the producer and the database, and the connections of the
-worker and the producer.
+Each cell: the CPU instructions per second of the worker, the producer and the database, their CPU time in % of one core
+of an AMD Ryzen 5 3600, and the connections of the worker and the producer.
 
 Not run at 10,000 names: BullMQ on Redis: about 30,000 connections (1000 names: 2000 + 1000), over the server's 10,000;
 BullMQ on PostgreSQL: about 30,000 connections (1000 names: 2000 + 1000), over the server's 4,000; Graphile Worker:
@@ -184,19 +188,19 @@ its own keeps the other names' latencies as without the burst.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_noisy_neighbor_dark.svg">
-  <img alt="p99 of the other names, quiet and with a burst on one name: sqlane 5 → 6 ms, BullMQ on Redis 41 → 23 ms, BullMQ on PostgreSQL 53 → 130 ms, pg-boss 6 → 36 ms, Graphile Worker 178 → 5,973 ms (behind), Boring Node Queue disqualified, River 7 → 7 ms, Sidequest 438 → 572 ms, Izi Queue 11 → 14 ms" width="752" height="480" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_noisy_neighbor_light.svg">
+  <img alt="p99 of the other names, quiet and with a burst on one name: sqlane 5 → 6 ms, BullMQ on Redis 18 → 20 ms, BullMQ on PostgreSQL 53 → 168 ms, pg-boss 6 → 44 ms, Graphile Worker 176 → 6,379 ms (behind), Boring Node Queue disqualified, River 7 → 7 ms, Sidequest 501 → 600 ms, Izi Queue 11 → 14 ms" width="752" height="480" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_noisy_neighbor_light.svg">
 </picture>
 
 | Library              | Other names, quiet: p50 / p99 | With the burst: p50 / p99 | Burst jobs run per second |
 | -------------------- | ----------------------------- | ------------------------- | ------------------------- |
 | sqlane               | 4 / 5 ms                      | 4 / 6 ms                  | 75                        |
-| BullMQ on Redis      | 4 / 41 ms                     | 4 / 23 ms                 | 78                        |
-| BullMQ on PostgreSQL | 17 / 53 ms                    | 21 / 130 ms               | 63                        |
-| pg-boss              | 5 / 6 ms                      | 7 / 36 ms                 | 20                        |
-| Graphile Worker      | 107 / 178 ms                  | 4230 / 5973 ms (behind)   | 5                         |
+| BullMQ on Redis      | 4 / 18 ms                     | 3 / 20 ms                 | 78                        |
+| BullMQ on PostgreSQL | 18 / 53 ms                    | 24 / 168 ms               | 63                        |
+| pg-boss              | 5 / 6 ms                      | 7 / 44 ms                 | 20                        |
+| Graphile Worker      | 109 / 176 ms                  | 4167 / 6379 ms (behind)   | 5                         |
 | Boring Node Queue    | disqualified                  | disqualified              |                           |
 | River                | 6 / 7 ms                      | 6 / 7 ms                  | 73                        |
-| Sidequest            | 117 / 438 ms                  | 123 / 572 ms              | 18                        |
+| Sidequest            | 119 / 501 ms                  | 126 / 600 ms              | 18                        |
 | Izi Queue            | 6 / 11 ms                     | 6 / 14 ms                 | 4                         |
 
 Enqueue to handler start of the 20 jobs per second of the other names, in a window of 30 s. At most 4 jobs of a name run
@@ -213,13 +217,13 @@ the enqueue comes after the `COMMIT`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_latency_dark.svg">
-  <img alt="Time from enqueue to handler start on PostgreSQL with a 1 ms round trip, one library at a time, p50 and p99: sqlane 4 ms, p99 6 ms, BullMQ on Redis 4 ms, p99 5 ms (after the commit), BullMQ on PostgreSQL 3 ms, p99 4 ms (after the commit), pg-boss 5 ms, p99 213 ms, Graphile Worker 4 ms, p99 5 ms, Boring Node Queue 14 ms, p99 17 ms, River 6 ms, p99 7 ms, Sidequest 60 ms, p99 114 ms (after the commit), Izi Queue 6 ms, p99 7 ms" width="752" height="476" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_latency_light.svg">
+  <img alt="Time from enqueue to handler start on PostgreSQL with a 1 ms round trip, one library at a time, p50 and p99: sqlane 4 ms, p99 5 ms, BullMQ on Redis 4 ms, p99 4 ms (after the commit), BullMQ on PostgreSQL 3 ms, p99 3 ms (after the commit), pg-boss 4 ms, p99 238 ms, Graphile Worker 4 ms, p99 5 ms, Boring Node Queue 14 ms, p99 16 ms, River 6 ms, p99 7 ms, Sidequest 59 ms, p99 113 ms (after the commit), Izi Queue 6 ms, p99 7 ms" width="752" height="476" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_latency_light.svg">
 </picture>
 
-sqlane: p50 4 ms, p99 6 ms. Against it at p50: BullMQ on PostgreSQL is 1 ms faster (3 ms, p99 4 ms); BullMQ on Redis and
-Graphile Worker tie (p99 5 ms); pg-boss is 1 ms slower (5 ms), but its p99 is 213 ms; River and Izi Queue are 2 ms
-slower (6 ms, p99 7 ms); Boring Node Queue is 10 ms slower (14 ms, p99 17 ms). Sidequest only polls, every 100 ms
-(p50 60 ms, p99 114 ms).
+sqlane: p50 4 ms, p99 5 ms. Against it at p50: BullMQ on PostgreSQL is 1 ms faster (3 ms, p99 3 ms); BullMQ on Redis
+ties (p99 4 ms); Graphile Worker ties (p99 5 ms); pg-boss ties (p99 238 ms); River and Izi Queue are 2 ms slower (6 ms,
+p99 7 ms); Boring Node Queue is 10 ms slower (14 ms, p99 16 ms). Sidequest only polls, every 100 ms (p50 59 ms, p99 113
+ms).
 
 <!-- /generated:latency -->
 
@@ -257,14 +261,14 @@ after the `COMMIT`, on their own connection: their time is not inside the caller
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_enqueue_dark.svg">
-  <img alt="Time of one enqueue call in the caller's transaction on PostgreSQL with a 1 ms round trip, one library at a time, p50 and p99: sqlane 1.4 ms, p99 1.7 ms, BullMQ on Redis 1.3 ms, p99 1.6 ms (after the commit), BullMQ on PostgreSQL 1.5 ms, p99 1.6 ms (after the commit), pg-boss 1.8 ms, p99 2.2 ms, Graphile Worker 1.6 ms, p99 1.9 ms, Boring Node Queue 1.3 ms, p99 1.5 ms, River 3.1 ms, p99 3.4 ms, Sidequest 2.0 ms, p99 2.5 ms (after the commit), Izi Queue 2.4 ms, p99 2.5 ms" width="752" height="476" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_enqueue_light.svg">
+  <img alt="Time of one enqueue call in the caller's transaction on PostgreSQL with a 1 ms round trip, one library at a time, p50 and p99: sqlane 1.3 ms, p99 1.7 ms, BullMQ on Redis 1.2 ms, p99 1.4 ms (after the commit), BullMQ on PostgreSQL 1.4 ms, p99 1.5 ms (after the commit), pg-boss 1.7 ms, p99 2.0 ms, Graphile Worker 1.5 ms, p99 1.7 ms, Boring Node Queue 1.2 ms, p99 1.4 ms, River 3.0 ms, p99 3.4 ms, Sidequest 1.8 ms, p99 2.3 ms (after the commit), Izi Queue 2.4 ms, p99 2.6 ms" width="752" height="476" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_enqueue_light.svg">
 </picture>
 
-In the caller's transaction, sqlane's enqueue takes 1.4 ms at p50, p99 1.7 ms. It is not the lowest: Boring Node Queue
-(1.3 ms, p99 1.5 ms) takes less. The others take longer: Graphile Worker 1.6 ms, p99 1.9 ms (0.2 ms more); pg-boss
-1.8 ms, p99 2.2 ms (0.4 ms more); Izi Queue 2.4 ms, p99 2.5 ms (1.0 ms more); River 3.1 ms, p99 3.4 ms (1.7 ms more).
+In the caller's transaction, sqlane's enqueue takes 1.3 ms at p50, p99 1.7 ms. It is not the lowest: Boring Node Queue
+(1.2 ms, p99 1.4 ms) takes less. The others take longer: Graphile Worker 1.5 ms, p99 1.7 ms (0.2 ms more); pg-boss
+1.7 ms, p99 2.0 ms (0.4 ms more); Izi Queue 2.4 ms, p99 2.6 ms (1.1 ms more); River 3.0 ms, p99 3.4 ms (1.7 ms more).
 After the `COMMIT`, on their own connection, so not inside the caller's transaction, nor atomic with it: BullMQ on Redis
-1.3 ms, p99 1.6 ms; BullMQ on PostgreSQL 1.5 ms, p99 1.6 ms; Sidequest 2.0 ms, p99 2.5 ms.
+1.2 ms, p99 1.4 ms; BullMQ on PostgreSQL 1.4 ms, p99 1.5 ms; Sidequest 1.8 ms, p99 2.3 ms.
 
 <!-- /generated:enqueue -->
 
@@ -282,16 +286,16 @@ an idle timeout; Sidequest keeps its own pool.
 | -------------------- | ------------------ | -------------------- | ----------------------- |
 | sqlane               | 3                  | 1                    | 94                      |
 | BullMQ on Redis      | 3 to Redis         | 1 to Redis           | 112                     |
-| BullMQ on PostgreSQL | 5                  | 1                    | 110                     |
-| pg-boss              | 6                  | 3                    | 151                     |
+| BullMQ on PostgreSQL | 6                  | 1                    | 110                     |
+| pg-boss              | 6                  | 3                    | 150                     |
 | Graphile Worker      | 5                  | 1                    | 106                     |
 | Boring Node Queue    | 3                  | 1                    | 144                     |
 | River                | 5                  | 1                    | 126                     |
-| Sidequest            | 7                  | 1                    | 155                     |
+| Sidequest            | 7                  | 1                    | 154                     |
 | Izi Queue            | 3                  | 2                    | 79                      |
 
 sqlane's worker holds 3 connections to PostgreSQL, the other libraries' 3–7; sqlane's producer 1 besides the business
-transactions', theirs 1–3; sqlane's worker peaks at 94 MB of memory, the others' at 79–155 MB.
+transactions', theirs 1–3; sqlane's worker peaks at 94 MB of memory, the others' at 79–154 MB.
 
 <!-- /generated:footprint -->
 
@@ -318,7 +322,7 @@ What a library costs the network and the disk, per job at the steady load and pe
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_network_per_job_dark.svg">
-  <img alt="Network bytes per job of the worker and the producer at steady load on PostgreSQL with a 1 ms round trip: sqlane 1.6 kB: worker 0.9, producer 0.7, BullMQ on Redis 3.2 kB: worker 2.6, producer 0.6 (after the commit), BullMQ on PostgreSQL 7.3 kB: worker 6.6, producer 0.7 (after the commit), pg-boss 25.5 kB: worker 21.3, producer 4.2, Graphile Worker 15.0 kB: worker 14.1, producer 0.9, Boring Node Queue 6.4 kB: worker 5.6, producer 0.7, River 10.0 kB: worker 5.8, producer 4.2, Sidequest 10.2 kB: worker 8.3, producer 1.8 (after the commit), Izi Queue 5.6 kB: worker 4.0, producer 1.7" width="752" height="498" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_network_per_job_light.svg">
+  <img alt="Network bytes per job of the worker and the producer at steady load on PostgreSQL with a 1 ms round trip: sqlane 1.6 kB: worker 0.9, producer 0.7, BullMQ on Redis 3.2 kB: worker 2.6, producer 0.6 (after the commit), BullMQ on PostgreSQL 7.3 kB: worker 6.6, producer 0.7 (after the commit), pg-boss 25.6 kB: worker 21.3, producer 4.2, Graphile Worker 15.0 kB: worker 14.1, producer 0.9, Boring Node Queue 6.4 kB: worker 5.6, producer 0.7, River 9.9 kB: worker 5.8, producer 4.2, Sidequest 10.2 kB: worker 8.3, producer 1.8 (after the commit), Izi Queue 5.6 kB: worker 4.0, producer 1.7" width="752" height="498" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_network_per_job_light.svg">
 </picture>
 
 | Library              | Network per job (kB) | Write log per job (kB) | Dead rows per job | Storage per waiting job (B) |
@@ -326,33 +330,33 @@ What a library costs the network and the disk, per job at the steady load and pe
 | sqlane               | 1.6                  | 2.7                    | 2.0               | 615                         |
 | BullMQ on Redis      | 3.2                  | 2.0                    | —                 | 185 of memory               |
 | BullMQ on PostgreSQL | 7.3                  | 2.8                    | 2.0               | 546                         |
-| pg-boss              | 25.5                 | 3.1                    | 4.3               | 279                         |
+| pg-boss              | 25.6                 | 3.1                    | 4.0               | 279                         |
 | Graphile Worker      | 15.0                 | 1.2                    | 2.0               | 247                         |
 | Boring Node Queue    | 6.4                  | 1.9                    | 2.0               | 360                         |
-| River                | 10.0                 | 3.1                    | 2.0               | 289                         |
+| River                | 9.9                  | 3.1                    | 2.0               | 289                         |
 | Sidequest            | 10.2                 | 1.7                    | 3.0               | 238                         |
 | Izi Queue            | 5.6                  | 1.8                    | 2.0               | 194                         |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_network_dark.svg">
-  <img alt="Network of the worker and the producer while idle with 1000 names: sqlane 0.1 kB/s, BullMQ on Redis 126 kB/s (1.0 Mbit/s), BullMQ on PostgreSQL 538 kB/s (4.3 Mbit/s), pg-boss 29.0 kB/s, Graphile Worker 589 kB/s (4.7 Mbit/s), Boring Node Queue disqualified, River 577 kB/s (4.6 Mbit/s), Sidequest 1.0 kB/s, Izi Queue 1,136 kB/s (9.1 Mbit/s). For scale, a 100 Mbit/s link carries 12,500 kB/s" width="752" height="480" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_network_light.svg">
+  <img alt="Network of the worker and the producer while idle with 1000 names: sqlane 0.1 kB/s, BullMQ on Redis 126 kB/s (1.0 Mbit/s), BullMQ on PostgreSQL 538 kB/s (4.3 Mbit/s), pg-boss 29.0 kB/s, Graphile Worker 591 kB/s (4.7 Mbit/s), Boring Node Queue disqualified, River 574 kB/s (4.6 Mbit/s), Sidequest 1.0 kB/s, Izi Queue 1,128 kB/s (9.0 Mbit/s). For scale, a 100 Mbit/s link carries 12,500 kB/s" width="752" height="480" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_idle_network_light.svg">
 </picture>
 
 | Library              | Idle network (kB/s) | Idle write log (kB/s) |
 | -------------------- | ------------------- | --------------------- |
 | sqlane               | 0.1                 | 0.00                  |
 | BullMQ on Redis      | 126                 | 5.3                   |
-| BullMQ on PostgreSQL | 538                 | 7.5                   |
+| BullMQ on PostgreSQL | 538                 | 7.2                   |
 | pg-boss              | 29.0                | 0.2                   |
-| Graphile Worker      | 589                 | 0.5                   |
+| Graphile Worker      | 591                 | 0.5                   |
 | Boring Node Queue    | disqualified        |                       |
-| River                | 577                 | 8.4                   |
-| Sidequest            | 1.0                 | 0.4                   |
-| Izi Queue            | 1,136               | 0.07                  |
+| River                | 574                 | 8.4                   |
+| Sidequest            | 1.0                 | 0.3                   |
+| Izi Queue            | 1,128               | 0.1                   |
 
-Per job, sqlane's worker and producer exchange 1.6 kB with the database, the other libraries' 3.2–25.5 kB; sqlane writes
-2.7 kB to the write log, the others 1.2–3.1 kB; sqlane leaves 2.0 dead rows, the others on PostgreSQL 2.0–4.3. Idle with
-1000 names, Izi Queue's processes exchange 9.1 Mbit/s with their database, sqlane's 0.1 kB/s.
+Per job, sqlane's worker and producer exchange 1.6 kB with the database, the other libraries' 3.2–25.6 kB; sqlane writes
+2.7 kB to the write log, the others 1.2–3.1 kB; sqlane leaves 2.0 dead rows, the others on PostgreSQL 2.0–4.0. Idle with
+1000 names, Izi Queue's processes exchange 9.0 Mbit/s with their database, sqlane's 0.1 kB/s.
 
 <!-- /generated:network_and_disk -->
 
@@ -366,15 +370,15 @@ stores; the CPU, with the work of encoding, copying and parsing them.
 
 | Library              | Network per job (kB) | Write log per job (kB) | CPU instructions per job (M) |
 | -------------------- | -------------------- | ---------------------- | ---------------------------- |
-| sqlane               | 1.6 / 3.6 / 202      | 2.7 / 3.7 / 110        | 3.3 / 3.8 / 23.8             |
+| sqlane               | 1.6 / 3.6 / 202      | 2.7 / 3.7 / 111        | 3.3 / 4.5 / 23.4             |
 | BullMQ on Redis      | 3.2 / 5.2 / 204      | 2.0 / 3.0 / —          | 3.9 / 4.0 / 9.8              |
-| BullMQ on PostgreSQL | 7.3 / 9.3 / 208      | 2.8 / 6.0 / 111        | 9.4 / 9.5 / 28.1             |
-| pg-boss              | 25.5 / 27.6 / 226    | 3.1 / 4.2 / 111        | 29.3 / 29.8 / 49.6           |
-| Graphile Worker      | 15.0 / 18.1 / 316    | 1.2 / 2.3 / 113        | 9.4 / 10.5 / 29.0            |
-| Boring Node Queue    | 6.4 / 8.4 / 206      | 1.9 / 4.0 / 115        | 15.2 / 15.2 / 31.5           |
-| River                | 10.0 / 14.0 / 411    | 3.1 / 6.3 / 111        | 13.1 / 14.0 / 74.5           |
-| Sidequest            | 10.2 / 19.4 / 911    | 1.7 / 5.9 / 332        | 16.2 / 17.1 / 85.8           |
-| Izi Queue            | 5.6 / 10.7 / 507     | 1.8 / 4.9 / 110        | 5.7 / 6.0 / 34.0             |
+| BullMQ on PostgreSQL | 7.3 / 9.3 / 208      | 2.8 / 6.0 / 111        | 9.4 / 9.5 / 28.0             |
+| pg-boss              | 25.6 / 27.6 / 226    | 3.1 / 4.2 / 111        | 29.4 / 29.8 / 49.6           |
+| Graphile Worker      | 15.0 / 18.1 / 316    | 1.2 / 2.3 / 114        | 9.4 / 11.2 / 29.4            |
+| Boring Node Queue    | 6.4 / 8.4 / 207      | 1.9 / 4.0 / 115        | 15.1 / 15.3 / 31.8           |
+| River                | 9.9 / 14.0 / 411     | 3.1 / 6.4 / 112        | 13.2 / 14.1 / 74.2           |
+| Sidequest            | 10.2 / 19.3 / 913    | 1.7 / 6.0 / 332        | 16.2 / 17.0 / 85.8           |
+| Izi Queue            | 5.6 / 10.7 / 507     | 1.8 / 4.9 / 110        | 5.7 / 6.1 / 33.9             |
 
 Each cell: no payload / 1 kB / 100 kB. —: Redis rewrote its append-only file in the window, which leaves its growth
 unknown. With sqlane, each 100 kB payload crosses the network 2.0 times, with the other libraries 2.0–9.0 times; it

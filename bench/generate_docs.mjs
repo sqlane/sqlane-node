@@ -199,6 +199,55 @@ function dialectOf(db) {
 }
 
 /**
+ * @param {string} cpu as Node.js names it: "AMD Ryzen 5 3600 6-Core Processor"
+ * @returns {string} its model: "AMD Ryzen 5 3600"
+ */
+function cpuModel(cpu) {
+    return String(cpu).replaceAll(/\((?:R|TM)\)|\s+CPU\b/gu, '').replace(/\s*@.*$/u, '')
+        .replace(/\s+\d+-Core Processor$/u, '').replace(/\s+Processor$/u, '').replaceAll(/\s+/gu, ' ').trim();
+}
+
+/**
+ * @param {Record<string, any> | undefined} row of the comparison
+ * @returns {number | undefined} the CPU time of its worker, producer and database, in % of one core; none without it
+ */
+function coreShare(row) {
+    if (!row || row.disqualified || row.skipped || !(row.seconds > 0)) {
+        return undefined;
+    }
+
+    const roles = ['worker', 'producer', 'db'].map(role => row[role]?.cpuSeconds);
+
+    return roles.every(value => typeof value === 'number')
+        ? sum(/** @type {number[]} */ (roles)) / row.seconds * 100
+        : undefined;
+}
+
+/**
+ * @param {number} n % of one core
+ * @returns {string} "0.1%", "5.5%", "36%"; "<0.1%" below 0.05
+ */
+function ofCore(n) {
+    if (n < 0.05) {
+        return '<0.1%';
+    }
+
+    // 9.96: "10%", not "10.0%"
+    return `${n < 9.95 ? n.toFixed(1) : Math.round(n).toLocaleString('en-US')}%`;
+}
+
+/**
+ * @param {any} machine of results.json
+ * @returns {string} what % of one core means, for the subtitles: "of one core of an AMD Ryzen 5 3600"
+ */
+function coreOf(machine) {
+    const model = machine?.cpu ? cpuModel(machine.cpu) : '';
+
+    // "an AMD…", "an Intel…", "an Apple…"
+    return model ? `of one core of ${/^(?:[aeiou]|8|11\D|18\D)/iu.test(model) ? 'an' : 'a'} ${model}` : 'of one core';
+}
+
+/**
  * @param {any} machine `{ cpu, cores, memoryGiB?, kernel? }`
  * @returns {string | undefined} "AMD Ryzen 5 3600 (6 cores, 12 threads)", with the memory and Linux when given
  */
@@ -209,7 +258,7 @@ function machineName(machine) {
 
     // "AMD Ryzen 5 3600 6-Core Processor": the threads are the CPUs that Node.js sees
     const cores = /(\d+)-Core/u.exec(machine.cpu)?.[1];
-    const model = String(machine.cpu).replace(/\s+\d+-Core Processor$/u, '').replace(/\s+Processor$/u, '').trim();
+    const model = cpuModel(machine.cpu);
     const threads = machine.cores ? `${machine.cores} threads` : '';
     const parts = [model];
 
@@ -455,9 +504,9 @@ function range(values, unit = '') {
 
 /**
  * @param {string} noun
- * @returns {string} "a" or "an", by its first letter
+ * @returns {string} "a" or "an", by its sound: "an AMD…", "an 11th Gen…"
  */
-const article = noun => (/^[aeiou]/iu.test(noun) ? 'an' : 'a');
+const article = noun => (/^(?:[aeiou]|8|11\D|18\D)/iu.test(noun) ? 'an' : 'a');
 
 /**
  * @param {number[]} values
@@ -831,7 +880,9 @@ const statementsChart = {
 const idleChart = {
     name: 'perf_idle',
     title: 'CPU instructions per second, idle',
-    subtitle: `${pg}, 1000 names, no jobs.`,
+    subtitle: `${pg}, 1000 names, no jobs${TRACKS.some(track => coreShare(runOf(track, 'idle')) !== undefined)
+        ? `; %: CPU time ${coreOf(compare.machines.perf)}`
+        : ''}.`,
     legend: ['Worker', 'Producer', 'Database'],
     unit: 'M/s',
     alt: 'Worker, producer and database instructions per second while idle with 1000 names on PostgreSQL',
@@ -844,11 +895,14 @@ const idleChart = {
         // On Redis, the database is Redis and the PostgreSQL of the business table
         const parts = [row.worker, row.producer, row.db].map(p => mega(p.instructions) / row.seconds);
         const total = fixed(sum(parts));
+        const share = coreShare(row);
+        const core = share === undefined ? '' : ` · ${ofCore(share)}`;
 
         return {
             parts,
-            value: `${total} M/s`,
-            alt: `${total} M/s: worker ${fixed(parts[0])}, producer ${fixed(parts[1])}, database ${fixed(parts[2])}`,
+            value: `${total} M/s${core}`,
+            alt: `${total} M/s${share === undefined ? '' : ` (${ofCore(share)} of one core)`}: worker ${fixed(parts[0])}, `
+                + `producer ${fixed(parts[1])}, database ${fixed(parts[2])}`,
         };
     }),
 };
@@ -1547,25 +1601,49 @@ function namesPlot() {
     const lines = [];
     /** @type {string[][]} */
     const [stopped, disqualified] = [[], []];
+    /** @type {number[]} the shares of one core at each line's end */
+    const shares = [];
 
     for (const track of TRACKS) {
-        const values = all.map(names => idlePerSecond(runOf(track, 'idle', { names })));
-        const last = values.findLast(value => value !== undefined);
+        const rows = all.map(names => runOf(track, 'idle', { names }));
+        const values = rows.map(idlePerSecond);
+        const end = values.findLastIndex(value => value !== undefined);
 
-        if (last === undefined) {
+        if (end === -1) {
             disqualified.push(track.name);
             continue;
         }
 
-        lines.push({ track, values, value: `${fixed(last)} M/s` });
+        const share = coreShare(rows[end]);
+
+        lines.push({ track, rows, values, value: `${fixed(/** @type {number} */ (values[end]))} M/s${
+            share === undefined ? '' : ` · ${ofCore(share)}`}` });
+
+        if (share !== undefined) {
+            shares.push(share);
+        }
 
         if (values.at(-1) === undefined) {
             stopped.push(track.name);
         }
     }
 
+    /**
+     * @param {Line} line
+     * @returns {string} for the alt text: its share of one core at its last count, when measured
+     */
+    const coreAtEnd = (line) => {
+        const end = line.values.findLastIndex(value => value !== undefined);
+        const share = coreShare(line.rows?.[end]);
+
+        return share === undefined
+            ? ''
+            : ` (${ofCore(share)} of one core at ${all[end].toLocaleString('en-US')} names)`;
+    };
     const most = /** @type {number} */ (all.at(-1)).toLocaleString('en-US');
+    const above100 = shares.some(share => share > 100) ? '; above 100%, more than one core' : '';
     const left = [
+        ...shares.length ? [`%: CPU time ${coreOf(compare.machines.names)}${above100}.`] : [],
         ...stopped.length ? [`Not run at ${most} names (too many connections): ${stopped.join(', ')}.`] : [],
         ...disqualified.length ? [`Disqualified: ${disqualified.join(', ')}.`] : [],
     ];
@@ -1576,7 +1654,8 @@ function namesPlot() {
         subtitle: `${pg}, ${jobsTrip}, no jobs; the worker, the producer and the database.`,
         alt: `Instructions per second while idle with ${all.map(count => count.toLocaleString('en-US')).join(', ')} names: ${
             lines.map(line => `${line.track.name} ${line.values.map(value => (value === undefined ? '—' : fixed(value)))
-                .join(' → ')} M`).join(', ')}. ${left.join(' ')}`.trim(),
+                .join(' → ')} M${coreAtEnd(line)}`).join(', ')}. ${
+            left.join(' ')}`.trim(),
         xs: all.map(count => count.toLocaleString('en-US')), xTitle: 'Names (a log scale on both axes)',
         unit: 'M instr./s', log: true, lines, note: left.join(' '),
     });
@@ -2025,7 +2104,9 @@ function idleText() {
         ))
         .map(({ track, parts }) => `${track.name} (${fixed(sum(parts))} M)`);
     const [sqlaneWorker, sqlaneProducer, sqlaneDb] = /** @type {Bar} */ (barsBy(idleChart).get('sqlane/postgres')).parts;
-    let text = `sqlane's worker, producer and database use ${fixed(sqlane)} M instructions per second together (worker `
+    const sqlaneShare = coreShare(runOf(/** @type {Track} */ (TRACKS.find(track => track.id === 'sqlane')), 'idle'));
+    let text = `sqlane's worker, producer and database use ${fixed(sqlane)} M instructions per second together${
+        sqlaneShare === undefined ? '' : `, ${ofCore(sqlaneShare)} of one core`} (worker `
         + `${fixed(sqlaneWorker)} M, producer ${fixed(sqlaneProducer)} M, database ${fixed(sqlaneDb)} M); the other `
         + 'libraries\' '
         + `${range(above.map(fixed), ' M')} (${range(above.map(value => times(value / sqlane)))}×)`;
@@ -2677,7 +2758,10 @@ function idleCell(row) {
 
     const perSecond = sum(['worker', 'producer', 'db'].map(role => instructionsOf(row[role]) ?? 0)) / row.seconds / 1e6;
 
-    return `${fixed(perSecond)} M/s, ${(row.workerConnections ?? 0) + (row.producerConnections ?? 0)}`;
+    const share = coreShare(row);
+
+    return `${fixed(perSecond)} M/s${share === undefined ? '' : ` (${ofCore(share)})`}, `
+        + `${(row.workerConnections ?? 0) + (row.producerConnections ?? 0)}`;
 }
 
 /**
@@ -2704,8 +2788,10 @@ function namesSweep() {
 
     return [
         body,
-        wrap('Each cell: the CPU instructions per second of the worker, the producer and the database, and the '
-            + 'connections of the worker and the producer.'),
+        wrap(`Each cell: the CPU instructions per second of the worker, the producer and the database, ${
+            TRACKS.some(track => all.some(names => coreShare(runOf(track, 'idle', { names })) !== undefined))
+                ? `their CPU time in % ${coreOf(compare.machines.names)}, `
+                : ''}and the connections of the worker and the producer.`),
         ...skipped.length
             ? [wrap(`Not run at ${Math.max(...all).toLocaleString('en-US')} names: ${skipped.join('; ')}.`)]
             : [],
@@ -3084,17 +3170,31 @@ function conditions() {
     const runDays = daysOf();
     // sqlane: the checkout of the run, which the date names; its package.json version is the last release, not the code
     const versions = LIBS.map(({ id, name, versionName }) => (id === 'sqlane'
-        ? `sqlane (measured on ${daysOf(dates.libraries?.sqlane).join(' and ')})`
+        ? `sqlane (measured on ${and(daysOf(dates.libraries?.sqlane))})`
         : `${versionName ?? name} ${versionOf(id)}`));
     // `bench:vs-other-libs --libs`: the rows of these libraries come from a run of their own
-    const ownRuns = Object.entries(dates.libraries ?? {}).map(([id, own]) => {
-        const later = Object.entries(own).every(([part, at]) => !dates[part] || at > dates[part]);
-        const ownDays = daysOf(own);
-        const when = ownDays.join(', ') === runDays.join(', ') ? 'the same day' : `on ${ownDays.join(' and ')}`;
-        const run = later ? 'a later run' : 'another run';
+    /** The parts that the conditions date, and what their rows are */
+    const DATED = { perf: 'jobs', throughput: 'throughput', cron: 'schedules' };
+    const ownRuns = Object.entries(dates.libraries ?? {}).flatMap(([id, own]) => {
+        // Only the dated parts that it ran on its own: its other rows come from the run of all
+        const parts = Object.keys(DATED).filter(part => own[part] && (part !== 'throughput' || throughputRows.length));
 
-        return `**${LIBS.find(lib => lib.id === id)?.name ?? id}'s rows** come from ${run} than those of the other `
-            + `libraries, ${when}, on the same machine, with the same procedure.`;
+        if (!parts.length) {
+            return [];
+        }
+
+        const later = parts.every(part => !dates[part] || own[part] > dates[part]);
+        const ownDays = [...new Set(parts.map(part => day(own[part])))];
+        const mainDays = [...new Set(parts.map(part => day(dates[part])))];
+        const when = ownDays.join(', ') === mainDays.join(', ') ? 'the same day' : `on ${and(ownDays)}`;
+        const run = later ? 'a later run' : 'another run';
+        const name = LIBS.find(lib => lib.id === id)?.name ?? id;
+        const rows = parts.length === Object.keys(DATED).length
+            ? `**${name}'s rows**`
+            : `**${name}'s ${and(parts.map(part => DATED[/** @type {keyof typeof DATED} */ (part)]))} rows**`;
+
+        return [`${rows} come from ${run} than those of the other libraries, ${when}, on the same machine, with the `
+            + 'same procedure.'];
     });
     const parallel = [...new Set([machines.perf.parallel, machines.cron.parallel])];
     const latency = perf.latency
@@ -3105,7 +3205,7 @@ function conditions() {
         ? 'user and kernel instructions'
         : 'user-space instructions only (the kernel is not counted)';
     const items = [
-        `**Measured** on ${runDays.join(' and ')}, on ${article(machine)} ${machine}. The databases and the `
+        `**Measured** on ${and(runDays)}, on ${article(machine)} ${machine}. The databases and the `
         + 'libraries run in one container ([linux.dockerfile](../bench/compare/linux.dockerfile)): '
         + `Debian ${container.debian}, Node.js ${compare.node.replace(/^v/u, '')}, PostgreSQL ${container.postgres} `
         + `and Redis ${container.redis}.`,
@@ -3232,6 +3332,14 @@ function readme() {
     const cpu = totals(cpuChart);
     const statements = totals(statementsChart);
     const idle = totals(idleChart);
+    const idleShares = TRACKS.map(track => ({ track, share: coreShare(runOf(track, 'idle')) }));
+    const sqlaneIdleShare = idleShares.find(({ track }) => track.id === 'sqlane')?.share;
+    // The bars of the M/s range: each needs its share, or the % range would cover fewer libraries
+    const ranged = idleChart.bars.filter(({ track, parts }) => track.id !== 'sqlane' && parts.length);
+    const otherIdleShares = ranged.map(({ track }) => idleShares.find(entry => entry.track === track)?.share);
+    const idleCore = sqlaneIdleShare !== undefined && otherIdleShares.length > 0
+        && otherIdleShares.every(share => share !== undefined);
+    const idleRange = idleCore ? spanOf(/** @type {number[]} */ (otherIdleShares), n => ofCore(n).slice(0, -1)) : '';
     const p50s = otherSteady.map(row => row.latencyP50Ms);
     const p99s = otherSteady.map(row => row.latencyP99Ms);
     const rows = [
@@ -3239,8 +3347,8 @@ function readme() {
         ['SQL statements per job ¹', `**${statements.sqlane.toFixed(1)}**`, spanOf(statements.others, n => n.toFixed(1))],
         [
             `Idle CPU, all processes, 1000 names${disqualifiedIdle().length ? ' ²' : ''}`,
-            `**${fixed(idle.sqlane)} M/s**`,
-            `${spanOf(withRedis(idle), fixed)} M/s`,
+            `**${fixed(idle.sqlane)} M/s${idleCore ? ` · ${ofCore(/** @type {number} */ (sqlaneIdleShare))}` : ''}**`,
+            `${spanOf(withRedis(idle), fixed)} M/s${idleCore ? ` · ${idleRange}%` : ''}`,
         ],
         [
             'Enqueue to handler start, p50 / p99',
@@ -3249,7 +3357,8 @@ function readme() {
         ],
     ];
     const notes = [
-        `${pg}, ${jobsTrip}, empty handlers. Lower is better${throughputChart ? ', except jobs per second' : ''}.`,
+        `${pg}, ${jobsTrip}, empty handlers.${idleCore ? ` %: CPU time ${coreOf(compare.machines.perf)}.` : ''} `
+        + `Lower is better${throughputChart ? ', except jobs per second' : ''}.`,
         '¹ The queues on PostgreSQL. BullMQ on Redis runs Redis commands, not SQL.',
     ];
     const out = disqualifiedIdle();

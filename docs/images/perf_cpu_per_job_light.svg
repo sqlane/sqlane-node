@@ -22,48 +22,48 @@
 <text x="0" y="458" font-size="13" fill="#59636e">*: enqueue after the COMMIT, not in the caller's transaction.</text>
 <text x="166" y="113" font-size="14" fill="#1f2328" text-anchor="end" font-weight="600">sqlane</text>
 <rect x="174" y="99" width="9.0" height="18" fill="#405e7f"/>
-<rect x="185.03608394333332" y="99" width="9.9" height="18" fill="#eb6834"/>
-<path d="M196.91917973777777,99H220.3A4,4 0 0 1 224.3,103V113A4,4 0 0 1 220.3,117H196.91917973777777Z" fill="#1baf7a"/>
-<text x="230.3" y="113" font-size="14" fill="#1f2328" font-weight="600">3.3 M</text>
+<rect x="185.01763867166667" y="99" width="9.9" height="18" fill="#eb6834"/>
+<path d="M196.89533839777778,99H220.0A4,4 0 0 1 224.0,103V113A4,4 0 0 1 220.0,117H196.89533839777778Z" fill="#1baf7a"/>
+<text x="230.0" y="113" font-size="14" fill="#1f2328" font-weight="600">3.3 M</text>
 <text x="166" y="149" font-size="14" fill="#1f2328" text-anchor="end">BullMQ (Redis)*</text>
 <rect x="174" y="135" width="22.6" height="18" fill="#405e7f"/>
-<rect x="198.6065930611111" y="135" width="10.0" height="18" fill="#eb6834"/>
-<path d="M210.57947546333332,135H230.3A4,4 0 0 1 234.3,139V149A4,4 0 0 1 230.3,153H210.57947546333332Z" fill="#1baf7a"/>
-<text x="240.3" y="149" font-size="14" fill="#1f2328">3.9 M</text>
+<rect x="198.5985114361111" y="135" width="8.9" height="18" fill="#eb6834"/>
+<path d="M209.49616038555553,135H229.2A4,4 0 0 1 233.2,139V149A4,4 0 0 1 229.2,153H209.49616038555553Z" fill="#1baf7a"/>
+<text x="239.2" y="149" font-size="14" fill="#1f2328">3.9 M</text>
 <text x="166" y="185" font-size="14" fill="#1f2328" text-anchor="end">BullMQ (PostgreSQL)*</text>
-<rect x="174" y="171" width="24.5" height="18" fill="#405e7f"/>
-<rect x="200.52138062777777" y="171" width="7.5" height="18" fill="#eb6834"/>
-<path d="M210.0333446161111,171H314.3A4,4 0 0 1 318.3,175V185A4,4 0 0 1 314.3,189H210.0333446161111Z" fill="#1baf7a"/>
-<text x="324.3" y="185" font-size="14" fill="#1f2328">9.4 M</text>
+<rect x="174" y="171" width="24.7" height="18" fill="#405e7f"/>
+<rect x="200.69829754777777" y="171" width="7.5" height="18" fill="#eb6834"/>
+<path d="M210.2018693088889,171H314.7A4,4 0 0 1 318.7,175V185A4,4 0 0 1 314.7,189H210.2018693088889Z" fill="#1baf7a"/>
+<text x="324.7" y="185" font-size="14" fill="#1f2328">9.4 M</text>
 <text x="166" y="221" font-size="14" fill="#1f2328" text-anchor="end">pg-boss</text>
-<rect x="174" y="207" width="75.8" height="18" fill="#405e7f"/>
-<rect x="251.78962607777777" y="207" width="11.0" height="18" fill="#eb6834"/>
-<path d="M264.7590617311111,207H619.5A4,4 0 0 1 623.5,211V221A4,4 0 0 1 619.5,225H264.7590617311111Z" fill="#1baf7a"/>
-<text x="629.5" y="221" font-size="14" fill="#1f2328">29.3 M</text>
+<rect x="174" y="207" width="76.4" height="18" fill="#405e7f"/>
+<rect x="252.39839457555556" y="207" width="10.9" height="18" fill="#eb6834"/>
+<path d="M265.3096428611111,207H621.4A4,4 0 0 1 625.4,211V221A4,4 0 0 1 621.4,225H265.3096428611111Z" fill="#1baf7a"/>
+<text x="631.4" y="221" font-size="14" fill="#1f2328">29.4 M</text>
 <text x="166" y="257" font-size="14" fill="#1f2328" text-anchor="end">Graphile Worker</text>
-<rect x="174" y="243" width="76.0" height="18" fill="#405e7f"/>
-<rect x="251.9881686711111" y="243" width="7.0" height="18" fill="#eb6834"/>
-<path d="M261.015860325,243H314.7A4,4 0 0 1 318.7,247V257A4,4 0 0 1 314.7,261H261.015860325Z" fill="#1baf7a"/>
-<text x="324.7" y="257" font-size="14" fill="#1f2328">9.4 M</text>
+<rect x="174" y="243" width="75.8" height="18" fill="#405e7f"/>
+<rect x="251.7553224083333" y="243" width="7.1" height="18" fill="#eb6834"/>
+<path d="M260.85265006333333,243H314.6A4,4 0 0 1 318.6,247V257A4,4 0 0 1 314.6,261H260.85265006333333Z" fill="#1baf7a"/>
+<text x="324.6" y="257" font-size="14" fill="#1f2328">9.4 M</text>
 <text x="166" y="293" font-size="14" fill="#1f2328" text-anchor="end">Boring Node Queue</text>
-<rect x="174" y="279" width="132.1" height="18" fill="#405e7f"/>
-<rect x="308.1072593661111" y="279" width="20.4" height="18" fill="#eb6834"/>
-<path d="M330.46429402111113,279H403.4A4,4 0 0 1 407.4,283V293A4,4 0 0 1 403.4,297H330.46429402111113Z" fill="#1baf7a"/>
-<text x="413.4" y="293" font-size="14" fill="#1f2328">15.2 M</text>
+<rect x="174" y="279" width="130.6" height="18" fill="#405e7f"/>
+<rect x="306.57245525944444" y="279" width="20.4" height="18" fill="#eb6834"/>
+<path d="M329.0008245166667,279H401.8A4,4 0 0 1 405.8,283V293A4,4 0 0 1 401.8,297H329.0008245166667Z" fill="#1baf7a"/>
+<text x="411.8" y="293" font-size="14" fill="#1f2328">15.1 M</text>
 <text x="166" y="329" font-size="14" fill="#1f2328" text-anchor="end">River</text>
 <rect x="174" y="315" width="26.6" height="18" fill="#405e7f"/>
-<rect x="202.60219902277777" y="315" width="18.8" height="18" fill="#eb6834"/>
-<path d="M223.38434030277776,315H371.1A4,4 0 0 1 375.1,319V329A4,4 0 0 1 371.1,333H223.38434030277776Z" fill="#1baf7a"/>
-<text x="381.1" y="329" font-size="14" fill="#1f2328">13.1 M</text>
+<rect x="202.5993382061111" y="315" width="18.7" height="18" fill="#eb6834"/>
+<path d="M223.3134787211111,315H371.8A4,4 0 0 1 375.8,319V329A4,4 0 0 1 371.8,333H223.3134787211111Z" fill="#1baf7a"/>
+<text x="381.8" y="329" font-size="14" fill="#1f2328">13.2 M</text>
 <text x="166" y="365" font-size="14" fill="#1f2328" text-anchor="end">Sidequest*</text>
-<rect x="174" y="351" width="110.2" height="18" fill="#405e7f"/>
-<rect x="286.18124011323897" y="351" width="33.7" height="18" fill="#eb6834"/>
-<path d="M321.8688887194005,351H417.8A4,4 0 0 1 421.8,355V365A4,4 0 0 1 417.8,369H321.8688887194005Z" fill="#1baf7a"/>
-<text x="427.8" y="365" font-size="14" fill="#1f2328">16.2 M</text>
+<rect x="174" y="351" width="110.6" height="18" fill="#405e7f"/>
+<rect x="286.61222668444447" y="351" width="33.7" height="18" fill="#eb6834"/>
+<path d="M322.35283305055555,351H418.0A4,4 0 0 1 422.0,355V365A4,4 0 0 1 418.0,369H322.35283305055555Z" fill="#1baf7a"/>
+<text x="428.0" y="365" font-size="14" fill="#1f2328">16.2 M</text>
 <text x="166" y="401" font-size="14" fill="#1f2328" text-anchor="end">Izi Queue</text>
 <rect x="174" y="387" width="16.1" height="18" fill="#405e7f"/>
-<rect x="192.10898576611112" y="387" width="14.7" height="18" fill="#eb6834"/>
-<path d="M208.829250635,387H257.7A4,4 0 0 1 261.7,391V401A4,4 0 0 1 257.7,405H208.829250635Z" fill="#1baf7a"/>
-<text x="267.7" y="401" font-size="14" fill="#1f2328">5.7 M</text>
+<rect x="192.14357255277778" y="387" width="14.7" height="18" fill="#eb6834"/>
+<path d="M208.88616720166667,387H257.6A4,4 0 0 1 261.6,391V401A4,4 0 0 1 257.6,405H208.88616720166667Z" fill="#1baf7a"/>
+<text x="267.6" y="401" font-size="14" fill="#1f2328">5.7 M</text>
 </g>
 </svg>
