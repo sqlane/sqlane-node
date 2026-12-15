@@ -385,10 +385,7 @@
             "businessStatements": 0,
             "queueStatements": 527,
             "connections": 9,
-            "slots": [
-                "2026-12-08T20:28:00.000Z",
-                "2026-12-08T20:29:00.000Z"
-            ],
+            "slots": ["2026-12-08T20:28:00.000Z", "2026-12-08T20:29:00.000Z"],
             "expected": 2000,
             "decided": 2000,
             "duplicates": 0,
@@ -422,10 +419,7 @@
                     "lagP99Ms": 486,
                     "lagMaxMs": 493,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T20:28:00.000Z",
-                        "2026-12-08T20:29:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T20:28:00.000Z", "2026-12-08T20:29:00.000Z"],
                     "worker": 1314288497,
                     "db": 2017308965,
                     "cpuSeconds": 0.94
@@ -443,10 +437,7 @@
                     "lagP99Ms": 604,
                     "lagMaxMs": 606,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T20:31:00.000Z",
-                        "2026-12-08T20:32:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T20:31:00.000Z", "2026-12-08T20:32:00.000Z"],
                     "worker": 1167885198,
                     "db": 1984301462,
                     "cpuSeconds": 0.9
@@ -464,10 +455,7 @@
                     "lagP99Ms": 560,
                     "lagMaxMs": 573,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T20:34:00.000Z",
-                        "2026-12-08T20:35:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T20:34:00.000Z", "2026-12-08T20:35:00.000Z"],
                     "worker": 1146179733,
                     "db": 1998181080,
                     "cpuSeconds": 0.91
@@ -487,10 +475,7 @@
             "businessStatements": 0,
             "queueStatements": 4904,
             "connections": 18,
-            "slots": [
-                "2026-12-08T16:49:00.000Z",
-                "2026-12-08T16:50:00.000Z"
-            ],
+            "slots": ["2026-12-08T16:49:00.000Z", "2026-12-08T16:50:00.000Z"],
             "expected": 2000,
             "decided": 2000,
             "duplicates": 0,
@@ -526,10 +511,7 @@
                     "lagP99Ms": 32659,
                     "lagMaxMs": 32667,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:49:00.000Z",
-                        "2026-12-08T16:50:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:49:00.000Z", "2026-12-08T16:50:00.000Z"],
                     "worker": 2610606017,
                     "db": 6964977056,
                     "cpuSeconds": 2.75
@@ -548,10 +530,7 @@
                     "lagP99Ms": 20000,
                     "lagMaxMs": 20007,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:52:00.000Z",
-                        "2026-12-08T16:53:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:52:00.000Z", "2026-12-08T16:53:00.000Z"],
                     "worker": 2407533429,
                     "db": 6645387757,
                     "cpuSeconds": 2.5600000000000005
@@ -570,10 +549,7 @@
                     "lagP99Ms": 20116,
                     "lagMaxMs": 20125,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:55:00.000Z",
-                        "2026-12-08T16:56:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:55:00.000Z", "2026-12-08T16:56:00.000Z"],
                     "worker": 2766962539,
                     "db": 8282884589,
                     "cpuSeconds": 3.2900000000000005
@@ -593,10 +569,7 @@
             "businessStatements": 0,
             "queueStatements": 2291,
             "connections": 15,
-            "slots": [
-                "2026-12-08T16:49:00.000Z",
-                "2026-12-08T16:50:00.000Z"
-            ],
+            "slots": ["2026-12-08T16:49:00.000Z", "2026-12-08T16:50:00.000Z"],
             "expected": 2000,
             "decided": 2000,
             "duplicates": 0,
@@ -630,10 +603,7 @@
                     "lagP99Ms": 1260,
                     "lagMaxMs": 1265,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:49:00.000Z",
-                        "2026-12-08T16:50:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:49:00.000Z", "2026-12-08T16:50:00.000Z"],
                     "worker": 1042933070,
                     "db": 7332478422,
                     "cpuSeconds": 1.9500000000000004
@@ -651,10 +621,7 @@
                     "lagP99Ms": 1259,
                     "lagMaxMs": 1264,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:52:00.000Z",
-                        "2026-12-08T16:53:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:52:00.000Z", "2026-12-08T16:53:00.000Z"],
                     "worker": 1155012839,
                     "db": 7283425294,
                     "cpuSeconds": 2.0400000000000005
@@ -672,10 +639,7 @@
                     "lagP99Ms": 1253,
                     "lagMaxMs": 1257,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:55:00.000Z",
-                        "2026-12-08T16:56:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:55:00.000Z", "2026-12-08T16:56:00.000Z"],
                     "worker": 1168320403,
                     "db": 7277740462,
                     "cpuSeconds": 2.0400000000000005
@@ -695,10 +659,7 @@
             "businessStatements": 0,
             "queueStatements": 439,
             "connections": 13,
-            "slots": [
-                "2026-12-08T16:49:00.000Z",
-                "2026-12-08T16:50:00.000Z"
-            ],
+            "slots": ["2026-12-08T16:49:00.000Z", "2026-12-08T16:50:00.000Z"],
             "expected": 2000,
             "decided": 2000,
             "duplicates": 0,
@@ -732,10 +693,7 @@
                     "lagP99Ms": 1027,
                     "lagMaxMs": 1035,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:49:00.000Z",
-                        "2026-12-08T16:50:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:49:00.000Z", "2026-12-08T16:50:00.000Z"],
                     "worker": 2870678563,
                     "db": 2354129886,
                     "cpuSeconds": 1.3199999999999998
@@ -753,10 +711,7 @@
                     "lagP99Ms": 1091,
                     "lagMaxMs": 1094,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:52:00.000Z",
-                        "2026-12-08T16:53:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:52:00.000Z", "2026-12-08T16:53:00.000Z"],
                     "worker": 3107626306,
                     "db": 2417830153,
                     "cpuSeconds": 1.4
@@ -774,10 +729,7 @@
                     "lagP99Ms": 1054,
                     "lagMaxMs": 1057,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:55:00.000Z",
-                        "2026-12-08T16:56:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:55:00.000Z", "2026-12-08T16:56:00.000Z"],
                     "worker": 3132354549,
                     "db": 2454868709,
                     "cpuSeconds": 1.42
@@ -826,10 +778,7 @@
                 "hmget": 3040,
                 "zrevrangebyscore": 1000
             },
-            "slots": [
-                "2026-12-08T16:49:00.000Z",
-                "2026-12-08T16:50:00.000Z"
-            ],
+            "slots": ["2026-12-08T16:49:00.000Z", "2026-12-08T16:50:00.000Z"],
             "expected": 2000,
             "decided": 2000,
             "duplicates": 0,
@@ -860,10 +809,7 @@
                     "lagP99Ms": 788,
                     "lagMaxMs": 797,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:49:00.000Z",
-                        "2026-12-08T16:50:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:49:00.000Z", "2026-12-08T16:50:00.000Z"],
                     "worker": 1928250201,
                     "db": 1047841002,
                     "cpuSeconds": 0.9999999999999999
@@ -878,10 +824,7 @@
                     "lagP99Ms": 931,
                     "lagMaxMs": 945,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:52:00.000Z",
-                        "2026-12-08T16:53:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:52:00.000Z", "2026-12-08T16:53:00.000Z"],
                     "worker": 2284109792,
                     "db": 1051541789,
                     "cpuSeconds": 1.1300000000000001
@@ -896,10 +839,7 @@
                     "lagP99Ms": 782,
                     "lagMaxMs": 793,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:55:00.000Z",
-                        "2026-12-08T16:56:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:55:00.000Z", "2026-12-08T16:56:00.000Z"],
                     "worker": 2287793048,
                     "db": 1052735267,
                     "cpuSeconds": 1.2
@@ -919,10 +859,7 @@
             "businessStatements": 0,
             "queueStatements": 2064,
             "connections": 21,
-            "slots": [
-                "2026-12-08T16:49:00.000Z",
-                "2026-12-08T16:50:00.000Z"
-            ],
+            "slots": ["2026-12-08T16:49:00.000Z", "2026-12-08T16:50:00.000Z"],
             "expected": 2000,
             "decided": 2000,
             "duplicates": 0,
@@ -956,10 +893,7 @@
                     "lagP99Ms": 1017,
                     "lagMaxMs": 1028,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:49:00.000Z",
-                        "2026-12-08T16:50:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:49:00.000Z", "2026-12-08T16:50:00.000Z"],
                     "worker": 1618330151,
                     "db": 5782740226,
                     "cpuSeconds": 2.9300000000000006
@@ -977,10 +911,7 @@
                     "lagP99Ms": 1059,
                     "lagMaxMs": 1073,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:52:00.000Z",
-                        "2026-12-08T16:53:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:52:00.000Z", "2026-12-08T16:53:00.000Z"],
                     "worker": 1562317758,
                     "db": 4371811392,
                     "cpuSeconds": 2.6700000000000004
@@ -998,10 +929,7 @@
                     "lagP99Ms": 1014,
                     "lagMaxMs": 1027,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:55:00.000Z",
-                        "2026-12-08T16:56:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:55:00.000Z", "2026-12-08T16:56:00.000Z"],
                     "worker": 1533159792,
                     "db": 4383831371,
                     "cpuSeconds": 2.6700000000000004
@@ -1021,10 +949,7 @@
             "businessStatements": 0,
             "queueStatements": 13262,
             "connections": 30,
-            "slots": [
-                "2026-12-08T16:49:00.000Z",
-                "2026-12-08T16:50:00.000Z"
-            ],
+            "slots": ["2026-12-08T16:49:00.000Z", "2026-12-08T16:50:00.000Z"],
             "expected": 2000,
             "decided": 2000,
             "duplicates": 0,
@@ -1058,10 +983,7 @@
                     "lagP99Ms": 1934,
                     "lagMaxMs": 1949,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:49:00.000Z",
-                        "2026-12-08T16:50:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:49:00.000Z", "2026-12-08T16:50:00.000Z"],
                     "worker": 10686379813,
                     "db": 14589829855,
                     "cpuSeconds": 6.639999999999999
@@ -1079,10 +1001,7 @@
                     "lagP99Ms": 2056,
                     "lagMaxMs": 2070,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:52:00.000Z",
-                        "2026-12-08T16:53:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:52:00.000Z", "2026-12-08T16:53:00.000Z"],
                     "worker": 10554971341,
                     "db": 13194857783,
                     "cpuSeconds": 6.4799999999999995
@@ -1100,10 +1019,7 @@
                     "lagP99Ms": 1945,
                     "lagMaxMs": 1959,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:55:00.000Z",
-                        "2026-12-08T16:56:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:55:00.000Z", "2026-12-08T16:56:00.000Z"],
                     "worker": 10539373570,
                     "db": 12729204648,
                     "cpuSeconds": 6.379999999999999
@@ -1123,10 +1039,7 @@
             "businessStatements": 0,
             "queueStatements": 18454,
             "connections": 10,
-            "slots": [
-                "2026-12-08T16:49:00.000Z",
-                "2026-12-08T16:50:00.000Z"
-            ],
+            "slots": ["2026-12-08T16:49:00.000Z", "2026-12-08T16:50:00.000Z"],
             "expected": 2000,
             "decided": 2000,
             "duplicates": 0,
@@ -1160,10 +1073,7 @@
                     "lagP99Ms": 7851,
                     "lagMaxMs": 7930,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:49:00.000Z",
-                        "2026-12-08T16:50:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:49:00.000Z", "2026-12-08T16:50:00.000Z"],
                     "worker": 6932565302,
                     "db": 6669032928,
                     "cpuSeconds": 5.359999999999999
@@ -1181,10 +1091,7 @@
                     "lagP99Ms": 7872,
                     "lagMaxMs": 7946,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:52:00.000Z",
-                        "2026-12-08T16:53:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:52:00.000Z", "2026-12-08T16:53:00.000Z"],
                     "worker": 7164662956,
                     "db": 6670276867,
                     "cpuSeconds": 5.48
@@ -1202,10 +1109,7 @@
                     "lagP99Ms": 7871,
                     "lagMaxMs": 7954,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-08T16:55:00.000Z",
-                        "2026-12-08T16:56:00.000Z"
-                    ],
+                    "slots": ["2026-12-08T16:55:00.000Z", "2026-12-08T16:56:00.000Z"],
                     "worker": 7083421138,
                     "db": 6699213404,
                     "cpuSeconds": 5.41
@@ -2060,10 +1964,7 @@
             "businessStatements": 0,
             "queueStatements": 43279,
             "connections": 15,
-            "slots": [
-                "2026-12-14T13:34:00.000Z",
-                "2026-12-14T13:35:00.000Z"
-            ],
+            "slots": ["2026-12-14T13:34:00.000Z", "2026-12-14T13:35:00.000Z"],
             "expected": 2000,
             "decided": 2000,
             "duplicates": 0,
@@ -2097,10 +1998,7 @@
                     "lagP99Ms": 8208,
                     "lagMaxMs": 8417,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-14T13:34:00.000Z",
-                        "2026-12-14T13:35:00.000Z"
-                    ],
+                    "slots": ["2026-12-14T13:34:00.000Z", "2026-12-14T13:35:00.000Z"],
                     "worker": 7379347029,
                     "db": 13409183899,
                     "cpuSeconds": 5.8100000000000005
@@ -2118,10 +2016,7 @@
                     "lagP99Ms": 8385,
                     "lagMaxMs": 8536,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-14T13:37:00.000Z",
-                        "2026-12-14T13:38:00.000Z"
-                    ],
+                    "slots": ["2026-12-14T13:37:00.000Z", "2026-12-14T13:38:00.000Z"],
                     "worker": 6949164728,
                     "db": 13331221517,
                     "cpuSeconds": 5.640000000000001
@@ -2139,10 +2034,7 @@
                     "lagP99Ms": 8434,
                     "lagMaxMs": 8596,
                     "duplicates": 0,
-                    "slots": [
-                        "2026-12-14T13:40:00.000Z",
-                        "2026-12-14T13:41:00.000Z"
-                    ],
+                    "slots": ["2026-12-14T13:40:00.000Z", "2026-12-14T13:41:00.000Z"],
                     "worker": 6966197945,
                     "db": 13463867815,
                     "cpuSeconds": 5.66
@@ -13114,9 +13006,7 @@
             "seconds": 60.394,
             "concurrency": 100,
             "nameConcurrency": 4,
-            "limits": [
-                "one queue, a group per job name: `localGroupConcurrency: 4`, `localConcurrency: 100`"
-            ],
+            "limits": ["one queue, a group per job name: `localGroupConcurrency: 4`, `localConcurrency: 100`"],
             "completed": 0,
             "latencyP50Ms": null,
             "latencyP99Ms": null,
@@ -13346,9 +13236,7 @@
             "seconds": 60.424,
             "concurrency": 100,
             "nameConcurrency": 4,
-            "limits": [
-                "a queue per kind, `maxWorkers: 4` each; no cap across the queues of a client: 4000 slots"
-            ],
+            "limits": ["a queue per kind, `maxWorkers: 4` each; no cap across the queues of a client: 4000 slots"],
             "completed": 0,
             "latencyP50Ms": null,
             "latencyP99Ms": null,
@@ -13845,9 +13733,7 @@
             "seconds": 60.385,
             "concurrency": 100,
             "nameConcurrency": 4,
-            "limits": [
-                "a queue per worker, limit 4 each; no cap across the queues: 4000 slots"
-            ],
+            "limits": ["a queue per worker, limit 4 each; no cap across the queues: 4000 slots"],
             "completed": 0,
             "latencyP50Ms": null,
             "latencyP99Ms": null,
@@ -17153,9 +17039,7 @@
             "seconds": 60.017,
             "concurrency": 100,
             "nameConcurrency": 4,
-            "limits": [
-                "one queue, a group per job name: `localGroupConcurrency: 4`, `localConcurrency: 100`"
-            ],
+            "limits": ["one queue, a group per job name: `localGroupConcurrency: 4`, `localConcurrency: 100`"],
             "completed": 0,
             "latencyP50Ms": null,
             "latencyP99Ms": null,
@@ -17293,9 +17177,7 @@
             "seconds": 60.009,
             "concurrency": 100,
             "nameConcurrency": 4,
-            "limits": [
-                "a queue per kind, `maxWorkers: 4` each; no cap across the queues of a client: 40 slots"
-            ],
+            "limits": ["a queue per kind, `maxWorkers: 4` each; no cap across the queues of a client: 40 slots"],
             "completed": 0,
             "latencyP50Ms": null,
             "latencyP99Ms": null,
@@ -17588,9 +17470,7 @@
             "seconds": 60.012,
             "concurrency": 100,
             "nameConcurrency": 4,
-            "limits": [
-                "a queue per worker, limit 4 each; no cap across the queues: 40 slots"
-            ],
+            "limits": ["a queue per worker, limit 4 each; no cap across the queues: 40 slots"],
             "completed": 0,
             "latencyP50Ms": null,
             "latencyP99Ms": null,
@@ -17725,9 +17605,7 @@
             "seconds": 60.027,
             "concurrency": 100,
             "nameConcurrency": 4,
-            "limits": [
-                "one queue, a group per job name: `localGroupConcurrency: 4`, `localConcurrency: 100`"
-            ],
+            "limits": ["one queue, a group per job name: `localGroupConcurrency: 4`, `localConcurrency: 100`"],
             "completed": 0,
             "latencyP50Ms": null,
             "latencyP99Ms": null,
@@ -17865,9 +17743,7 @@
             "seconds": 60.029,
             "concurrency": 100,
             "nameConcurrency": 4,
-            "limits": [
-                "a queue per kind, `maxWorkers: 4` each; no cap across the queues of a client: 400 slots"
-            ],
+            "limits": ["a queue per kind, `maxWorkers: 4` each; no cap across the queues of a client: 400 slots"],
             "completed": 0,
             "latencyP50Ms": null,
             "latencyP99Ms": null,
@@ -18160,9 +18036,7 @@
             "seconds": 60.039,
             "concurrency": 100,
             "nameConcurrency": 4,
-            "limits": [
-                "a queue per worker, limit 4 each; no cap across the queues: 400 slots"
-            ],
+            "limits": ["a queue per worker, limit 4 each; no cap across the queues: 400 slots"],
             "completed": 0,
             "latencyP50Ms": null,
             "latencyP99Ms": null,
@@ -18297,9 +18171,7 @@
             "seconds": 60.016,
             "concurrency": 100,
             "nameConcurrency": 4,
-            "limits": [
-                "one queue, a group per job name: `localGroupConcurrency: 4`, `localConcurrency: 100`"
-            ],
+            "limits": ["one queue, a group per job name: `localGroupConcurrency: 4`, `localConcurrency: 100`"],
             "completed": 0,
             "latencyP50Ms": null,
             "latencyP99Ms": null,
@@ -18367,9 +18239,7 @@
             "seconds": 60.02,
             "concurrency": 100,
             "nameConcurrency": 4,
-            "limits": [
-                "a queue per kind, `maxWorkers: 4` each; no cap across the queues of a client: 40000 slots"
-            ],
+            "limits": ["a queue per kind, `maxWorkers: 4` each; no cap across the queues of a client: 40000 slots"],
             "completed": 0,
             "latencyP50Ms": null,
             "latencyP99Ms": null,
@@ -18504,9 +18374,7 @@
             "seconds": 60.012,
             "concurrency": 100,
             "nameConcurrency": 4,
-            "limits": [
-                "a queue per worker, limit 4 each; no cap across the queues: 40000 slots"
-            ],
+            "limits": ["a queue per worker, limit 4 each; no cap across the queues: 40000 slots"],
             "completed": 0,
             "latencyP50Ms": null,
             "latencyP99Ms": null,
@@ -18728,9 +18596,7 @@
             "seconds": 30.034,
             "concurrency": 100,
             "nameConcurrency": 4,
-            "limits": [
-                "one queue, a group per job name: `localGroupConcurrency: 4`, `localConcurrency: 100`"
-            ],
+            "limits": ["one queue, a group per job name: `localGroupConcurrency: 4`, `localConcurrency: 100`"],
             "completed": 600,
             "latencyP50Ms": 5,
             "latencyP99Ms": 6,
@@ -18808,9 +18674,7 @@
             "nameConcurrency": 4,
             "burst": 10000,
             "burstWaitMs": 50,
-            "limits": [
-                "one queue, a group per job name: `localGroupConcurrency: 4`, `localConcurrency: 100`"
-            ],
+            "limits": ["one queue, a group per job name: `localGroupConcurrency: 4`, `localConcurrency: 100`"],
             "completed": 600,
             "burstCompleted": 596,
             "latencyP50Ms": 7,
@@ -19048,9 +18912,7 @@
             "seconds": 30.023,
             "concurrency": 100,
             "nameConcurrency": 4,
-            "limits": [
-                "a queue per kind, `maxWorkers: 4` each; no cap across the queues of a client: 4000 slots"
-            ],
+            "limits": ["a queue per kind, `maxWorkers: 4` each; no cap across the queues of a client: 4000 slots"],
             "completed": 600,
             "latencyP50Ms": 6,
             "latencyP99Ms": 7,
@@ -19128,9 +18990,7 @@
             "nameConcurrency": 4,
             "burst": 10000,
             "burstWaitMs": 50,
-            "limits": [
-                "a queue per kind, `maxWorkers: 4` each; no cap across the queues of a client: 4000 slots"
-            ],
+            "limits": ["a queue per kind, `maxWorkers: 4` each; no cap across the queues of a client: 4000 slots"],
             "completed": 600,
             "burstCompleted": 2185,
             "latencyP50Ms": 6,
@@ -19749,9 +19609,7 @@
             "seconds": 30.007,
             "concurrency": 100,
             "nameConcurrency": 4,
-            "limits": [
-                "a queue per worker, limit 4 each; no cap across the queues: 4000 slots"
-            ],
+            "limits": ["a queue per worker, limit 4 each; no cap across the queues: 4000 slots"],
             "completed": 600,
             "latencyP50Ms": 6,
             "latencyP99Ms": 11,
@@ -19829,9 +19687,7 @@
             "nameConcurrency": 4,
             "burst": 10000,
             "burstWaitMs": 50,
-            "limits": [
-                "a queue per worker, limit 4 each; no cap across the queues: 4000 slots"
-            ],
+            "limits": ["a queue per worker, limit 4 each; no cap across the queues: 4000 slots"],
             "completed": 600,
             "burstCompleted": 120,
             "latencyP50Ms": 6,
@@ -20978,11 +20834,7 @@
             },
             "kernelCounted": true,
             "repeats": 3,
-            "rates": [
-                50,
-                200,
-                800
-            ],
+            "rates": [50, 200, 800],
             "windowSeconds": 20,
             "warmupSeconds": 90,
             "analyzeLeadSeconds": 20,
@@ -21007,11 +20859,7 @@
             },
             "kernelCounted": true,
             "repeats": 1,
-            "counts": [
-                10,
-                100,
-                10000
-            ],
+            "counts": [10, 100, 10000],
             "burst": 10000,
             "burstWaitMs": 50,
             "windowSeconds": 30,
@@ -21069,12 +20917,7 @@
                 "qdisc": "qdisc netem 8034: root refcnt 2 limit 100000 delay 500us seed 6741609885542678761"
             },
             "kernelCounted": true,
-            "counts": [
-                1,
-                2,
-                4,
-                8
-            ],
+            "counts": [1, 2, 4, 8],
             "backlog": 300000,
             "windowSeconds": 10,
             "concurrency": 8,
