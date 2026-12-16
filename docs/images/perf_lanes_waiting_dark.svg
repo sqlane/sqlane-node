@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="752" height="496" viewBox="0 0 752 496" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="10,000 jobs waiting on each of 100 lanes">
+<title>10,000 jobs waiting on each of 100 lanes</title>
+<rect width="752" height="496" rx="6" fill="#21252b"/>
+<g transform="translate(16 16)">
+<text x="0" y="22" font-size="18" font-weight="600" fill="#f0f6fc">10,000 jobs waiting on each of 100 lanes</text>
+<text x="0" y="46" font-size="14" fill="#9198a1">PostgreSQL 17, 4 workers, 1,000 new jobs/s, the jobs waiting at the end of each 10 s, a log scale.</text>
+<text x="0" y="70" font-size="12" fill="#9198a1">jobs</text>
+<text x="40" y="94" font-size="13" fill="#f0f6fc" font-weight="600">sqlane</text>
+<text x="253.3" y="94" font-size="12" fill="#9198a1" text-anchor="end">empty at 4 min</text>
+<line x1="40" y1="182" x2="253.3" y2="182" stroke="#4b5263"/>
+<text x="34" y="186" font-size="11" fill="#9198a1" text-anchor="end">1</text>
+<line x1="40" y1="155.3" x2="253.3" y2="155.3" stroke="#343a45"/>
+<text x="34" y="159.3" font-size="11" fill="#9198a1" text-anchor="end">1k</text>
+<line x1="40" y1="128.7" x2="253.3" y2="128.7" stroke="#343a45"/>
+<text x="34" y="132.7" font-size="11" fill="#9198a1" text-anchor="end">1M</text>
+<line x1="40" y1="102" x2="253.3" y2="102" stroke="#343a45"/>
+<text x="34" y="106" font-size="11" fill="#9198a1" text-anchor="end">1000M</text>
+<text x="40" y="197" font-size="11" fill="#9198a1" text-anchor="start">0</text>
+<text x="144.7" y="197" font-size="11" fill="#9198a1" text-anchor="middle">2.5</text>
+<text x="249.3" y="197" font-size="11" fill="#9198a1" text-anchor="end">5 min</text>
+<polyline points="40,128.7 47,128.9 54,129.1 60.9,129.3 67.9,129.6 74.9,129.9 81.9,130.1 88.8,130.4 95.8,130.7 102.8,131 109.8,131.3 116.8,131.7 123.7,132.1 130.7,132.5 137.7,133 144.7,133.6 151.6,134.2 158.6,135 165.6,135.9 172.6,137.2 179.6,139.2 186.5,142.9 193.5,168.5 200.5,168.4 207.5,168.1 214.4,168.4 221.4,168.4 228.4,168.2 235.4,168.4 242.4,168.5 249.3,167.9" fill="none" stroke="#798ea5" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="249.3" cy="167.9" r="3" fill="#798ea5"/>
+<text x="273.3" y="94" font-size="13" fill="#f0f6fc">BullMQ (Redis)</text>
+<text x="486.7" y="94" font-size="12" fill="#9198a1" text-anchor="end">empty at 3 min</text>
+<line x1="273.3" y1="182" x2="486.7" y2="182" stroke="#4b5263"/>
+<line x1="273.3" y1="155.3" x2="486.7" y2="155.3" stroke="#343a45"/>
+<line x1="273.3" y1="128.7" x2="486.7" y2="128.7" stroke="#343a45"/>
+<line x1="273.3" y1="102" x2="486.7" y2="102" stroke="#343a45"/>
+<text x="273.3" y="197" font-size="11" fill="#9198a1" text-anchor="start">0</text>
+<text x="378" y="197" font-size="11" fill="#9198a1" text-anchor="middle">2.5</text>
+<text x="482.7" y="197" font-size="11" fill="#9198a1" text-anchor="end">5 min</text>
+<polyline points="273.3,128.7 280.3,128.9 287.3,129.2 294.3,129.5 301.2,129.9 308.2,130.2 315.2,130.7 322.2,131.1 329.2,131.6 336.1,132.3 343.1,133 350.1,133.9 357.1,135.1 364,136.8 371,139.9 378,168.7 385,168.3 392,168.3 398.9,168.2 405.9,168.3 412.9,168.3 419.9,168.4 426.8,168.3 433.8,168.4 440.8,168.3 447.8,168.5 454.8,168.2 461.7,168.3 468.7,168.5 475.7,168.4 482.7,167.6" fill="none" stroke="#7d8590" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="482.7" cy="167.6" r="3" fill="#7d8590"/>
+<text x="506.7" y="94" font-size="13" fill="#f0f6fc">BullMQ (PostgreSQL)</text>
+<text x="720" y="94" font-size="12" fill="#9198a1" text-anchor="end">empty at 3 min</text>
+<line x1="506.7" y1="182" x2="720" y2="182" stroke="#4b5263"/>
+<line x1="506.7" y1="155.3" x2="720" y2="155.3" stroke="#343a45"/>
+<line x1="506.7" y1="128.7" x2="720" y2="128.7" stroke="#343a45"/>
+<line x1="506.7" y1="102" x2="720" y2="102" stroke="#343a45"/>
+<text x="506.7" y="197" font-size="11" fill="#9198a1" text-anchor="start">0</text>
+<text x="611.3" y="197" font-size="11" fill="#9198a1" text-anchor="middle">2.5</text>
+<text x="716" y="197" font-size="11" fill="#9198a1" text-anchor="end">5 min</text>
+<polyline points="506.7,128.7 513.6,128.8 520.6,129.1 527.6,129.3 534.6,129.5 541.6,129.8 548.5,130 555.5,130.3 562.5,130.6 569.5,131 576.4,131.3 583.4,131.7 590.4,132.2 597.4,132.7 604.4,133.3 611.3,134 618.3,134.9 625.3,136 632.3,137.6 639.2,140.3 646.2,166.5 653.2,170.2 660.2,169.3 667.2,168.4 674.1,169.3 681.1,169.6 688.1,169.3 695.1,169.4 702,169.9 709,169.6 716,167.8" fill="none" stroke="#7d8590" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="716" cy="167.8" r="3" fill="#7d8590"/>
+<text x="40" y="222" font-size="13" fill="#f0f6fc">pg-boss</text>
+<text x="253.3" y="222" font-size="12" fill="#9198a1" text-anchor="end">1.207787M left</text>
+<line x1="40" y1="310" x2="253.3" y2="310" stroke="#4b5263"/>
+<text x="34" y="314" font-size="11" fill="#9198a1" text-anchor="end">1</text>
+<line x1="40" y1="283.3" x2="253.3" y2="283.3" stroke="#343a45"/>
+<text x="34" y="287.3" font-size="11" fill="#9198a1" text-anchor="end">1k</text>
+<line x1="40" y1="256.7" x2="253.3" y2="256.7" stroke="#343a45"/>
+<text x="34" y="260.7" font-size="11" fill="#9198a1" text-anchor="end">1M</text>
+<line x1="40" y1="230" x2="253.3" y2="230" stroke="#343a45"/>
+<text x="34" y="234" font-size="11" fill="#9198a1" text-anchor="end">1000M</text>
+<text x="40" y="325" font-size="11" fill="#9198a1" text-anchor="start">0</text>
+<text x="144.7" y="325" font-size="11" fill="#9198a1" text-anchor="middle">2.5</text>
+<text x="249.3" y="325" font-size="11" fill="#9198a1" text-anchor="end">5 min</text>
+<polyline points="40,256.7 47,256.6 54,256.6 60.9,256.6 67.9,256.5 74.9,256.5 81.9,256.5 88.8,256.5 95.8,256.4 102.8,256.4 109.8,256.4 116.8,256.4 123.7,256.3 130.7,256.3 137.7,256.3 144.7,256.3 151.6,256.2 158.6,256.2 165.6,256.2 172.6,256.2 179.6,256.2 186.5,256.1 193.5,256.1 200.5,256.1 207.5,256.1 214.4,256 221.4,256 228.4,256 235.4,256 242.4,256 249.3,255.9" fill="none" stroke="#7d8590" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="249.3" cy="255.9" r="3" fill="#7d8590"/>
+<text x="273.3" y="222" font-size="13" fill="#f0f6fc">Graphile Worker</text>
+<text x="486.7" y="222" font-size="12" fill="#9198a1" text-anchor="end">1.041851M left</text>
+<line x1="273.3" y1="310" x2="486.7" y2="310" stroke="#4b5263"/>
+<line x1="273.3" y1="283.3" x2="486.7" y2="283.3" stroke="#343a45"/>
+<line x1="273.3" y1="256.7" x2="486.7" y2="256.7" stroke="#343a45"/>
+<line x1="273.3" y1="230" x2="486.7" y2="230" stroke="#343a45"/>
+<text x="273.3" y="325" font-size="11" fill="#9198a1" text-anchor="start">0</text>
+<text x="378" y="325" font-size="11" fill="#9198a1" text-anchor="middle">2.5</text>
+<text x="482.7" y="325" font-size="11" fill="#9198a1" text-anchor="end">5 min</text>
+<polyline points="273.3,256.7 280.3,256.7 287.3,256.7 294.3,256.7 301.2,256.6 308.2,256.6 315.2,256.6 322.2,256.6 329.2,256.6 336.1,256.6 343.1,256.6 350.1,256.6 357.1,256.6 364,256.6 371,256.6 378,256.6 385,256.6 392,256.6 398.9,256.6 405.9,256.6 412.9,256.6 419.9,256.6 426.8,256.5 433.8,256.5 440.8,256.5 447.8,256.5 454.8,256.5 461.7,256.5 468.7,256.5 475.7,256.5 482.7,256.5" fill="none" stroke="#7d8590" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="482.7" cy="256.5" r="3" fill="#7d8590"/>
+<text x="506.7" y="222" font-size="13" fill="#f0f6fc">River</text>
+<text x="720" y="222" font-size="12" fill="#9198a1" text-anchor="end">569.337k left</text>
+<line x1="506.7" y1="310" x2="720" y2="310" stroke="#4b5263"/>
+<line x1="506.7" y1="283.3" x2="720" y2="283.3" stroke="#343a45"/>
+<line x1="506.7" y1="256.7" x2="720" y2="256.7" stroke="#343a45"/>
+<line x1="506.7" y1="230" x2="720" y2="230" stroke="#343a45"/>
+<text x="506.7" y="325" font-size="11" fill="#9198a1" text-anchor="start">0</text>
+<text x="611.3" y="325" font-size="11" fill="#9198a1" text-anchor="middle">2.5</text>
+<text x="716" y="325" font-size="11" fill="#9198a1" text-anchor="end">5 min</text>
+<polyline points="506.7,256.7 513.6,256.8 520.6,257 527.6,257.2 534.6,257.4 541.6,257.6 548.5,257.7 555.5,257.7 562.5,257.8 569.5,257.8 576.4,257.9 583.4,257.9 590.4,257.9 597.4,258 604.4,258 611.3,258.1 618.3,258.1 625.3,258.2 632.3,258.2 639.2,258.3 646.2,258.3 653.2,258.4 660.2,258.4 667.2,258.5 674.1,258.5 681.1,258.6 688.1,258.6 695.1,258.7 702,258.7 709,258.8 716,258.8" fill="none" stroke="#7d8590" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="716" cy="258.8" r="3" fill="#7d8590"/>
+<text x="40" y="350" font-size="13" fill="#f0f6fc">Sidequest</text>
+<text x="253.3" y="350" font-size="12" fill="#9198a1" text-anchor="end">1.084309M left</text>
+<line x1="40" y1="438" x2="253.3" y2="438" stroke="#4b5263"/>
+<text x="34" y="442" font-size="11" fill="#9198a1" text-anchor="end">1</text>
+<line x1="40" y1="411.3" x2="253.3" y2="411.3" stroke="#343a45"/>
+<text x="34" y="415.3" font-size="11" fill="#9198a1" text-anchor="end">1k</text>
+<line x1="40" y1="384.7" x2="253.3" y2="384.7" stroke="#343a45"/>
+<text x="34" y="388.7" font-size="11" fill="#9198a1" text-anchor="end">1M</text>
+<line x1="40" y1="358" x2="253.3" y2="358" stroke="#343a45"/>
+<text x="34" y="362" font-size="11" fill="#9198a1" text-anchor="end">1000M</text>
+<text x="40" y="453" font-size="11" fill="#9198a1" text-anchor="start">0</text>
+<text x="144.7" y="453" font-size="11" fill="#9198a1" text-anchor="middle">2.5</text>
+<text x="249.3" y="453" font-size="11" fill="#9198a1" text-anchor="end">5 min</text>
+<polyline points="40,384.7 47,384.7 54,384.6 60.9,384.6 67.9,384.6 74.9,384.6 81.9,384.6 88.8,384.6 95.8,384.6 102.8,384.6 109.8,384.6 116.8,384.6 123.7,384.6 130.7,384.5 137.7,384.5 144.7,384.5 151.6,384.5 158.6,384.5 165.6,384.5 172.6,384.5 179.6,384.5 186.5,384.5 193.5,384.4 200.5,384.4 207.5,384.4 214.4,384.4 221.4,384.4 228.4,384.4 235.4,384.4 242.4,384.4 249.3,384.4" fill="none" stroke="#7d8590" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="249.3" cy="384.4" r="3" fill="#7d8590"/>
+<text x="273.3" y="350" font-size="13" fill="#f0f6fc">Izi Queue</text>
+<text x="486.7" y="350" font-size="12" fill="#9198a1" text-anchor="end">808.032k left</text>
+<line x1="273.3" y1="438" x2="486.7" y2="438" stroke="#4b5263"/>
+<line x1="273.3" y1="411.3" x2="486.7" y2="411.3" stroke="#343a45"/>
+<line x1="273.3" y1="384.7" x2="486.7" y2="384.7" stroke="#343a45"/>
+<line x1="273.3" y1="358" x2="486.7" y2="358" stroke="#343a45"/>
+<text x="273.3" y="453" font-size="11" fill="#9198a1" text-anchor="start">0</text>
+<text x="378" y="453" font-size="11" fill="#9198a1" text-anchor="middle">2.5</text>
+<text x="482.7" y="453" font-size="11" fill="#9198a1" text-anchor="end">5 min</text>
+<polyline points="273.3,384.7 280.3,384.7 287.3,384.8 294.3,384.8 301.2,384.9 308.2,384.9 315.2,385 322.2,385 329.2,385.1 336.1,385.1 343.1,385.1 350.1,385.2 357.1,385.2 364,385.2 371,385.3 378,385.3 385,385.3 392,385.3 398.9,385.3 405.9,385.4 412.9,385.4 419.9,385.4 426.8,385.4 433.8,385.4 440.8,385.4 447.8,385.4 454.8,385.5 461.7,385.5 468.7,385.5 475.7,385.5 482.7,385.5" fill="none" stroke="#7d8590" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="482.7" cy="385.5" r="3" fill="#7d8590"/>
+</g>
+</svg>

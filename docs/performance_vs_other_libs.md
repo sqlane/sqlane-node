@@ -471,6 +471,38 @@ cores, 12 threads).
 
 <!-- /generated:workers -->
 
+## Throughput by lanes
+
+One backlog spread over 1, 10, 100 and 1000 lanes: whether a library's jobs per second hold as an application adds
+kinds of jobs, each run as a lane (a queue, a group, a task…) of its own. Each library alone on the machine.
+
+<!-- generated:sweep -->
+
+| Library              | 1 lane              | 10 lanes            | 100 lanes           | 1,000 lanes                     |
+| -------------------- | ------------------- | ------------------- | ------------------- | ------------------------------- |
+| sqlane               | 12,900/s / 22,900/s | 12,200/s / 27,400/s | 10,700/s / 25,200/s | 8,220/s / 22,100/s              |
+| BullMQ on Redis      | 18,700/s / 18,700/s | 18,600/s / 18,300/s | 17,800/s / 17,300/s | 18,800/s / 12,800/s             |
+| BullMQ on PostgreSQL | 689/s / 2,350/s     | 5,020/s / 8,070/s   | 8,300/s / 8,790/s   | 12,300/s / too many connections |
+| pg-boss              | 1,690/s / 2,300/s   | 1,700/s / 2,280/s   | 1,690/s / 2,230/s   | 1,680/s / 4,090/s               |
+| Graphile Worker      | 438/s / 1,680/s     | 3,810/s / 8,790/s   | 7,440/s / 4,670/s   | 534/s / too many connections    |
+| Boring Node Queue    | disqualified        | disqualified        | disqualified        | disqualified                    |
+| River                | 11,600/s / 25,200/s | 12,100/s / 30,600/s | 8,850/s / 15,000/s  | 4,700/s / 9,470/s               |
+| Sidequest            | 396/s / 346/s       | 733/s / 1,790/s     | 872/s / 3,170/s     | 1,190/s / 3,650/s               |
+| Izi Queue            | 87/s / 266/s        | 967/s / 3,730/s     | 1,610/s / 5,530/s   | 3,130/s / 10,800/s              |
+
+Each cell: the jobs per second of 1 and 4 workers, empty jobs, on a backlog of 200,000 jobs per worker spread over the
+lanes, enqueued to the lanes in turn; each worker 100 slots, and a lane's limit as high, so that only the number of
+lanes changes. Read every 2 s of a 30 s window: from the first reading at half the median or more (before, the library
+starts) to the end of the backlog. +: the backlog ran out within a reading or two: the rate of them all, the start
+included, a lower bound. Too many connections: the library's connections at that many lanes would pass the server's
+limit. Graphile Worker starts its runners, one per lane, one after another: at 1000 lanes, it took about 45 minutes, and
+most of them started after the window. On an AMD Ryzen 5 3600 (6 cores, 12 threads).
+
+Disqualified: Boring Node Queue: its worker's `concurrency` is shared by all job classes and queues, and a process runs
+one worker: a limit per name would take a process per name.
+
+<!-- /generated:sweep -->
+
 ## One hour
 
 The steady load at 100 jobs per second for an hour: whether the queue's tables grow, how many dead rows wait for vacuum,
@@ -505,6 +537,48 @@ min: the storage (PostgreSQL's files of the database, Redis's memory), the dead 
 queue's tables; the worker's latencies and memory of each 5 min.
 
 <!-- /generated:soak -->
+
+## Many lanes
+
+A hundred lanes, each with a backlog, while new jobs keep coming: how soon the backlog is gone, and how long the new jobs
+wait behind it. Each library alone on the machine, for each backlog on a new server; the tables' statistics are
+autovacuum's own, as in production.
+
+<!-- generated:lanes -->
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_lanes_waiting_dark.svg">
+  <img alt="Waiting jobs every 10 s of 5 minutes, 10,000 jobs per lane to start with: sqlane 1M → 945.605k → 891.463k → 838.191k → 785.944k → 734.669k → 685.384k → 633.438k → 588.538k → 544.82k → 501.151k → 458.862k → 415.669k → 370.198k → 324.964k → 281.027k → 237.915k → 195.49k → 153.544k → 109.25k → 66.088k → 24.87k → 33 → 34 → 37 → 34 → 34 → 36 → 34 → 33 → 39, BullMQ on Redis 1M → 935.994k → 868.585k → 800.546k → 732.677k → 665.542k → 597.258k → 529.013k → 461.799k → 393.481k → 325.345k → 258.278k → 190.408k → 122.411k → 54.959k → 31 → 35 → 35 → 36 → 35 → 35 → 34 → 35 → 34 → 35 → 33 → 36 → 35 → 33 → 34 → 42, BullMQ on PostgreSQL 1M → 955.189k → 904.648k → 854.515k → 804.421k → 753.398k → 703.063k → 652.916k → 602.844k → 551.902k → 501.863k → 450.863k → 400.146k → 350.674k → 300.415k → 250.215k → 200.249k → 149.505k → 98.565k → 48.959k → 56 → 21 → 27 → 34 → 27 → 25 → 27 → 26 → 23 → 25 → 40, pg-boss 1M → 1.007772M → 1.015682M → 1.023744M → 1.031518M → 1.039376M → 1.047157M → 1.055245M → 1.06256M → 1.069261M → 1.075574M → 1.081329M → 1.088358M → 1.095028M → 1.101286M → 1.108439M → 1.115341M → 1.122021M → 1.128168M → 1.134824M → 1.14108M → 1.1479M → 1.154704M → 1.161083M → 1.16789M → 1.17475M → 1.181213M → 1.187799M → 1.194523M → 1.200807M → 1.207787M, Graphile Worker 1M → 1.000062M → 1.002161M → 1.003182M → 1.005772M → 1.00798M → 1.010299M → 1.012411M → 1.014843M → 1.017037M → 1.01884M → 1.020169M → 1.021932M → 1.024603M → 1.027019M → 1.028217M → 1.029825M → 1.030252M → 1.030152M → 1.029683M → 1.030052M → 1.030589M → 1.03113M → 1.032007M → 1.033665M → 1.034541M → 1.035883M → 1.037647M → 1.039229M → 1.040664M → 1.041851M, River 1M → 958.095k → 913.707k → 868.727k → 823.958k → 779.088k → 767.249k → 759.448k → 751.521k → 743.637k → 735.682k → 727.809k → 719.873k → 712.028k → 704.027k → 695.958k → 687.761k → 679.582k → 671.266k → 662.981k → 654.734k → 646.564k → 638.263k → 629.941k → 621.346k → 612.826k → 604.134k → 595.423k → 586.861k → 578.179k → 569.337k, Sidequest 1M → 1.002861M → 1.004999M → 1.007197M → 1.00942M → 1.011637M → 1.013831M → 1.016248M → 1.018703M → 1.021213M → 1.02366M → 1.02632M → 1.029024M → 1.031712M → 1.034558M → 1.037245M → 1.040176M → 1.042938M → 1.04592M → 1.048765M → 1.051648M → 1.054784M → 1.057764M → 1.060824M → 1.063984M → 1.067125M → 1.070381M → 1.073708M → 1.077208M → 1.080725M → 1.084309M, Izi Queue 1M → 986.385k → 972.897k → 958.245k → 944.294k → 930.024k → 918.488k → 908.399k → 898.722k → 890.183k → 882.781k → 876.159k → 869.858k → 863.703k → 857.6k → 851.813k → 846.475k → 842.091k → 837.976k → 834.517k → 831.364k → 828.365k → 825.347k → 822.688k → 820.134k → 817.975k → 815.53k → 813.54k → 811.395k → 809.718k → 808.032k" width="752" height="496" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_lanes_waiting_light.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_lanes_p99_dark.svg">
+  <img alt="p99 latency of the new jobs every 10 s of 5 minutes, 10,000 jobs per lane to start with: sqlane 175,040 → 155,296 → 110,557 → 67,330 → 26,278 → 8 → 10 → 8 → 7 → 7 → 7 → 7 → 7 ms, BullMQ on Redis 128,720 → 120,418 → 53,114 → 5 → 5 → 5 → 5 → 5 → 5 → 5 → 5 → 5 → 5 → 5 → 5 → 5 → 5 → 5 ms, BullMQ on PostgreSQL 180,891 → 122,230 → 3,184 → 193 → 194 → 173 → 200 → 160 → 167 → 170 → 163 → 161 ms" width="752" height="240" src="https://raw.githubusercontent.com/sqlane/sqlane-node/main/docs/images/perf_lanes_p99_light.svg">
+</picture>
+
+| Library              | 100 per lane                       | 1,000 per lane                     | 10,000 per lane                           |
+| -------------------- | ---------------------------------- | ---------------------------------- | ----------------------------------------- |
+| sqlane               | **10 s**, 5 / 7 ms                 | **20 s**, 5 / 7 ms                 | **220 s**, 5 / 7 ms                       |
+| BullMQ on Redis      | **10 s**, 4 / 5 ms                 | **20 s**, 4 / 5 ms                 | **150 s**, 3 / 5 ms                       |
+| BullMQ on PostgreSQL | **10 s**, 104 / 173 ms, sent 175/s | **30 s**, 104 / 183 ms, sent 193/s | **200 s**, 104 / 171 ms, sent 318/s       |
+| pg-boss              | **20 s**, 4 / 7 ms                 | **270 s**, 13,745 / 46,596 ms      | not empty, no new job started             |
+| Graphile Worker      | **20 s**, 85 / 158 ms, sent 388/s  | **160 s**, 82 / 153 ms, sent 299/s | not empty, no new job started, sent 209/s |
+| Boring Node Queue    | disqualified                       | disqualified                       | disqualified                              |
+| River                | **10 s**, 7 / 10 ms                | **30 s**, 7 / 10 ms                | not empty, no new job started, sent 767/s |
+| Sidequest            | **40 s**, 705 / 1,401 ms           | not empty, 53,873 / 56,879 ms      | not empty, no new job started             |
+| Izi Queue            | **10 s**, 7 / 9 ms                 | **40 s**, 7 / 8 ms                 | not empty, no new job started             |
+
+Each cell: the time until the backlog ran out (not empty: jobs of it still waited at the end), and the p50 / p99 of the
+new jobs, enqueue to start, in the last minute. 100 lanes, each with its backlog to start with; 2 producers send 1,000
+new jobs per second to the lanes in turn, each in a transaction with a business row, for 5 min; 4 workers run the
+realistic job, at most 4 jobs of a lane and 100 in all in each worker (BullMQ, Graphile Worker, River and Izi Queue have
+no cap across lanes: up to 400 in each worker). No ANALYZE or VACUUM but autovacuum's. Sent: the producers fell behind
+the rate. On an AMD Ryzen 5 3600 (6 cores, 12 threads).
+
+Disqualified: Boring Node Queue: its worker's `concurrency` is shared by all job classes and queues, and a process runs
+one worker: a limit per name would take a process per name.
+
+<!-- /generated:lanes -->
 
 ## Resilience
 
