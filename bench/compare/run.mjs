@@ -5,7 +5,7 @@
 //
 //   pnpm bench:vs-other-libs                    # checks, perf and throughput
 //   pnpm bench:vs-other-libs --only checks      # or: perf (the jobs), throughput, cron (the schedules), load, names,
-//                                               # resilience, workers, soak
+//                                               # resilience, workers, soak, lanes
 //   pnpm bench:vs-other-libs --only cron --libs sqlane,river
 //   pnpm bench:vs-other-libs --parallel 4       # at most 4 runs at once: a machine with fewer cores than 8
 //   pnpm bench:vs-other-libs --repeats 1        # each run once, for a quick look (default 3)
@@ -44,6 +44,9 @@ const { values: args } = parseArgs({
         // The soak's length: an hour by default, shorter for a quick look
         'soak-seconds': { type: 'string', default: '3600' },
         'names-repeats': { type: 'string' },
+        // The lanes, shorter for a quick look: the backlogs per lane, and the run's length
+        'lanes-backlogs': { type: 'string', default: '100,1000,10000' },
+        'lanes-seconds': { type: 'string', default: '300' },
     },
 });
 const PG_BIN = args['pg-bin'];
@@ -117,7 +120,10 @@ const PERF_LIBRARIES = [
  * The feature checks run on PostgreSQL.
  */
 const PERF_DATABASES = new Set(['postgres', 'redis']);
-const ALL_PARTS = ['checks', 'perf', 'throughput', 'cron', 'load', 'work', 'names', 'resilience', 'workers', 'soak'];
+const ALL_PARTS = [
+    'checks', 'perf', 'throughput', 'cron', 'load', 'work', 'names', 'resilience', 'workers', 'soak', 'lanes',
+    'sweep',
+];
 /**
  * The parts after the throughput are parts of their own, outside the default; `work`: the realistic job alone, of the
  * load
@@ -246,10 +252,46 @@ const SOAK_S = Number(args['soak-seconds']);
 const SOAK_RATE = 100;
 /** 12 readings: every 5 minutes of the hour */
 const SOAK_EVERY_S = Math.max(5, Math.round(SOAK_S / 12));
+/**
+ * The lanes: LANE_COUNT names, each with a backlog of each of LANE_BACKLOGS jobs to start with; then LANE_PRODUCERS
+ * producers send LANE_RATE jobs per second in all, the names in turn, while LANE_WORKERS workers run the realistic job,
+ * each name at most IDLE_NAME_CONCURRENCY at once and each worker at most IDLE_CONCURRENCY. LANE_S seconds, a reading
+ * every LANE_EVERY_S. No ANALYZE or VACUUM by the run: autovacuum's own, as in production.
+ */
+const LANE_COUNT = 100;
+const LANE_BACKLOGS = args['lanes-backlogs'].split(',').map(Number);
+const LANE_S = Number(args['lanes-seconds']);
+const LANE_EVERY_S = 10;
+
+if (!(LANE_S > 0 && LANE_S % LANE_EVERY_S === 0)) {
+    throw new Error(`--lanes-seconds ${args['lanes-seconds']}: a multiple of ${LANE_EVERY_S}`);
+}
+
+const LANE_WORKERS = 4;
+const LANE_PRODUCERS = 2;
+const LANE_RATE = 1000;
+/**
+ * The throughput by lanes: SWEEP_BACKLOG jobs per worker, spread over each of SWEEP_LANES lanes in turn, empty
+ * handlers; each of SWEEP_WORKERS workers in turn with IDLE_CONCURRENCY slots, and a lane's limit as high (it never
+ * binds): what the number of lanes alone does. SWEEP_S, a reading every SWEEP_EVERY_S; the rate: sweepRate().
+ */
+const SWEEP_LANES = [1, 10, 100, 1000];
+const SWEEP_WORKERS = [1, 4];
+const SWEEP_BACKLOG = 200_000;
+const SWEEP_S = 30;
+const SWEEP_EVERY_S = 2;
+/** The most time for a worker of the lanes to start, and for each process to write its numbers after the run */
+const LANE_START_MS = 120_000;
+/**
+ * The most that the lanes' processes take to exit after `stop`; past it they are killed and the run fails. A library
+ * may only write its result after its start returns: Graphile Worker starts its runners one after another, at the
+ * sweep's 1000 lanes in about 45 minutes, while its jobs run
+ */
+const LANE_EXIT_MS = 3_600_000;
 /** Redis's maxclients, by default */
 const REDIS_CONNECTIONS = 10_000;
-/** The workloads whose worker limits each name (IDLE_NAME_CONCURRENCY), and the process (IDLE_CONCURRENCY) */
-const NAMED_WORKLOADS = new Set(['idle', 'noisy', 'quiet']);
+/** The workloads whose worker limits each name (IDLE_NAME_CONCURRENCY or its own) and the process (IDLE_CONCURRENCY) */
+const NAMED_WORKLOADS = new Set(['idle', 'noisy', 'quiet', 'lanes', 'sweep']);
 /** A producer loop keeps about this rate (a transaction of 4 round trips per job): the load runs enough of them */
 const LOOP_RATE = 100;
 /** The realistic job alone, no queue: this many, one after the other */
@@ -261,6 +303,15 @@ const WORK_JOBS = 500;
  */
 const IDLE_CONCURRENCY = 100;
 const IDLE_NAME_CONCURRENCY = 4;
+/**
+ * @typedef {{ workload: 'lanes' | 'sweep', lanes: number, workers: number, producers: number, rate: number,
+ *     everyS: number, handler: string, concurrency: number, nameConcurrency: number }} LanesShape
+ */
+/** @type {LanesShape} The lanes' run (runLanes()) */
+const LANES_SHAPE = {
+    workload: 'lanes', lanes: LANE_COUNT, workers: LANE_WORKERS, producers: LANE_PRODUCERS, rate: LANE_RATE,
+    everyS: LANE_EVERY_S, handler: 'realistic', concurrency: IDLE_CONCURRENCY, nameConcurrency: IDLE_NAME_CONCURRENCY,
+};
 /**
  * The PostgreSQL servers' max_connections: the checks run the libraries in parallel on one, and BullMQ's idle processes
  * on PostgreSQL hold 3 connections per name: the worker 2 (a worker per name, its pool of 1 and its LISTEN connection),
@@ -316,7 +367,8 @@ function start(command, commandArgs, { log } = {}) {
  * @returns {Promise<number | null>}
  */
 function exited(child) {
-    if (child.exitCode !== null) {
+    // Killed by a signal: no exit code, and its `exit` already came
+    if (child.exitCode !== null || child.signalCode !== null) {
         return Promise.resolve(child.exitCode);
     }
 
@@ -986,21 +1038,24 @@ async function runWorkload(workload) {
  * @param {{ library: string, workload: string, names: number, server: Server, dialect?: string, schedules?: number,
  *     processes?: number, cron?: string, start?: Barrier, phase?: string, measureS?: number, backlog?: number,
  *     rate?: number, handler?: string, concurrency?: number, warmupS?: number, analyzeLeadS?: number,
- *     burst?: number, jobMs?: number, reportEvery?: number }} args
+ *     burst?: number, jobMs?: number, reportEvery?: number, backlogPerName?: number, nameConcurrency?: number }}
+ *     args
  *     cron: the schedules' cron; start: the runs that start their windows together; phase: a suffix of its database;
  *     measureS: the window, MEASURE_S by default; backlog: the jobs that the setup enqueues (the throughput); rate:
  *     the producer's, RATE by default (0 idle); handler: what a job does (perf.mjs `--handler`); concurrency: the
  *     worker's slots; warmupS: the warm-up, WARMUP_S by default; analyzeLeadS: when set, a VACUUM ANALYZE of the
  *     database that long before the window; burst: the noisy neighbor's jobs, which the setup enqueues; jobMs: the
  *     resilience runs: the time of each job (0: none), and the journals of perf.mjs; reportEvery: the worker's
- *     reports, in seconds.
+ *     reports, in seconds; backlogPerName: the lanes' jobs on every name, which the setup enqueues; nameConcurrency:
+ *     the most jobs of a name at once in a worker, of the named workloads.
  * @returns {Promise<Record<string, any>>} What measure() takes.
  */
 async function prepareWorkload({
     library, workload, names, server, dialect, schedules = 0, processes = 1, cron: spec, start: barrier, phase = '',
     measureS = MEASURE_S, backlog = 0, rate = workload === 'idle' ? 0 : RATE, handler = 'empty',
     concurrency = NAMED_WORKLOADS.has(workload) ? IDLE_CONCURRENCY : CONCURRENCY, warmupS = WARMUP_S, analyzeLeadS = 0,
-    burst = 0, jobMs, reportEvery = 0,
+    burst = 0, jobMs, reportEvery = 0, backlogPerName = 0,
+    nameConcurrency = NAMED_WORKLOADS.has(workload) ? IDLE_NAME_CONCURRENCY : 0,
 }) {
     const cron = workload.startsWith('cron-');
     // A name, and an output directory, per database server too: a stale `ready` would start a window early
@@ -1025,12 +1080,16 @@ async function prepareWorkload({
         ...cron ? ['--schedules', String(schedules), '--cron', String(spec)] : [],
         ...backlog ? ['--backlog', String(backlog)] : [],
         '--concurrency', String(concurrency),
-        ...NAMED_WORKLOADS.has(workload) ? ['--name-concurrency', String(IDLE_NAME_CONCURRENCY)] : [],
+        ...nameConcurrency ? ['--name-concurrency', String(nameConcurrency)] : [],
         ...burst ? ['--burst', String(burst), '--burst-wait-ms', String(BURST_WAIT_MS)] : [],
         // The run without the burst sends to the same names as the run with it
         ...workload === 'noisy' || workload === 'quiet' ? ['--leave-out-burst-name'] : [],
         ...jobMs === undefined ? [] : ['--journal', '--job-ms', String(jobMs)],
         ...reportEvery ? ['--report-every', String(reportEvery)] : [],
+        ...backlogPerName ? ['--backlog-per-name', String(backlogPerName)] : [],
+        ...workload === 'lanes' ? ['--even'] : [],
+        // The sweep: the backlog of the lanes in turn, as producers would send it
+        ...workload === 'sweep' ? ['--interleave'] : [],
         ...PAYLOAD_BYTES[workload] ? ['--payload-bytes', String(PAYLOAD_BYTES[workload])] : [],
         '--handler', handler, '--producers', String(Math.max(1, Math.ceil(rate / LOOP_RATE))),
     ];
@@ -1061,7 +1120,7 @@ async function prepareWorkload({
     return {
         library, workload, names, dialect, url, businessUrl, out, common, db: `${sql.pid}+`, server, database,
         schedules, processes, spec, barrier, backlog, measureS, rate, handler, concurrency, warmupS, analyzeLeadS,
-        burst,
+        burst, backlogPerName,
         ...backlog && { queueBytes: await storageOf(server, database) - empty },
     };
 }
@@ -2063,6 +2122,391 @@ async function measureWorkers(run, count) {
 }
 
 /**
+ * The lanes: each lane in turn, alone on the machine, each backlog of LANE_BACKLOGS on a new server (measureLanes()).
+ * A library that cannot limit a name sits out, as in the idle run.
+ * @param {string[]} libraries
+ * @returns {Promise<Record<string, any>[]>}
+ */
+async function runLanes(libraries) {
+    const lanes = await lanesOf(libraries);
+    const out = await disqualified(lanes);
+    /** @type {Record<string, any>[]} */
+    const rows = [];
+
+    for (const [index, lane] of lanes.entries()) {
+        const { library, database } = lane;
+        const reason = out.get(index);
+
+        if (reason) {
+            rows.push(...LANE_BACKLOGS.map(backlogPerName => ({
+                library, workload: 'lanes', names: LANE_COUNT, dialect: database, backlogPerName, disqualified: reason,
+            })));
+            continue;
+        }
+
+        for (const backlogPerName of LANE_BACKLOGS) {
+            /** @type {Server | undefined} */
+            let server;
+
+            try {
+                [server] = await laneServers([lane], THROUGHPUT_PG_PORT, THROUGHPUT_REDIS_PORT);
+
+                const run = await prepareWorkload({
+                    library, workload: 'lanes', names: LANE_COUNT, server,
+                    ...database !== 'postgres' && { dialect: database }, phase: `_b${backlogPerName}`, measureS: LANE_S,
+                    rate: LANE_RATE / LANE_PRODUCERS, handler: 'realistic', warmupS: 0, reportEvery: LANE_EVERY_S,
+                    backlogPerName,
+                });
+                const row = await measureLanes(run).finally(() => finishWorkload(run));
+                const last = row.intervals.at(-1);
+
+                rows.push(row);
+                process.stderr.write(`lanes: ${library} on ${database}, ${backlogPerName} per lane: drained at `
+                    + `${row.drainedAtSeconds ?? '—'} s; last ${LANE_EVERY_S} s: ${last?.jobsPerSecond ?? '—'} jobs/s, `
+                    + `p99 ${last?.latencyP99Ms ?? '—'} ms, ${last?.waiting ?? '—'} waiting\n`);
+            } catch (error) {
+                // One failed run, not the hours of the others
+                rows.push({
+                    library, workload: 'lanes', names: LANE_COUNT, dialect: database, backlogPerName,
+                    error: String(error).slice(0, 4000),
+                });
+                process.stderr.write(`lanes: ${library} on ${database}, ${backlogPerName} per lane: failed: `
+                    + `${String(error).slice(0, 2000)}\n`);
+            } finally {
+                await server?.stop().catch((/** @type {unknown} */ error) => {
+                    process.stderr.write(`lanes: ${library} on ${database}: the server did not stop: ${error}\n`);
+                });
+            }
+        }
+    }
+
+    return rows;
+}
+
+/**
+ * @param {string} file
+ * @returns {Record<string, any>[]} its JSON lines; none without it
+ */
+function jsonLines(file) {
+    return existsSync(file)
+        ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
+        : [];
+}
+
+/**
+ * One run of the lanes: the setup filled every name's backlog (prepareWorkload()); LANE_WORKERS workers start, then at
+ * `go` LANE_PRODUCERS producers, each at its share of LANE_RATE, for `measureS`. Each worker and producer reports every
+ * LANE_EVERY_S, and the run's parts, from `go`, add the reports up. The counters cover the run.
+ * @param {Record<string, any>} run
+ * @param {LanesShape} [shape] the lanes' by default; the sweep's: other counts, no producers, empty jobs
+ * @returns {Promise<Record<string, any>>} the row, with a reading per part in `intervals`
+ */
+async function measureLanes({
+    library, dialect, out, common, db, server, database, businessUrl, backlogPerName, measureS,
+}, shape = LANES_SHAPE) {
+    const { workload, lanes, workers: workerCount, producers: producerCount, rate, everyS, handler, concurrency,
+        nameConcurrency } = shape;
+    const sql = server.business ?? server;
+    const redis = server.business ? server.url : null;
+    const workerIds = Array.from({ length: workerCount }, (_, index) => `w${index}`);
+    const producerIds = Array.from({ length: producerCount }, (_, index) => `p${index}`);
+    /** @type {(id: string) => string} */
+    const log = id => join(out, `${id.startsWith('w') ? 'worker' : 'producer'}-${id}.log`);
+
+    await settleCatalogs(businessUrl);
+    await adminQuery(sql.url, 'CHECKPOINT');
+
+    // All of them open first, then start together at `go`
+    const workers = workerIds.map(id => start(process.execPath, [...common, '--role', 'worker', '--instance', id],
+        { log: log(id) }));
+    const producers = producerIds.map(id => start(process.execPath,
+        [...common, '--role', 'producer', '--instance', id], { log: log(id) }));
+
+    try {
+        for (const [index, child] of [...workers, ...producers].entries()) {
+            const id = [...workerIds, ...producerIds][index];
+
+            if (!await untilFile(join(out, `ready-${id}`), child, { timeoutMs: LANE_START_MS })) {
+                throw new Error(`${database}: ${id} did not start`);
+            }
+        }
+
+        writeFileSync(join(out, 'go'), '');
+
+        const goAt = Date.now();
+        const pids = {
+            db, ...redis && { redis: String(server.pid) },
+            ...Object.fromEntries(workers.map((worker, index) => [`worker${index}`, String(worker.pid)])),
+            ...Object.fromEntries(producers.map((producer, index) => [`producer${index}`, String(producer.pid)])),
+        };
+        const before = await countersAsync(pids);
+        const startedAt = Date.now();
+
+        await sleep(Math.max(0, goAt + (measureS * 1000) - Date.now()));
+
+        const after = await countersAsync(pids);
+        const seconds = (Date.now() - startedAt) / 1000;
+        // Each process writes its file after its own window, then waits for `stop`
+        const ids = [...workerIds, ...producerIds];
+        const fileOf = (/** @type {string} */ id) => join(out, `${id.startsWith('w') ? 'worker' : 'producer'}-${id}.json`);
+        const children = [...workers, ...producers];
+        const deadline = Date.now() + LANE_START_MS;
+
+        while (ids.some(id => !existsSync(fileOf(id))) && Date.now() < deadline
+            && children.every(child => child.exitCode === null && child.signalCode === null)) {
+            await sleep(100);
+        }
+
+        writeFileSync(join(out, 'stop'), '');
+
+        // The timer is cleared once they exit: it would keep the run open
+        const timer = new AbortController();
+        const exitedAll = await Promise.race([
+            Promise.all(children.map(child => exited(child))),
+            sleep(LANE_EXIT_MS, 'late', { signal: timer.signal }),
+        ]);
+
+        timer.abort();
+
+        if (exitedAll === 'late') {
+            for (const child of children) {
+                child.kill('SIGKILL');
+            }
+
+            await Promise.all(children.map(child => exited(child)));
+            throw new Error(`${database}: its processes did not exit ${LANE_EXIT_MS / 60_000} minutes after the window`);
+        }
+
+        // A process that died in the run counts nothing: the row would look slow
+        const missing = ids.find(id => !existsSync(fileOf(id)));
+
+        if (missing) {
+            throw new Error(`${database}: ${missing} wrote no result`);
+        }
+
+        const parts = measureS / everyS;
+        /**
+         * @param {string} id
+         * @returns {Record<string, any>[][]} its reports by part: each process reports at the end of each part, on
+         *     the clock from `go`; one after the last (a producer's last enqueue) counts in the last
+         */
+        const byPart = (id) => {
+            /** @type {Record<string, any>[][]} */
+            const parted = Array.from({ length: parts }, () => []);
+
+            for (const [index, report] of jsonLines(join(out, `progress-${id}.jsonl`)).entries()) {
+                parted[Math.min(index, parts - 1)].push(report);
+            }
+
+            return parted;
+        };
+        const reports = workerIds.map(byPart);
+        const sent = producerIds.map(byPart);
+        const backlog = backlogPerName * lanes;
+        let waiting = backlog;
+        /** The run's last minute: its steady part */
+        const steadyParts = Math.min(parts, 60 / everyS);
+        /** @type {number[]} */
+        const steady = [];
+        const intervals = Array.from({ length: parts }, (_, part) => {
+            const own = reports.flatMap(each => each[part]);
+            const completed = sum(own.map(report => report.completed));
+            // A job whose handler threw: no longer waiting, and not completed
+            const failed = sum(own.map(report => report.failed ?? 0));
+            const enqueued = sum(sent.flatMap(each => each[part]).map(report => report.enqueued));
+            /** @type {number[]} */
+            const latencies = own.flatMap(report => report.latencies ?? []);
+
+            waiting += enqueued - completed - failed;
+
+            if (part >= parts - steadyParts) {
+                steady.push(...latencies);
+            }
+
+            return {
+                seconds: (part + 1) * everyS, jobsPerSecond: completed / everyS, enqueued, failed,
+                waiting, started: latencies.length, latencyP50Ms: percentile(latencies, 0.5),
+                latencyP99Ms: percentile(latencies, 0.99),
+            };
+        });
+        const results = workerIds.map(id => readJson(fileOf(id)));
+        const [firstWorker] = results;
+        const produced = producerIds.map(id => readJson(fileOf(id)));
+        const steadyRate = sum(intervals.slice(-steadyParts).map(part => part.jobsPerSecond)) / steadyParts;
+        // The first part that ends with at most a second of the producers' jobs waiting: the backlog is gone
+        // The sweep, without producers: the first part that ends with only the jobs in flight
+        const drainedAtSeconds = intervals.find(part => part.waiting <= Math.max(rate, workerCount * concurrency))
+            ?.seconds ?? null;
+        /**
+         * @param {'worker' | 'producer'} role
+         * @param {number} count
+         * @returns {{ instructions: number, cycles: number, cpuSeconds: number }} the counters of its processes
+         */
+        const summed = (role, count) => {
+            const each = Array.from({ length: count }, (_, index) => delta(before, after, `${role}${index}`));
+
+            return {
+                instructions: sum(each.map(entry => entry.instructions)),
+                cycles: sum(each.map(entry => entry.cycles)),
+                cpuSeconds: sum(each.map(entry => entry.cpuSeconds)),
+            };
+        };
+
+        return {
+            library, workload, names: lanes, dialect: dialect ?? 'postgres', backlogPerName, backlog,
+            seconds, rate, handler, concurrency, nameConcurrency, workers: workerCount, producers: producerCount,
+            ...firstWorker?.limits && { limits: firstWorker.limits },
+            fillSeconds: readJson(join(out, 'setup.json'))?.fillSeconds ?? null,
+            completed: sum(intervals.map(part => part.jobsPerSecond * everyS)),
+            enqueued: sum(produced.map(file => file?.enqueued ?? 0)),
+            // The jobs whose handler threw: not in `completed`
+            failed: sum(results.map(file => file?.failed ?? 0)),
+            ...results.some(file => file?.firstError) && {
+                firstError: results.find(file => file?.firstError)?.firstError,
+            },
+            drainedAtSeconds,
+            // The last minute: the rate that the workers ran, and the latencies of the producers' jobs that started
+            // in it (behind a backlog, few or none)
+            steadyJobsPerSecond: steadyRate,
+            steadyStarted: steady.length,
+            latencyP50Ms: percentile(steady, 0.5),
+            latencyP99Ms: percentile(steady, 0.99),
+            // The backlog gone, and the new jobs run as they come
+            keptUp: drainedAtSeconds !== null && steadyRate >= 0.95 * rate,
+            // The sweep: the jobs per second once the library runs, up to the part where the backlog ran out
+            ...workload === 'sweep' && sweepRate(intervals, drainedAtSeconds, everyS),
+            intervals,
+            worker: summed('worker', workerCount),
+            ...producerCount && { producer: summed('producer', producerCount) },
+            db: databaseDelta(before, after, Boolean(redis)),
+        };
+    } catch (error) {
+        // With the end of each process's log, which it writes as it exits
+        for (const child of [...workers, ...producers]) {
+            child.kill('SIGKILL');
+        }
+
+        await Promise.all([...workers, ...producers].map(child => exited(child)));
+
+        const logs = [...workerIds, ...producerIds].filter(id => existsSync(log(id)))
+            .map(id => `${id}: ${readFileSync(log(id), 'utf8').slice(-1000)}`);
+
+        throw new Error(`${String(error)}\n${logs.join('\n')}`, { cause: error });
+    } finally {
+        for (const child of [...workers, ...producers]) {
+            child.kill('SIGKILL');
+        }
+    }
+}
+
+/**
+ * The rate of a sweep run: from the first part at half the median of the parts or more (before, the library starts:
+ * its workers, its runners, its first polls) up to the part before the one where the backlog ran out, which ran fewer
+ * than the workers could. With fewer than two parts before it, of all the parts up to it, and `drained`.
+ * @param {Record<string, any>[]} intervals of a sweep run
+ * @param {number | null} drainedAtSeconds
+ * @param {number} everyS
+ * @returns {{ jobsPerSecond: number, drained: boolean }}
+ */
+function sweepRate(intervals, drainedAtSeconds, everyS) {
+    const end = drainedAtSeconds === null ? intervals.length : drainedAtSeconds / everyS;
+    const before = intervals.slice(0, drainedAtSeconds === null ? end : end - 1);
+    const typical = percentile(before.map(part => part.jobsPerSecond), 0.5) ?? 0;
+    const from = before.findIndex(part => part.jobsPerSecond >= typical / 2);
+    // A reading or none before the drain: the start alone, not a steady rate
+    const steady = from === -1 || before.length < 2 ? [] : before.slice(from);
+    const counted = steady.length ? steady : intervals.slice(0, end);
+
+    return {
+        jobsPerSecond: sum(counted.map(part => part.jobsPerSecond)) / counted.length,
+        drained: drainedAtSeconds !== null && !steady.length,
+    };
+}
+
+/**
+ * The throughput by lanes: each lane in turn, alone on the machine, for each count of SWEEP_LANES and of
+ * SWEEP_WORKERS a new server and SWEEP_BACKLOG jobs per worker over the lanes (measureLanes(), without producers). A
+ * count of lanes whose connections would pass the server's limit, estimated from the idle row at 1000 names, sits out;
+ * without an idle row, the run fails.
+ * @param {string[]} libraries
+ * @returns {Promise<Record<string, any>[]>}
+ */
+async function runSweep(libraries) {
+    const lanes = await lanesOf(libraries);
+    const out = await disqualified(lanes);
+    const saved = /** @type {Record<string, any>[]} */ (readJson(join(HERE, 'results.json'))?.perf ?? []);
+    /** @type {Record<string, any>[]} */
+    const rows = [];
+
+    for (const [index, lane] of lanes.entries()) {
+        const { library, database } = lane;
+        const reason = out.get(index);
+        const idle = saved.find(row => row.library === library && (row.dialect ?? 'postgres') === database
+            && row.workload === 'idle' && row.names === NAMES && !row.disqualified);
+
+        for (const count of SWEEP_LANES) {
+            for (const workers of SWEEP_WORKERS) {
+                const base = { library, workload: 'sweep', names: count, dialect: database, workers };
+
+                if (reason) {
+                    rows.push({ ...base, disqualified: reason });
+                    continue;
+                }
+
+                if (!idle) {
+                    rows.push({ ...base, error: 'no idle row to estimate its connections from: run --only perf first' });
+                    continue;
+                }
+
+                const held = Math.round(idle.workerConnections * workers * count / NAMES);
+                const limit = database === 'redis' ? REDIS_CONNECTIONS : PG_CONNECTIONS;
+
+                if (held > limit) {
+                    rows.push({ ...base, skipped: `about ${held.toLocaleString('en-US')} connections, over the `
+                        + `server's ${limit.toLocaleString('en-US')}` });
+                    continue;
+                }
+
+                /** @type {Server | undefined} */
+                let server;
+
+                try {
+                    [server] = await laneServers([lane], THROUGHPUT_PG_PORT, THROUGHPUT_REDIS_PORT);
+
+                    const backlogPerName = SWEEP_BACKLOG * workers / count;
+                    /** @type {LanesShape} */
+                    const shape = {
+                        workload: 'sweep', lanes: count, workers, producers: 0, rate: 0, everyS: SWEEP_EVERY_S,
+                        handler: 'empty', concurrency: IDLE_CONCURRENCY, nameConcurrency: IDLE_CONCURRENCY,
+                    };
+                    const run = await prepareWorkload({
+                        library, workload: 'sweep', names: count, server,
+                        ...database !== 'postgres' && { dialect: database }, phase: `_w${workers}`, measureS: SWEEP_S,
+                        rate: 0, handler: 'empty', warmupS: 0, reportEvery: SWEEP_EVERY_S, backlogPerName,
+                        concurrency: IDLE_CONCURRENCY, nameConcurrency: IDLE_CONCURRENCY,
+                    });
+                    const row = await measureLanes(run, shape).finally(() => finishWorkload(run));
+
+                    rows.push(row);
+                    process.stderr.write(`sweep: ${library} on ${database}, ${count} lanes, ${workers} workers: `
+                        + `${Math.round(row.jobsPerSecond)}${row.drained ? '+' : ''} jobs/s\n`);
+                } catch (error) {
+                    rows.push({ ...base, error: String(error).slice(0, 4000) });
+                    process.stderr.write(`sweep: ${library} on ${database}, ${count} lanes, ${workers} workers: `
+                        + `failed: ${String(error).slice(0, 2000)}\n`);
+                } finally {
+                    await server?.stop().catch((/** @type {unknown} */ error) => {
+                        process.stderr.write(`sweep: ${library} on ${database}: the server did not stop: ${error}\n`);
+                    });
+                }
+            }
+        }
+    }
+
+    return rows;
+}
+
+/**
  * The soak: the lanes at once on the jobs' servers, the steady load at SOAK_RATE for SOAK_S, with each lane's storage,
  * dead rows and autovacuum runs read every SOAK_EVERY_S (`storage`), and the worker's completions and latencies of each
  * part (`progress`).
@@ -2754,7 +3198,7 @@ async function runSchedules(libraries) {
  *     it
  */
 function partOf({ workload, names }) {
-    if (workload === 'workers' || workload === 'soak') {
+    if (workload === 'workers' || workload === 'soak' || workload === 'lanes' || workload === 'sweep') {
         return workload;
     }
 
@@ -2938,6 +3382,16 @@ try {
                 },
                 // `seconds` is the part's time, written after it
                 ...part === 'soak' && { soakSeconds: SOAK_S, rate: SOAK_RATE, everySeconds: SOAK_EVERY_S, names: NAMES },
+                ...part === 'lanes' && {
+                    lanes: LANE_COUNT, backlogs: LANE_BACKLOGS, laneSeconds: LANE_S, everySeconds: LANE_EVERY_S,
+                    workers: LANE_WORKERS, producers: LANE_PRODUCERS, rate: LANE_RATE, handler: 'realistic',
+                    concurrency: IDLE_CONCURRENCY, nameConcurrency: IDLE_NAME_CONCURRENCY,
+                },
+                ...part === 'sweep' && {
+                    lanes: SWEEP_LANES, workers: SWEEP_WORKERS, backlogPerWorker: SWEEP_BACKLOG, sweepSeconds: SWEEP_S,
+                    everySeconds: SWEEP_EVERY_S, handler: 'empty', concurrency: IDLE_CONCURRENCY,
+                    nameConcurrency: IDLE_CONCURRENCY,
+                },
                 ...part === 'resilience' && {
                     rate: RATE, eventSeconds: RESILIENCE_EVENT_S, sendSeconds: RESILIENCE_S, drainSeconds: DRAIN_S,
                     killJobMs: KILL_JOB_MS, restartDelayMs: RESTART_DELAY_MS, killDrainSeconds: KILL_DRAIN_S,
@@ -2978,7 +3432,8 @@ try {
 
     /** @type {[string, (libraries: string[]) => Promise<Record<string, any>[]>][]} The parts with rows in `perf` */
     const perfParts = [['perf', runJobs], ['throughput', runThroughput], ['cron', runSchedules], ['load', runLoad],
-        ['names', runNames], ['resilience', runResilience], ['workers', runWorkers], ['soak', runSoak]];
+        ['names', runNames], ['resilience', runResilience], ['workers', runWorkers], ['soak', runSoak],
+        ['lanes', runLanes], ['sweep', runSweep]];
 
     for (const [part, runPart] of perfParts.filter(([name]) => PARTS.has(name))) {
         const partStartedAt = Date.now();

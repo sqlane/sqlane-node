@@ -61,6 +61,7 @@ export const adapter = {
     },
     async open({
         url, names, handler, concurrency = 4, nameConcurrency, stall = false, pollIntervalMs = 500, role, schedules,
+        backlogged = false,
     }) {
         /** @type {string[]} */
         const notes = [];
@@ -73,6 +74,8 @@ export const adapter = {
             namesOnly({ names, stall, schedules });
         }
 
+        /** The groups' units fetch again while jobs are ready: the lanes and the sweep, in the workers */
+        const burst = Boolean(nameConcurrency) && backlogged && role !== 'producer' && role !== 'setup';
         const boss = new PgBoss({
             connectionString: url,
             max: 5,
@@ -82,6 +85,12 @@ export const adapter = {
             // A producer, and the setup: no maintenance, no cron
             ...(role === 'producer' || role === 'setup') && { supervise: false, schedule: false },
             ...stall && { monitorIntervalSeconds: 1, superviseIntervalSeconds: 1, maintenanceIntervalSeconds: 1 },
+            // A backlog (the lanes, the sweep): the queue's ready count, which `burstWhenReadyExceeds` reads, every
+            // 2 s, not every 60 s: it runs at once, not a job per unit per poll. Its stats scan the queue's table each
+            // time; the counters count it. The idle and noisy runs keep the defaults
+            ...burst && {
+                monitorIntervalSeconds: 2, superviseIntervalSeconds: 2, queueCacheIntervalSeconds: 2,
+            },
             // Schedules: the worker that forwards the cron pass's occurrences as jobs, 50 per poll, polls every 1 s,
             // the shortest that its scheduling documentation allows (default 5 s: at most 600 a minute per instance)
             cronWorkerIntervalSeconds: 1,
@@ -112,7 +121,8 @@ export const adapter = {
 
         if (nameConcurrency) {
             limits.push(`one queue, a group per job name: \`localGroupConcurrency: ${nameConcurrency}\`, `
-                + `\`localConcurrency: ${concurrency}\``);
+                + `\`localConcurrency: ${concurrency}\``
+                + `${backlogged ? ', `burstWhenReadyExceeds: 1` with the queue\'s stats every 2 s' : ''}`);
 
             if (createQueues) {
                 await boss.createQueue(NAMES_QUEUE, { notify: true });
@@ -155,8 +165,12 @@ export const adapter = {
         const localConcurrency = Math.max(1, Math.floor(concurrency / queueNames.length));
         // Throughput: a fetch takes up to `concurrency` jobs, and a full batch fetches again at once (defaults:
         // `batchSize: 1`, `burstWhenBatchFull: false`: a worker takes one job, then waits for the next poll or NOTIFY).
-        // A group per name: a job at a time per unit, so that one name's slow job never holds the others' slots
-        const batch = nameConcurrency ? {} : { batchSize: concurrency, burstWhenBatchFull: true };
+        // A group per name: a job at a time per unit, so that one name's slow job never holds the others' slots; a
+        // unit fetches again at once while the queue's cached count has jobs ready (`burstWhenReadyExceeds`), not
+        // after the poll: as a backlog needs (the idle and noisy runs keep the defaults)
+        const batch = nameConcurrency
+            ? backlogged && { burstWhenReadyExceeds: 1 }
+            : { batchSize: concurrency, burstWhenBatchFull: true };
 
         return {
             notes,

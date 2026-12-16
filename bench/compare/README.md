@@ -18,6 +18,9 @@ pnpm bench:vs-other-libs --only resilience              # database restart, kill
 pnpm bench:vs-other-libs --only workers                 # 1, 2, 4 and 8 worker processes on one backlog
 pnpm bench:vs-other-libs --only soak                    # an hour at 100 jobs per second, the lanes at once
 pnpm bench:vs-other-libs --only soak --soak-seconds 120 # the same for 2 minutes: a quick look
+pnpm bench:vs-other-libs --only lanes                   # 100 lanes with a backlog, 1,000 new jobs/s, about 3 hours
+pnpm bench:vs-other-libs --only lanes --libs sqlane --lanes-backlogs 100 --lanes-seconds 30 # a quick look
+pnpm bench:vs-other-libs --only sweep                   # jobs/s over 1, 10, 100 and 1000 lanes, about 3 hours
 pnpm bench:vs-other-libs --parallel 9                   # at most 9 runs at once
 pnpm bench:vs-other-libs --only perf --repeats 1        # phase A once: a quick look
 pnpm bench:vs-other-libs --only perf --libs sqlane      # sqlane's rows only, after a change of sqlane
@@ -306,6 +309,38 @@ per second on the 1000 names (`SOAK_RATE`), a window of 3600 s. Every 5 minutes 
 (`pg_database_size`, Redis's `used_memory`), and the dead rows (`n_dead_tup`) and autovacuum runs of the queue's tables
 (`storage`); the worker appends its completions, latencies and memory of each 5 minutes (perf.mjs `--report-every`,
 `progress`). The row has the steady rows' numbers over the hour.
+
+### Lanes
+
+`--only lanes`, apart from the default run. Each lane in turn, for each backlog of 100, 1000 and 10,000 jobs per name
+(`--lanes-backlogs`), a new server: the setup enqueues the backlog on each of 100 names (`LANE_COUNT`), each job with a
+row of `orders` of its own. 4 workers (`LANE_WORKERS`) with the realistic job, 100 slots each and at most 4 jobs of a
+name in each (as idle), and 2 producers (`LANE_PRODUCERS`) at 500 jobs per second each, the names in turn, each job in a
+business transaction (perf.mjs `--instance`, `--backlog-per-name`, `--even`). All open and write `ready-<id>`; at `go`
+the workers start their queues and the producers send, for 300 s (`--lanes-seconds`, a multiple of 10). Each process
+reports every 10 s on the clock from `go` (`progress-<id>.jsonl`): the workers their completions, failures and the
+latencies of the producers' jobs, the producers their enqueues; `run.mjs` adds the n-th reports up into `intervals`,
+with `waiting` = the backlog + enqueued − completed − failed. `drainedAtSeconds`: the first part that ends with at most
+1000 waiting; the latencies and `steadyJobsPerSecond` of the last minute; `keptUp`: drained, and the last minute at 95%
+of the rate. No ANALYZE or VACUUM but autovacuum's. A failed run has `error` in its row; the libraries that cannot limit
+a name are disqualified. Processes that have not exited an hour after `stop` (`LANE_EXIT_MS`) are killed, and the run
+fails: a library may write its result only once its start returns (Graphile Worker starts its runners one after another:
+at the sweep's 1000 lanes, in about 45 minutes).
+
+pg-boss: in the lanes and the sweep (`backlogged`), a group per name in one queue, and `burstWhenReadyExceeds: 1`, so a
+poller fetches again at once while jobs are ready, not after its polling interval; the queue's stats, which that reads,
+every 2 s (`monitorIntervalSeconds`, `superviseIntervalSeconds`, `queueCacheIntervalSeconds`; 60 s by default, which
+never bursts in a short window) in the workers. With one job per fetch and no burst, a worker ran 20 jobs per second.
+
+### Sweep
+
+`--only sweep`: the jobs per second as the lanes grow. For 1, 10, 100 and 1000 names (`SWEEP_LANES`) and 1 and 4 workers
+(`SWEEP_WORKERS`), a new server: the setup enqueues 200,000 jobs per worker (`SWEEP_BACKLOG`) to the names in turn
+(perf.mjs `--interleave`); each worker has 100 slots and a name's limit as high, so it never binds, and runs empty jobs
+for 30 s (`SWEEP_S`), reporting every 2 s (`SWEEP_EVERY_S`), as the lanes do. The rate (`sweepRate()`): from the first
+part at half the median of the parts or more (before, the library starts) to the part before the one where the backlog
+ran out; with fewer than two parts before it, of all of them, and `drained`: a lower bound. A count whose connections,
+from the idle run's, would pass the server's limit is skipped; without an idle row, the run fails.
 
 ### Resilience
 

@@ -53,6 +53,7 @@ export const scheduleKeys = count => Array.from({ length: count }, (_, index) =>
  *     and one name's jobs never take the slots of the others. The adapter maps it as its library allows, and says how
  *     in its `limits`; one that cannot has `sharedSlots`.
  * @property {boolean} [stall] The shortest recovery of the jobs of a dead worker that the library allows.
+ * @property {boolean} [backlogged] The lanes and the sweep: the names' workers start on a backlog, and run it at once.
  * @property {number} [pollIntervalMs] How often an idle worker polls. Default 500 ms; the library's wakes still run.
  * @property {'mysql' | 'mariadb'} [dialect] sqlane only: the server of a mysql:// URL. Default: mysql.
  * @property {'setup' | 'worker' | 'producer'} [role] For the performance runs: setup creates what the names need; a

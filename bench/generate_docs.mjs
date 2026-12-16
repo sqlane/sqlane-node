@@ -1818,6 +1818,79 @@ function soakPlot(metric) {
 }
 
 /**
+ * @param {Track} track
+ * @param {number} backlogPerName
+ * @returns {Row | undefined} the track's run of the lanes with that backlog on each name
+ */
+function lanesRun(track, backlogPerName) {
+    return compare.perf.find((/** @type {Row} */ row) => row.library === track.id && row.workload === 'lanes'
+        && rowDialect(row) === track.dialect && row.backlogPerName === backlogPerName);
+}
+
+/**
+ * The lanes, at the largest backlog: a small plot per library of its waiting jobs, or of the p99 of the new jobs,
+ * over the run.
+ * @param {'waiting' | 'p99'} metric
+ * @returns {Plot | null} null before run.mjs measured them
+ */
+function lanesPlot(metric) {
+    const setup = compare.machines.lanes;
+
+    if (!setup) {
+        return null;
+    }
+
+    const sizes = /** @type {number[]} */ (setup.backlogs);
+    const backlogPerName = Math.max(...sizes);
+    const minutes = setup.laneSeconds / 60;
+    const waiting = metric === 'waiting';
+    const panels = TRACKS.flatMap((track) => {
+        const row = lanesRun(track, backlogPerName);
+
+        if (!row?.intervals) {
+            return [];
+        }
+
+        /** @type {Row[]} */
+        const parts = row.intervals;
+
+        if (waiting) {
+            // From the backlog at the start; at least 1 on the log scale, as the jobs in flight make it a few dozen
+            const points = [[0, row.backlog], ...parts.map(part => [part.seconds / 60, Math.max(part.waiting, 1)])];
+
+            return [{
+                track, points,
+                value: row.drainedAtSeconds === null
+                    ? `${short(Math.max(lastOf(points), 0))} left`
+                    : `empty at ${span(row.drainedAtSeconds)}`,
+            }];
+        }
+
+        const points = parts.flatMap(part => (Number.isFinite(part.latencyP99Ms)
+            ? [[part.seconds / 60, Math.max(part.latencyP99Ms, 1)]]
+            : []));
+
+        return points.length ? [{ track, points, value: duration(lastOf(points)) }] : [];
+    });
+
+    return panelsPlot({
+        name: waiting ? 'perf_lanes_waiting' : 'perf_lanes_p99',
+        title: waiting
+            ? `${backlogPerName.toLocaleString('en-US')} jobs waiting on each of ${setup.lanes} lanes`
+            : `p99 of the new jobs, behind ${backlogPerName.toLocaleString('en-US')} per lane`,
+        subtitle: `${pg}, ${setup.workers} workers, ${setup.rate.toLocaleString('en-US')} new jobs/s, ${waiting
+            ? 'the jobs waiting at the end of each'
+            : 'enqueue to start, the p99 of each'} ${span(setup.everySeconds)}, a log scale.`,
+        alt: `${waiting ? 'Waiting jobs' : 'p99 latency of the new jobs'} every ${span(setup.everySeconds)} of `
+            + `${minutes} minutes, ${backlogPerName.toLocaleString('en-US')} jobs per lane to start with: `
+            + `${panels.map(panel => `${panel.track.name} ${panel.points.map((/** @type {number[]} */ point) => (waiting
+                ? short(point[1])
+                : latencyMs(point[1]))).join(' → ')}${waiting ? '' : ' ms'}`).join(', ')}`,
+        panels, xEnd: minutes, xUnit: 'min', unit: waiting ? 'jobs' : 'ms', log: true,
+    });
+}
+
+/**
  * The load: the p99 of the realistic job at each rate, a line per library that ends where it fell behind.
  * @returns {Plot | null} null before run.mjs measured it
  */
@@ -2969,6 +3042,99 @@ function scaleOut() {
         + `the database. +: the backlog ran out in the window, a lower bound.${machine ? ` On an ${machine}.` : ''}`)}`;
 }
 
+/**
+ * @param {Row | undefined} row of the sweep
+ * @returns {string} its jobs per second, or why it has none
+ */
+function sweepCell(row) {
+    if (!row) {
+        return '—';
+    }
+
+    if (row.disqualified) {
+        return 'disqualified';
+    }
+
+    if (row.skipped) {
+        return 'too many connections';
+    }
+
+    if (row.error) {
+        return 'failed';
+    }
+
+    return `${rate(row.jobsPerSecond)}${row.drained ? '+' : ''}/s`;
+}
+
+/**
+ * @param {number[]} counts
+ * @param {number[]} workerCounts
+ * @param {(track: Track, names: number, workers: number) => Row | undefined} find
+ * @returns {string} The sweep's note of the libraries left out, after a blank line; empty without any
+ */
+function sweepDisqualified(counts, workerCounts, find) {
+    const out = TRACKS.flatMap((track) => {
+        const reason = counts.flatMap(count => workerCounts.map(workers => find(track, count, workers)?.disqualified))
+            .find(Boolean);
+
+        return reason ? [`${track.name}: ${reason}`] : [];
+    });
+
+    return out.length ? `\n\n${wrap(`Disqualified: ${out.join('; ')}.`)}` : '';
+}
+
+/**
+ * The throughput by lanes: jobs per second of one backlog over 1 to 1000 lanes, with 1 and 4 workers.
+ * @returns {string} empty before run.mjs measured it
+ */
+function sweep() {
+    const setup = compare.machines.sweep;
+
+    if (!setup) {
+        return '';
+    }
+
+    if (!setup.backlogPerWorker) {
+        throw new Error('the sweep in results.json is from before its backlog per worker: rerun --only sweep');
+    }
+
+    const counts = /** @type {number[]} */ (setup.lanes);
+    const workerCounts = /** @type {number[]} */ (setup.workers);
+    /** @type {(track: Track, names: number, workers: number) => Row | undefined} */
+    const find = (track, names, workers) => compare.perf.find((/** @type {Row} */ row) => row.library === track.id
+        && row.workload === 'sweep' && rowDialect(row) === track.dialect && row.names === names
+        && row.workers === workers);
+    const body = table([
+        ['Library', ...counts.map(count => `${count.toLocaleString('en-US')} ${count === 1 ? 'lane' : 'lanes'}`)],
+        ...TRACKS.flatMap((track) => {
+            const rows = counts.map(count => workerCounts.map(workers => find(track, count, workers)));
+
+            // A label the same for each worker count, once: `disqualified`, not `disqualified / disqualified`
+            const cells = rows.map((pair) => {
+                const texts = pair.map(sweepCell);
+
+                return texts.every(text => text === texts[0]) && !/\d/u.test(texts[0]) ? texts[0] : texts.join(' / ');
+            });
+
+            return rows.flat().some(Boolean) ? [[track.name, ...cells]] : [];
+        }),
+    ]);
+    const machine = machineName({ cpu: setup.cpu, cores: setup.cores });
+
+    return `${body}\n\n${wrap(`Each cell: the jobs per second of ${and(workerCounts.map(String))} workers, empty jobs, `
+        + `on a backlog of `
+        + `${setup.backlogPerWorker.toLocaleString('en-US')} jobs per worker spread over the lanes, enqueued to the `
+        + `lanes in turn; each worker `
+        + `${setup.concurrency} slots, and a lane's limit as high, so that only the number of lanes changes. Read every `
+        + `${span(setup.everySeconds)} of a ${span(setup.sweepSeconds)} window: from the first reading at half `
+        + `the median or more (before, the library starts) to the end of the backlog. +: the backlog ran out within `
+        + `a reading or two: the rate of them all, the start included, a lower bound. `
+        + `Too many connections: the library's connections at that many lanes would pass the server's limit. `
+        + `Graphile Worker starts its runners, one per lane, one after another: at 1000 lanes, it took about 45 `
+        + `minutes, and most of them started after the window.${machine ? ` On an ${machine}.` : ''}`)}${
+        sweepDisqualified(counts, workerCounts, find)}`;
+}
+
 /** @type {(n: number) => string} bytes in MB */
 const megabytes = n => `${(n / 1e6).toFixed(1)} MB`;
 
@@ -3017,6 +3183,77 @@ function soak() {
         + `${span(setup.soakSeconds ?? setup.seconds)}, all the libraries at once, each with a server of its own. `
         + `Read every ${part}: the storage (PostgreSQL's files of the database, Redis's memory), the dead rows and the `
         + `autovacuum runs of the queue's tables; the worker's latencies and memory of each ${part}.`)}`;
+}
+
+/**
+ * @param {Row | undefined} row of the lanes
+ * @param {number} expected the jobs that the producers should have sent
+ * @returns {string} when its backlog ran out, and the p99 of the new jobs at the end
+ */
+function lanesCell(row, expected) {
+    if (!row) {
+        return '—';
+    }
+
+    if (row.disqualified) {
+        return 'disqualified';
+    }
+
+    if (row.error) {
+        return 'failed';
+    }
+
+    // The producers could not send at the rate: the library's enqueue, in its business transaction
+    const sent = row.enqueued < 0.95 * expected ? `, sent ${rate(row.enqueued / row.seconds)}/s` : '';
+
+    // Behind a backlog that is not gone, the new jobs may not start at all
+    const latencies = row.steadyStarted
+        ? `${latencyMs(row.latencyP50Ms)} / ${latencyMs(row.latencyP99Ms)} ms`
+        : 'no new job started';
+
+    return `${row.drainedAtSeconds === null ? 'not empty' : `**${row.drainedAtSeconds} s**`}, ${latencies}${sent}`;
+}
+
+/**
+ * The lanes: for each backlog per lane, when it ran out and the latencies of the new jobs in the last minute.
+ * @returns {string} empty before run.mjs measured them
+ */
+function manyLanes() {
+    const setup = compare.machines.lanes;
+
+    if (!setup) {
+        return '';
+    }
+
+    const sizes = /** @type {number[]} */ (setup.backlogs);
+    const expected = setup.rate * setup.laneSeconds;
+    const body = table([
+        ['Library', ...sizes.map(size => `${size.toLocaleString('en-US')} per lane`)],
+        ...TRACKS.flatMap((track) => {
+            const rows = sizes.map(size => lanesRun(track, size));
+
+            return rows.some(Boolean) ? [[track.name, ...rows.map(row => lanesCell(row, expected))]] : [];
+        }),
+    ]);
+    const out = TRACKS.flatMap((track) => {
+        const reason = sizes.map(size => lanesRun(track, size)?.disqualified).find(Boolean);
+
+        return reason ? [`${track.name}: ${reason}`] : [];
+    });
+    const machine = machineName({ cpu: setup.cpu, cores: setup.cores });
+
+    return [
+        body,
+        wrap(`Each cell: the time until the backlog ran out (not empty: jobs of it still waited at the end), and the `
+            + `p50 / p99 of the new jobs, enqueue to start, in the last minute. ${setup.lanes} lanes, each with its `
+            + `backlog to start with; ${setup.producers} producers send ${setup.rate.toLocaleString('en-US')} new jobs `
+            + `per second to the lanes in turn, each in a transaction with a business row, for ${span(setup.laneSeconds)}; `
+            + `${setup.workers} workers run the realistic job, at most ${setup.nameConcurrency} jobs of a lane and `
+            + `${setup.concurrency} in all in each worker (BullMQ, Graphile Worker, River and Izi Queue have no cap across `
+            + `lanes: up to ${setup.lanes * setup.nameConcurrency} in each worker). No ANALYZE or VACUUM but autovacuum's. Sent: the producers `
+            + `fell behind the rate.${machine ? ` On an ${machine}.` : ''}`),
+        ...out.length ? [wrap(`Disqualified: ${out.join('; ')}.`)] : [],
+    ].join('\n\n');
 }
 
 /**
@@ -3465,6 +3702,7 @@ mkdirSync(IMAGES, { recursive: true });
 const plots = {
     names: namesPlot(), noisy: noisyPlot(), kill: killPlot(), workers: workersPlot(), soakStorage: soakPlot('storage'),
     soakP99: soakPlot('p99'), load: loadPlot(), connections: connectionsPlot(), idleNetwork: idleNetworkPlot(),
+    lanesWaiting: lanesPlot('waiting'), lanesP99: lanesPlot('p99'),
 };
 const networkChart = networkChartOf();
 
@@ -3530,6 +3768,8 @@ changed += Number(fill(PERF_DOC, {
     resilience: resilience(plots.kill ? plotPicture(plots.kill) : ''),
     workers: withPlot(plots.workers, scaleOut()),
     soak: withPlot(plots.soakStorage, withPlot(plots.soakP99, soak())),
+    lanes: withPlot(plots.lanesWaiting, withPlot(plots.lanesP99, manyLanes())),
+    sweep: sweep(),
     schedules: section(cronChart, schedulesText()),
     backends: backends(),
 }));

@@ -29,6 +29,11 @@
 // seconds of its window to `<out>/progress.jsonl`.
 // `--payload-bytes`: each job of the producer carries a random hex string of that many bytes. `--producers`: the
 // producer runs that many loops at once, each at `--rate` / `--producers`, for rates that one loop cannot keep.
+// The lanes (`--instance`, `--backlog-per-name`, `--even`): several workers and producers on one database, each with
+// its own files (`ready-<instance>`, `<role>-<instance>.json`, `progress-<instance>.jsonl`). The setup enqueues
+// `--backlog-per-name` jobs to every name; the producers send to the names in turn, not to 10 hot ones; with
+// `--report-every`, each worker's reports carry the latency of each of its jobs, and each producer reports its
+// enqueues.
 /* oxlint-disable no-await-in-loop -- a fixture, and a producer: one step after the other */
 import { createHash, randomBytes, randomFillSync } from 'node:crypto';
 import { appendFileSync, existsSync, openSync, writeFileSync, writeSync } from 'node:fs';
@@ -70,6 +75,11 @@ const { values: args } = parseArgs({
         'job-ms': { type: 'string', default: '0' },
         'stamps': { type: 'boolean', default: false },
         'report-every': { type: 'string', default: '0' },
+        'instance': { type: 'string', default: '' },
+        'backlog-per-name': { type: 'string', default: '0' },
+        'even': { type: 'boolean', default: false },
+        // The sweep: the backlog of the names in turn, not name after name
+        'interleave': { type: 'boolean', default: false },
         // `--role work`: how many times
         'jobs': { type: 'string', default: '500' },
     },
@@ -96,6 +106,8 @@ const GO_POLL_MS = 20;
 /** run.mjs: a wait for one of its files ends when it is gone */
 const PARENT = process.ppid;
 const realistic = args.handler === 'realistic' || role === 'work';
+/** The files of one of several workers or producers (the lanes): `-<instance>` */
+const suffix = args.instance ? `-${args.instance}` : '';
 const scratch = realistic ? Buffer.alloc(WORK_BYTES) : null;
 const workPg = realistic && (role === 'worker' || role === 'work') && !businessUrl.startsWith('mysql:')
     ? new Pool({ connectionString: businessUrl, max: WORK_POOL, idleTimeoutMillis: 0 })
@@ -190,6 +202,11 @@ const FILL_CONCURRENCY = 50;
  * @returns {string}
  */
 function nameOf(index) {
+    // The lanes: every name in turn
+    if (args.even) {
+        return sent[index % sent.length];
+    }
+
     const hot = Math.min(10, sent.length);
 
     return index % 10 === 9 && sent.length > hot
@@ -210,10 +227,14 @@ function percentile(values, fraction) {
 
 /** @param {object} data */
 function write(data) {
-    writeFileSync(join(String(args.out), `${role}.json`), JSON.stringify(data));
+    writeFileSync(join(String(args.out), `${role}${suffix}.json`), JSON.stringify(data));
 }
 
 let completed = 0;
+/** The lanes: the jobs whose handler threw, and the first error */
+let handlerFailures = 0;
+/** @type {string | null} */
+let firstError = null;
 /** @type {number[]} `--stamps`: the time of each completion, in ms since the epoch */
 const stamps = [];
 /** @type {number[]} `--report-every`: the latencies since the last report */
@@ -227,6 +248,7 @@ const scheduleCount = Number(args.schedules);
 /** @type {[key: string, slotMs: number | null, startMs: number][]} The scheduled jobs that this worker started */
 const scheduled = [];
 const backlog = Number(args.backlog);
+const backlogPerName = Number(args['backlog-per-name']);
 /** @type {PromiseWithResolvers<void>} The throughput's window starts at the first completion */
 const firstDone = Promise.withResolvers();
 /** @type {PromiseWithResolvers<boolean>} and ends at the last of the backlog, if it comes before the end */
@@ -239,6 +261,8 @@ const queue = await adapter.open({
     names: Object.fromEntries(names.map(name => [name, {}])),
     concurrency: CONCURRENCY,
     ...NAME_CONCURRENCY && { nameConcurrency: NAME_CONCURRENCY },
+    // The lanes and the sweep (their processes have an instance): a backlog to start with
+    ...args.instance && { backlogged: true },
     pollIntervalMs: POLL_INTERVAL_MS,
     role,
     ...scheduleCount && { schedules: { count: scheduleCount, cron: String(args.cron), index: Number(args.index) } },
@@ -267,7 +291,13 @@ const queue = await adapter.open({
         }
 
         if (realistic) {
-            await work(Number(payload.index ?? 0));
+            try {
+                await work(Number(payload.index ?? 0));
+            } catch (error) {
+                handlerFailures++;
+                firstError ??= String(error).slice(0, 500);
+                throw error;
+            }
         }
 
         // A job of the burst: a slow one, apart from the others
@@ -333,6 +363,26 @@ if (role === 'setup') {
         await fill(burst, { w: Number(args['burst-wait-ms']) });
     }
 
+    // The lanes: a backlog on every name, the names in turn, so that each holds jobs from the start of the run
+    if (backlogPerName) {
+        const startedAt = performance.now();
+
+        if (args.interleave) {
+            await fillInTurn(backlogPerName);
+        } else {
+            // Each job its own row of orders: ids below 0, apart from the producer's
+            for (const [position, name] of names.entries()) {
+                await fill(backlogPerName, {}, name, -(position * backlogPerName) - backlogPerName);
+            }
+        }
+
+        write({
+            enqueued: backlogPerName * names.length, fillSeconds: (performance.now() - startedAt) / 1000,
+            // In turn, a call takes FILL_BATCH / names jobs: at 1000 names, one (fillInTurn())
+            bulk: Boolean(queue.enqueueMany) && (!args.interleave || FILL_BATCH / names.length >= 2),
+        });
+    }
+
     await queue.stop();
 } else if (role === 'worker' && args.stamps) {
     // One of several workers on the backlog: run.mjs keeps the window
@@ -381,9 +431,13 @@ if (role === 'setup') {
     const warmupMs = Number(args.warmup) * 1000;
     const measureMs = Number(args.measure) * 1000;
 
-    await queue.start();
+    // The lanes: open, not started, until `go`: a backlog's jobs that ran before it would be in no report
+    if (!args.instance) {
+        await queue.start();
+    }
+
     // run.mjs starts the producer and the window once the worker is ready
-    writeFileSync(join(String(args.out), 'ready'), '');
+    writeFileSync(join(String(args.out), `ready${suffix}`), '');
 
     // and says when: the windows of a phase start together, after the slowest worker is ready, so this one counts its
     // warm-up and window from then, not from its own ready
@@ -391,6 +445,7 @@ if (role === 'setup') {
 
     await sleep(warmupMs);
 
+    const windowAt = Date.now();
     const before = completed;
     let peakRss = process.memoryUsage.rss();
     const rss = setInterval(() => {
@@ -402,19 +457,32 @@ if (role === 'setup') {
     // The completions and the latencies of each part of the window
     const reportMs = Number(args['report-every']) * 1000;
     let reported = completed;
+    let failedReported = 0;
     let lastReportAt = Date.now();
     const report = () => {
-        appendFileSync(join(String(args.out), 'progress.jsonl'), `${JSON.stringify({
+        appendFileSync(join(String(args.out), `progress${suffix}.jsonl`), `${JSON.stringify({
             at: Date.now(), completed: completed - reported, latencyP50Ms: percentile(recent, 0.5),
             latencyP99Ms: percentile(recent, 0.99), rssMB: process.memoryUsage.rss() / MB,
+            // Several workers: run.mjs takes the percentiles of all of them, and the jobs that failed in the part
+            ...args.instance && { latencies: recent.slice(), failed: handlerFailures - failedReported },
         })}\n`);
         reported = completed;
+        failedReported = handlerFailures;
         recent.length = 0;
         lastReportAt = Date.now();
     };
-    const progress = reportMs ? setInterval(report, reportMs) : null;
+    // The lanes: a report at each multiple of the part from `go`, on the clock, not after the last one (an interval
+    // drifts on a busy event loop); the last at the window's end. run.mjs takes the reports in order
+    const ticking = reportMs && args.instance ? reportOnTheClock(windowAt, reportMs, measureMs, report) : null;
+    const progress = reportMs && !args.instance ? setInterval(report, reportMs) : null;
 
-    await sleep(measureMs);
+    // The lanes: the library starts in the window, which counts the jobs that it runs from its first
+    if (args.instance) {
+        await queue.start();
+    }
+
+    await sleep(Math.max(0, windowAt + measureMs - Date.now()));
+    await ticking;
     clearInterval(progress ?? undefined);
 
     // The window's last part: its tick may come after the window; unless it came just now
@@ -429,6 +497,7 @@ if (role === 'setup') {
         ...queue.limits?.length && { limits: queue.limits },
         completed: completed - before,
         ...burst && { burstCompleted },
+        ...args.instance && { failed: handlerFailures, firstError },
         latencyP50Ms: percentile(latencies, 0.5),
         latencyP99Ms: percentile(latencies, 0.99),
         // The most of the readings in the window, and at its ends
@@ -453,7 +522,13 @@ if (role === 'setup') {
     await untilParentWrites('stop', STOP_TIMEOUT_MS);
     await queue.stop();
 } else {
-    // The producer: each job in a transaction with an INSERT into orders, at a steady rate
+    // The producer: each job in a transaction with an INSERT into orders, at a steady rate. The lanes' producers open
+    // with the workers, and all start at run.mjs's `go`: their reports share its clock
+    if (args.instance) {
+        writeFileSync(join(String(args.out), `ready${suffix}`), '');
+        await untilParentWrites('go');
+    }
+
     const rate = Number(args.rate);
     const endAt = Date.now() + ((Number(args.warmup) + Number(args.measure)) * 1000);
     const measureFrom = Date.now() + (Number(args.warmup) * 1000);
@@ -483,6 +558,17 @@ if (role === 'setup') {
     // One string for every job: its bytes, not its making, are what the run measures
     const pad = Number(args['payload-bytes']) ? randomBytes(Number(args['payload-bytes']) / 2).toString('hex') : null;
     let index = Number(process.pid) * 1_000_000;
+    // The lanes: the enqueues of each part of the run
+    const reportMs = Number(args['report-every']) * 1000;
+    let reported = index;
+    const reportEnqueues = () => {
+        appendFileSync(join(String(args.out), `progress${suffix}.jsonl`),
+            `${JSON.stringify({ at: Date.now(), enqueued: index - reported })}\n`);
+        reported = index;
+    };
+    const ticking = reportMs && args.instance
+        ? reportOnTheClock(measureFrom, reportMs, endAt - measureFrom, reportEnqueues)
+        : null;
 
     // Each loop at rate / loops, staggered
     await Promise.all(Array.from({ length: loops }, async (_, loop) => {
@@ -530,6 +616,13 @@ if (role === 'setup') {
             }
         }
     }));
+
+    // The last report, at the end: after the last enqueue, which may end a little later
+    await ticking;
+
+    if (ticking && index > reported) {
+        reportEnqueues();
+    }
 
     /**
      * The business row of a job, and its enqueue when the library takes the transaction.
@@ -602,11 +695,12 @@ if (role === 'setup') {
  * has one, in batches; else single enqueues, FILL_CONCURRENCY at once. Not in a business transaction.
  * @param {number} count
  * @param {Record<string, number>} extra of each payload
+ * @param {string} [name] the first name by default; the lanes, each name
+ * @param {number | null} [firstId] the lanes: the id of the first job, and no `setup.json`
  * @returns {Promise<void>}
  */
-async function fill(count, extra) {
-    const [name] = names;
-    const payloads = Array.from({ length: count }, (_, index) => ({ index, ...extra }));
+async function fill(count, extra, name = names[0], firstId = null) {
+    const payloads = Array.from({ length: count }, (_, index) => ({ index: (firstId ?? 0) + index, ...extra }));
     const startedAt = performance.now();
 
     if (queue.enqueueMany) {
@@ -623,7 +717,61 @@ async function fill(count, extra) {
         }));
     }
 
-    write({ enqueued: count, fillSeconds: (performance.now() - startedAt) / 1000, bulk: Boolean(queue.enqueueMany) });
+    if (firstId === null) {
+        write({
+            enqueued: count, fillSeconds: (performance.now() - startedAt) / 1000, bulk: Boolean(queue.enqueueMany),
+        });
+    }
+}
+
+/**
+ * The sweep's backlog: `perName` jobs on each name, the names in turn, FILL_CONCURRENCY calls at once. With the
+ * library's bulk enqueue, a call takes FILL_BATCH / names jobs of a name (at least 1): the oldest jobs then come from
+ * many names, as producers would send them.
+ * @param {number} perName
+ * @returns {Promise<void>}
+ */
+async function fillInTurn(perName) {
+    const size = queue.enqueueMany ? Math.max(1, Math.floor(FILL_BATCH / names.length)) : 1;
+    /** @type {[string, Record<string, number>[]][]} */
+    const calls = [];
+
+    for (let first = 0; first < perName; first += size) {
+        for (const [position, name] of names.entries()) {
+            const count = Math.min(size, perName - first);
+
+            calls.push([name, Array.from({ length: count }, (_, offset) => ({
+                index: -(position * perName) - first - offset - 1,
+            }))]);
+        }
+    }
+
+    let next = 0;
+
+    await Promise.all(Array.from({ length: FILL_CONCURRENCY }, async () => {
+        while (next < calls.length) {
+            const [name, payloads] = calls[next++];
+
+            await (queue.enqueueMany && payloads.length > 1
+                ? queue.enqueueMany(name, payloads)
+                : queue.enqueue(name, payloads[0]));
+        }
+    }));
+}
+
+/**
+ * Calls `report` at each multiple of `everyMs` from `fromMs` up to `forMs`, on the clock.
+ * @param {number} fromMs
+ * @param {number} everyMs
+ * @param {number} forMs
+ * @param {() => void} report
+ * @returns {Promise<void>} after the last
+ */
+async function reportOnTheClock(fromMs, everyMs, forMs, report) {
+    for (let part = 1; part * everyMs <= forMs; part++) {
+        await sleep(Math.max(0, fromMs + (part * everyMs) - Date.now()));
+        report();
+    }
 }
 
 /**
