@@ -11,6 +11,16 @@ pnpm bench:vs-other-libs --only perf                    # the jobs
 pnpm bench:vs-other-libs --only perf --libs sqlane,river
 pnpm bench:vs-other-libs --only throughput              # the highest rate of one worker, about 3 minutes
 pnpm bench:vs-other-libs --only cron                    # the schedules
+pnpm bench:vs-other-libs --only load                    # each library at 3 rates, two handlers, one at a time
+pnpm bench:vs-other-libs --only work                    # the load's realistic job alone, without a queue
+pnpm bench:vs-other-libs --only names                   # idle at 10 to 10,000 names; the noisy neighbor
+pnpm bench:vs-other-libs --only resilience              # database restart, kill -9, PgBouncer
+pnpm bench:vs-other-libs --only workers                 # 1, 2, 4 and 8 worker processes on one backlog
+pnpm bench:vs-other-libs --only soak                    # an hour at 100 jobs per second, the lanes at once
+pnpm bench:vs-other-libs --only soak --soak-seconds 120 # the same for 2 minutes: a quick look
+pnpm bench:vs-other-libs --only lanes                   # 100 lanes with a backlog, 1,000 new jobs/s, about 3 hours
+pnpm bench:vs-other-libs --only lanes --libs sqlane --lanes-backlogs 100 --lanes-seconds 30 # a quick look
+pnpm bench:vs-other-libs --only sweep                   # jobs/s over 1, 10, 100 and 1000 lanes, about 3 hours
 pnpm bench:vs-other-libs --parallel 9                   # at most 9 runs at once
 pnpm bench:vs-other-libs --only perf --repeats 1        # phase A once: a quick look
 pnpm bench:vs-other-libs --only perf --libs sqlane      # sqlane's rows only, after a change of sqlane
@@ -20,8 +30,8 @@ pnpm bench:vs-other-libs --only perf --libs sqlane      # sqlane's rows only, af
 machine: phase A of the jobs and the schedule runs go in batches of that size (unlimited by default); phase B and the
 throughput run one track at a time. With too many runs per core, the libraries fall behind the load and the numbers are
 wrong: on 4 cores, unlimited runs missed slots. `--repeats` (3 by default) runs phase A of the jobs that many times,
-`--timing-repeats` phase B (1 by default), `--throughput-repeats` the throughput (1 by default) and `--cron-repeats`
-the schedules (1 by default): a row has the median of each number, and each run in `samples`.
+`--timing-repeats` phase B (1 by default), `--throughput-repeats` the throughput (1 by default), `--load-repeats` the
+load (1 by default) and `--cron-repeats` the schedules (1 by default): a row has the median of each number, and each run in `samples`.
 The run starts private servers (`bench/lib/servers.mjs`) on ports from 55442 (PostgreSQL) and 56380 (Redis), with data
 in a temporary directory, and stops them at the end. It writes `results.json` here, with the machine of each part
 (`machines`: also the loopback's delay, `latency`, whether the counters count the kernel, `kernelCounted`, the
@@ -53,7 +63,7 @@ bench/run_linux.sh vs-other-libs        # ENGINE=docker for Docker
   every thread of the container (`perf_event_open`). It counts the kernel too with `CAP_PERFMON` in the host's user
   namespace, or with `kernel.perf_event_paranoid` of 1 or less on the host: a rootless container's `CAP_PERFMON` is
   not enough (`sudo sysctl kernel.perf_event_paranoid=1`). Without it, the run warns, counts user space only, and
-  records `kernelCounted: false`.
+  records `kernelCounted: false`; the CPU time counts the kernel's time either way.
 
 On a Ryzen 5 3600 (6 cores, 12 threads), the whole run took 19 minutes on 26 November 2026: the checks 1.4, the jobs
 10.8 (phases A and B), the throughput 3.2, the schedules 2.8. `--only perf --libs sqlane` takes about 5
@@ -65,6 +75,11 @@ Node.js 24 or later and the servers from Homebrew: `postgresql@17` and `redis` (
 others). The counters come from `bench/lib/proc_usage.py` (`proc_pid_rusage`). No netem: `latency` is null, and the
 latencies are those of a bare loopback. Good for comparing two versions of sqlane on one machine; the documents don't
 use these numbers.
+
+BullMQ on PostgreSQL's idle run holds about 3000 connections: a process each on the server, and 2000 sockets in its
+worker. macOS's defaults are lower: raise the open files (`ulimit -n 10000`) and the processes per user
+(`sudo sysctl kern.maxproc=10000 kern.maxprocperuid=8000`) in the shell that runs it, or leave that library out
+(`--libs`).
 
 The libraries are installed apart from sqlane, from this directory's `package.json` and lockfile: the script installs
 them. sqlane runs from this checkout. The root type check skips this directory, which has its own dependencies:
@@ -129,9 +144,9 @@ Oxen Queue: not compared (it pins mysql2 3.16.3, which has a known high-severity
 
 - **Setup.** 1000 job names, as each library models them: sqlane lanes, pg-boss queues (a `work()` each), Graphile
   Worker tasks, River kinds in one queue, BullMQ job names in one queue, Sidequest job classes (`sidequest_jobs.mjs`),
-  Boring Node Queue job classes (`Locator.register`), Izi Queue workers. A worker process with 8 slots, empty
-  handlers, and each library's wakes: LISTEN/NOTIFY with a poll of 5 s as a fallback where the library has them. A
-  library that only polls keeps its default poll.
+  Boring Node Queue job classes (`Locator.register`), Izi Queue workers. A worker process with 8 slots (idle: see
+  below), empty handlers, and each library's wakes: LISTEN/NOTIFY with a poll of 5 s as a fallback where the library
+  has them. A library that only polls keeps its default poll.
 - **Settings.** Each adapter uses the settings that its library's documentation offers for throughput, and says in a
   comment which, why and the default. pg-boss: `batchSize` of the 8 slots and `burstWhenBatchFull`, so a full fetch
   fetches again at once instead of after the next poll (defaults 1 and off). River: `fetchCooldown` of 1 ms, its
@@ -143,7 +158,20 @@ Oxen Queue: not compared (it pins mysql2 3.16.3, which has a known high-severity
   table. 9 of 10 jobs go to 10 hot names. 5 s warm-up, 60 s window. A library whose enqueue cannot take the caller's
   transaction (`transactional: false` in its adapter) enqueues after the `COMMIT`, on its own connection: not atomic,
   and its rows say so. `keptUp`: the worker ran at least 95% of the window's jobs.
-- **Idle.** 1000 job names, no jobs, a 60 s window.
+- **Idle.** 1000 job names, no jobs, a 60 s window. The names must not block each other: with 100 one-hour jobs of
+  one name, the short jobs of the others still start. So the worker runs at most 4 jobs of a name at once, and at most
+  100 in the process (`nameConcurrency` and `concurrency` in `libs/common.mjs`), as an app with many kinds of jobs
+  sets them. Each adapter maps this as its library allows, and its row's `limits` say how:
+    - **Both limits:** sqlane (a local concurrency limit per lane, `localMaxConcurrency`), pg-boss (one queue, a group
+      per name: `localGroupConcurrency`, `localConcurrency`), Sidequest (a queue per name, `maxConcurrentJobs`).
+    - **No cap across the names:** BullMQ (a queue and a worker per name), Graphile Worker (a runner per name, with
+      only its task), River (a queue per kind, `maxWorkers`), Izi Queue (a queue per worker, with its limit): 4000
+      slots.
+    - **Disqualified:** a library without a limit per name (`sharedSlots` in its adapter): Boring Node Queue (the
+      worker's `concurrency`, and one worker per process). Its idle row has the reason, `disqualified`, and no numbers.
+    - BullMQ on PostgreSQL: each worker holds a LISTEN connection and a pool, of 1 here, the least that BullMQ allows (5
+      in the other runs), and the producer a pool of 1 per queue: 3000 connections. Graphile Worker: each runner a
+      pool of 2, one for its LISTEN: 2000. The servers allow 4000 (`max_connections`).
 - **Two phases.** Phase A, for instructions and statements: the tracks at once (in batches of `--parallel`), one
   workload at a time (steady, then idle), their windows started together; instructions barely depend on the load of
   the machine. Phase B, for times: one track at a time, the steady load, for the latency (enqueue to handler start, p50
@@ -152,8 +180,10 @@ Oxen Queue: not compared (it pins mysql2 3.16.3, which has a known high-severity
   with the same runs as before, and a slow stretch of the machine falls on a whole pass, not on one library's runs.
   Then phase B, `--timing-repeats` times (each track in turn), with 15 s windows: the latencies don't need longer ones. A row has the median of each number (the latency's p50 and p99 too), `keptUp` only
   if every run kept up, and each run in `samples`: its numbers, the instructions of each process, and their CPU time.
-- **Counters.** Instructions retired, cycles and CPU time of each process, the database with all its processes. Compare
-  instructions: see [the three numbers](../../docs/contributing/benchmarks.md#the-three-numbers).
+- **Counters.** Instructions retired, cycles and CPU time of each process, the database with all its processes. The
+  CPU time is each thread's task clock (`perf_event_open`, in ns), not `/proc/<pid>/stat`'s 10 ms ticks, which round
+  the few ms of each of a server's thousands of backends down to zero (the parts measured before 15 December 2026 have
+  those ticks; the documents use the CPU time of the idle runs only). Compare instructions: see [the three numbers](../../docs/contributing/benchmarks.md#the-three-numbers).
 - **Statements per job.** `pg_stat_statements` counts the statements of the window's database (`statements`).
   `queueStatements` leaves out the benchmark's own business work: each job of the
   producer is `BEGIN`, `INSERT INTO orders`, the library's enqueue, `COMMIT`. The statements that name the business
@@ -181,6 +211,21 @@ Oxen Queue: not compared (it pins mysql2 3.16.3, which has a known high-severity
   transaction; after the `COMMIT`, on the library's own connection, for the others. With a 1 ms round trip, about
   the enqueue's round trips. The documents take phase B's rows (one library at a time): the time depends on the load
   of the machine.
+- **Network.** `workerSentBytes`, `workerReceivedBytes`, `producerSentBytes`, `producerReceivedBytes`: the bytes of
+  each process's TCP connections to the lane's servers in the window, from tcp_info's `bytes_sent` and
+  `bytes_received` (`ss -tie`), TCP's payload without its headers; the producer's business transactions included (on
+  Redis, its connections to the business table's PostgreSQL too). A connection that closes in the window takes its
+  bytes with it, as a process its counters. Linux only.
+- **Write log.** `walBytes`: how far the window moved the server's WAL insert position, every database of the server
+  and autovacuum included (on Redis, the business table's PostgreSQL); `aofBytes`: how much Redis's append-only file
+  grew, null when Redis rewrote it in the window. Before each window, `run.mjs` analyzes and freezes the system catalogs
+  (`settleCatalogs()`): else autovacuum's work on them after the window's `CHECKPOINT` writes about 260 KB a minute
+  of full pages to the WAL. About 50 KB stay in the first window of a new server; the median of the repeats leaves
+  them out.
+- **Dead rows.** `rowChanges`: the rows that the queue's tables updated or deleted in the window
+  (`pg_stat_user_tables`, the business table left out), each an old row version for vacuum. PostgreSQL's statistics:
+  a busy backend reports its changes at most once a second, an idle one up to 10 s later; at the steady load, both
+  readings of a window miss about as many. Not counted in the throughput, whose window ends as the backlog drains.
 
 ### Throughput
 
@@ -196,6 +241,9 @@ completes per second while they wait for it.
   `insertMany`, BullMQ `addBulk`, Boring Node Queue `dispatchMany`, Izi Queue `insertAll`. Sidequest has none: single
   enqueues, 50 at a time. Not in a caller's transaction, so enqueueing after the `COMMIT` changes nothing here. The row
   keeps how long it took (`fillSeconds`) and how (`bulk`), outside the window.
+- **Storage.** `queueBytes`: what the backlog took. The setup writes `filling` once it has migrated, and waits for
+  `run.mjs`'s `fill` before it enqueues; `run.mjs` reads the storage at both points: on PostgreSQL the database's files
+  (`pg_database_size`), on Redis its memory (`used_memory`).
 - **Worker.** One worker process with 8 slots, empty handlers, and the settings of the jobs (above).
 - **Window.** From the worker's first completion, 20 s, or until the backlog is empty: then `drained` is true, and the
   rate is a lower bound. `jobsPerSecond` is `completed` (the jobs after the first) over `seconds` (to the end of the
@@ -205,6 +253,118 @@ completes per second while they wait for it.
   any run drained, and each run in `samples`.
 - **Time.** 3.1 minutes on the Ryzen 5 3600: up to 20 s per track, plus its fill and its start. River's
   `insertMany` and Sidequest's single enqueues fill the slowest.
+
+### Payload size
+
+In phase A, after idle: `payload-1k` and `payload-100k`, the steady load with each job's payload carrying a random hex
+string of 1,000 or 100,000 bytes (perf.mjs `--payload-bytes`; one string for all jobs, made before the window). The rows
+have `payloadBytes`, and the numbers of the steady rows: the network, the write log and the CPU per job.
+
+### Load
+
+`--only load`, apart from the default run. Each track in turn, on a server of its own (the throughput's ports), runs at
+each rate of `LOAD_RATES` (50, 200 and 800 jobs per second) with each handler, a window of 20 s after a warm-up of 90 s
+(`LOAD_WARMUP_S`). 20 s before the window (`LOAD_ANALYZE_LEAD_S`), run.mjs runs `VACUUM ANALYZE` on the run's database
+(on Redis tracks, the business table's): plans made on a fresh database's empty tables last until autovacuum's first
+`ANALYZE`, about a minute in, so a short run would measure that minute. A row's `analyzeSeconds` is how long it took.
+Each run:
+
+- **Handlers.** `empty` on 8 slots; `realistic` on 50 (perf.mjs `--handler realistic`, `work()`): SHA-256 of 512 KiB of
+  random bytes, fresh for each job (the same bytes would stay in the CPU's caches); an upsert of the digest into the
+  job's row of `orders` (a business table, the backlog's jobs have no row), on a pool of 10 connections of its own,
+  which `workerConnections` leaves out; then a wait of 20 ms, for an HTTP call.
+- **Producer.** `--producers` loops in one process, each at its share of the rate: one per 100 jobs per second, as a
+  loop keeps about that many transactions of 4 round trips. `enqueued` is how many it sent, warm-up included.
+- **Rows.** `load-empty` and `load-realistic`, with `rate`, `handler` and `concurrency`, and the steady rows' numbers.
+  `keptUp` is false when the worker completed fewer than 95% of the window's jobs.
+- **Alone.** First, `perf.mjs --role work` runs the realistic job 500 times one after the other, without a queue, on a
+  server of its own: `work` in `results.json`, its time and the instructions of its process and of the server.
+
+### Names
+
+`--only names`, apart from the default run, after a run of `perf` (it reads the idle rows' connections from
+`results.json`). The lanes' servers of the jobs, as phase A:
+
+- **Counts.** Idle as in phase A, with 10, 100 and 10,000 names (`NAME_COUNTS`), the lanes of a count in parallel. A
+  lane whose idle connections at 1000 names, times the count over 1000, would pass its server's limit
+  (`PG_CONNECTIONS`, or Redis's 10,000) sits out that count: its row has `skipped` and why.
+- **Noisy neighbor.** One lane at a time, the idle setup (`nameConcurrency` 4, 100 slots): the setup enqueues 10,000
+  jobs of the first name (perf.mjs `--burst`), each waiting 50 ms in the worker, then the producer sends 20 jobs per
+  second to the other names for a window of 30 s (`noisy`). The same without the burst (`quiet`). The latencies are the
+  other names' jobs'; `burstCompleted` the burst's jobs that the window ran.
+- **Repeats.** `--names-repeats` (1 by default). The libraries that cannot limit a name are disqualified, as in phase A.
+
+### Workers
+
+`--only workers`, apart from the default run. Each lane in turn, for each of 1, 2, 4 and 8 worker processes
+(`WORKER_COUNTS`), a new server and a backlog of 300,000 jobs of one name. The workers start
+(perf.mjs `--stamps`), each writes `ready-<index>`; 1 s after the last, the counters and a window of 10 s. On SIGUSR2
+each writes the time of each of its completions; the row counts those in the window (`completed`, `jobsPerSecond`), with
+`drained` if the backlog ran out in it. `worker`: the instructions of all the workers.
+
+### Soak
+
+`--only soak`, apart from the default run: an hour. The lanes at once on the jobs' servers, the steady load at 100 jobs
+per second on the 1000 names (`SOAK_RATE`), a window of 3600 s. Every 5 minutes `run.mjs` reads each lane's storage
+(`pg_database_size`, Redis's `used_memory`), and the dead rows (`n_dead_tup`) and autovacuum runs of the queue's tables
+(`storage`); the worker appends its completions, latencies and memory of each 5 minutes (perf.mjs `--report-every`,
+`progress`). The row has the steady rows' numbers over the hour.
+
+### Lanes
+
+`--only lanes`, apart from the default run. Each lane in turn, for each backlog of 100, 1000 and 10,000 jobs per name
+(`--lanes-backlogs`), a new server: the setup enqueues the backlog on each of 100 names (`LANE_COUNT`), each job with a
+row of `orders` of its own. 4 workers (`LANE_WORKERS`) with the realistic job, 100 slots each and at most 4 jobs of a
+name in each (as idle), and 2 producers (`LANE_PRODUCERS`) at 500 jobs per second each, the names in turn, each job in a
+business transaction (perf.mjs `--instance`, `--backlog-per-name`, `--even`). All open and write `ready-<id>`; at `go`
+the workers start their queues and the producers send, for 300 s (`--lanes-seconds`, a multiple of 10). Each process
+reports every 10 s on the clock from `go` (`progress-<id>.jsonl`): the workers their completions, failures and the
+latencies of the producers' jobs, the producers their enqueues; `run.mjs` adds the n-th reports up into `intervals`,
+with `waiting` = the backlog + enqueued − completed − failed. `drainedAtSeconds`: the first part that ends with at most
+1000 waiting; the latencies and `steadyJobsPerSecond` of the last minute; `keptUp`: drained, and the last minute at 95%
+of the rate. No ANALYZE or VACUUM but autovacuum's. A failed run has `error` in its row; the libraries that cannot limit
+a name are disqualified. Processes that have not exited an hour after `stop` (`LANE_EXIT_MS`) are killed, and the run
+fails: a library may write its result only once its start returns (Graphile Worker starts its runners one after another:
+at the sweep's 1000 lanes, in about 45 minutes).
+
+pg-boss: in the lanes and the sweep (`backlogged`), a group per name in one queue, and `burstWhenReadyExceeds: 1`, so a
+poller fetches again at once while jobs are ready, not after its polling interval; the queue's stats, which that reads,
+every 2 s (`monitorIntervalSeconds`, `superviseIntervalSeconds`, `queueCacheIntervalSeconds`; 60 s by default, which
+never bursts in a short window) in the workers. With one job per fetch and no burst, a worker ran 20 jobs per second.
+
+### Sweep
+
+`--only sweep`: the jobs per second as the lanes grow. For 1, 10, 100 and 1000 names (`SWEEP_LANES`) and 1 and 4 workers
+(`SWEEP_WORKERS`), a new server: the setup enqueues 200,000 jobs per worker (`SWEEP_BACKLOG`) to the names in turn
+(perf.mjs `--interleave`); each worker has 100 slots and a name's limit as high, so it never binds, and runs empty jobs
+for 30 s (`SWEEP_S`), reporting every 2 s (`SWEEP_EVERY_S`), as the lanes do. The rate (`sweepRate()`): from the first
+part at half the median of the parts or more (before, the library starts) to the part before the one where the backlog
+ran out; with fewer than two parts before it, of all of them, and `drained`: a lower bound. A count whose connections,
+from the idle run's, would pass the server's limit is skipped; without an idle row, the run fails.
+
+### Resilience
+
+`--only resilience`, apart from the default run. Each lane in turn, each scenario on new servers (the throughput's
+ports), the steady load (20 jobs per second on the 1000 names, 8 slots) with perf.mjs `--journal`: the worker appends
+each start and end of a job to a file of its own, the producer each `COMMIT` and each enqueue that returned, and goes on
+past a failure (`failed`). A supervisor in `run.mjs` starts the worker again 1 s after it exits on its own
+(`workerRestarts`, at most 20). 10 s after the warm-up:
+
+- **`resilience-restart`.** The queue's server restarts (PostgreSQL `pg_ctl restart -m fast`; Redis SIGTERM, which
+  writes its append-only file out, then a start on the same data).
+- **`resilience-kill`.** Each job waits 300 ms (`--job-ms`); the worker gets SIGKILL and starts again at once. `inFlight`:
+  the jobs that it started and did not finish; `rerunSeconds`: until the last of them completed, with the library's
+  default settings for stalled jobs (the feature check `stall` sets them short); `notRerun`: not within the drain.
+- **`resilience-pgbouncer`.** No event: the worker and the producer connect through PgBouncer 1.26 in transaction mode
+  (`bench/lib/servers.mjs`, `startPgbouncer`), the setup's migrations go to the server. PostgreSQL lanes only.
+
+The producer sends for 45 s (the warm-up of 5 s and 40 s), the event 15 s in; then the jobs have 60 s to complete,
+and after the kill until 300 s after it (`KILL_DRAIN_S`). The row counts from the journals (`journal-<pid>.log`):
+`lost`, `duplicates`, `orphans` (committed rows whose enqueue failed and whose job never ran: enqueue after the
+`COMMIT`), `ranUnsent` (completed jobs whose producer saw a failure), `pauseSeconds` (the longest time without a
+completion from the event until the jobs ran out, the drain included, the reruns of an exited worker's jobs left out).
+The jobs in flight in a worker that exited before the end, the killed one or one that exited on its own, are
+`inFlight`, not `lost`. A run that fails has `error` in its row.
 
 ### Schedules
 

@@ -63,7 +63,8 @@ export const adapter = {
             .map(([, key, slot]) => [key, slot]),
     }),
     async open({
-        url, names, handler, concurrency = 4, stall = false, pollIntervalMs = 500, dialect = 'mysql', role, schedules,
+        url, names, handler, concurrency = 4, nameConcurrency, stall = false, pollIntervalMs = 500, dialect = 'mysql',
+        role, schedules,
     }) {
         const mysql = url.startsWith('mysql:');
         // MySQL and MariaDB: the pool of mysql2 (from the root package). No idle timeout: a closed connection takes its
@@ -71,6 +72,12 @@ export const adapter = {
         const pool = mysql
             ? createPool({ uri: url, connectionLimit: 5 })
             : new Pool({ connectionString: url, max: 5, idleTimeoutMillis: 0 });
+
+        // As an application does: an idle connection that the server closes (a restart) emits `error` on the pool
+        if (!mysql) {
+            /** @type {import('pg').Pool} */ (pool).on('error', () => {});
+        }
+
         /** @type {string[]} */
         const notes = [];
         const sqlane = createSqlane({
@@ -115,6 +122,10 @@ export const adapter = {
             definitions.set(name, definition);
             runner.mount([defineHandler({
                 lane: definition,
+                // nameConcurrency: a local limit per lane; `localMaxConcurrency` caps the runner
+                ...nameConcurrency && {
+                    localConcurrencyLimits: [defineConcurrencyLimit({ name: `${name}_slots`, max: nameConcurrency })],
+                },
                 handler: ({ job, payload, signal }) => (
                     handler(job.lane, payload, signal, job.schedule?.scheduledAt.getTime())
                 ),

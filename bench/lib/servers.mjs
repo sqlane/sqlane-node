@@ -20,9 +20,9 @@ const execFileAsync = promisify(execFile);
  * @property {string} adminUrl A superuser connection: `postgres` (PostgreSQL), `admin` with all privileges (MySQL,
  *     MariaDB), no database chosen on MySQL and MariaDB.
  * @property {number} pid The server process: its backends (PostgreSQL) are its descendants. A restart changes it.
- * @property {() => Promise<void>} [restart] PostgreSQL, MySQL, MariaDB: stops the server cleanly and starts it on the
- *     same data: the work that its background processes still had (a checkpoint, a purge, dirty pages) is done, and
- *     none is left for a measurement.
+ * @property {() => Promise<void>} [restart] PostgreSQL, MySQL, MariaDB, Redis: stops the server cleanly and starts it
+ *     on the same data: the work that its background processes still had (a checkpoint, a purge, dirty pages) is done,
+ *     and none is left for a measurement.
  * @property {() => Promise<void>} stop Stops the server and removes its data.
  * @property {() => void} kill Stops it at once, synchronously: for an exit handler.
  */
@@ -291,42 +291,135 @@ export async function startRedis({ bin, port = 56_470, dir = mkdtempSync(join(tm
 
     mkdirSync(data, { recursive: true });
 
-    const server = spawn(join(bin, 'redis-server'), [
-        '--port', String(port), '--bind', '127.0.0.1', '--dir', data, '--save', '', '--appendonly', 'yes',
-        '--appendfsync', 'everysec', '--protected-mode', 'yes', '--logfile', join(data, 'redis.log'),
-    ], { stdio: 'ignore' });
+    /** @returns {Promise<{ server: import('node:child_process').ChildProcess, exited: Promise<void> }>} */
+    const launch = async () => {
+        const server = spawn(join(bin, 'redis-server'), [
+            '--port', String(port), '--bind', '127.0.0.1', '--dir', data, '--save', '', '--appendonly', 'yes',
+            '--appendfsync', 'everysec', '--protected-mode', 'yes', '--logfile', join(data, 'redis.log'),
+        ], { stdio: 'ignore' });
+        /** @type {Promise<void>} */
+        const exited = new Promise((resolve) => {
+            server.on('exit', () => resolve());
+        });
+
+        for (let tries = 0; ; tries++) {
+            try {
+                await execFileAsync(join(bin, 'redis-cli'), ['-p', String(port), 'PING']);
+                break;
+            } catch (error) {
+                if (tries > 120 || server.exitCode !== null) {
+                    server.kill('SIGKILL');
+                    throw new Error(`redis did not start: see ${join(data, 'redis.log')}`, { cause: error });
+                }
+
+                await sleep(250);
+            }
+        }
+
+        return { server, exited };
+    };
+    let running = await launch();
+    const url = `redis://127.0.0.1:${port}`;
+    let stopped = false;
+    /** @type {Server} */
+    const handle = {
+        url,
+        adminUrl: url,
+        pid: /** @type {number} */ (running.server.pid),
+        async restart() {
+            // SIGTERM: Redis writes its append-only file out, then exits; it loads it at the start
+            running.server.kill('SIGTERM');
+            await running.exited;
+            running = await launch();
+            handle.pid = /** @type {number} */ (running.server.pid);
+        },
+        async stop() {
+            if (!stopped) {
+                stopped = true;
+                running.server.kill('SIGTERM');
+                await running.exited;
+                rmSync(data, { recursive: true, force: true });
+            }
+        },
+        kill() {
+            if (!stopped) {
+                stopped = true;
+                running.server.kill('SIGKILL');
+            }
+        },
+    };
+
+    return handle;
+}
+
+/**
+ * PgBouncer in transaction mode in front of a PostgreSQL server: each transaction gets a server connection of the pool,
+ * and gives it back at its end. Any user, no password, as the servers here (`auth_type = any`, as `postgres`).
+ * Prepared statements of the protocol go through (`max_prepared_statements`, PgBouncer 1.21 and later).
+ * @param {{ bin?: string, port: number, target: number, dir?: string }} options bin: the directory of pgbouncer;
+ *     target: the port of PostgreSQL
+ * @returns {Promise<{ url: (database: string) => string, pid: number, stop: () => Promise<void>, kill: () => void }>}
+ *     url: a connection to the database through it
+ */
+export async function startPgbouncer({
+    bin = '/usr/sbin', port, target, dir = mkdtempSync(join(tmpdir(), 'sqlane-pgbouncer-')),
+}) {
+    const ini = join(dir, `pgbouncer-${port}.ini`);
+    const log = join(dir, `pgbouncer-${port}.log`);
+
+    writeFileSync(ini, [
+        '[databases]',
+        `* = host=127.0.0.1 port=${target} user=postgres`,
+        '[pgbouncer]',
+        `listen_addr = 127.0.0.1`,
+        `listen_port = ${port}`,
+        'unix_socket_dir =',
+        'auth_type = any',
+        'pool_mode = transaction',
+        'max_client_conn = 10000',
+        'default_pool_size = 20',
+        'max_prepared_statements = 200',
+        // node-postgres sends none; other drivers set it at the start
+        'ignore_startup_parameters = extra_float_digits',
+        `logfile = ${log}`,
+        '',
+    ].join('\n'));
+
+    const server = spawn(join(bin, 'pgbouncer'), [ini], { stdio: 'ignore' });
     /** @type {Promise<void>} */
     const exited = new Promise((resolve) => {
         server.on('exit', () => resolve());
     });
 
     for (let tries = 0; ; tries++) {
+        const client = new Client({ connectionString: `postgresql://postgres@127.0.0.1:${port}/postgres` });
+
         try {
-            await execFileAsync(join(bin, 'redis-cli'), ['-p', String(port), 'PING']);
+            await client.connect();
+            await client.end();
             break;
         } catch (error) {
-            if (tries > 120 || server.exitCode !== null) {
+            await client.end().catch(() => {});
+
+            if (tries > 80 || server.exitCode !== null) {
                 server.kill('SIGKILL');
-                throw new Error(`redis did not start: see ${join(data, 'redis.log')}`, { cause: error });
+                throw new Error(`pgbouncer did not start: see ${log}`, { cause: error });
             }
 
             await sleep(250);
         }
     }
 
-    const url = `redis://127.0.0.1:${port}`;
     let stopped = false;
 
     return {
-        url,
-        adminUrl: url,
+        url: database => `postgresql://postgres@127.0.0.1:${port}/${database}`,
         pid: /** @type {number} */ (server.pid),
         async stop() {
             if (!stopped) {
                 stopped = true;
-                server.kill('SIGTERM');
+                server.kill('SIGINT');
                 await exited;
-                rmSync(data, { recursive: true, force: true });
             }
         },
         kill() {

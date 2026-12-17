@@ -1,8 +1,13 @@
 // Graphile Worker: one runner, a task per job name; jobs added with graphile_worker.add_job(), in SQL.
+//
+// nameConcurrency (idle): a runner's `concurrency` covers all its tasks, so each name gets a runner of its own, with
+// only its task: a runner fetches the jobs of its own tasks. Each runner holds a LISTEN connection from its pool, so
+// each has a pool of its own, of 2: 1000 names take 2000 connections. No cap across the runners of a process: its
+// slots are the names times nameConcurrency.
 import { readFileSync } from 'node:fs';
 import { Logger, makeWorkerUtils, parseCronItems, run, runMigrations } from 'graphile-worker';
 import { Pool } from 'pg';
-import { queryRows, scheduleKeys, UnsupportedError } from './common.mjs';
+import { namesOnly, queryRows, scheduleKeys, UnsupportedError } from './common.mjs';
 
 /** @type {Record<string, number>} Lower runs first */
 const PRIORITIES = { high: -10, low: 10 };
@@ -21,11 +26,18 @@ export const adapter = {
             WHERE payload->>'s' IS NOT NULL
         `)).map(row => [row.key, row.slot && new Date(row.slot).toISOString()]),
     }),
-    async open({ url, names, handler, concurrency = 4, stall = false, pollIntervalMs = 500, schedules }) {
+    async open({
+        url, names, handler, concurrency = 4, nameConcurrency, stall = false, pollIntervalMs = 500, schedules,
+    }) {
         /** @type {string[]} */
         const notes = [];
         /** @type {string[]} */
         const limits = [];
+
+        if (nameConcurrency) {
+            namesOnly({ names, stall, schedules });
+        }
+
         // No idle timeout: a closed connection takes its CPU counters with it
         // (see docs/contributing/benchmarks.md, pitfall 5)
         const pool = new Pool({ connectionString: url, max: 5, idleTimeoutMillis: 0 });
@@ -54,6 +66,14 @@ export const adapter = {
 
         /** @type {import('graphile-worker').Runner | null} */
         let runner = null;
+        /** @type {{ runner: import('graphile-worker').Runner, pool: Pool }[]} nameConcurrency: a runner per name */
+        const runners = [];
+
+        if (nameConcurrency) {
+            limits.push(`a runner per name, \`concurrency: ${nameConcurrency}\` each, with only its task; no cap across `
+                + `the runners of a process: ${Object.keys(names).length * nameConcurrency} slots; a pool of 2 per `
+                + 'runner, one for its LISTEN');
+        }
         /** @type {import('graphile-worker').WorkerUtils | null} */
         let utils = null;
 
@@ -93,6 +113,30 @@ export const adapter = {
                 await utils.addJobs(payloads.map(payload => ({ identifier: name, payload, maxAttempts })));
             },
             start: async () => {
+                if (nameConcurrency) {
+                    for (const name of Object.keys(names)) {
+                        const own = new Pool({ connectionString: url, max: 2, idleTimeoutMillis: 0 });
+
+                        own.on('error', () => {});
+                        runners.push({
+                            pool: own,
+                            // One after the other: each migrates and starts its LISTEN, 1000 at once would storm the
+                            // server's connections
+                            // oxlint-disable-next-line no-await-in-loop
+                            runner: await run({
+                                pgPool: own,
+                                concurrency: nameConcurrency,
+                                pollInterval: pollIntervalMs,
+                                noHandleSignals: true,
+                                logger: silentLogger(),
+                                taskList: { [name]: (payload, helpers) => handler(name, payload, helpers.abortSignal) },
+                            }),
+                        });
+                    }
+
+                    return;
+                }
+
                 // Schedules in code: a crontab item per schedule, its key as the identifier, no backfill (the default)
                 const [cronTask] = Object.keys(names);
                 const parsedCronItems = schedules && parseCronItems(scheduleKeys(schedules.count).map(key => ({
@@ -117,6 +161,10 @@ export const adapter = {
                 });
             },
             stop: async () => {
+                await Promise.all(runners.map(async (each) => {
+                    await each.runner.stop();
+                    await each.pool.end();
+                }));
                 await runner?.stop();
                 await utils?.release();
                 await pool.end();

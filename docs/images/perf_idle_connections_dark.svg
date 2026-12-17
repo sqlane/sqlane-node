@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="752" height="454" viewBox="0 0 752 454" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Connections, idle with 1000 names">
+<title>Connections, idle with 1000 names</title>
+<rect width="752" height="454" rx="6" fill="#21252b"/>
+<g transform="translate(16 16)">
+<text x="0" y="22" font-size="18" font-weight="600" fill="#f0f6fc">Connections, idle with 1000 names</text>
+<text x="0" y="46" font-size="14" fill="#9198a1">PostgreSQL 17, no jobs; worker + producer connections, a log scale.</text>
+<line x1="182" y1="64" x2="182" y2="392" stroke="#343a45"/>
+<text x="182" y="411" font-size="12" fill="#9198a1" text-anchor="middle">1</text>
+<line x1="253.5" y1="64" x2="253.5" y2="392" stroke="#343a45"/>
+<text x="253.5" y="411" font-size="12" fill="#9198a1" text-anchor="middle">10</text>
+<line x1="325" y1="64" x2="325" y2="392" stroke="#343a45"/>
+<text x="325" y="411" font-size="12" fill="#9198a1" text-anchor="middle">100</text>
+<line x1="396.5" y1="64" x2="396.5" y2="392" stroke="#343a45"/>
+<text x="396.5" y="411" font-size="12" fill="#9198a1" text-anchor="middle">1k</text>
+<line x1="468" y1="64" x2="468" y2="392" stroke="#343a45"/>
+<text x="468" y="411" font-size="12" fill="#9198a1" text-anchor="middle">10k</text>
+<text x="490" y="411" font-size="12" fill="#9198a1">conn.</text>
+<text x="166" y="91" font-size="14" fill="#f0f6fc" text-anchor="end" font-weight="600">sqlane</text>
+<circle cx="225" cy="86" r="6" fill="#798ea5" stroke="#798ea5" stroke-width="2"/>
+<text x="239" y="91" font-size="14" fill="#f0f6fc" font-weight="600">4 (3 + 1)</text>
+<text x="166" y="127" font-size="14" fill="#f0f6fc" text-anchor="end">BullMQ (Redis)</text>
+<circle cx="430.6" cy="122" r="6" fill="#798ea5" stroke="#798ea5" stroke-width="2"/>
+<text x="444.6" y="127" font-size="14" fill="#f0f6fc">3,000 (2,000 + 1,000) to Redis</text>
+<text x="166" y="163" font-size="14" fill="#f0f6fc" text-anchor="end">BullMQ (PostgreSQL)</text>
+<circle cx="430.6" cy="158" r="6" fill="#798ea5" stroke="#798ea5" stroke-width="2"/>
+<text x="444.6" y="163" font-size="14" fill="#f0f6fc">3,000 (2,000 + 1,000)</text>
+<text x="166" y="199" font-size="14" fill="#f0f6fc" text-anchor="end">pg-boss</text>
+<circle cx="246.6" cy="194" r="6" fill="#798ea5" stroke="#798ea5" stroke-width="2"/>
+<text x="260.6" y="199" font-size="14" fill="#f0f6fc">8 (6 + 2)</text>
+<text x="166" y="235" font-size="14" fill="#f0f6fc" text-anchor="end">Graphile Worker</text>
+<circle cx="418.1" cy="230" r="6" fill="#798ea5" stroke="#798ea5" stroke-width="2"/>
+<text x="432.1" y="235" font-size="14" fill="#f0f6fc">2,002 (2,001 + 1)</text>
+<text x="166" y="271" font-size="14" fill="#f0f6fc" text-anchor="end">Boring Node Queue</text>
+<text x="190" y="271" font-size="14" fill="#9198a1" stroke="#21252b" stroke-width="4" paint-order="stroke">disqualified</text>
+<text x="166" y="307" font-size="14" fill="#f0f6fc" text-anchor="end">River</text>
+<circle cx="237.6" cy="302" r="6" fill="#798ea5" stroke="#798ea5" stroke-width="2"/>
+<text x="251.6" y="307" font-size="14" fill="#f0f6fc">6 (5 + 1)</text>
+<text x="166" y="343" font-size="14" fill="#f0f6fc" text-anchor="end">Sidequest</text>
+<circle cx="225" cy="338" r="6" fill="#798ea5" stroke="#798ea5" stroke-width="2"/>
+<text x="239" y="343" font-size="14" fill="#f0f6fc">4 (3 + 1)</text>
+<text x="166" y="379" font-size="14" fill="#f0f6fc" text-anchor="end">Izi Queue</text>
+<circle cx="242.4" cy="374" r="6" fill="#798ea5" stroke="#798ea5" stroke-width="2"/>
+<text x="256.4" y="379" font-size="14" fill="#f0f6fc">7 (5 + 2)</text>
+</g>
+</svg>

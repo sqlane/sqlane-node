@@ -11,6 +11,23 @@ export class UnsupportedError extends Error {
 }
 
 /**
+ * The run of names on their own (`nameConcurrency`) maps the names alone: an adapter that maps it refuses the options
+ * of the other runs rather than drop them.
+ * @param {Pick<OpenOptions, 'names' | 'stall' | 'schedules'>} options
+ * @returns {void}
+ * @throws {UnsupportedError} for a job option, the stall settings or schedules
+ */
+export function namesOnly({ names, stall, schedules }) {
+    const options = Object.values(names).flatMap(spec => Object.keys(spec));
+
+    if (options.length || stall || schedules) {
+        throw new UnsupportedError(`nameConcurrency maps the names alone, not ${[
+            ...new Set(options), ...stall ? ['stall'] : [], ...schedules ? ['schedules'] : [],
+        ].join(', ')}`);
+    }
+}
+
+/**
  * @param {number} count
  * @returns {string[]} The keys of `count` schedules: `s0000`, `s0001`, …
  */
@@ -31,8 +48,12 @@ export const scheduleKeys = count => Array.from({ length: count }, (_, index) =>
  * @property {Record<string, JobSpec>} names
  * @property {(name: string, payload: any, signal?: AbortSignal, slotMs?: number) => Promise<void>} handler slotMs: the
  *     time of the schedule's slot that added the job, when the library gives it to the handler.
- * @property {number} [concurrency] Default 4.
+ * @property {number} [concurrency] Default 4. With `nameConcurrency`: the most jobs that run at once in the process.
+ * @property {number} [nameConcurrency] The most jobs of one name that run at once: each name runs its jobs on its own,
+ *     and one name's jobs never take the slots of the others. The adapter maps it as its library allows, and says how
+ *     in its `limits`; one that cannot has `sharedSlots`.
  * @property {boolean} [stall] The shortest recovery of the jobs of a dead worker that the library allows.
+ * @property {boolean} [backlogged] The lanes and the sweep: the names' workers start on a backlog, and run it at once.
  * @property {number} [pollIntervalMs] How often an idle worker polls. Default 500 ms; the library's wakes still run.
  * @property {'mysql' | 'mariadb'} [dialect] sqlane only: the server of a mysql:// URL. Default: mysql.
  * @property {'setup' | 'worker' | 'producer'} [role] For the performance runs: setup creates what the names need; a
@@ -86,6 +107,9 @@ export const scheduleKeys = count => Array.from({ length: count }, (_, index) =>
  * @property {(options: OpenOptions) => Promise<Queue>} open Migrates its tables. Throws UnsupportedError for an
  *     option it cannot honor.
  * @property {(url: string) => Promise<ScheduledJobs>} [scheduledJobs] For the performance runs of the schedules.
+ * @property {string} [sharedSlots] Why one name's jobs can take every slot of the worker: the library has no limit per
+ *     name, so 100 long jobs of one name keep the others' short ones waiting. The idle workload, whose names must not
+ *     block each other, disqualifies it, with this reason.
  */
 
 /**

@@ -11,7 +11,7 @@
 // unique key are computed once, at registration, so every later run collides with the first job's row.
 import { readFileSync } from 'node:fs';
 import { Sidequest } from 'sidequest';
-import { queryRows, scheduleKeys, UnsupportedError } from './common.mjs';
+import { namesOnly, queryRows, scheduleKeys, UnsupportedError } from './common.mjs';
 import * as jobs from './sidequest_jobs.mjs';
 
 /** @type {Map<string, any>} The job classes, by job name */
@@ -35,7 +35,7 @@ export const adapter = {
                 return [payload.s, new Date(slot).toISOString()];
             }),
     }),
-    async open({ url, names, handler, concurrency = 4, stall = false, role, schedules }) {
+    async open({ url, names, handler, concurrency = 4, nameConcurrency, stall = false, role, schedules }) {
         /** @type {string[]} */
         const notes = ['engine in this process, `runner: "inline"`'];
         /** @type {string[]} */
@@ -49,18 +49,25 @@ export const adapter = {
             notes.push('`releaseStaleJobsIntervalMin: 1` (its minimum: a cron of minutes), `releaseStaleJobsMaxStaleMs: 2000` (default: every 60 min, stale after 10 min)');
         }
 
+        if (nameConcurrency) {
+            namesOnly({ names, stall, schedules });
+        }
+
         jobs.setHandler(handler);
 
         const driver = url.startsWith('mysql:') ? '@sidequest/mysql-backend' : '@sidequest/postgres-backend';
         /** @type {import('sidequest').SidequestConfig<any>} */
         const config = {
             backend: { driver, config: url },
-            queues: [
-                { name: 'default', concurrency },
-                // Sidequest has priorities of queues, not of jobs
-                { name: 'high', concurrency, priority: 10 },
-                { name: 'low', concurrency, priority: 0 },
-            ],
+            // nameConcurrency: a queue per name, with its `concurrency`; `maxConcurrentJobs` caps the process
+            queues: nameConcurrency
+                ? Object.keys(names).map(name => ({ name, concurrency: nameConcurrency }))
+                : [
+                        { name: 'default', concurrency },
+                        // Sidequest has priorities of queues, not of jobs
+                        { name: 'high', concurrency, priority: 10 },
+                        { name: 'low', concurrency, priority: 0 },
+                    ],
             maxConcurrentJobs: concurrency,
             fork: false,
             runner: 'inline',
@@ -94,12 +101,17 @@ export const adapter = {
                     notes.push('enqueue on its own connection: no API takes the caller\'s');
                 }
 
+                if (priority && nameConcurrency) {
+                    throw new UnsupportedError('nameConcurrency maps the names alone, not a priority: a queue per name '
+                        + 'leaves no queue per priority');
+                }
+
                 if (priority && !limits.length) {
                     limits.push('a queue per priority: Sidequest has priorities of queues, not of jobs');
                 }
 
                 let builder = Sidequest.build(JOB_CLASSES.get(name))
-                    .queue(priority ?? 'default')
+                    .queue(nameConcurrency ? name : priority ?? 'default')
                     .maxAttempts(spec.maxAttempts ?? 1);
 
                 if (spec.timeoutMs) {

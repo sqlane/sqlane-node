@@ -35,6 +35,9 @@ export const adapter = {
     version,
     transactional: true,
     databases: ['postgres', 'mysql', 'mariadb'],
+    // Its Worker.start(): one Worker per process, a second throws (E_WORKER_ALREADY_RUNNING)
+    sharedSlots: 'its worker\'s `concurrency` is shared by all job classes and queues, and a process runs one worker: '
+        + 'a limit per name would take a process per name',
     // A completed job is removed: the handlers saw it. Those not run yet: the slot is the minute of their dispatch
     scheduledJobs: async url => ({
         deletesCompleted: true,
@@ -43,9 +46,13 @@ export const adapter = {
             .filter(data => data.scheduleId)
             .map(data => [data.payload.s, new Date(minuteOf(data.createdAt)).toISOString()]),
     }),
-    async open({ url, names, handler, concurrency = 4, stall = false, role, schedules }) {
+    async open({ url, names, handler, concurrency = 4, nameConcurrency, stall = false, role, schedules }) {
         /** @type {string[]} */
         const notes = [];
+
+        if (nameConcurrency) {
+            throw new UnsupportedError(/** @type {string} */ (adapter.sharedSlots));
+        }
 
         if (Object.values(names).some(spec => spec.exclusive)) {
             throw new UnsupportedError('no exclusion of jobs by resource (job groups are for monitoring)');

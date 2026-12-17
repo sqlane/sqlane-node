@@ -202,8 +202,8 @@ sort them, as [the API](../api.md) says; a page of the other filters reads about
 ## The three numbers
 
 `bench/lib/proc_usage.py` (macOS) reads two hardware counters per process with `proc_pid_rusage`, and the CPU time from
-`ps`; `bench/lib/proc_usage_linux.py` (Linux) opens them on every thread with `perf_event_open`, and reads the CPU time
-from `/proc`.
+`ps`; `bench/lib/proc_usage_linux.py` (Linux) opens them on every thread with `perf_event_open`, with the CPU time as
+a third counter: the thread's task clock, in ns.
 
 - **Instructions retired**: how much work the code does. It does not depend on the core type, the clock or the load of
   the machine, so two runs agree within about 3%. Compare variants with it.

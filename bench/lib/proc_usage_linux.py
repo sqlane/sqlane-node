@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""The CPU counters of processes, Linux: instructions retired and cycles (perf_event_open), CPU time (/proc).
+"""The CPU counters of processes, Linux: instructions retired, cycles and CPU time (perf_event_open).
 
 Linux keeps no running total of a process's instructions, as macOS does, so this is a daemon: it watches /proc and
 opens a counter on every thread as soon as it appears, so a process's counts run from its start, less at most one poll
 (50 ms). Run it in a container of its own, where every process belongs to the benchmark. It needs CAP_PERFMON (or a
 `kernel.perf_event_paranoid` of 1 or less) to count kernel instructions too; without it, it counts user space only and
-says so on stderr.
+says so on stderr. The CPU time counts the kernel's time either way: the task clock has no user-only mode.
 
 Protocol: one JSON request per line on stdin, {"id": n, "processes": {"<label>": "<pid>[+]"}}, with '+' for the
 process and its descendants (the processes of a PostgreSQL server). One JSON reply per line on stdout,
 {"id": n, "result": {label: {"instructions": n, "cycles": n, "cpuSeconds": s, "byCommand": {...}}}}, as proc_usage.py
 prints on macOS. A process that exited counts as zero.
+
+CPU time: the task clock of each thread, in ns, counted as the instructions are. Not utime + stime of /proc/<pid>/stat:
+those come in ticks of 10 ms per process, and a server with thousands of backends that each run a few ms between two
+readings rounds most of them down to zero.
 """
 import ctypes
 import json
@@ -25,11 +29,12 @@ import time
 SYSCALL = {'x86_64': 298, 'aarch64': 241}[platform.machine()]
 LIBC = ctypes.CDLL(None, use_errno=True)
 LIBC.syscall.restype = ctypes.c_long
-CLOCK_TICKS = os.sysconf('SC_CLK_TCK')
 POLL_SECONDS = 0.05
 
 PERF_TYPE_HARDWARE = 0
-CONFIG = {'cycles': 0, 'instructions': 1}
+PERF_TYPE_SOFTWARE = 1
+# event: (type, config); taskClock: PERF_COUNT_SW_TASK_CLOCK, the ns that the thread ran
+CONFIG = {'cycles': (PERF_TYPE_HARDWARE, 0), 'instructions': (PERF_TYPE_HARDWARE, 1), 'taskClock': (PERF_TYPE_SOFTWARE, 1)}
 FORMAT = 1 | 2  # PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING: scale a multiplexed counter
 EXCLUDE_KERNEL = 1 << 5
 EXCLUDE_HV = 1 << 6
@@ -56,14 +61,22 @@ class Counters:
         self.threads = {}  # tid: (pid, {event: fd})
         self.exited = {}  # pid: [{event: fd}] of its threads that exited
         self.flags = EXCLUDE_HV
-        if self.open_counter(os.getpid(), 'instructions') is None:
+        if not self.probe():
             self.flags |= EXCLUDE_KERNEL
-            if self.open_counter(os.getpid(), 'instructions') is None:
+            if not self.probe():
                 sys.exit(f'perf_event_open failed: {os.strerror(ctypes.get_errno())}')
             print('proc_usage_linux: user-space instructions only (no CAP_PERFMON)', file=sys.stderr, flush=True)
 
+    def probe(self):
+        """Every event opens: a thread whose counters don't all open is left out, so one that never opens would leave
+        every count at zero."""
+        fds = {event: self.open_counter(os.getpid(), event) for event in CONFIG}
+        close(fds)
+        return None not in fds.values()
+
     def open_counter(self, tid, event):
-        attr = Attr(type=PERF_TYPE_HARDWARE, size=128, config=CONFIG[event], read_format=FORMAT, flags=self.flags)
+        kind, config = CONFIG[event]
+        attr = Attr(type=kind, size=128, config=config, read_format=FORMAT, flags=self.flags)
         fd = LIBC.syscall(SYSCALL, ctypes.byref(attr), tid, -1, -1, 0)
         return fd if fd >= 0 else None
 
@@ -123,7 +136,7 @@ class Counters:
 
 
 def processes():
-    """pid: (ppid, CPU seconds, kind)."""
+    """pid: (ppid, kind)."""
     table = {}
     for name in os.listdir('/proc'):
         if not name.isdigit():
@@ -137,8 +150,7 @@ def processes():
             continue
         # comm, field 2, may hold spaces: the fields after it start after its closing parenthesis
         fields = stat[stat.rindex(')') + 2:].split()
-        table[int(name)] = (int(fields[1]), (int(fields[11]) + int(fields[12])) / CLOCK_TICKS,
-                            command_kind([part.decode(errors='replace') for part in command if part]))
+        table[int(name)] = (int(fields[1]), command_kind([part.decode(errors='replace') for part in command if part]))
     return table
 
 
@@ -175,14 +187,14 @@ def snapshot(counters, specs):
         by_command = {}
         for pid in pids:
             value = counts.get(pid, dict.fromkeys(CONFIG, 0))
-            entry = by_command.setdefault(table[pid][2], [0, 0, 0.0])
+            entry = by_command.setdefault(table[pid][1], [0, 0, 0.0])
             entry[0] += value['instructions']
             entry[1] += value['cycles']
-            entry[2] += table[pid][1]
+            entry[2] += value['taskClock'] / 1e9
         result[label] = {
             'instructions': sum(entry[0] for entry in by_command.values()),
             'cycles': sum(entry[1] for entry in by_command.values()),
-            'cpuSeconds': sum(table[pid][1] for pid in pids),
+            'cpuSeconds': sum(entry[2] for entry in by_command.values()),
             'byCommand': by_command,
         }
     return result
