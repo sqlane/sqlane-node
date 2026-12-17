@@ -123,3 +123,45 @@ export declare function replayTie({ entries, requests, limitRooms, jobs, unpicke
     base: number;
     size: number;
 }): number | null;
+/**
+ * Leaves out of a claim the local limits with room for all its free slots: they cannot bind in it. Without a
+ * binding limit, the claim takes its rows in one order (`pickSql` of the PostgreSQL store), not one at a time.
+ * @param {import('./store/store.js').DueRequest[]} requests Their `limits`, indexes into the rooms, are rewritten.
+ * @param {number[]} rooms Of each limit of the claim.
+ * @param {number} free
+ * @returns {number[]} The rooms of the limits kept.
+ */
+export declare function bindingLimits(requests: import('./store/store.js').DueRequest[], rooms: number[], free: number): number[];
+/**
+ * The share of each lane of `free` slots, from the water level: the level L where the lanes hold
+ * Σ min(available, max(0, L × weight − running)) = free slots. A lane's `available` is its maxJobs, within the rooms
+ * of its local limits; a limit that several lanes share is not split between them, so its lanes' shares may be above
+ * fill()'s, and the others' below. Without such a limit, fill() gives each lane at most its share rounded up. The level
+ * is exact: one sweep over the points where a lane starts and stops filling, in order. O(lanes × log lanes).
+ * @param {{ weight: number, running: number, available: number }[]} lanes
+ * @param {number} free
+ * @returns {number[]} The share of each lane: a real number, from 0 to its `available`.
+ */
+export declare function waterShares(lanes: {
+    weight: number;
+    running: number;
+    available: number;
+}[], free: number): number[];
+/**
+ * Caps the rows of each lane of a claim at twice its share of the free slots, rounded up, at least one: its share of
+ * the water level (waterShares()), under the same counts and weights. The cap is at least the slots that fill() gives
+ * the lane, but for limits shared by lanes: the choice of a claim does not change while each lane has the rows of its
+ * cap. A claim then locks about twice its free slots, not the free slots in each lane. A lane with fewer due jobs
+ * than its cap leaves its slots to the others' extra rows, up to their own share again; the dispatcher claims the
+ * slots still free in the same turn, for the lanes that used up their caps (claimAndStartPlain). A lane with fair
+ * groups keeps its maxJobs: its groups share it.
+ * @param {object} params
+ * @param {import('./store/store.js').DueRequest[]} params.requests Their `maxJobs` are lowered.
+ * @param {number[]} params.limitRooms
+ * @param {number} params.free
+ */
+export declare function capToShares({ requests, limitRooms, free }: {
+    requests: import('./store/store.js').DueRequest[];
+    limitRooms: number[];
+    free: number;
+}): void;

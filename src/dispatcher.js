@@ -4,7 +4,9 @@ import { hostname } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ConfigError, SchemaNotReadyError } from './errors.js';
 import { movedPointer, orderDueRows, requestGroups } from './fair_groups.js';
-import { chooseRows, fill, rankLanes, replayTie, shareLanesOfRequests } from './fair_share.js';
+import {
+    bindingLimits, capToShares, chooseRows, fill, rankLanes, replayTie, shareLanesOfRequests,
+} from './fair_share.js';
 import { incrementUs, waitUs } from './gcra.js';
 import { ANY_LANE } from './hint_channel.js';
 import { limitsRoom, localLimitsOf, roomOf, shareLanesOf } from './local_limits.js';
@@ -26,9 +28,15 @@ const MAX_TRANSIENT_DISPATCH_RETRIES = 3;
 const TRANSIENT_RETRY_MIN_MS = 5;
 const TRANSIENT_RETRY_JITTER_MS = 25;
 /**
+ * The rounds of a plain claim in a turn: after a round that was not full, the lanes that used up their caps claim the
+ * slots still free, in the next round. Each round fills the slots or has fewer lanes; the bound is a guard.
+ */
+const CLAIM_ROUNDS = 4;
+/**
  * A claim requests at most this many lanes per free slot, the furthest under their share first: a claim locks up to
- * the free slots of each lane it requests, and the next lanes take the slots of a lane whose due jobs are held
- * elsewhere. More due lanes wait for the next turns.
+ * twice the share of each lane it requests (capToShares(); a lane with fair groups, all its maxJobs), and a row of
+ * each lane with no share: the next lanes take the slots of a lane whose due jobs are held elsewhere. More due lanes
+ * wait for the next turns.
  */
 const CLAIM_LANES_PER_SLOT = 4;
 
@@ -599,7 +607,10 @@ export function createDispatcher({
     }
 
     /**
-     * The due jobs of lanes without global limits: found, chosen by share, claimed and read at once.
+     * The due jobs of lanes without global limits: found, chosen by share, claimed and read at once. Each lane locks at
+     * most twice its share (capToShares()); when a round is not full and lanes used up their caps (the others had fewer
+     * rows than their share: few due jobs, or rows that other processes hold), those lanes claim the slots still free
+     * in the next round, with the shares of those slots.
      * @param {HandlerEntry[]} turn
      * @param {number} free The free slots for them.
      * @param {Map<LocalLimit, number>} reservedInLimits The slots of each local limit for the lanes with global limits.
@@ -607,8 +618,47 @@ export function createDispatcher({
      * @returns {Promise<{ candidates: number, claimed: number, lastTieWinner: number | null }>}
      */
     async function claimAndStartPlain(turn, free, reservedInLimits, base) {
+        let lanes = turn;
+        let left = free;
+        let claimed = 0;
+        let candidates = 0;
+        /** @type {number | null} */
+        let lastTieWinner = null;
+
+        for (let round = 0; round < CLAIM_ROUNDS && lanes.length && left > 0; round++) {
+            // oxlint-disable-next-line no-await-in-loop -- a round claims the slots that the one before left
+            const result = await claimRound({ turn: lanes, free: left, reservedInLimits, base, first: round === 0 });
+
+            claimed += result.claimed;
+            left -= result.claimed;
+            candidates = result.candidates;
+            lastTieWinner = result.lastTieWinner ?? lastTieWinner;
+
+            if (!result.claimed) {
+                break;
+            }
+
+            lanes = result.short;
+        }
+
+        return { candidates, claimed, lastTieWinner };
+    }
+
+    /**
+     * One round of claimAndStartPlain.
+     * @param {object} params
+     * @param {HandlerEntry[]} params.turn
+     * @param {number} params.free
+     * @param {Map<LocalLimit, number>} params.reservedInLimits
+     * @param {number} params.base
+     * @param {boolean} params.first The first round: it reads the groups of the lanes with fair groups. A later round
+     *     has none: their maxJobs is never capped.
+     * @returns {Promise<{ candidates: number, claimed: number, lastTieWinner: number | null, short: HandlerEntry[] }>}
+     *     `short`: the lanes that took all the rows of their cap, in a round that was not full, with due jobs left.
+     */
+    async function claimRound({ turn, free, reservedInLimits, base, first }) {
         if (!turn.length) {
-            return { candidates: 0, claimed: 0, lastTieWinner: null };
+            return { candidates: 0, claimed: 0, lastTieWinner: null, short: [] };
         }
 
         const size = tieSpan();
@@ -618,7 +668,8 @@ export function createDispatcher({
         const limits = [];
         /** @type {import('./store/store.js').DueRequest[]} */
         const requests = [];
-        const groupsByLane = await probeGroupsOf(turn);
+        /** @type {Awaited<ReturnType<typeof probeGroupsOf>>} */
+        const groupsByLane = first ? await probeGroupsOf(turn) : new Map();
 
         for (const entry of turn) {
             const maxJobs = Math.min(
@@ -678,10 +729,20 @@ export function createDispatcher({
         }
 
         if (!entries.length) {
-            return { candidates: 0, claimed: 0, lastTieWinner: null };
+            return { candidates: 0, claimed: 0, lastTieWinner: null, short: [] };
         }
 
-        const limitRooms = limits.map(limit => Math.max(0, roomOf(limit) - (reservedInLimits.get(limit) ?? 0)));
+        const limitRooms = bindingLimits(
+            requests,
+            limits.map(limit => Math.max(0, roomOf(limit) - (reservedInLimits.get(limit) ?? 0))),
+            free,
+        );
+
+        /** The maxJobs of each request before capToShares() */
+        const uncapped = requests.map(request => request.maxJobs);
+
+        capToShares({ requests, limitRooms, free });
+
         /** @type {number | null | undefined} */
         let chosenTie;
         /** @type {ClaimedJob[]} MySQL and MariaDB: the rows that the choice saw, for the pointers of the groups */
@@ -748,6 +809,27 @@ export function createDispatcher({
             }
         }
 
+        /** @type {HandlerEntry[]} */
+        const short = [];
+
+        if (next !== null) {
+            /** @type {Map<string, number>} */
+            const claimedOf = new Map();
+
+            for (const job of jobs) {
+                claimedOf.set(job.lane, (claimedOf.get(job.lane) ?? 0) + 1);
+            }
+
+            const dueAgain = new Set(next.filter(row => row.delayMs <= 0).map(row => row.name));
+
+            for (const [at, request] of requests.entries()) {
+                if (request.maxJobs < uncapped[at] && (claimedOf.get(request.name) ?? 0) >= request.maxJobs
+                    && dueAgain.has(request.name)) {
+                    short.push(entries[at]);
+                }
+            }
+        }
+
         for (const row of next ?? []) {
             if (!requested.has(row.name)) {
                 continue;
@@ -785,7 +867,7 @@ export function createDispatcher({
         }
 
         // Lanes with due jobs left and none claimed: other processes hold them
-        return { candidates: stillDue, claimed: jobs.length, lastTieWinner };
+        return { candidates: stillDue, claimed: jobs.length, lastTieWinner, short };
     }
 
     /**

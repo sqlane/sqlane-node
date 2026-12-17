@@ -125,7 +125,7 @@ const ALL_SWEEP_PARTS = { lingers: true, orphans: true, blocked: true };
  * @typedef {object} DueRequest
  * @property {string} name
  * @property {number} maxJobs At most this many of its jobs: the minimum of the rooms of its local limits and the
- *     free slots.
+ *     free slots, and of twice its share of them (`capToShares()`), at least one.
  * @property {number} running Its jobs that run in this instance.
  * @property {number} weight Its fairShareWeight.
  * @property {number[]} limits Its local limits, as indexes in `limitRooms`.

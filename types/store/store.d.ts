@@ -135,7 +135,7 @@ export type DueRequest = {
     name: string;
     /**
      * At most this many of its jobs: the minimum of the rooms of its local limits and the
-     * free slots.
+     * free slots, and of twice its share of them (`capToShares()`), at least one.
      */
     maxJobs: number;
     /**
