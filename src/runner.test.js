@@ -819,10 +819,11 @@ test('lease: after a renewal that failed, the next comes after min(5 s, renewInt
         await waitFor(() => calls.length >= 3, 2000);
         await runner.close({ deadline: 0 });
 
-        // ±10% of jitter, and the timers' own lateness
-        expect(calls[1] - calls[0]).toBeGreaterThanOrEqual(0.9 * LEASE_TIMINGS.renewIntervalMs / 2);
+        // ±10% of jitter, and the timers' own lateness. A timer can also fire a millisecond early by Date.now() (both
+        // count whole milliseconds; seen on Linux): 5 ms of slack below
+        expect(calls[1] - calls[0]).toBeGreaterThanOrEqual((0.9 * LEASE_TIMINGS.renewIntervalMs / 2) - 5);
         expect(calls[1] - calls[0]).toBeLessThan(0.9 * LEASE_TIMINGS.renewIntervalMs);
-        expect(calls[2] - calls[1]).toBeGreaterThanOrEqual(0.9 * LEASE_TIMINGS.renewIntervalMs);
+        expect(calls[2] - calls[1]).toBeGreaterThanOrEqual((0.9 * LEASE_TIMINGS.renewIntervalMs) - 5);
     });
 
 /** @returns {(jobs: import('./store/store.js').OwnedJob[]) => Promise<Set<string>>} A renewal that renews all. */
