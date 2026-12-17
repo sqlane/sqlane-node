@@ -586,9 +586,9 @@ loop while started
   plain lanes with fair groups (a runner definition with fairGroup): their groups with pending
     jobs (one statement)
   plain lanes: lock the oldest due jobs of each, up to min(the rooms of its local limits, the
-    free slots), and take them by share (fill(): the lowest running / weight first, ties
-    round-robin); a lane with fair groups locks the oldest due jobs of its groups instead, in
-    the order of its groups
+    free slots, twice its share of them), and take them by share (fill(): the lowest running
+    / weight first, ties round-robin); a lane with fair groups locks the oldest due jobs of
+    its groups instead, in the order of its groups
   lanes with global limits: claim their candidates whose keys have room, by share; block those
     with a full key
   claimed: start the handlers, loop at once
@@ -629,8 +629,24 @@ within one slot of the water-filling target at every moment, with no state but t
 remainder slot goes by ties, not by time, so it favors long jobs (see
 [How free slots are shared](learn/limits_and_fair_share.md#how-a-runner-shares-localmaxconcurrency)).
 
-**Which lanes a claim requests.** A claim locks up to the free slots of each lane that it requests, so a claim of all
-1000 due lanes would lock thousands of rows to start a few jobs. A claim requests at most 4 lanes per free slot: the
+**How many rows a claim locks.** Each lane of a claim locks at most twice its share of the free slots, rounded up, at
+least one row (a lane with fair groups keeps all its `maxJobs`, which its groups share). The share is the lane's part of
+the water level: the level L where Σ min(available, max(0, L × weight − running)) is the free slots, its `available`
+being its `maxJobs` within the rooms of its local limits (`waterShares()`: one sort of the levels where lanes start and
+stop filling, exact, without walking the slots). The cap is at least the slots that `fill()` gives the lane, but for a
+local limit that several lanes share, which the level does not split: the choice does not change while each lane has the
+rows of its cap. A claim of 100 due lanes with 100 free slots then locks about 200 rows, not 100 in each lane (10,000)
+to start 100 jobs; in general about the larger of twice its free slots and a row per lane (4 per free slot at most: see
+below). A lane with fewer due jobs than its cap leaves its slots to the others' extra rows, up to their own share again.
+When a claim is not full and lanes took all the rows of their caps and have due jobs left, the others had fewer rows
+than their share (few due jobs, rows that other processes hold, or a shared limit): those lanes claim the slots still
+free at once, in a second round of the same turn, with their shares of those slots (`claimAndStartPlain`). Each round
+fills the slots or has fewer lanes; at most 4 rounds, the rest to the next turn. Nothing is kept from one claim to the
+next. Local limits with room for all the free slots cannot bind, and the claim leaves them out: without a binding limit,
+the rows are taken in one order, not one at a time.
+
+**Which lanes a claim requests.** A claim locks at least a row of each lane that it requests, so a claim of all
+1000 due lanes would lock a thousand rows to start a few jobs. A claim requests at most 4 lanes per free slot: the
 lanes furthest under their share first (`rankNames()`), and at most 4 per free slot of each of their local limits: a
 full limit takes no more lanes, so the lanes after it get their turn. The lanes that the rule serves are always a prefix of that
 order, and the other lanes are a margin for lanes whose jobs other processes hold. A claim that fills the free slots does not read the
@@ -750,19 +766,18 @@ the claim returns its lane, and the process claims that lane with its limits fro
 counts as one without limits, here and in the claim of lanes with global limits: its claim fails it
 ([Leases and stalls](#leases-and-stalls)).
 
-- PostgreSQL: one statement, a transaction of its own. A `LATERAL` per due lane locks its oldest due jobs
-  (`FOR UPDATE SKIP LOCKED`, at most `min(the rooms of its local limits, free)`). The k-th locked row of a lane gets
-  the share `(running + k − 1) / weight`, its share just before it takes the row. Ordering all rows by `(share, tie)`
-  is the greedy of `fill()`, row by row. Without local limits, `LIMIT` keeps the instance's cap. With them, a
-  recursive CTE walks the rows in that order and takes a row while the instance and each of its limits have room: a
-  lane can have several limits, so one `ROW_NUMBER` per limit would not do. The shares
-  are `float8`: equal rationals give the same double, and different ones (weights ≤ 1000) differ far above its
-  precision. An integration test checks the choice against `fill()` on random claims. The statement also
-  returns `unpicked`, the lanes with a locked row that the claim did not take. The runner replays the choice with
-  `replayTie()` (`fill()` over the claimed rows, plus one row of each unpicked lane, under the counts and limit rooms
-  that the claim was given) and moves the tie pointer as `fill()` would. The replay leaves out the lanes with no
-  claimed row and a share above every claimed share: they never took a slot, nor tied. A property test checks the
-  replay against `fill()` over all the locked rows.
+- PostgreSQL: one statement, a transaction of its own. A `LATERAL` per due lane locks its oldest due jobs (`FOR UPDATE
+  SKIP LOCKED`, at most its `maxJobs`, [twice its share](#dispatcher-one-loop-per-process)). The k-th locked row of a
+  lane gets the share `(running + k − 1) / weight`, its share just before it takes the row. Ordering all rows by
+  `(share, tie)` is the greedy of `fill()`, row by row. Without local limits, `LIMIT` keeps the instance's cap. With
+  them, a recursive CTE walks the rows in that order and takes a row while the instance and each of its limits have
+  room: a lane can have several limits, so one `ROW_NUMBER` per limit would not do. The shares are `float8`: equal
+  rationals give the same double, and different ones (weights ≤ 1000) differ far above its precision. An integration
+  test checks the choice against `fill()` on random claims. The statement also returns `unpicked`, the lanes with a
+  locked row that the claim did not take. The runner replays the choice with `replayTie()` (`fill()` over the claimed
+  rows, plus one row of each unpicked lane, under the counts and limit rooms that the claim was given) and moves the tie
+  pointer as `fill()` would. The replay leaves out the lanes with no claimed row and a share above every claimed share:
+  they never took a slot, nor tied. A property test checks the replay against `fill()` over all the locked rows.
   An `UPDATE … RETURNING` in a CTE claims the rows, joined with their payloads.
 - MySQL: one short transaction. One `UNION ALL` locks the oldest due jobs of each lane with their payloads
   (`FOR UPDATE OF j SKIP LOCKED`); `fill()` chooses among them in JS, and one `UPDATE` claims them. The others are

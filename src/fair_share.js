@@ -346,3 +346,115 @@ export function replayTie({ entries, requests, limitRooms, jobs, unpicked, base,
 
     return fill({ lanes, free: jobs.length, base, size, take: () => true }).lastTieWinner;
 }
+
+/**
+ * Leaves out of a claim the local limits with room for all its free slots: they cannot bind in it. Without a
+ * binding limit, the claim takes its rows in one order (`pickSql` of the PostgreSQL store), not one at a time.
+ * @param {import('./store/store.js').DueRequest[]} requests Their `limits`, indexes into the rooms, are rewritten.
+ * @param {number[]} rooms Of each limit of the claim.
+ * @param {number} free
+ * @returns {number[]} The rooms of the limits kept.
+ */
+export function bindingLimits(requests, rooms, free) {
+    /** @type {number[]} The new index of each limit; -1: left out */
+    const kept = [];
+    /** @type {number[]} */
+    const keptRooms = [];
+
+    for (const room of rooms) {
+        kept.push(room < free ? keptRooms.push(room) - 1 : -1);
+    }
+
+    for (const request of requests) {
+        request.limits = request.limits.map(limit => kept[limit]).filter(limit => limit !== -1);
+    }
+
+    return keptRooms;
+}
+
+/**
+ * The share of each lane of `free` slots, from the water level: the level L where the lanes hold
+ * Σ min(available, max(0, L × weight − running)) = free slots. A lane's `available` is its maxJobs, within the rooms
+ * of its local limits; a limit that several lanes share is not split between them, so its lanes' shares may be above
+ * fill()'s, and the others' below. Without such a limit, fill() gives each lane at most its share rounded up. The level
+ * is exact: one sweep over the points where a lane starts and stops filling, in order. O(lanes × log lanes).
+ * @param {{ weight: number, running: number, available: number }[]} lanes
+ * @param {number} free
+ * @returns {number[]} The share of each lane: a real number, from 0 to its `available`.
+ */
+export function waterShares(lanes, free) {
+    /** @type {{ level: number, slope: number }[]} Where the filled slots, against the level, change slope */
+    const points = [];
+
+    for (const { weight, running, available } of lanes) {
+        if (available > 0) {
+            points.push({ level: running / weight, slope: weight });
+
+            if (Number.isFinite(available)) {
+                points.push({ level: (running + available) / weight, slope: -weight });
+            }
+        }
+    }
+
+    points.sort((a, b) => a.level - b.level);
+
+    let level = 0;
+    let filled = 0;
+    let slope = 0;
+    let found = false;
+
+    for (const point of points) {
+        const atPoint = filled + (slope * (point.level - level));
+
+        if (atPoint >= free && slope > 0) {
+            level += (free - filled) / slope;
+            found = true;
+            break;
+        }
+
+        filled = atPoint;
+        level = point.level;
+        slope += point.slope;
+    }
+
+    if (!found) {
+        // Past every point: the lanes still filling take the rest; none: they hold all they can, below the free slots
+        level = slope > 0 ? level + ((free - filled) / slope) : Infinity;
+    }
+
+    return lanes.map(({ weight, running, available }) => (
+        Math.min(available, Math.max(0, (level * weight) - running))
+    ));
+}
+
+/**
+ * Caps the rows of each lane of a claim at twice its share of the free slots, rounded up, at least one: its share of
+ * the water level (waterShares()), under the same counts and weights. The cap is at least the slots that fill() gives
+ * the lane, but for limits shared by lanes: the choice of a claim does not change while each lane has the rows of its
+ * cap. A claim then locks about twice its free slots, not the free slots in each lane. A lane with fewer due jobs
+ * than its cap leaves its slots to the others' extra rows, up to their own share again; the dispatcher claims the
+ * slots still free in the same turn, for the lanes that used up their caps (claimAndStartPlain). A lane with fair
+ * groups keeps its maxJobs: its groups share it.
+ * @param {object} params
+ * @param {import('./store/store.js').DueRequest[]} params.requests Their `maxJobs` are lowered.
+ * @param {number[]} params.limitRooms
+ * @param {number} params.free
+ */
+export function capToShares({ requests, limitRooms, free }) {
+    if (requests.length < 2) {
+        return;
+    }
+
+    const shares = waterShares(requests.map(request => ({
+        weight: request.weight,
+        running: request.running,
+        available: Math.min(request.maxJobs, ...request.limits.map(limit => limitRooms[limit])),
+    })), free);
+
+    for (const [at, request] of requests.entries()) {
+        if (!request.groups) {
+            // Less a margin for rounding: a share of 2.0000000001 is 2
+            request.maxJobs = Math.min(request.maxJobs, Math.max(1, Math.ceil((2 * shares[at]) - 1e-6)));
+        }
+    }
+}

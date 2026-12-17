@@ -1273,6 +1273,82 @@ test('dispatch: many due names take turns, a claim requests at most 4 names per 
     }
 });
 
+/**
+ * A store with due jobs of `busy` without end, and lanes that are due but whose rows other processes hold: a claim
+ * locks none of them. A claim that is not full reads every requested lane as due again.
+ * @param {string[]} held
+ * @returns {{ store: import('./store/store.js').Store, claims: Record<string, number>[], started: () => number }}
+ *     `claims`: the maxJobs of the requests of each claim.
+ */
+function storeOfBusyAndHeld(held) {
+    /** @type {Record<string, number>[]} */
+    const claims = [];
+    let started = 0;
+    const store = /** @type {import('./store/store.js').Store} */ (/** @type {unknown} */ ({
+        probe: async () => ['busy', ...held].map(name => ({ name, delayMs: -1 })),
+        claimDue: async (/** @type {import('./store/store.js').ClaimDueParams} */ { requests, free }) => {
+            claims.push(Object.fromEntries(requests.map(request => [request.name, request.maxJobs])));
+
+            const busy = requests.find(request => request.name === 'busy');
+            const jobs = Array.from({ length: Math.min(busy?.maxJobs ?? 0, free) }, () => ({
+                ...dueJobOf('busy'), id: `busy_${++started}`,
+            }));
+
+            return {
+                jobs,
+                next: jobs.length >= free ? null : requests.map(request => ({ name: request.name, delayMs: -1 })),
+            };
+        },
+        completeJobs: async (/** @type {unknown[]} */ jobs) => ({ changed: jobs.length, replies: new Map() }),
+        renewLeases: async (/** @type {import('./store/store.js').OwnedJob[]} */ jobs) => (
+            new Set(jobs.map(job => job.id))
+        ),
+        findRecoveryWork: async () => NO_RECOVERY_WORK,
+    }));
+
+    return { store, claims, started: () => started };
+}
+
+test('dispatch: a lane that used up its cap while the others gave no rows gets the rest in the same turn', async () => {
+    const registry = createRegistry({ defaultTimeoutMs: null });
+    // Due, but other processes hold their rows: a claim locks none of them
+    const held = Array.from({ length: 9 }, (_, index) => `held_${index}`);
+    const { store, claims, started } = storeOfBusyAndHeld(held);
+    /** @type {PromiseWithResolvers<void>} */
+    const release = Promise.withResolvers();
+
+    addLane(registry, 'busy', () => release.promise);
+
+    for (const name of held) {
+        addLane(registry, name, () => {});
+    }
+
+    const runner = createRunner({
+        store,
+        registry,
+        localMaxConcurrency: 10,
+        defaults: resolveDefaults(),
+        cleanup: false,
+        logger: undefined,
+        onEvent: undefined,
+        hintChannel: createHintChannel({ hint: null, channel: 'c', reportError: () => {} }),
+        hintsAfterCommit: false,
+        timings: { pollIntervalMs: 60_000 },
+    });
+
+    try {
+        await runner.start();
+        await waitFor(() => started() >= 10, 3000);
+
+        // A share of 1 of the 10 slots: a cap of 2. Then a 2nd round, busy alone: the 8 slots left, not a job per claim
+        expect(claims.slice(0, 2)).toStrictEqual([expect.objectContaining({ busy: 2 }), { busy: 8 }]);
+        expect(started()).toBe(10);
+    } finally {
+        release.resolve();
+        await runner.close({ deadline: 0 });
+    }
+});
+
 test('the handler gets the schedule of a job of a schedule as job.schedule; null for other jobs', async () => {
     const registry = createRegistry({ defaultTimeoutMs: null });
     const ids = { report: 'report:schedule:tenant:42:2026-11-11T02:00:00.000Z', ping: 'ping:my-id' };

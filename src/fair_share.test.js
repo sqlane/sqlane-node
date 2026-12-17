@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest';
-import { chooseRows, fill, rankLanes, replayTie, shareLanesOfRequests } from './fair_share.js';
+import {
+    bindingLimits, capToShares, chooseRows, fill, rankLanes, replayTie, shareLanesOfRequests, waterShares,
+} from './fair_share.js';
 
 /** @typedef {import('./fair_share.js').ShareLane} ShareLane */
 
@@ -531,5 +533,167 @@ describe('replayTie', () => {
         expect(results.flatMap(result => result.broken)).toStrictEqual([]);
         // The cases test ties
         expect(results.filter(result => result.tied).length).toBeGreaterThan(500);
+    });
+});
+
+/**
+ * @param {string} name
+ * @param {Partial<import('./store/store.js').DueRequest>} [rest]
+ * @returns {import('./store/store.js').DueRequest} a request of a claim: 100 jobs at most, none running, weight 1
+ */
+function dueRequest(name, rest = {}) {
+    return { name, maxJobs: 100, running: 0, weight: 1, limits: [], tie: 0, ...rest };
+}
+
+/**
+ * @param {import('./store/store.js').DueRequest[]} requests
+ * @param {number} free
+ * @param {number[]} [limitRooms]
+ * @returns {Record<string, number>} the maxJobs of each request after capToShares()
+ */
+function capped(requests, free, limitRooms = []) {
+    capToShares({ requests, limitRooms, free });
+
+    return Object.fromEntries(requests.map(each => [each.name, each.maxJobs]));
+}
+
+/**
+ * Random lanes without shared limits: their caps, and the slots that fill() gives each, as if each had due jobs up to
+ * its maxJobs.
+ * @param {number} free
+ * @param {number} seed
+ * @returns {{ caps: number[], slots: number[] }}
+ */
+function capsAndSlots(free, seed) {
+    let state = seed;
+    /** @type {(below: number) => number} A whole number from 0 to below − 1, of a fixed sequence */
+    const random = (below) => {
+        state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+
+        return (state >>> 8) % below;
+    };
+    const requests = Array.from({ length: 2 + random(60) }, (_, at) => dueRequest(`lane_${at}`, {
+        weight: random(5) === 0 ? 1 + random(1000) : 1 + random(5),
+        running: random(3) * random(free),
+        maxJobs: Math.max(1, random(4) === 0 ? random(free) : free),
+    }));
+    const lanes = shareLanesOfRequests(requests.map((_, index) => ({ index })), requests, []);
+
+    for (const [at, lane] of lanes.entries()) {
+        lane.available = requests[at].maxJobs;
+    }
+
+    const chosen = fill({ lanes, free, base: 0, size: 100, take: lane => lane.name }).chosen;
+    const slots = requests.map(request => chosen.filter(name => name === request.name).length);
+    const caps = Object.values(capped(requests, free));
+
+    return { caps, slots };
+}
+
+describe('capToShares', () => {
+    test('caps each lane at twice its share of the free slots', () => {
+        expect(capped([dueRequest('a'), dueRequest('b'), dueRequest('c')], 6)).toStrictEqual({ a: 4, b: 4, c: 4 });
+    });
+
+    test('shares by weight and by the jobs that run', () => {
+        expect(capped([dueRequest('a', { weight: 2 }), dueRequest('b')], 6)).toStrictEqual({ a: 8, b: 4 });
+        expect(capped([dueRequest('a', { running: 4 }), dueRequest('b')], 6)).toStrictEqual({ a: 2, b: 10 });
+    });
+
+    test('a lane with half a slot or less still locks a row: the margin for jobs held elsewhere', () => {
+        expect(capped([dueRequest('a'), dueRequest('b'), dueRequest('c'), dueRequest('d')], 2))
+            .toStrictEqual({ a: 1, b: 1, c: 1, d: 1 });
+        expect(capped([dueRequest('a'), dueRequest('b', { running: 50 })], 2)).toStrictEqual({ a: 4, b: 1 });
+    });
+
+    test('a full limit gives its share to the others', () => {
+        expect(capped([dueRequest('a', { limits: [0] }), dueRequest('b')], 6, [1])).toStrictEqual({ a: 2, b: 10 });
+    });
+
+    test('never raises a maxJobs', () => {
+        expect(capped([dueRequest('a', { maxJobs: 1 }), dueRequest('b', { maxJobs: 3 })], 10)).toStrictEqual({ a: 1, b: 3 });
+    });
+
+    test('many free slots: the same level, no walk of the slots', () => {
+        const requests = [dueRequest('a', { maxJobs: 10_000 }), dueRequest('b', { running: 5000, maxJobs: 10_000 })];
+
+        // The level of 7500: 7500 slots to a, 2500 to b
+        expect(capped(requests, 10_000)).toStrictEqual({ a: 10_000, b: 5000 });
+        expect(capped(['a', 'b', 'c'].map(name => dueRequest(name, { maxJobs: 1e9 })), 1e9))
+            .toStrictEqual({ a: 666_666_667, b: 666_666_667, c: 666_666_667 });
+    });
+
+    test.each([7, 100, 1024, 1025, 3000, 20_000])('each cap is at least the slots fill() gives its lane, %i free', (free) => {
+        for (let seed = 1; seed <= 20; seed++) {
+            const { caps, slots } = capsAndSlots(free, seed);
+
+            expect(caps.every((cap, at) => cap >= slots[at])).toBe(true);
+        }
+    });
+
+    test('one lane, or a lane with fair groups, keeps its maxJobs', () => {
+        expect(capped([dueRequest('a')], 6)).toStrictEqual({ a: 100 });
+        expect(capped([dueRequest('a', { groups: [] }), dueRequest('b')], 6)).toStrictEqual({ a: 100, b: 6 });
+    });
+});
+
+describe('waterShares', () => {
+    test('the level where the lanes hold the free slots', () => {
+        expect(waterShares([
+            { weight: 1, running: 0, available: Infinity },
+            { weight: 3, running: 0, available: Infinity },
+        ], 8)).toStrictEqual([2, 6]);
+        // b runs 4: it starts filling at the level 4; a alone below it
+        expect(waterShares([
+            { weight: 1, running: 0, available: Infinity },
+            { weight: 1, running: 4, available: Infinity },
+        ], 6)).toStrictEqual([5, 1]);
+    });
+
+    test('a lane that holds all it can leaves the rest to the others', () => {
+        expect(waterShares([
+            { weight: 1, running: 0, available: 1 },
+            { weight: 1, running: 0, available: Infinity },
+        ], 6)).toStrictEqual([1, 5]);
+    });
+
+    test('fewer units than free slots: each lane holds all it can', () => {
+        expect(waterShares([
+            { weight: 1, running: 0, available: 1 },
+            { weight: 2, running: 3, available: 2 },
+        ], 10)).toStrictEqual([1, 2]);
+    });
+
+    test('40,000 lanes: one sort, not a walk of the slots', () => {
+        const lanes = Array.from({ length: 40_000 }, (_, at) => ({
+            weight: 1 + (at % 3), running: at % 7, available: 10_000,
+        }));
+        const started = performance.now();
+        const shares = waterShares(lanes, 10_000);
+
+        expect(performance.now() - started).toBeLessThan(200);
+        let total = 0;
+
+        for (const share of shares) {
+            total += share;
+        }
+
+        expect(total).toBeCloseTo(10_000, 3);
+    });
+});
+
+describe('bindingLimits', () => {
+    test('leaves out the limits with room for all the free slots, and renumbers the others', () => {
+        const requests = [dueRequest('a', { limits: [0, 1] }), dueRequest('b', { limits: [1, 2] })];
+
+        expect(bindingLimits(requests, [100, 3, 10], 10)).toStrictEqual([3]);
+        expect(requests.map(each => each.limits)).toStrictEqual([[0], [0]]);
+    });
+
+    test('keeps a limit with no room', () => {
+        const requests = [dueRequest('a', { limits: [0] })];
+
+        expect(bindingLimits(requests, [0], 5)).toStrictEqual([0]);
+        expect(requests[0].limits).toStrictEqual([0]);
     });
 });
