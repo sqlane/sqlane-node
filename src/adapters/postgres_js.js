@@ -40,6 +40,8 @@ import { checkAdapterDialect, OWN_KEYS } from './dialect.js';
  * pooler in transaction mode without prepared statement support.
  */
 const PREPARE = Object.freeze({ prepare: true });
+/** A statement planned at each run (QueryOptions): unnamed */
+const UNPREPARED = Object.freeze({ prepare: false });
 
 /**
  * @param {PostgresJsSql} sql
@@ -52,8 +54,14 @@ function executorOf(sql) {
 
     return {
         // A RowList: an array with `count`
-        query: async (query, params) => [...await sql.unsafe(query, [...params], PREPARE)],
-        run: async (query, params) => Number((await sql.unsafe(query, [...params], PREPARE)).count ?? 0),
+        query: async (query, params, options) => [
+            ...await sql.unsafe(query, [...params], options?.prepare === false ? UNPREPARED : PREPARE),
+        ],
+        run: async (query, params, options) => Number((await sql.unsafe(
+            query,
+            [...params],
+            options?.prepare === false ? UNPREPARED : PREPARE,
+        )).count ?? 0),
         ...savepoint && {
             savepoint: async (func) => {
                 await savepoint.call(sql, inner => func(executorOf(inner)));

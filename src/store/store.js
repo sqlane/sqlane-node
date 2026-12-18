@@ -32,6 +32,26 @@ const SWEEP_RETRY_MIN_MS = 5;
 const SWEEP_RETRY_JITTER_MS = 25;
 /** @type {SweepParts} */
 const ALL_SWEEP_PARTS = { lingers: true, orphans: true, blocked: true };
+/** @type {import('../types.js').QueryOptions} */
+const PLANNED_EACH_RUN = Object.freeze({ prepare: false });
+
+/**
+ * PostgreSQL: the statements of the worker on the jobs, unnamed: planned at each run, with the table as it is. A named
+ * prepared statement keeps the generic plan that it made at its sixth run: made on a small table (a queue that
+ * drained, a new one), it reads the jobs by a sequential scan or a hash join, and keeps doing so when the table holds a
+ * backlog, until an analyze of the table; and its row counts are guesses for the free slots and the arrays (the claim
+ * read the whole index of the payloads to join a few). A claim of a backlog then took tens of milliseconds, a probe of
+ * all lanes seconds, and the backlog grew.
+ * @param {import('../types.js').Executor} executor
+ * @returns {import('../types.js').Executor}
+ */
+function plannedEachRun(executor) {
+    return {
+        ...executor,
+        query: (sql, params) => executor.query(sql, params, PLANNED_EACH_RUN),
+        run: (sql, params) => executor.run(sql, params, PLANNED_EACH_RUN),
+    };
+}
 
 /**
  * @typedef {object} ProbeRow
@@ -435,6 +455,17 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
      * @returns {Promise<T>}
      */
     const inQueue = func => adapter.queueTransaction(func);
+    /** The executor of the queue for the statements of the worker on the jobs: planned at each run on PostgreSQL */
+    const jobsQueue = adapter.dialect === 'postgres' ? plannedEachRun(adapter.queue) : adapter.queue;
+    /**
+     * A queue transaction for the statements of the worker on the jobs: planned at each run on PostgreSQL.
+     * @template T
+     * @param {(executor: import('../types.js').Executor) => Promise<T>} func
+     * @returns {Promise<T>}
+     */
+    const inJobsQueue = func => (adapter.dialect === 'postgres'
+        ? adapter.queueTransaction(executor => func(plannedEachRun(executor)))
+        : adapter.queueTransaction(func));
     /** The SQL of the reads of sqlane.jobs: MariaDB shares the JSON and the times of MySQL */
     const family = adapter.dialect === 'postgres' ? 'postgres' : 'mysql';
     const p = tablePrefix;
@@ -465,7 +496,7 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
      */
     async function findCandidates(worker, limitsByLane, ratedLanes) {
         const withRates = !ratedLanes || [...limitsByLane.keys()].some(lane => ratedLanes.has(lane));
-        const found = await worker.findCandidates(adapter.queue, p, limitsByLane, {
+        const found = await worker.findCandidates(jobsQueue, p, limitsByLane, {
             withRates,
             paused: pausedRecently(),
         });
@@ -478,7 +509,7 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
             ratedLanes?.add(lane);
         }
 
-        const again = await worker.findCandidates(adapter.queue, p, limitsByLane, {
+        const again = await worker.findCandidates(jobsQueue, p, limitsByLane, {
             withRates: true,
             paused: pausedRecently(),
         });
@@ -525,7 +556,7 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
         for (let retry = 1; ; retry++) {
             try {
                 // oxlint-disable-next-line no-await-in-loop -- one try after the other
-                return await inQueue(executor => final.sweepSlots(executor, p, limit, parts));
+                return await inJobsQueue(executor => final.sweepSlots(executor, p, limit, parts));
             } catch (error) {
                 if (!isQuickRetryError(error) || retry > MAX_SWEEP_RETRIES) {
                     throw error;
@@ -542,12 +573,12 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
     /** @type {(params: ClaimDueParams) => Promise<ClaimDueResult>} */
     const claimDueInQueue = adapter.dialect === 'mariadb'
         ? claimDueMariadb
-        : params => inQueue(executor => sql.claimDue(executor, p, params));
+        : params => inJobsQueue(executor => sql.claimDue(executor, p, params));
 
     return {
         probe: async (lanes) => {
             if (adapter.dialect === 'postgres') {
-                return postgresWorker.probe(adapter.queue, p, lanes);
+                return postgresWorker.probe(jobsQueue, p, lanes);
             }
 
             const { rows, paused } = await (adapter.dialect === 'mysql' ? mysqlWorker : mariadbWorker)
@@ -560,9 +591,9 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
 
             return rows;
         },
-        probeGroups: lanes => sql.probeGroups(adapter.queue, p, lanes),
+        probeGroups: lanes => sql.probeGroups(jobsQueue, p, lanes),
         findCandidates: (limitsByLane, ratedLanes) => findCandidates(sql, limitsByLane, ratedLanes),
-        claim: params => adapter.queueTransaction(executor => sql.claim(executor, tablePrefix, {
+        claim: params => inJobsQueue(executor => sql.claim(executor, tablePrefix, {
             ...params,
             pausedLanes: pausedRecently(),
         })),
@@ -581,23 +612,23 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
 
             return adapter.dialect === 'postgres'
                 // One statement: a transaction of its own
-                ? postgresWorker.claimDue(adapter.queue, p, unique)
+                ? postgresWorker.claimDue(jobsQueue, p, unique)
                 : claimDueInQueue(unique);
         },
-        readPayloads: ids => sql.readPayloads(adapter.queue, tablePrefix, ids),
-        renewLeases: (jobs, leaseMs) => inQueue(executor => final.renewLeases(executor, p, jobs, leaseMs)),
-        markTimedOut: job => final.markTimedOut(adapter.queue, p, job),
+        readPayloads: ids => sql.readPayloads(jobsQueue, tablePrefix, ids),
+        renewLeases: (jobs, leaseMs) => inJobsQueue(executor => final.renewLeases(executor, p, jobs, leaseMs)),
+        markTimedOut: job => final.markTimedOut(jobsQueue, p, job),
         completeJobs: async (jobs) => {
             if (adapter.dialect !== 'postgres') {
                 return inQueue(executor => final.completeJobs(executor, p, jobs));
             }
 
             if (!jobs.some(job => job.reply)) {
-                return postgresFinal.completeJobs(adapter.queue, p, jobs);
+                return postgresFinal.completeJobs(jobsQueue, p, jobs);
             }
 
             try {
-                return await inQueue(executor => postgresFinal.completeJobs(executor, p, jobs));
+                return await inJobsQueue(executor => postgresFinal.completeJobs(executor, p, jobs));
             } catch (error) {
                 if (!(error instanceof postgresFinal.RepliesRefusedError)) {
                     throw error;
@@ -605,11 +636,11 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
             }
 
             // Rolled back: again, with a savepoint per reply. The addresses are locked again: the database decides
-            return inQueue(executor => postgresFinal.completeJobs(executor, p, jobs, { savepoints: 'each' }));
+            return inJobsQueue(executor => postgresFinal.completeJobs(executor, p, jobs, { savepoints: 'each' }));
         },
-        retryJob: (job, params) => inQueue(executor => final.retryJob(executor, p, job, params)),
-        failJob: (job, params) => inQueue(executor => final.failJob(executor, p, job, params)),
-        forwardJob: (job, params) => inQueue(executor => final.forwardJob(executor, p, job, params)),
+        retryJob: (job, params) => inJobsQueue(executor => final.retryJob(executor, p, job, params)),
+        failJob: (job, params) => inJobsQueue(executor => final.failJob(executor, p, job, params)),
+        forwardJob: (job, params) => inJobsQueue(executor => final.forwardJob(executor, p, job, params)),
         writeProgress: (items) => {
             const sorted = items.toSorted((a, b) => (a.id < b.id ? -1 : 1));
 
@@ -622,10 +653,10 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
 
             return inQueue(executor => writeProgress(executor, p, sorted));
         },
-        releaseJob: (job, params) => inQueue(executor => final.releaseJob(executor, p, job, params)),
-        rateLimited: (job, params) => inQueue(executor => final.rateLimited(executor, p, job, params)),
+        releaseJob: (job, params) => inJobsQueue(executor => final.releaseJob(executor, p, job, params)),
+        rateLimited: (job, params) => inJobsQueue(executor => final.rateLimited(executor, p, job, params)),
         findRecoveryWork: async (limit) => {
-            const rows = await final.readRecoveryWork(adapter.queue, p, limit);
+            const rows = await final.readRecoveryWork(jobsQueue, p, limit);
             const [parts] = rows;
 
             return {
@@ -643,7 +674,7 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
                 jobEnds: Number(parts.job_ends) > 0,
             };
         },
-        recoverStaleJob: (id, params) => inQueue(executor => final.recoverStaleJob(executor, p, id, params)),
+        recoverStaleJob: (id, params) => inJobsQueue(executor => final.recoverStaleJob(executor, p, id, params)),
         unblock: (keys) => {
             // A rate key has no slots: its room is its quota (unblockRates)
             const slotKeys = keys.filter(key => !isRateKey(key));
@@ -654,7 +685,7 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
 
             // One statement on PostgreSQL; on MySQL and MariaDB, a read, then a transaction only when a key has room
             return adapter.dialect === 'postgres'
-                ? postgresFinal.unblock(adapter.queue, p, slotKeys)
+                ? postgresFinal.unblock(jobsQueue, p, slotKeys)
                 : final.unblock(adapter.queue, p, slotKeys, { inTransaction: inQueue, paused: pausedRecently() });
         },
         unblockRates: async (keys, floors) => {
@@ -664,7 +695,7 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
 
             // One statement on PostgreSQL; on MySQL and MariaDB, a read, then a transaction only when a job may start
             const { lanes, waits } = adapter.dialect === 'postgres'
-                ? await postgresFinal.unblockRates(adapter.queue, p, keys, { floors })
+                ? await postgresFinal.unblockRates(jobsQueue, p, keys, { floors })
                 : await final.unblockRates(adapter.queue, p, keys, {
                         inTransaction: inQueue,
                         floors,
@@ -675,10 +706,10 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
         },
         sweepSlots: (limit, parts = ALL_SWEEP_PARTS) => sweepSlots(limit, parts),
         deleteIdleRateKeys: limit => inQueue(executor => final.deleteIdleRateKeys(executor, p, limit)),
-        deleteExpiredJobs: limit => inQueue(executor => final.deleteExpiredJobs(executor, p, limit)),
+        deleteExpiredJobs: limit => inJobsQueue(executor => final.deleteExpiredJobs(executor, p, limit)),
         foldEnds: (limit, after) => inQueue(executor => foldEnds({ executor, family, p }, { limit, after })),
         deleteOrphanEnds: limit => inQueue(executor => deleteOrphanEnds({ executor, family, p }, { limit })),
-        makeDue: lanes => inQueue(executor => final.makeDue(executor, p, lanes)),
+        makeDue: lanes => inJobsQueue(executor => final.makeDue(executor, p, lanes)),
         fairGroupStats: params => readFairGroupStats(adapter.queue, family, p, params),
         getStats: () => final.getStats(adapter.queue, p),
         getJob: id => getJob(adapter.queue, family, p, id),

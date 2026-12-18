@@ -165,7 +165,10 @@ export async function orderReport(reportId: string) {
 (`sqlane_<hash>`). Each connection parses and plans a statement once, and PostgreSQL then reuses a cached plan. sqlane
 has about 55 statements at run time, and 40 more on the connection that runs `schema.migrate()`. Their number does not
 grow with the lanes, the keys or the batch sizes. A connection that has run them all keeps 2–3.5 MB of plans
-(PostgreSQL 17); the largest, the claims and `enqueueMany`, take about 0.3 MB each.
+(PostgreSQL 17); the largest, the claims and `enqueueMany`, take about 0.3 MB each. The statements of a runner on the
+jobs (its probes, claims, lease renewals and results) are the exception: they run unnamed, so PostgreSQL plans them at
+each run, for the table as it is then. A plan that a connection cached while the queue was small or empty would keep
+reading the jobs in full once a backlog built up. This holds for every adapter that prepares sqlane's SQL.
 
 A pooler in transaction mode without prepared statement support, such as PgBouncer before 1.21, cannot keep them: set
 `{ prepare: false }` there. PgBouncer 1.21 and later keep them in transaction mode with `max_prepared_statements` at

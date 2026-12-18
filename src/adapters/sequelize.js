@@ -168,8 +168,14 @@ export function sequelizeAdapter(sequelize, options) {
         }
 
         return {
-            query: (sql, params) => onConnection(connection, executor => executor.query(sql, params)),
-            run: (sql, params) => onConnection(connection, executor => executor.run(sql, params)),
+            query: (sql, params, queryOptions) => onConnection(
+                connection,
+                executor => executor.query(sql, params, queryOptions),
+            ),
+            run: (sql, params, queryOptions) => onConnection(
+                connection,
+                executor => executor.run(sql, params, queryOptions),
+            ),
         };
     }
 
