@@ -1074,19 +1074,12 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * Internal: may change in any release. How an executor runs a statement.
- * @typedef {object} QueryOptions
- * @property {boolean} [prepare] PostgreSQL. False: an unnamed statement, planned at each run, also where the adapter
- *     runs named prepared statements. Default: the adapter's choice.
- */
-
-/**
  * Internal: may change in any release. Runs SQL. Used by sqlane, through an adapter.
  * @typedef {object} Executor
- * @property {(sql: string, params: readonly unknown[], options?: QueryOptions) => Promise<readonly Record<string,
- *     unknown>[]>} query Runs a SELECT: its rows.
- * @property {(sql: string, params: readonly unknown[], options?: QueryOptions) => Promise<number>} run Runs an INSERT,
- *     UPDATE or DELETE: the number of rows it changed.
+ * @property {(sql: string, params: readonly unknown[]) => Promise<readonly Record<string, unknown>[]>} query Runs a
+ *     SELECT: its rows.
+ * @property {(sql: string, params: readonly unknown[]) => Promise<number>} run Runs an INSERT, UPDATE or DELETE:
+ *     the number of rows it changed.
  */
 
 /**

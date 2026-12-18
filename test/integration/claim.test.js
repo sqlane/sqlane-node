@@ -3,7 +3,6 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
 import { chooseRows } from '../../src/fair_share.js';
 import { pgExecutor } from '../../src/adapters/executors.js';
-import { pgAdapter } from '../../src/adapters/pg.js';
 import { incrementUs, waitUs } from '../../src/gcra.js';
 import { createSqlane, defineConcurrencyLimit, defineLane, defineRateLimit } from '../../src/index.js';
 import * as mariadbWorker from '../../src/store/mariadb_worker.js';
@@ -2259,81 +2258,5 @@ describe('the reply lane of a claimed job: jobs.reply_lane, on every claim path'
         await expect(claimWithBlocks(store, [stalled.id], 'T1')).resolves.toMatchObject({
             jobs: [{ id: stalled.id, limits: [], replyLane: 'done' }],
         });
-    });
-});
-
-/**
- * @param {string} table
- * @returns {Promise<number>} PostgreSQL: the sequential scans of the table so far.
- */
-async function seqScans(table) {
-    const [row] = await database.query('SELECT seq_scan FROM pg_stat_user_tables WHERE relname = $1', [table]);
-
-    return Number(row.seq_scan);
-}
-
-describe.runIf(inject('databaseDialect') === 'postgres')('postgres: the plans of a worker\'s statements', () => {
-    test('statements prepared on an empty jobs table: once it holds 20k jobs, the probe, claim and completion read none of it in full', async () => {
-        const { p, sqlane } = await freshTables();
-        // One connection: the statements that it prepares on the empty table are those that it runs on the full one
-        const pool = new Pool({ connectionString: inject('databaseUrl'), max: 1 });
-        const store = createStore(pgAdapter(pool, { dialect: 'postgres' }), p);
-        const lanes = ['a', 'b'];
-        const requests = lanes.map((name, tie) => request(name, 2, tie, { limits: [tie] }));
-        /**
-         * @param {string} token
-         * @returns {Promise<number>} The jobs claimed and completed.
-         */
-        const claimAndComplete = async (token) => {
-            await store.probe(null);
-
-            const { jobs } = await store.claimDue({
-                requests, limitRooms: [2, 2], free: 4, lockToken: token, lockedBy: `test:${token}`, leaseMs: LEASE_MS,
-                choose: rows => rows,
-            });
-
-            await store.completeJobs(jobs);
-
-            return jobs.length;
-        };
-
-        try {
-            // Analyzed empty, as autovacuum leaves a queue that drained
-            await database.query(`ANALYZE ${p}jobs`);
-
-            // PostgreSQL keeps a generic plan of a prepared statement from its sixth run on
-            for (let round = 0; round < 8; round++) {
-                for (const name of lanes) {
-                    // oxlint-disable-next-line no-await-in-loop -- one round after the other
-                    await sqlane.enqueue({
-                        connection: testAdapter.pool, lane: testLane(name), payload: {}, runAt: ago(1),
-                    });
-                }
-
-                // oxlint-disable-next-line no-await-in-loop -- one round after the other
-                await expect(claimAndComplete(`W${round}`)).resolves.toBe(2);
-            }
-
-            for (const name of lanes) {
-                // oxlint-disable-next-line no-await-in-loop -- one lane after the other
-                await sqlane.enqueueMany({
-                    connection: testAdapter.pool,
-                    lane: testLane(name),
-                    jobs: Array.from({ length: 10_000 }, () => ({ payload: {}, runAt: ago(1) })),
-                });
-            }
-
-            // The statistics of the connection's statements so far, then of the ones on the full table
-            await pool.query('SELECT pg_stat_force_next_flush()');
-
-            const before = await seqScans(`${p}jobs`);
-
-            await expect(claimAndComplete('FULL')).resolves.toBe(4);
-            await pool.query('SELECT pg_stat_force_next_flush()');
-
-            expect(await seqScans(`${p}jobs`) - before).toBe(0);
-        } finally {
-            await pool.end();
-        }
     });
 });

@@ -639,10 +639,13 @@ export type SweepResult = {
  * @param {import('../types.js').Adapter<any>} adapter
  * @param {string} tablePrefix Checked.
  * @param {import('../types.js').Logger} [logger]
- * @param {{ pausedSeenMs?: number }} [options] `pausedSeenMs`: how long the paused lanes of a probe stand for the
- *     reads of the blocked jobs (MySQL and MariaDB). Default: 5 s, the default poll interval.
+ * @param {{ pausedSeenMs?: number, tableSizeCheckMs?: number }} [options] `pausedSeenMs`: how long the paused lanes of
+ *     a probe stand for the reads of the blocked jobs (MySQL and MariaDB). Default: 5 s, the default poll interval.
+ *     `tableSizeCheckMs`: PostgreSQL, how often at most the size of the jobs table is read, for the plans of the
+ *     worker's statements (`sizeBandedPlans`). Default: 1 s.
  * @returns {Store}
  */
-export declare function createStore(adapter: import('../types.js').Adapter<any>, tablePrefix: string, logger?: import('../types.js').Logger, { pausedSeenMs }?: {
+export declare function createStore(adapter: import('../types.js').Adapter<any>, tablePrefix: string, logger?: import('../types.js').Logger, { pausedSeenMs, tableSizeCheckMs, }?: {
     pausedSeenMs?: number;
+    tableSizeCheckMs?: number;
 }): Store;

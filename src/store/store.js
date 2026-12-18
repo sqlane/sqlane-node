@@ -32,25 +32,65 @@ const SWEEP_RETRY_MIN_MS = 5;
 const SWEEP_RETRY_JITTER_MS = 25;
 /** @type {SweepParts} */
 const ALL_SWEEP_PARTS = { lingers: true, orphans: true, blocked: true };
-/** @type {import('../types.js').QueryOptions} */
-const PLANNED_EACH_RUN = Object.freeze({ prepare: false });
+/** PostgreSQL: how often at most the store reads the size of the jobs table, for `sizeBandedPlans` */
+const TABLE_SIZE_CHECK_MS = 1000;
+/** PostgreSQL: the ratio of the sizes of the jobs table from one band to the next, for `sizeBandedPlans` */
+const TABLE_SIZE_BAND_RATIO = 4;
+/** The page of a PostgreSQL table (the default block size) */
+const PAGE_BYTES = 8192;
 
 /**
- * PostgreSQL: the statements of the worker on the jobs, unnamed: planned at each run, with the table as it is. A named
- * prepared statement keeps the generic plan that it made at its sixth run: made on a small table (a queue that
- * drained, a new one), it reads the jobs by a sequential scan or a hash join, and keeps doing so when the table holds a
- * backlog, until an analyze of the table; and its row counts are guesses for the free slots and the arrays (the claim
- * read the whole index of the payloads to join a few). A claim of a backlog then took tens of milliseconds, a probe of
- * all lanes seconds, and the backlog grew.
- * @param {import('../types.js').Executor} executor
- * @returns {import('../types.js').Executor}
+ * PostgreSQL: the statements of the worker on the jobs, prepared anew for each size band of the jobs table (×4 its
+ * pages): their SQL text ends with a comment of the band, so an adapter that prepares statements (by name in pg, by
+ * text in postgres.js) prepares a new one once the table moved to another band, and PostgreSQL plans it for the table
+ * as it is then. A prepared statement keeps the generic plan that it made at its sixth run, until an analyze or vacuum
+ * of the table: made on a small table (a queue that drained, a new one), it reads the jobs by a sequential scan or a
+ * hash join, and keeps doing so when the table holds a backlog. A claim of a backlog then took tens of milliseconds, a
+ * probe of all lanes seconds, and the backlog grew. The planner reads the size of a table (its pages) at each planning,
+ * so the plans of the new band fit the backlog, analyzed or not. Planning each run instead (unnamed statements) cost
+ * 2× the CPU of PostgreSQL at 1000 jobs/s: a claim plans in 0.3–0.5 ms, and runs in 0.1–0.3 ms.
+ *
+ * The size is read (`pg_relation_size`, no read of the table) by the first statement after `checkMs`, on its own
+ * executor, before it runs: a transaction reads it in itself, not on another connection of the pool. A statement that
+ * runs while another one reads it takes the band known so far. Each connection keeps the statements of each band that
+ * it ran: a few bands, as the table grows by ×4 from one to the next.
+ * @param {string} p The table prefix, checked.
+ * @param {number} checkMs
+ * @returns {(executor: import('../types.js').Executor) => import('../types.js').Executor}
  */
-function plannedEachRun(executor) {
-    return {
-        ...executor,
-        query: (sql, params) => executor.query(sql, params, PLANNED_EACH_RUN),
-        run: (sql, params) => executor.run(sql, params, PLANNED_EACH_RUN),
+function sizeBandedPlans(p, checkMs) {
+    let band = 0;
+    let checkedAt = -Infinity;
+    let checking = false;
+
+    /**
+     * @param {import('../types.js').Executor} executor
+     * @param {string} sql
+     * @returns {Promise<string>} The SQL with the comment of the band.
+     */
+    const banded = async (executor, sql) => {
+        if (!checking && Date.now() - checkedAt >= checkMs) {
+            checking = true;
+
+            try {
+                const [row] = await executor.query(`SELECT pg_relation_size('${p}jobs') AS bytes`, []);
+                const pages = Number(row?.bytes ?? 0) / PAGE_BYTES;
+
+                band = Math.floor(Math.log(pages + 1) / Math.log(TABLE_SIZE_BAND_RATIO));
+                checkedAt = Date.now();
+            } finally {
+                checking = false;
+            }
+        }
+
+        return `${sql}\n/* sqlane: planned at size band ${band} of the jobs table */`;
     };
+
+    return executor => ({
+        ...executor,
+        query: async (sql, params) => executor.query(await banded(executor, sql), params),
+        run: async (sql, params) => executor.run(await banded(executor, sql), params),
+    });
 }
 
 /**
@@ -439,11 +479,15 @@ function laneScopes(lanes, since) {
  * @param {import('../types.js').Adapter<any>} adapter
  * @param {string} tablePrefix Checked.
  * @param {import('../types.js').Logger} [logger]
- * @param {{ pausedSeenMs?: number }} [options] `pausedSeenMs`: how long the paused lanes of a probe stand for the
- *     reads of the blocked jobs (MySQL and MariaDB). Default: 5 s, the default poll interval.
+ * @param {{ pausedSeenMs?: number, tableSizeCheckMs?: number }} [options] `pausedSeenMs`: how long the paused lanes of
+ *     a probe stand for the reads of the blocked jobs (MySQL and MariaDB). Default: 5 s, the default poll interval.
+ *     `tableSizeCheckMs`: PostgreSQL, how often at most the size of the jobs table is read, for the plans of the
+ *     worker's statements (`sizeBandedPlans`). Default: 1 s.
  * @returns {Store}
  */
-export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 } = {}) {
+export function createStore(adapter, tablePrefix, logger, {
+    pausedSeenMs = 5000, tableSizeCheckMs = TABLE_SIZE_CHECK_MS,
+} = {}) {
     const { sql, final, schedules } = {
         mysql: { sql: mysqlWorker, final: mysqlFinal, schedules: mysqlSchedules },
         mariadb: { sql: mariadbWorker, final: mariadbFinal, schedules: mariadbSchedules },
@@ -455,16 +499,18 @@ export function createStore(adapter, tablePrefix, logger, { pausedSeenMs = 5000 
      * @returns {Promise<T>}
      */
     const inQueue = func => adapter.queueTransaction(func);
-    /** The executor of the queue for the statements of the worker on the jobs: planned at each run on PostgreSQL */
-    const jobsQueue = adapter.dialect === 'postgres' ? plannedEachRun(adapter.queue) : adapter.queue;
+    /** PostgreSQL: the statements of the worker on the jobs, prepared anew for each size band of the table */
+    const banded = adapter.dialect === 'postgres' ? sizeBandedPlans(tablePrefix, tableSizeCheckMs) : null;
+    /** The executor of the queue for the statements of the worker on the jobs: banded on PostgreSQL */
+    const jobsQueue = banded ? banded(adapter.queue) : adapter.queue;
     /**
-     * A queue transaction for the statements of the worker on the jobs: planned at each run on PostgreSQL.
+     * A queue transaction for the statements of the worker on the jobs: banded on PostgreSQL.
      * @template T
      * @param {(executor: import('../types.js').Executor) => Promise<T>} func
      * @returns {Promise<T>}
      */
-    const inJobsQueue = func => (adapter.dialect === 'postgres'
-        ? adapter.queueTransaction(executor => func(plannedEachRun(executor)))
+    const inJobsQueue = func => (banded
+        ? adapter.queueTransaction(executor => func(banded(executor)))
         : adapter.queueTransaction(func));
     /** The SQL of the reads of sqlane.jobs: MariaDB shares the JSON and the times of MySQL */
     const family = adapter.dialect === 'postgres' ? 'postgres' : 'mysql';

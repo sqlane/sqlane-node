@@ -110,10 +110,10 @@ second for 10 s, so that the workers run their statements on a small table. Then
 goes on with 30 calls a second (about 9,000 jobs/s), each of 100 to 500 jobs, going round the 1000 names. Its warm-up
 is 25 s and its window 20 s; the operation is a completed job. A plan that a worker kept from the empty table, or a
 claim whose cost grows with the busy names, shows as instructions per job, several times as many: main before the
-claims were planned at each run took 7.0 M per job on PostgreSQL on the Mac, and 1.1 M after. The work per job depends
-on the timing (how many rows a claim finds), so its threshold is ±15% of the instructions, not measured on the Linux
-machine; the statements per job do not decide, as they fall when the claims grow, which they do when a worker slows
-down.
+plans of the workers' statements followed the size of the table took 7.0 M per job on PostgreSQL on the Mac, and 0.9 M
+after. The work per job depends on the timing (how many rows a claim finds), so its threshold is ±15% of the
+instructions, not measured on the Linux machine; the statements per job do not decide, as they fall when the claims
+grow, which they do when a worker slows down.
 
 ```sh
 pnpm bench:regression --scenario backlog --db postgres

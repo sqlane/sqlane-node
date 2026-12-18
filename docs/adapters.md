@@ -166,9 +166,11 @@ export async function orderReport(reportId: string) {
 has about 55 statements at run time, and 40 more on the connection that runs `schema.migrate()`. Their number does not
 grow with the lanes, the keys or the batch sizes. A connection that has run them all keeps 2–3.5 MB of plans
 (PostgreSQL 17); the largest, the claims and `enqueueMany`, take about 0.3 MB each. The statements of a runner on the
-jobs (its probes, claims, lease renewals and results) are the exception: they run unnamed, so PostgreSQL plans them at
-each run, for the table as it is then. A plan that a connection cached while the queue was small or empty would keep
-reading the jobs in full once a backlog built up. This holds for every adapter that prepares sqlane's SQL.
+jobs (its probes, claims, lease renewals and results) are prepared again each time the jobs table grows or shrinks 4×
+(sqlane reads its size each second, without reading the table), so PostgreSQL plans them for the table as it is then: a
+plan that a connection cached while the queue was small or empty would keep reading the jobs in full once a backlog
+built up. A connection keeps those of each size that it saw: a few sets, as the sizes are 4× apart. This holds for
+every adapter that prepares sqlane's SQL.
 
 A pooler in transaction mode without prepared statement support, such as PgBouncer before 1.21, cannot keep them: set
 `{ prepare: false }` there. PgBouncer 1.21 and later keep them in transaction mode with `max_prepared_statements` at

@@ -116,8 +116,8 @@ async function lingerHolds(executor, p, job, lingerMs) {
 }
 
 /**
- * One job is done, as `completeJobs`. Scalar parameters. The store runs it unnamed, planned at each run (store.js,
- * `plannedEachRun`).
+ * One job is done, as `completeJobs`. Scalar parameters: PostgreSQL caches a generic plan of the prepared statement,
+ * and plans it no more.
  * @param {Executor} executor
  * @param {string} p
  * @param {import('./store.js').FinishedJob} job

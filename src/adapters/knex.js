@@ -83,8 +83,8 @@ function executorOf(knex, toExecutor) {
     };
 
     return {
-        query: (sql, params, options) => onConnection(executor => executor.query(sql, params, options)),
-        run: (sql, params, options) => onConnection(executor => executor.run(sql, params, options)),
+        query: (sql, params) => onConnection(executor => executor.query(sql, params)),
+        run: (sql, params) => onConnection(executor => executor.run(sql, params)),
     };
 }
 

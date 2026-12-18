@@ -1503,23 +1503,17 @@ export type Adapter<C> = {
      */
     listen?: (channel: string, onMessage: (message: string) => void) => Promise<() => Promise<void>>;
 };
-export type QueryOptions = {
-    /**
-     * PostgreSQL. False: an unnamed statement, planned at each run, also where the adapter
-     * runs named prepared statements. Default: the adapter's choice.
-     */
-    prepare?: boolean;
-};
 export type Executor = {
     /**
-     * Runs a SELECT: its rows.
+     * Runs a
+     * SELECT: its rows.
      */
-    query: (sql: string, params: readonly unknown[], options?: QueryOptions) => Promise<readonly Record<string, unknown>[]>;
+    query: (sql: string, params: readonly unknown[]) => Promise<readonly Record<string, unknown>[]>;
     /**
-     * Runs an INSERT,
-     * UPDATE or DELETE: the number of rows it changed.
+     * Runs an INSERT, UPDATE or DELETE:
+     * the number of rows it changed.
      */
-    run: (sql: string, params: readonly unknown[], options?: QueryOptions) => Promise<number>;
+    run: (sql: string, params: readonly unknown[]) => Promise<number>;
 };
 export type SqlaneOptions<C> = {
     /**
@@ -2876,18 +2870,12 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  *     sqlane, with `notify`: LISTEN on a connection of its own; resolves to the unlisten function.
  */
 /**
- * Internal: may change in any release. How an executor runs a statement.
- * @typedef {object} QueryOptions
- * @property {boolean} [prepare] PostgreSQL. False: an unnamed statement, planned at each run, also where the adapter
- *     runs named prepared statements. Default: the adapter's choice.
- */
-/**
  * Internal: may change in any release. Runs SQL. Used by sqlane, through an adapter.
  * @typedef {object} Executor
- * @property {(sql: string, params: readonly unknown[], options?: QueryOptions) => Promise<readonly Record<string,
- *     unknown>[]>} query Runs a SELECT: its rows.
- * @property {(sql: string, params: readonly unknown[], options?: QueryOptions) => Promise<number>} run Runs an INSERT,
- *     UPDATE or DELETE: the number of rows it changed.
+ * @property {(sql: string, params: readonly unknown[]) => Promise<readonly Record<string, unknown>[]>} query Runs a
+ *     SELECT: its rows.
+ * @property {(sql: string, params: readonly unknown[]) => Promise<number>} run Runs an INSERT, UPDATE or DELETE:
+ *     the number of rows it changed.
  */
 /**
  * @template C

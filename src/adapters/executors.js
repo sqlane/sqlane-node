@@ -61,11 +61,10 @@ export function pgExecutor(connection, { prepare = false } = {}) {
     /**
      * @param {string} sql
      * @param {readonly unknown[]} params
-     * @param {import('../types.js').QueryOptions} [options]
      * @returns {Promise<import('pg').QueryResult>}
      */
-    const send = (sql, params, options) => {
-        const name = prepare && options?.prepare !== false ? statementName(sql) : undefined;
+    const send = (sql, params) => {
+        const name = prepare ? statementName(sql) : undefined;
 
         return name === undefined
             ? connection.query(sql, [...params])
@@ -73,8 +72,8 @@ export function pgExecutor(connection, { prepare = false } = {}) {
     };
 
     return {
-        query: async (sql, params, options) => (await send(sql, params, options)).rows,
-        run: async (sql, params, options) => (await send(sql, params, options)).rowCount ?? 0,
+        query: async (sql, params) => (await send(sql, params)).rows,
+        run: async (sql, params) => (await send(sql, params)).rowCount ?? 0,
     };
 }
 

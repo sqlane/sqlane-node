@@ -166,8 +166,8 @@ async function innerAdapterOf(em, major, { dialect, prepare = false }) {
  */
 function lazyExecutor(getExecutor) {
     return {
-        query: async (sql, params, options) => (await getExecutor()).query(sql, params, options),
-        run: async (sql, params, options) => (await getExecutor()).run(sql, params, options),
+        query: async (sql, params) => (await getExecutor()).query(sql, params),
+        run: async (sql, params) => (await getExecutor()).run(sql, params),
     };
 }
 
