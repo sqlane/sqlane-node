@@ -25,6 +25,8 @@
 // share of the jobs that waited on a full key, and the guard: a key that ran more jobs at once than its max, or
 // started more jobs in a period than its rate allows, fails the run. Their warm-up is 30 s and their window 60 s,
 // unless --warmup and --window are given; the penalty of the limits is the ratio of each pair.
+// `backlog`, also only when named: a deep backlog over 1000 names that 2 workers drain while enqueueMany of 100–500
+// jobs adds to it, the workers started on an empty analyzed table (docs/contributing/benchmarks.md).
 //
 // Timing: a warm-up of 5 s, then a window of 15 s. The worker scenarios align their window with the poll of the
 // worker (every 5 s from its start): from the middle of one interval to the middle of another, so that it holds whole
@@ -100,6 +102,8 @@ const TRACE_MARGIN_S = 30;
  * @property {number} [warmupS] Its warm-up, unless --warmup.
  * @property {number} [windowS] Its window, unless --window.
  * @property {{ instructions: number, statements: number }} [thresholds] Its thresholds, if not THRESHOLDS.
+ * @property {boolean} [optIn] Only with --scenario, as the contention scenarios.
+ * @property {string[]} [setupArgs] The arguments of its setup process.
  */
 
 /**
@@ -279,10 +283,45 @@ const SCENARIOS = [
     },
 ];
 
+/** The workers of `backlog`: 2, of 200 slots each, a local limit of 4 per name, 1 ms per job */
+const BACKLOG_WORKER = ['--workers', '2', '--cap', '200', '--pool', '4', '--local-limit', '4', '--handler-ms', '1'];
+
+SCENARIOS.push({
+    // The queue is empty and analyzed when the workers start, as autovacuum leaves one that drained: they run their
+    // statements on it (10 s of 2 calls/s). Then a burst of 200,000 jobs, and 30 calls/s (about 9,000 jobs/s), each an
+    // enqueueMany of 100–500 jobs, round all 1000 names, while the workers claim: a deep backlog over all the names,
+    // which the window (from 25 s) measures the workers drain. A plan that a worker kept from the empty table, or a
+    // claim whose cost grows with the busy names, shows here as instructions and statements per job
+    name: 'backlog',
+    unit: 'job completed from a backlog over 1000 names, while enqueueMany of 100–500 jobs adds to it (30/s)',
+    op: 'job',
+    processes: [
+        { role: 'worker', args: [...BACKLOG_WORKER, '--worker-index', '0'] },
+        { role: 'worker', label: 'worker2', args: [...BACKLOG_WORKER, '--worker-index', '1'] },
+        {
+            role: 'producer',
+            args: [
+                '--op', 'enqueue_many', '--rate', '30', '--batch', '100', '--batch-max', '500', '--spread',
+                '--warm-seconds', '10', '--warm-rate', '2', '--burst', '200000', '--workers', '2', '--pool', '4',
+            ],
+        },
+    ],
+    per: 'completed',
+    align: 'poll',
+    optIn: true,
+    setupArgs: ['--analyze'],
+    warmupS: 25,
+    windowS: 20,
+    // Not measured: the work per job depends on the timing (how many rows a claim finds), as in `contention`. The
+    // statements per job do not decide: they fall when the claims grow, as they do when a worker slows down (main,
+    // with the plans of the empty table: 0.03 per job, against 0.11–0.2)
+    thresholds: { instructions: 0.15, statements: Number.POSITIVE_INFINITY },
+});
+
 const dialects = args.db ?? DIALECTS;
 const scenarios = args.scenario
     ? SCENARIOS.filter(scenario => args.scenario?.includes(scenario.name))
-    : SCENARIOS.filter(scenario => !scenario.trace);
+    : SCENARIOS.filter(scenario => !scenario.trace && !scenario.optIn);
 const unknown = [
     ...dialects.filter(dialect => !DIALECTS.includes(/** @type {any} */ (dialect))),
     ...(args.scenario ?? []).filter(name => !SCENARIOS.some(scenario => scenario.name === name)),
@@ -512,7 +551,7 @@ async function runScenario(lane, scenario, { variant, src, attempt }) {
 
     mkdirSync(dir, { recursive: true });
 
-    const setup = startApp(common, 'setup', join(dir, 'setup.log'));
+    const setup = startApp([...common, ...scenario.setupArgs ?? []], 'setup', join(dir, 'setup.log'));
 
     if (await setup.exited !== 0) {
         throw new Error(`${lane.dialect} ${scenario.name} ${variant}: setup failed: see ${join(dir, 'setup.log')}`);
@@ -1376,7 +1415,8 @@ try {
     const thresholds = scenarios.filter(scenario => scenario.thresholds).map((scenario) => {
         const { instructions, statements } = /** @type {NonNullable<Scenario['thresholds']>} */ (scenario.thresholds);
 
-        return `${scenario.name} ±${Math.round(instructions * 100)}% / ±${Math.round(statements * 100)}%`;
+        return `${scenario.name} ±${Math.round(instructions * 100)}% / ${
+            Number.isFinite(statements) ? `±${Math.round(statements * 100)}%` : 'none'}`;
     });
 
     if (thresholds.length > 0) {

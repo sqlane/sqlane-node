@@ -14,6 +14,12 @@
 //
 // `--replies`: the producer enqueues each job with a reply address on the lane `replies`, and the worker
 // handles that lane too; its completed jobs count as `replied`.
+//
+// The backlog scenario: `--batch-max` (each `enqueueMany` of `--batch` to `--batch-max` jobs), `--spread` (the calls go
+// round the names, not mostly to the 10 hot ones), `--warm-seconds` and `--warm-rate` (the producer's rate in its first
+// seconds), `--burst` (after them, that many jobs at once, one call after the other), `--local-limit` (a local
+// concurrency limit of that max per name, on the worker), `--handler-ms` (the run of a job), and `--analyze` (the
+// setup analyzes the empty jobs table, as autovacuum leaves a queue that drained).
 import { createSocket } from 'node:dgram';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -35,6 +41,16 @@ const { values: args } = parseArgs({
         'op': { type: 'string', default: 'enqueue' },
         'rate': { type: 'string', default: '20' },
         'batch': { type: 'string', default: '100' },
+        'batch-max': { type: 'string' },
+        'spread': { type: 'boolean', default: false },
+        'warm-seconds': { type: 'string', default: '0' },
+        'warm-rate': { type: 'string', default: '1' },
+        'burst': { type: 'string', default: '0' },
+        // worker
+        'local-limit': { type: 'string', default: '0' },
+        'handler-ms': { type: 'string', default: '0' },
+        // setup
+        'analyze': { type: 'boolean', default: false },
         // scheduler
         'every': { type: 'string', default: '10s' },
         'hint-port': { type: 'string', default: '41234' },
@@ -264,11 +280,15 @@ const runner = role === 'worker' || role === 'scheduler'
     : null;
 
 /**
- * Most jobs go to the 10 hot names, every 10th to one of the others.
+ * Most jobs go to the 10 hot names, every 10th to one of the others. `--spread`: each name in turn.
  * @param {number} index
  * @returns {any} The definition.
  */
 function definitionOf(index) {
+    if (args.spread) {
+        return definitions[index % definitions.length];
+    }
+
     const hot = Math.min(10, names.length);
     const nameIndex = index % 10 === 9 && names.length > hot
         ? hot + (Math.floor(index / 10) % (names.length - hot))
@@ -315,8 +335,21 @@ async function operation(index, batch) {
 }
 
 /**
- * The producer: one operation every 1/rate s, one after the other. `enqueue`: a job, in a transaction of its own (a
- * pool: sqlane opens it). `enqueue_many`: `--batch` jobs of one name.
+ * @param {number} index
+ * @returns {number} The jobs of the index-th call of `enqueueMany`: `--batch` to `--batch-max`, the same in each run.
+ */
+function batchOf(index) {
+    const min = Number(args.batch);
+    const max = Number(args['batch-max'] ?? min);
+
+    return min + (Math.imul(index + 1, 2_654_435_761) >>> 0) % (max - min + 1);
+}
+
+/**
+ * The producer: one operation every 1/rate s, one after the other (`--warm-rate` in the first `--warm-seconds`, then
+ * `--burst` jobs without a pause).
+ * `enqueue`: a job, in a transaction of its own (a pool: sqlane opens it). `enqueue_many`: `--batch` jobs of one name,
+ * up to `--batch-max`.
  */
 const fixedProducer = {
     stopped: false,
@@ -325,13 +358,26 @@ const fixedProducer = {
     /** @type {Promise<void>} The operation in flight */
     current: Promise.resolve(),
     async run() {
+        const warmCalls = Math.round(Number(args['warm-seconds']) * Number(args['warm-rate']));
+        const warmIntervalMs = 1000 / Number(args['warm-rate']);
         const intervalMs = 1000 / Number(args.rate);
-        const batch = Number(args.batch);
+        /**
+         * @param {number} index
+         * @returns {number} When the index-th operation starts, from the start.
+         */
+        const offsetOf = index => (index < warmCalls
+            ? index * warmIntervalMs
+            : (warmCalls * warmIntervalMs) + ((index - warmCalls) * intervalMs));
         let startedAt = Date.now();
+        let burstLeft = Number(args.burst);
 
         for (let index = 0; !this.stopped; index++) {
-            // oxlint-disable-next-line no-await-in-loop -- a fixed schedule: one operation after the other
-            await sleep(startedAt + (index * intervalMs) - Date.now());
+            const inBurst = index >= warmCalls && burstLeft > 0;
+
+            if (!inBurst) {
+                // oxlint-disable-next-line no-await-in-loop -- a fixed schedule: one operation after the other
+                await sleep(startedAt + offsetOf(index) - Date.now());
+            }
 
             if (this.paused) {
                 const pausedAt = Date.now();
@@ -348,9 +394,18 @@ const fixedProducer = {
                 break;
             }
 
-            this.current = operation(index, batch);
+            this.current = operation(index, batchOf(index));
             // oxlint-disable-next-line no-await-in-loop -- one operation after the other
             await this.current;
+
+            if (inBurst) {
+                burstLeft -= batchOf(index);
+
+                if (burstLeft <= 0) {
+                    // The schedule goes on from here: no catch-up of the burst's time
+                    startedAt = Date.now() - offsetOf(index + 1);
+                }
+            }
         }
     },
 };
@@ -488,10 +543,28 @@ let producerDone = null;
 
 if (role === 'setup') {
     await sqlane.schema.migrate();
-} else if (role === 'worker') {
-    const handler = trace ? runTraceJob : async () => {};
 
-    runner.mount([...definitions, ...replyLane ? [replyLane] : []].map(lane => defineHandler({ lane, handler })));
+    if (args.analyze) {
+        await pool.query(dialect === 'postgres' ? 'ANALYZE sqlane_jobs' : 'ANALYZE TABLE sqlane_jobs');
+    }
+} else if (role === 'worker') {
+    const handlerMs = Number(args['handler-ms']);
+    /** @returns {Promise<void>} */
+    const run = async () => {
+        if (handlerMs > 0) {
+            await sleep(handlerMs);
+        }
+    };
+    const handler = trace ? runTraceJob : run;
+    const localLimit = Number(args['local-limit']);
+
+    runner.mount([...definitions, ...replyLane ? [replyLane] : []].map(lane => defineHandler({
+        lane,
+        handler,
+        ...localLimit > 0 && {
+            localConcurrencyLimits: [defineConcurrencyLimit({ name: `${lane.name}_slots`, max: localLimit })],
+        },
+    })));
     await runner.start();
 } else if (role === 'scheduler') {
     // The schedules of all names, no handler
