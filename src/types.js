@@ -221,8 +221,8 @@ const laneResultType = Symbol('laneResultType');
  */
 
 /**
- * The params of `sqlane.enqueueMany()`: one lane per call, and its jobs. All jobs of one call share one reply lane
- * type: make one call per reply lane type.
+ * The params of `sqlane.enqueueMany()` with one lane at the top for all its jobs. All jobs of one call share one reply
+ * lane type: make one call per reply lane type. For jobs of several lanes, see `EnqueueManyLanesParams`.
  *
  * A job is an `EnqueueManyJob`, but on an untyped lane its payload is `P` or any JSON value (an object's fields may be
  * `undefined`: JSON drops them). TypeScript infers one `P` for all jobs, and does not unite payloads of different kinds
@@ -243,6 +243,53 @@ const laneResultType = Symbol('laneResultType');
  *         : { payload: NoInfer<DeclaredPayload<J> & Jsonable<DeclaredPayload<J>>> })
  *         & EnqueueSettings<HandlerResult<J>, Correlation, V>)[],
  * }} EnqueueManyParams
+ */
+
+/**
+ * A job of `enqueueMany` with its own lane: the params of `enqueue` without `connection`. It spreads into an `enqueue`
+ * call unchanged: `enqueue({ connection, ...job })`. An array of jobs of several lanes: a union, such as
+ * `(EnqueueManyLaneJob<typeof a> | EnqueueManyLaneJob<typeof b>)[]`.
+ * @template {LaneDefinition} [J=LaneDefinition] The lane definition.
+ * @template [P=JsonValue] The payload of an untyped lane.
+ * @template [Correlation=any] The correlation of the reply lane.
+ * @template [V=Correlation] The given correlation, checked as JSON when `Correlation` is `any`.
+ * @typedef {{ lane: J } & PayloadField<J, P> & EnqueueSettings<HandlerResult<J>, Correlation, V>} EnqueueManyLaneJob
+ */
+
+/**
+ * What a job of `EnqueueManyLanesParams` must be, from the type inferred for it: an `EnqueueManyLaneJob` of its own
+ * lane, with the payload and the reply address checked against that lane. On an untyped lane its payload is checked as
+ * JSON.
+ * @template Job The inferred type of the job.
+ * @typedef {Job extends { lane: infer J extends LaneDefinition }
+ *     ? { lane: J }
+ *         & ([DeclaredPayload<J>] extends [never]
+ *             ? { payload: Jsonable<Job extends { payload: infer P } ? P : never> }
+ *             : { payload: DeclaredPayload<J> & Jsonable<DeclaredPayload<J>> })
+ *         & EnqueueSettings<HandlerResult<J>, ReplyCorrelationOf<Job>,
+ *             Job extends { replyTo?: { correlation?: infer V } | null } ? V : ReplyCorrelationOf<Job>>
+ *     : { lane: LaneDefinition }} EnqueueManyLaneJobCheck
+ */
+
+/**
+ * The correlation that the reply lane of a job declares; `any` for none.
+ * @template Job
+ * @typedef {Job extends { replyTo?: { lane: LaneDefinition<infer RP> } | null }
+ *     ? (IsAny<RP> extends true ? any : RP extends { correlation: infer Correlation } ? Correlation : any)
+ *     : any} ReplyCorrelationOf
+ */
+
+/**
+ * The params of `sqlane.enqueueMany()` with a lane on each job, and none at the top: jobs of several lanes in one
+ * call. Each job is checked against its own lane: its payload, its settings, its reply address. `Jobs` is inferred
+ * from the call.
+ * @template C The connections of the adapter.
+ * @template {readonly { lane: LaneDefinition }[]} Jobs The inferred jobs.
+ * @typedef {{
+ *     connection: C,
+ *     lane?: undefined,
+ *     jobs: Jobs & NoInfer<{ [K in keyof Jobs]: EnqueueManyLaneJobCheck<Jobs[K]> }>,
+ * }} EnqueueManyLanesParams
  */
 
 /**

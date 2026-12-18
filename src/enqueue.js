@@ -22,8 +22,9 @@ const enqueueToken = createMonotonicUlid();
  */
 
 /**
- * A job of the internal `enqueueMany`: its payload, and its settings apart.
+ * A job of the internal `enqueueMany`: its lane, its payload, and its settings apart.
  * @typedef {object} EnqueueItem
+ * @property {import('./types.js').LaneDefinition} lane
  * @property {unknown} payload
  * @property {import('./types.js').EnqueueSettings} [options]
  * @property {string} [where] The prefix of its errors. Default: `enqueue("<lane>")`.
@@ -36,8 +37,9 @@ const enqueueToken = createMonotonicUlid();
  *     settings?: import('./types.js').EnqueueSettings) => Promise<import('./types.js').EnqueueResult>} enqueue
  *     Positional and internal: the public `enqueue` checks its params, then calls it. No connection: on the queue's
  *     pool.
- * @property {(connection: C | undefined, lane: import('./types.js').LaneDefinition, items: readonly EnqueueItem[])
- *     => Promise<import('./types.js').EnqueueResult[]>} enqueueMany As `enqueue`, for several jobs of one lane.
+ * @property {(connection: C | undefined, items: readonly EnqueueItem[])
+ *     => Promise<import('./types.js').EnqueueResult[]>} enqueueMany As `enqueue`, for several jobs, of one lane or
+ *     more: one statement on PostgreSQL, one transaction on MySQL and MariaDB.
  * @property {(connection: C | undefined, newJob: import('./new_job.js').NewJob)
  *     => Promise<import('./types.js').EnqueueResult>} insertOne A built job. No connection: on the queue's pool, in
  *     a transaction of its own.
@@ -87,9 +89,10 @@ export function createEnqueuer({
     function insertJobsOf(connection, jobs, where) {
         // On the returned promise: no await frame of its own on the hot path
         return insertJobsOn(connection, jobs).catch((/** @type {unknown} */ error) => {
-            if (jobs.some(job => job.fairGroup !== null) && !jobs.some(job => job.reply)
-                && isMissingColumnError(error)) {
-                throw new SchemaNotReadyError(`enqueue(${JSON.stringify(jobs[0].lane)}): a job with a fair group needs `
+            const grouped = jobs.find(job => job.fairGroup !== null);
+
+            if (grouped && !jobs.some(job => job.reply) && isMissingColumnError(error)) {
+                throw new SchemaNotReadyError(`enqueue(${JSON.stringify(grouped.lane)}): a job with a fair group needs `
                     + 'the migration 0011_fair_groups: run schema.migrate()', {
                     reason: 'missing_migrations',
                     cause: error,
@@ -136,23 +139,25 @@ export function createEnqueuer({
 
     /**
      * @param {C | undefined} connection Undefined: the queue's pool.
-     * @param {import('./types.js').LaneDefinition} given
-     * @param {readonly EnqueueItem[]} items
+     * @param {readonly EnqueueItem[]} items Each with its lane.
      * @param {string} where The caller, for the errors.
      * @returns {Promise<import('./types.js').EnqueueResult[]>}
      */
-    async function insert(connection, given, items, where) {
-        const { lane, definition } = resolveLane(given);
+    async function insert(connection, items, where) {
         // Checks all the items before the INSERT: a bad item adds no job.
-        const newJobs = items.map(item => buildNewJob({
-            lane,
-            definition,
-            defaults,
-            payload: item.payload,
-            options: item.options,
-            maxPayloadBytes,
-            where: item.where,
-        }));
+        const newJobs = items.map((item) => {
+            const { lane, definition } = resolveLane(item.lane);
+
+            return buildNewJob({
+                lane,
+                definition,
+                defaults,
+                payload: item.payload,
+                options: item.options,
+                maxPayloadBytes,
+                where: item.where,
+            });
+        });
         // A dedupeKey repeated in the call: its first item is the job, the next ones are duplicates.
         const firstById = new Map();
 
@@ -176,16 +181,16 @@ export function createEnqueuer({
 
     return {
         enqueue: async (connection, lane, payload, options) => {
-            const [result] = await insert(connection, lane, [{ payload, options }], 'enqueue()');
+            const [result] = await insert(connection, [{ lane, payload, options }], 'enqueue()');
 
             return result;
         },
-        enqueueMany: (connection, lane, items) => {
+        enqueueMany: (connection, items) => {
             if (!Array.isArray(items)) {
                 return Promise.reject(new InvalidParamsError('enqueueMany: "items" must be an array'));
             }
 
-            return insert(connection, lane, items, 'enqueueMany()');
+            return insert(connection, items, 'enqueueMany()');
         },
         insertOne: async (connection, newJob) => ({
             id: newJob.id,

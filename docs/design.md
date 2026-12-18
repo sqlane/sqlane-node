@@ -564,7 +564,11 @@ it: the rows that have a value keep it, and nothing reads it.
 `enqueueMany` inserts many jobs in one statement per table and returns `{ id, created }[]` in input order. `created`
 comes from the call's `enqueue_token` (MySQL has no `RETURNING`): the payloads are inserted only for the rows with
 this token, never for a duplicate committed by another transaction. A `dedupeKey`
-repeated in one batch: the first is created, the rest are `created: false`.
+repeated in one batch: the first is created, the rest are `created: false`. The jobs of one call may be of several
+lanes (a `lane` on each job): each row carries its lane and the settings of its own definition, so the insert is the
+same. On PostgreSQL the statement then sends one `NOTIFY` per lane that got a job (`SELECT DISTINCT lane FROM
+inserted`); a call of one lane keeps its statement, with one `NOTIFY` of the lane. The process wakes, and hints, each
+such lane once.
 
 ### Dispatcher: one loop per process
 
@@ -770,11 +774,14 @@ counts as one without limits, here and in the claim of lanes with global limits:
   SKIP LOCKED`, at most its `maxJobs`, [twice its share](#dispatcher-one-loop-per-process)). The k-th locked row of a
   lane gets the share `(running + k − 1) / weight`, its share just before it takes the row. Ordering all rows by
   `(share, tie)` is the greedy of `fill()`, row by row. Without local limits, `LIMIT` keeps the instance's cap. With
-  them, a recursive CTE walks the rows in that order and takes a row while the instance and each of its limits have
-  room: a lane can have several limits, so one `ROW_NUMBER` per limit would not do. The shares are `float8`: equal
-  rationals give the same double, and different ones (weights ≤ 1000) differ far above its precision. An integration
-  test checks the choice against `fill()` on random claims. The statement also returns `unpicked`, the lanes with a
-  locked row that the claim did not take. The runner replays the choice with `replayTie()` (`fill()` over the claimed
+  one local limit at most per lane, a `ROW_NUMBER` per limit in that order tells the rows that fit their limit, the
+  first `room` of each, and `LIMIT` takes the first of them: the greedy rejects a row only for its limit until the
+  instance is full. With a lane of several limits, a row that one of them rejects leaves room in the others: a
+  recursive CTE walks the rows in that order and takes a row while the instance and each of its limits have room, a
+  step per row. The shares are `float8`: equal rationals give the same double, and different ones (weights ≤ 1000)
+  differ far above its precision. Integration tests check the choice against `fill()` on random claims, and on random
+  claims with one local limit at most per lane. The statement also returns `unpicked`, the lanes with a locked row that
+  the claim did not take. The runner replays the choice with `replayTie()` (`fill()` over the claimed
   rows, plus one row of each unpicked lane, under the counts and limit rooms that the claim was given) and moves the tie
   pointer as `fill()` would. The replay leaves out the lanes with no claimed row and a share above every claimed share:
   they never took a slot, nor tied. A property test checks the replay against `fill()` over all the locked rows.

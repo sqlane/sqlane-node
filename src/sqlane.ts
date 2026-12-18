@@ -7,6 +7,7 @@ import type {
     CloseParams,
     DatabaseScheduleFiring,
     DrainResult,
+    EnqueueManyLanesParams,
     EnqueueManyParams,
     EnqueueParams,
     EnqueueResult,
@@ -452,6 +453,20 @@ export interface Sqlane<C> {
     enqueue<J extends LaneDefinition, P = JsonValue, Correlation = any, V = Correlation>(
         params: EnqueueParams<C, J, P, Correlation, V>,
     ): Promise<EnqueueResult>;
+
+    /**
+     * Adds jobs of several lanes in one call: one statement, with your connection, in your transaction. A `lane` on
+     * each job, and none at the top. sqlane checks all the jobs before it writes, so one bad job adds no job.
+     * @param params `connection`: your transaction, or a connection in one, of the adapter's library; or a pool
+     *     (required). `jobs`: each a `lane`, a `payload` and the job's settings beside them, as in `enqueue`; each
+     *     job's payload, settings and reply address are checked against its own lane.
+     * @returns The results, in the order of the jobs; `[]` for no job. Two jobs with one lane and one `dedupeKey`: the
+     *     first adds the job, the next get `created: false`.
+     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneenqueuemany | enqueueMany}
+     */
+    enqueueMany<const Jobs extends readonly { lane: LaneDefinition }[]>(
+        params: EnqueueManyLanesParams<C, Jobs>,
+    ): Promise<EnqueueResult[]>;
 
     /**
      * Adds several jobs of one lane in one call, with your connection, in your transaction. sqlane checks all the jobs

@@ -102,11 +102,38 @@ function replySql(p, jobs) {
 }
 
 /**
- * Inserts the jobs, their payloads and their reply addresses. With a notify channel, a NOTIFY of the lane when it
- * created a job, in the same statement.
+ * The SQL of the NOTIFY in the insert. Jobs of one lane: a NOTIFY of the lane ($4) when the insert created a job, the
+ * statement of one lane unchanged (its prepared statement too). Jobs of several lanes: a NOTIFY of each lane that got a
+ * job, and `inserted` returns the lanes.
+ * @param {import('../new_job.js').NewJob[]} jobs
+ * @returns {{ returning: string, notified: string, params: unknown[] }} `returning`: more columns of `inserted`;
+ *     `notified`: the CTE; `params`: from $4 on.
+ */
+function notifySql(jobs) {
+    const lane = jobs[0]?.lane;
+
+    if (jobs.every(job => job.lane === lane)) {
+        return {
+            returning: '',
+            notified: 'SELECT pg_notify($3, $4) FROM (SELECT FROM inserted LIMIT 1) AS created WHERE $3::text IS NOT NULL',
+            params: [lane ?? null],
+        };
+    }
+
+    return {
+        returning: ', lane',
+        notified: 'SELECT pg_notify($3, lane) FROM (SELECT DISTINCT lane FROM inserted) AS created '
+            + 'WHERE $3::text IS NOT NULL',
+        params: [],
+    };
+}
+
+/**
+ * Inserts the jobs, their payloads and their reply addresses. With a notify channel, a NOTIFY of each lane that got a
+ * job, in the same statement.
  * @param {import('../types.js').Executor} executor
  * @param {string} p The table prefix.
- * @param {import('../new_job.js').NewJob[]} jobs Their ids are distinct, of one lane.
+ * @param {import('../new_job.js').NewJob[]} jobs Their ids are distinct; of one lane or more.
  * @param {{ enqueueToken: string, notifyChannel?: string | null }} options
  * @returns {Promise<Set<string>>} The ids that this call created.
  */
@@ -114,6 +141,7 @@ export async function insertJobsPostgres(executor, p, jobs, { enqueueToken, noti
     const input = jobs.map(toJobInput);
     const group = fairGroupColumn(jobs);
     const reply = replySql(p, jobs);
+    const notify = notifySql(jobs);
     const rows = await executor.query(`
         WITH input AS (
             SELECT * FROM jsonb_to_recordset($1::text::jsonb) AS r(
@@ -132,7 +160,7 @@ export async function insertJobsPostgres(executor, p, jobs, { enqueueToken, noti
                    failed_retention_ms, clock_timestamp(), clock_timestamp()${group}${reply.jobColumn}
               FROM input ORDER BY id
             ON CONFLICT (id) DO NOTHING
-            RETURNING id${reply.returning}
+            RETURNING id${reply.returning}${notify.returning}
         ),${reply.cte}
         payloads AS (
             INSERT INTO ${p}payloads (id, payload)
@@ -141,11 +169,11 @@ export async function insertJobsPostgres(executor, p, jobs, { enqueueToken, noti
         ),
         -- One NOTIFY per transaction and name: PostgreSQL drops the repeated ones
         notified AS (
-            SELECT pg_notify($3, $4) FROM (SELECT FROM inserted LIMIT 1) AS created WHERE $3::text IS NOT NULL
+            ${notify.notified}
         )
         -- The NOTIFY runs once, at the first created row
         SELECT id FROM inserted WHERE (SELECT count(*) FROM notified) >= 0
-    `, [JSON.stringify(input), enqueueToken, notifyChannel, jobs[0]?.lane ?? null]);
+    `, [JSON.stringify(input), enqueueToken, notifyChannel, ...notify.params]);
 
     return new Set(rows.map(row => String(row.id)));
 }

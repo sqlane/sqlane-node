@@ -322,12 +322,15 @@ export function createSqlane(options) {
 
             return result;
         },
-        enqueueMany: async (params, ...extra) => {
-            const { connection, lane, items } = checkEnqueueMany(params, extra.length);
-            const results = await enqueuer.enqueueMany(connection, lane, items);
+        // Two forms, overloads in the interface: the params are checked at run time
+        enqueueMany: async (/** @type {unknown} */ params, /** @type {unknown[]} */ ...extra) => {
+            const { connection, items } = checkEnqueueMany(params, extra.length);
+            const results = await enqueuer.enqueueMany(connection, items);
+            // A hint per lane that got a job
+            const lanes = new Set(items.filter((_, at) => results[at].created).map(item => item.lane.name));
 
-            if (results.some(result => result.created)) {
-                onCreated(connection, lane.name);
+            for (const lane of lanes) {
+                onCreated(connection, lane);
             }
 
             return results;

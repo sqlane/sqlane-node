@@ -9,6 +9,8 @@ import { checkConnection, checkObject, isPlainObject } from './validate.js';
 const ENQUEUE_NAMES = ['connection', 'lane', 'payload', ...ENQUEUE_OPTION_NAMES];
 const ENQUEUE_MANY_NAMES = ['connection', 'lane', 'jobs'];
 const JOB_NAMES = ['payload', ...ENQUEUE_OPTION_NAMES];
+/** The keys of a job of `enqueueMany` without a lane at the top: its own lane, then those of a job. */
+const LANE_JOB_NAMES = ['lane', ...JOB_NAMES];
 /**
  * The keys of `forwardReply`: those of an enqueue but `connection` (the run's) and the settings a forward sets itself,
  * `dedupeKey` and `replyTo`. Each is an unknown key, `undefined` too.
@@ -17,7 +19,8 @@ const FORWARD_NAMES = ENQUEUE_NAMES.filter(name => !['connection', 'dedupeKey', 
 
 const ONE_OBJECT = {
     enqueue: 'enqueue(): takes one object: enqueue({ connection, lane, payload, ...settings })',
-    enqueueMany: 'enqueueMany(): takes one object: enqueueMany({ connection, lane, jobs })',
+    enqueueMany: 'enqueueMany(): takes one object: enqueueMany({ connection, lane, jobs }), or with a lane on each job: '
+        + 'enqueueMany({ connection, jobs })',
     forwardReply: 'forwardReply(): takes one object: forwardReply({ lane, payload, ...settings })',
 };
 
@@ -32,9 +35,8 @@ const ONE_OBJECT = {
 /**
  * @typedef {object} CheckedEnqueueMany
  * @property {any} connection Not undefined or null: one of the adapter's connections, as given.
- * @property {import('./types.js').LaneDefinition} lane
- * @property {import('./enqueue.js').EnqueueItem[]} items The jobs: each its payload and its settings apart, and the
- *     prefix of its errors (`enqueueMany("<lane>"): jobs[i]`).
+ * @property {import('./enqueue.js').EnqueueItem[]} items The jobs: each its lane (the one at the top, or its own), its
+ *     payload and its settings apart, and the prefix of its errors (`enqueueMany("<lane>"): jobs[i]`).
  */
 
 /**
@@ -122,7 +124,8 @@ export function checkEnqueue(params, extra) {
 }
 
 /**
- * The params of `sqlane.enqueueMany()`: `connection` is checked before the jobs, so also for `jobs: []`.
+ * The params of `sqlane.enqueueMany()`: `connection` is checked before the jobs, so also for `jobs: []`. Two forms: one
+ * `lane` at the top for all the jobs, or a `lane` on each job (none at the top); a lane at both places throws.
  * @param {unknown} params
  * @param {number} extra The count of the arguments after the params.
  * @returns {CheckedEnqueueMany}
@@ -135,9 +138,14 @@ export function checkEnqueueMany(params, extra) {
     const where = whereOf('enqueueMany', params.lane);
     const scope = { where, ErrorClass: InvalidParamsError };
     const { connection, lane, jobs } = checkObject(params, ENQUEUE_MANY_NAMES, 'params', scope);
+    // A lane of undefined counts as absent, as a setting: the form with a lane on each job
+    const laneOnEachJob = lane === undefined;
 
     checkConnection(connection, scope);
-    checkLane(lane, where);
+
+    if (!laneOnEachJob) {
+        checkLane(lane, where);
+    }
 
     if (!Array.isArray(jobs)) {
         throw new InvalidParamsError(`${where}: "jobs" must be an array`);
@@ -149,7 +157,7 @@ export function checkEnqueueMany(params, extra) {
     // An index loop, not map(): a hole of a sparse array is a job that is not an object
     for (let at = 0; at < jobs.length; at++) {
         const job = jobs[at];
-        const jobWhere = `${where}: jobs[${at}]`;
+        const jobWhere = `${laneOnEachJob && isPlainObject(job) ? whereOf('enqueueMany', job.lane) : where}: jobs[${at}]`;
 
         if (!isPlainObject(job)) {
             throw new InvalidParamsError(`${jobWhere} must be an object`);
@@ -160,16 +168,32 @@ export function checkEnqueueMany(params, extra) {
                 + '{ payload, ...settings }');
         }
 
-        const { payload, ...options } = checkObject(job, JOB_NAMES, 'params', {
-            where: jobWhere,
-            ErrorClass: InvalidParamsError,
-        });
+        if (!laneOnEachJob && job.lane !== undefined) {
+            throw new InvalidParamsError(`${jobWhere}: "lane" is at the top and on the job: put one lane at the top, `
+                + 'or a lane on each job');
+        }
+
+        const { lane: jobLane, payload, ...options } = checkObject(job, laneOnEachJob ? LANE_JOB_NAMES : JOB_NAMES,
+            'params', { where: jobWhere, ErrorClass: InvalidParamsError });
+
+        if (laneOnEachJob) {
+            if (jobLane === undefined) {
+                throw new InvalidParamsError(`${jobWhere}: "lane" is required: on each job, or one at the top`);
+            }
+
+            checkLane(jobLane, jobWhere);
+        }
 
         checkPayload(payload, jobWhere);
-        items.push({ payload, options, where: jobWhere });
+        items.push({
+            lane: /** @type {import('./types.js').LaneDefinition} */ (laneOnEachJob ? jobLane : lane),
+            payload,
+            options,
+            where: jobWhere,
+        });
     }
 
-    return { connection, lane, items };
+    return { connection, items };
 }
 
 /**

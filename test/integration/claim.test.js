@@ -466,12 +466,16 @@ function seeded(seed) {
  * @param {import('../../src/types.js').Sqlane<any>} sqlane
  * @param {import('../../src/store/store.js').Store} store
  * @param {() => number} random
- * @param {number} round
+ * @param {{ round: number, names?: number, limits?: number[][], rooms?: number[] }} shape `names`: up to 2 + that
+ *     many names; `limits`: the local limits that a name draws from; `rooms`: the max room of each limit. Default: 2–6
+ *     names, no limit, limit 0, limit 1 or both, rooms up to 3 and 6.
  * @returns {Promise<object[]>} The case if the jobs differ.
  */
-async function compareChoice(sqlane, store, random, round) {
+async function compareChoice(sqlane, store, random, {
+    round, names = 4, limits = [[], [0], [1], [0, 1]], rooms = [3, 6],
+}) {
     const int = (/** @type {number} */ max) => Math.floor(random() * (max + 1));
-    const count = 2 + int(4);
+    const count = 2 + int(names);
     /** @type {{ id: string, lane: string }[]} */
     const rows = [];
     const requests = [];
@@ -488,11 +492,11 @@ async function compareChoice(sqlane, store, random, round) {
         requests.push(request(name, maxJobs, index, {
             running: int(6),
             weight: [1, 1, 2, 3, 7, 1000][int(5)],
-            limits: [[], [0], [1], [0, 1]][int(3)],
+            limits: limits[int(limits.length - 1)],
         }));
     }
 
-    const limitRooms = [int(3), int(6)];
+    const limitRooms = rooms.map(room => int(room));
     const free = 1 + int(10);
     // The rows of the names in FIFO order; the jobs of a name were enqueued oldest first
     const expected = chooseRows({
@@ -618,7 +622,25 @@ describe('claimDue', () => {
 
         for (let round = 0; round < 25; round++) {
             // oxlint-disable-next-line no-await-in-loop -- one claim after the other
-            mismatches.push(...(await compareChoice(sqlane, store, random, round)));
+            mismatches.push(...(await compareChoice(sqlane, store, random, { round })));
+        }
+
+        expect(mismatches).toStrictEqual([]);
+    });
+
+    test('names with one local limit at most, several on a limit: the choice equals fill() on 40 random claims', async () => {
+        const { sqlane, store } = await freshTables();
+        const random = seeded(11);
+        const mismatches = [];
+
+        for (let round = 0; round < 40; round++) {
+            // oxlint-disable-next-line no-await-in-loop -- one claim after the other
+            mismatches.push(...(await compareChoice(sqlane, store, random, {
+                round,
+                names: 8,
+                limits: [[], [0], [1], [2], [0], [1]],
+                rooms: [3, 6, 2],
+            })));
         }
 
         expect(mismatches).toStrictEqual([]);

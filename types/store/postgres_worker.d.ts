@@ -15,7 +15,8 @@ export declare const LIMIT_WINDOW_SIZE = 500;
  * PostgreSQL plans the first 5 executions of a prepared statement with the parameters' values, then keeps its generic
  * plan if that costs no more than the custom ones did. A generic plan assumes 10 elements in an array; a custom one,
  * which counts them, costs less with fewer, so each execution was planned again (planning took several times the
- * execution). With the count hidden from both, the generic plan wins, and is planned once per connection.
+ * execution). With the count hidden from both, the generic plan wins, and is planned once per connection, and again
+ * for each size band of the jobs table for the statements of a runner on the jobs (store.js, `sizeBandedPlans`).
  * @param {number} position The parameter's position, from 1.
  * @param {'text' | 'integer' | 'bigint' | 'timestamptz'} type The type of its elements.
  * @returns {string}

@@ -13,6 +13,7 @@ export type EnqueuerOptions<C> = {
     notifyChannel: string | null;
 };
 export type EnqueueItem = {
+    lane: import('./types.js').LaneDefinition;
     payload: unknown;
     options?: import('./types.js').EnqueueSettings;
     /**
@@ -27,9 +28,10 @@ export type Enqueuer<C> = {
      */
     enqueue: (connection: C | undefined, lane: import('./types.js').LaneDefinition, payload: unknown, settings?: import('./types.js').EnqueueSettings) => Promise<import('./types.js').EnqueueResult>;
     /**
-     * As `enqueue`, for several jobs of one lane.
+     * As `enqueue`, for several jobs, of one lane or
+     * more: one statement on PostgreSQL, one transaction on MySQL and MariaDB.
      */
-    enqueueMany: (connection: C | undefined, lane: import('./types.js').LaneDefinition, items: readonly EnqueueItem[]) => Promise<import('./types.js').EnqueueResult[]>;
+    enqueueMany: (connection: C | undefined, items: readonly EnqueueItem[]) => Promise<import('./types.js').EnqueueResult[]>;
     /**
      * A built job. No connection: on the queue's pool, in
      * a transaction of its own.

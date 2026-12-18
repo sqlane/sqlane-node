@@ -317,6 +317,56 @@ describe('hints', () => {
             .resolves.toBeLessThan(2000);
     });
 
+    test('enqueueMany over several lanes: one hint per lane that got a job, each lane woken at once', async () => {
+        const p = nextPrefix();
+        const hint = memoryHint();
+        const producer = sqlaneOn(p, { hint });
+        const worker = sqlaneOn(p, { hint, pollInterval: '10s' });
+
+        await producer.schema.migrate();
+        runnerOf(worker).mount([handle('ping', () => {}), handle('pong', () => {})]);
+        await runnerOf(worker).start();
+        await sleep(100);
+        await producer.enqueueMany({ connection: testAdapter.pool, jobs: [
+            { lane: testLane('ping'), payload: {} },
+            { lane: testLane('pong'), payload: {} },
+            { lane: testLane('ping'), payload: {} },
+        ] });
+
+        await expect(timeUntil(async () => (await statuses(p)).every(status => status === 'completed'), 5000))
+            .resolves.toBeLessThan(2000);
+        expect(hint.published.toSorted()).toStrictEqual(['ping', 'pong']);
+    });
+
+    test.runIf(inject('databaseDialect') === 'postgres')('PostgreSQL NOTIFY of enqueueMany: each lane of the call, on '
+        + 'commit', async () => {
+        const p = nextPrefix();
+        const adapter = pgAdapter(testAdapter.pool, { dialect: 'postgres', notify: true });
+        const producer = sqlaneOn(p, { adapter });
+        const worker = sqlaneOn(p, { adapter, pollInterval: '10s' });
+
+        await producer.schema.migrate();
+        runnerOf(worker).mount([handle('ping', () => {}), handle('pong', () => {})]);
+        await runnerOf(worker).start();
+        await sleep(200);
+
+        const connection = await testAdapter.connect();
+
+        try {
+            await connection.begin();
+            await producer.enqueueMany({ connection: connection.raw, jobs: [
+                { lane: testLane('ping'), payload: {} },
+                { lane: testLane('pong'), payload: {} },
+            ] });
+            await connection.commit();
+        } finally {
+            connection.release();
+        }
+
+        await expect(timeUntil(async () => (await statuses(p)).join(',') === 'completed,completed', 5000))
+            .resolves.toBeLessThan(1000);
+    });
+
     test.runIf(inject('databaseDialect') === 'postgres')('PostgreSQL NOTIFY: delivered on commit', async () => {
         const p = nextPrefix();
         const adapter = pgAdapter(testAdapter.pool, { dialect: 'postgres', notify: true });
