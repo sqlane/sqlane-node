@@ -8,7 +8,8 @@ opens a counter on every thread as soon as it appears, so a process's counts run
 says so on stderr.
 
 Protocol: one JSON request per line on stdin, {"id": n, "processes": {"<label>": "<pid>[+]"}}, with '+' for the
-process and its descendants (the processes of a PostgreSQL server). One JSON reply per line on stdout,
+process and its descendants (the processes of a PostgreSQL server), or '*' for every process but this one (a container
+of its own: bench/compare/v2). The reply's "self" is this process's own CPU time, which a cgroup's total includes. One JSON reply per line on stdout,
 {"id": n, "result": {label: {"instructions": n, "cycles": n, "cpuSeconds": s, "byCommand": {...}}}}, as proc_usage.py
 prints on macOS. A process that exited counts as zero.
 """
@@ -55,6 +56,8 @@ class Counters:
         self.lock = threading.Lock()
         self.threads = {}  # tid: (pid, {event: fd})
         self.exited = {}  # pid: [{event: fd}] of its threads that exited
+        self.gone = dict.fromkeys(CONFIG, 0)  # the final counts of the processes that exited, for '*'
+        self.gone_read = dict(self.gone)
         self.flags = EXCLUDE_HV
         if self.open_counter(os.getpid(), 'instructions') is None:
             self.flags |= EXCLUDE_KERNEL
@@ -87,10 +90,10 @@ class Counters:
                     if pid in alive:
                         self.exited.setdefault(pid, []).append(fds)
                     else:
-                        close(fds)
+                        self.retire(fds)
             for pid in [pid for pid in self.exited if pid not in alive]:
                 for fds in self.exited.pop(pid):
-                    close(fds)
+                    self.retire(fds)
             for tid, pid in live.items():
                 if tid in self.threads:
                     continue
@@ -99,6 +102,13 @@ class Counters:
                     close(fds)
                     continue
                 self.threads[tid] = (pid, fds)
+
+    def retire(self, fds):
+        """Keeps the final counts of an exited thread in `gone`, then closes its counters."""
+        for event, fd in fds.items():
+            value, enabled, running = struct.unpack('QQQ', os.read(fd, 24))
+            self.gone[event] += value * enabled // running if running else 0
+        close(fds)
 
     def by_process(self):
         """pid: {event: count}, its threads summed, the exited ones too."""
@@ -111,6 +121,8 @@ class Counters:
                 for event, fd in fds.items():
                     value, enabled, running = struct.unpack('QQQ', os.read(fd, 24))
                     entry[event] += value * enabled // running if running else 0
+            # Read under the same lock as the live counts: a thread retired in between would count twice
+            self.gone_read = dict(self.gone)
         return totals
 
     def poll_forever(self):
@@ -169,8 +181,11 @@ def snapshot(counters, specs):
     counts = counters.by_process()
     result = {}
     for label, spec in specs.items():
-        root = int(spec.rstrip('+'))
-        pids = tree(root, table) if spec.endswith('+') else {root}
+        if spec == '*':
+            pids = set(table) - {os.getpid()}
+        else:
+            root = int(spec.rstrip('+'))
+            pids = tree(root, table) if spec.endswith('+') else {root}
         pids = {pid for pid in pids if pid in table}
         by_command = {}
         for pid in pids:
@@ -179,9 +194,11 @@ def snapshot(counters, specs):
             entry[0] += value['instructions']
             entry[1] += value['cycles']
             entry[2] += table[pid][1]
+        # '*': the processes that exited count too, so that a container's total never goes down
+        gone = counters.gone_read if spec == '*' else dict.fromkeys(CONFIG, 0)
         result[label] = {
-            'instructions': sum(entry[0] for entry in by_command.values()),
-            'cycles': sum(entry[1] for entry in by_command.values()),
+            'instructions': sum(entry[0] for entry in by_command.values()) + gone['instructions'],
+            'cycles': sum(entry[1] for entry in by_command.values()) + gone['cycles'],
             'cpuSeconds': sum(table[pid][1] for pid in pids),
             'byCommand': by_command,
         }
@@ -199,7 +216,9 @@ def main():
     print(json.dumps({'ready': True, 'kernel': not counters.flags & EXCLUDE_KERNEL}), flush=True)
     for line in sys.stdin:
         request = json.loads(line)
-        print(json.dumps({'id': request['id'], 'result': snapshot(counters, request['processes'])}), flush=True)
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        print(json.dumps({'id': request['id'], 'result': snapshot(counters, request['processes']),
+                          'self': usage.ru_utime + usage.ru_stime}), flush=True)
 
 
 main()
