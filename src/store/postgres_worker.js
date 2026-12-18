@@ -567,14 +567,31 @@ function parseClaimedJobs(json, lockToken) {
 /**
  * The choice of a claim of due jobs among the rows of the CTE `locked` (`id`, `limits`, `share`, `tie`, `run_at`), as
  * `fill()`: by share, then the tie, row by row. Without local limits, the free slots of the instance are the only cap:
- * the first rows by share. With them, a walk row by row: a row is taken while the instance and each of its limits have
- * room (a lane can have several limits, so one `ROW_NUMBER` per limit would not do). `$7`: the rooms; `$8`: the free
- * slots.
- * @param {boolean} withLimits A request has local limits.
- * @returns {string} The CTEs `ordered`, `walk` and `picked`, or `picked` alone; each followed by a comma.
+ * the first rows by share. With one local limit at most per lane, a row's rank among the rows of its limit, in that
+ * order, says whether the limit has room for it: the walk takes the first rows of a limit while it has room, and
+ * stops only at the instance's cap, so the rows that fit are the first `room` of each limit, and the claim takes the
+ * first of them by share, up to the free slots. With several limits on a lane, a row that does not fit one leaves room
+ * in the others: a walk row by row takes a row while the instance and each of its limits have room. `$7`: the rooms;
+ * `$8`: the free slots.
+ * @param {number} limitsOfLane The most local limits of a request.
+ * @returns {string} The CTEs that end with `picked`, each followed by a comma.
  */
-function pickSql(withLimits) {
-    return withLimits
+function pickSql(limitsOfLane) {
+    if (limitsOfLane === 1) {
+        return `
+        ranked AS (
+            SELECT id, share, tie, run_at, limits[1] AS limit_at,
+                   ROW_NUMBER() OVER (PARTITION BY limits[1] ORDER BY share, tie, run_at, id) AS limit_rank
+              FROM locked
+        ),
+        picked AS (
+            SELECT id FROM ranked
+             WHERE limit_at IS NULL OR limit_rank <= ($7::bigint[])[limit_at + 1]
+             ORDER BY share, tie, run_at, id LIMIT $8
+        ),`;
+    }
+
+    return limitsOfLane > 1
         ? `
         ordered AS (
             SELECT id, limits, ROW_NUMBER() OVER (ORDER BY share, tie, run_at, id) AS n FROM locked
@@ -604,6 +621,12 @@ function pickSql(withLimits) {
             SELECT id FROM locked ORDER BY share, tie, run_at, id LIMIT $8
         ),`;
 }
+
+/**
+ * @param {readonly { limits: readonly number[] }[]} requests
+ * @returns {number} The most local limits of a request.
+ */
+const limitsPerLane = requests => Math.max(0, ...requests.map(request => request.limits.length));
 
 /**
  * Finds, chooses, claims and reads the due jobs of lanes without global limits, in one statement (a transaction of its
@@ -642,7 +665,7 @@ export async function claimDue(executor, p, {
         return { ...result, unpicked: [] };
     }
 
-    const pick = pickSql(requests.some(request => request.limits.length));
+    const pick = pickSql(limitsPerLane(requests));
     // One row: the claimed jobs, the next due times and the lanes of the locked rows left, as JSON texts. Bigints: a
     // localMaxConcurrency may be above 2^31
     const [row] = await executor.query(`
@@ -889,7 +912,7 @@ async function claimDueGrouped(executor, p, { requests, limitRooms, free, lockTo
             SELECT id, run_at, name, limits, tie, (running + lane_rank - 1)::float8 / weight AS share
               FROM in_lane WHERE lane_rank <= max_jobs
         ),
-        ${pickSql(requests.some(request => request.limits.length))}
+        ${pickSql(limitsPerLane(requests))}
         claimed AS (
             UPDATE ${p}jobs AS j
                SET status = 'running', lock_token = $9, locked_by = $10,
