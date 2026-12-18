@@ -1248,7 +1248,7 @@ await sqlane.enqueue({ connection: pool, lane: nightlyCleanup, payload: {} });
 
 ### `sqlane.enqueueMany`
 
-Adds many jobs of one lane in one call, in your transaction or in a short transaction of its own.
+Adds many jobs in one call, of one lane or of several, in your transaction or in a short transaction of its own.
 
 <!-- check: signature -->
 
@@ -1256,34 +1256,48 @@ Adds many jobs of one lane in one call, in your transaction or in a short transa
 sqlane.enqueueMany<J extends LaneDefinition, P = JsonValue, Correlation = any, V = Correlation>(
     params: EnqueueManyParams<C, J, P, Correlation, V>,
 ): Promise<EnqueueResult[]>
+sqlane.enqueueMany<const Jobs extends readonly { lane: LaneDefinition }[]>(
+    params: EnqueueManyLanesParams<C, Jobs>,
+): Promise<EnqueueResult[]>
 ```
 
-| Parameter    | Type                                                  | Description                                                                                                       |
-| ------------ | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `connection` | a pool, an ORM instance, or a client in a transaction | Required. Where sqlane writes the jobs, as in `enqueue`.                                                          |
-| `lane`       | a lane definition                                     | Required. The lane of every job: one lane per call.                                                               |
-| `jobs`       | array of `EnqueueManyJob`                             | Required. One entry per job: `{ payload, ...settings }`, the params of `enqueue` without `connection` and `lane`. |
+Two forms: one `lane` at the top for all the jobs, or a `lane` on each job and none at the top.
 
-A job is an `enqueue` call minus `connection` and `lane`: it spreads into one, `enqueue({ connection, lane, ...job })`.
-Its `payload` is required, and its settings sit beside it, as in [`enqueue`](#sqlaneenqueue). A job has no `lane` of
-its own: the key is unknown.
+| Parameter    | Type                                                  | Description                                                                                                                                                                  |
+| ------------ | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connection` | a pool, an ORM instance, or a client in a transaction | Required. Where sqlane writes the jobs, as in `enqueue`.                                                                                                                     |
+| `lane`       | a lane definition                                     | The lane of every job. Required unless each job has its own.                                                                                                                 |
+| `jobs`       | array of `EnqueueManyJob`, or of `EnqueueManyLaneJob` | Required. One entry per job: `{ payload, ...settings }`, the params of `enqueue` without `connection` and `lane`; with a lane on each job, `{ lane, payload, ...settings }`. |
 
-**Returns** one [`EnqueueResult`](#enqueueresult) per job, in order. An empty `jobs` returns `[]`.
+A job is an `enqueue` call minus `connection` (and minus `lane` in the one-lane form): it spreads into one,
+`enqueue({ connection, lane, ...job })` or `enqueue({ connection, ...job })`. Its `payload` is required, and its
+settings sit beside it, as in [`enqueue`](#sqlaneenqueue). Each job takes the settings of its own lane: `maxAttempts`,
+`retention`, the global limits, the fair group, the failure lane.
 
-**Errors.** Every job is checked before any write, so one bad job adds no job. `InvalidParamsError` when
+**Returns** one [`EnqueueResult`](#enqueueresult) per job, in the order of the jobs, whatever their lanes. An empty
+`jobs` returns `[]`.
+
+**Errors.** Every job is checked before any write, so one bad job adds no job, of any lane. `InvalidParamsError` when
 `connection` is missing (also with `jobs: []`), when `jobs` is not an array, when a job has an unknown key, or has the
-key `options` (the message says to put the settings beside `payload`), or when the call is positional,
+key `options` (the message says to put the settings beside `payload`), when a job has a `lane` and the call has one at
+the top, when a job of a call without a `lane` at the top has none, or when the call is positional,
 `enqueueMany(connection, lane, items)`; each job can raise the errors of `enqueue`. The message of a job's error names
-its index: `enqueueMany("send_email"): jobs[3]: …`.
+its lane and its index: `enqueueMany("send_email"): jobs[3]: …`.
 
 **Notes**
 
-- **The connection.** All jobs commit or roll back together: with your transaction, or in one of sqlane's own.
-- **Dedupe keys.** When jobs share a dedupe key, the first adds the job; later ones, and jobs whose job already
-  exists, get `created: false`.
-- **Waking runners.** At least one new job wakes the lane's runners once.
-- **One lane per call.** For several lanes, make one call per lane in the same transaction. Likewise, all jobs of
-  one call share one reply lane type: make one call per reply lane type.
+- **The connection.** All jobs commit or roll back together, whatever their lanes: with your transaction, or in one of
+  sqlane's own. On PostgreSQL the call is one statement; on MySQL and MariaDB, one statement per table.
+- **Dedupe keys.** A job id is `<lane>:<dedupeKey>`, so one key on two lanes adds two jobs. When jobs of one lane share
+  a dedupe key, the first adds the job; later ones, and jobs whose job already exists, get `created: false`.
+- **Waking runners.** Each lane that got a new job wakes its runners once: one hint, or one PostgreSQL `NOTIFY`, per
+  lane.
+- **Jobs of several lanes.** Put a `lane` on each job: one call, one round trip, instead of one call per lane. Each
+  job's payload, settings and `replyTo` are typed by its own lane, and one call may mix reply lane types. A prebuilt
+  array of several lanes is a union: `(EnqueueManyLaneJob<typeof a> | EnqueueManyLaneJob<typeof b>)[]`. A type error
+  in this form reads "No overload matches this call", with the message of the one-lane form.
+- **One lane at the top.** All jobs of one call share one reply lane type: make one call per reply lane type, or put
+  a lane on each job.
 - **Payload types.** On a lane without a payload type, one call may mix payloads, such as `{ a: 1 }`, `{ b: 'x' }`
   and `1`, inline or in an array built before the call; each is checked as JSON. In a prebuilt array whose payloads
   differ in a nested object, annotate the array: `const jobs: EnqueueManyJob<typeof lane>[] = …`.
@@ -1301,6 +1315,15 @@ const results = await sqlane.enqueueMany({
     })),
 });
 const added = results.filter(result => result.created).length;
+
+// Jobs of several lanes: a lane on each job, one call
+await sqlane.enqueueMany({
+    connection: tx,
+    jobs: [
+        { lane: sendWelcome, payload: { userId }, dedupeKey: `welcome-${userId}` },
+        { lane: syncUser, payload: { userId: user.id } },
+    ],
+});
 ```
 
 ### `sqlane.jobs.get`

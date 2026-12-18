@@ -564,7 +564,11 @@ it: the rows that have a value keep it, and nothing reads it.
 `enqueueMany` inserts many jobs in one statement per table and returns `{ id, created }[]` in input order. `created`
 comes from the call's `enqueue_token` (MySQL has no `RETURNING`): the payloads are inserted only for the rows with
 this token, never for a duplicate committed by another transaction. A `dedupeKey`
-repeated in one batch: the first is created, the rest are `created: false`.
+repeated in one batch: the first is created, the rest are `created: false`. The jobs of one call may be of several
+lanes (a `lane` on each job): each row carries its lane and the settings of its own definition, so the insert is the
+same. On PostgreSQL the statement then sends one `NOTIFY` per lane that got a job (`SELECT DISTINCT lane FROM
+inserted`); a call of one lane keeps its statement, with one `NOTIFY` of the lane. The process wakes, and hints, each
+such lane once.
 
 ### Dispatcher: one loop per process
 

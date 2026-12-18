@@ -77,7 +77,8 @@ await db.transaction(async (tx) => {
   before your data is visible.
 - **Job settings sit beside `payload`.** `delay` or `runAt` start it later; `maxAttempts` and the other overrides
   replace the lane's options for this job.
-- **Many jobs of one lane** go in one call: [`sqlane.enqueueMany`](../api.md#sqlaneenqueuemany).
+- **Many jobs** go in one call: [`sqlane.enqueueMany`](../api.md#sqlaneenqueuemany), of one lane, or of several with
+  a `lane` on each job.
 
 ### What `enqueue` accepts
 
