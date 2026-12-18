@@ -813,7 +813,7 @@ hide it.
 
 - PostgreSQL: the claim statement of grouped lanes (the plain one is unchanged) locks the groups in two CTEs, one for a
   group (`fair_group = $grp`), one for the null group (`fair_group IS NULL`), each a LATERAL with `ORDER BY fair_group,
-  run_at, id … FOR UPDATE SKIP LOCKED`: the group is fixed per branch, and that order makes the generic plan read the
+  run_at, id … FOR UPDATE SKIP LOCKED`: the group is fixed per branch, and that order makes the plan read the
   index of the groups; `ORDER BY run_at, id` would read the old index and filter out the backlog of the other groups,
   and an `OR` would lose the ordered scan. PostgreSQL rejects `FOR UPDATE` in a `UNION`: the CTEs are united after
   their locks. The rows of a grouped lane rank by `running of the group + rank in the group − 1`, then the tie of the

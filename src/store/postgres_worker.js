@@ -36,7 +36,8 @@ const debtUs = tat => `GREATEST((EXTRACT(EPOCH FROM ${tat} - clock_timestamp()) 
  * PostgreSQL plans the first 5 executions of a prepared statement with the parameters' values, then keeps its generic
  * plan if that costs no more than the custom ones did. A generic plan assumes 10 elements in an array; a custom one,
  * which counts them, costs less with fewer, so each execution was planned again (planning took several times the
- * execution). With the count hidden from both, the generic plan wins, and is planned once per connection.
+ * execution). With the count hidden from both, the generic plan wins, and is planned once per connection. The
+ * statements of a runner on the jobs run unnamed instead, planned at each run (store.js, `plannedEachRun`).
  * @param {number} position The parameter's position, from 1.
  * @param {'text' | 'integer' | 'bigint' | 'timestamptz'} type The type of its elements.
  * @returns {string}
@@ -760,8 +761,8 @@ export async function claimDue(executor, p, {
 }
 
 /**
- * Claims the due jobs of one lane, as `claimDue`. Scalar parameters: PostgreSQL caches a generic plan of the prepared
- * statement, and plans it no more.
+ * Claims the due jobs of one lane, as `claimDue`. Scalar parameters. The store runs it unnamed, planned at each run
+ * (store.js, `plannedEachRun`).
  * @param {Executor} executor Outside a transaction.
  * @param {string} p
  * @param {{ name: string, limit: number, lockToken: string, lockedBy: string, leaseMs: number }} params
