@@ -1,5 +1,37 @@
 # @sqlane/core
 
+## 12.3.0
+
+### Minor Changes
+
+- [#222](https://github.com/sqlane/sqlane-node/pull/222) [`acedab5`](https://github.com/sqlane/sqlane-node/commit/acedab5381bfe97b9626559572a5ced7e1477760) - `enqueueMany` adds jobs of several lanes in one call: put a `lane` on each job, and none at the top,
+  `enqueueMany({ connection, jobs: [{ lane, payload, ...settings }] })`. A transaction that enqueued over 50 lanes made 50
+  round trips; it now makes one: one statement on PostgreSQL, one transaction on MySQL and MariaDB. Each job takes the
+  settings of its own lane and is typed by it, the results keep the order of the jobs, and all jobs commit or roll back
+  together. Each lane that gets a job wakes its runners once: one hint, or one PostgreSQL `NOTIFY`, per lane. A `lane` at
+  the top and on a job is an `InvalidParamsError`. The form with one `lane` at the top is unchanged. New types:
+  `EnqueueManyLaneJob`, `EnqueueManyLanesParams`.
+
+### Patch Changes
+
+- [#222](https://github.com/sqlane/sqlane-node/pull/222) [`acedab5`](https://github.com/sqlane/sqlane-node/commit/acedab5381bfe97b9626559572a5ced7e1477760) - On PostgreSQL, a claim of many lanes with a local concurrency limit each (`localConcurrencyLimits`) is faster: it took
+  its rows one at a time, each step sorting all the locked rows again, so a claim of 1,000 busy lanes with 200 free slots
+  took about 0.7 s. When no lane has more than one local limit, the claim now takes its rows in one window function and
+  one sort: about 15 ms for the same claim. The jobs it starts do not change. Lanes with several local limits keep the
+  row-by-row walk.
+
+- [#222](https://github.com/sqlane/sqlane-node/pull/222) [`acedab5`](https://github.com/sqlane/sqlane-node/commit/acedab5381bfe97b9626559572a5ced7e1477760) - On PostgreSQL, a runner no longer slows down to a crawl when a backlog builds up on a queue that was small or empty
+  when it started. With prepared statements (the default of `pgAdapter` and postgres.js, `prepare: true` elsewhere), each
+  connection kept the plans that PostgreSQL made for the table as it was then: on a small table, a sequential scan of
+  the jobs for each claim and completion, and for each step of the probe of all lanes. Once the table held a backlog,
+  claims took tens of milliseconds, a probe could take seconds, and the backlog kept growing until the next analyze of
+  the table. The statements of a runner on the jobs (probes, claims, lease renewals, results, recovery) are now prepared
+  again each time the jobs table grows or shrinks 4×, so their plans fit the table as it is. sqlane reads the table's
+  size at most once a second while it works on jobs, without reading the table; an idle runner never reads it.
+
+    On 1,000 lanes with 4 runners of 200 slots, a local limit of 4 per lane, 1 ms jobs and 10,000 jobs/s enqueued in
+    batches of 100, from an empty table: 2,800 → 10,500 jobs/s (all that was enqueued), p99 latency 40 s → 0.07 s.
+
 ## 12.2.3
 
 ### Patch Changes
