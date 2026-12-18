@@ -243,6 +243,61 @@ test('enqueueMany: the results in the order of the items; a dedupeKey repeated i
     await expect(readJob(results[3].id)).resolves.toMatchObject({ payload: { reportId: 'none' } });
 });
 
+test('enqueueMany with a lane on each job: one call over several lanes, each job with its lane\'s settings, the '
+    + 'results in the order of the jobs; a dedupeKey is per lane', async () => {
+    const other = defineLane({ name: 'many_lanes_other', maxAttempts: 9 });
+    const results = await inTransaction(connection => sqlane.enqueueMany({
+        connection,
+        jobs: [
+            { lane: buildReport, payload: { reportId: 'x1' }, dedupeKey: 'x' },
+            { lane: other, payload: { n: 1 }, dedupeKey: 'x' },
+            { lane: buildReport, payload: { reportId: 'x2' }, dedupeKey: 'x' },
+            { lane: other, payload: { n: 2 } },
+        ],
+    }));
+
+    expect(results.map(result => result.created)).toStrictEqual([true, true, false, true]);
+    expect(results.slice(0, 3).map(result => result.id))
+        .toStrictEqual(['build_report:x', 'many_lanes_other:x', 'build_report:x']);
+    await expect(readJob('build_report:x')).resolves.toMatchObject({
+        lane: 'build_report', max_attempts: 5, limit_keys: ['report:x1', 'reports'], payload: { reportId: 'x1' },
+    });
+    await expect(readJob('many_lanes_other:x')).resolves.toMatchObject({
+        lane: 'many_lanes_other', max_attempts: 9, payload: { n: 1 },
+    });
+    await expect(readJob(results[3].id)).resolves.toMatchObject({ lane: 'many_lanes_other', payload: { n: 2 } });
+});
+
+test('enqueueMany with a lane on each job: a rollback adds no job of any lane', async () => {
+    const other = defineLane({ name: 'many_lanes_rolled_back' });
+
+    await inTransaction(connection => sqlane.enqueueMany({
+        connection,
+        jobs: [
+            { lane: buildReport, payload: { reportId: 'y1' }, dedupeKey: 'y1' },
+            { lane: other, payload: {}, dedupeKey: 'y2' },
+        ],
+    }), false);
+
+    await expect(readJob('build_report:y1')).resolves.toBeUndefined();
+    await expect(readJob('many_lanes_rolled_back:y2')).resolves.toBeUndefined();
+});
+
+test('enqueueMany with a lane on each job: a bad job of one lane adds no job of the call', async () => {
+    const other = defineLane({ name: 'many_lanes_bad' });
+    const rejection = sqlane.enqueueMany({
+        connection: testAdapter.pool,
+        jobs: [
+            { lane: buildReport, payload: { reportId: 'z1' }, dedupeKey: 'z1' },
+            { lane: other, payload: {}, dedupeKey: 'z2', delay: /** @type {any} */ ('soon') },
+        ],
+    });
+
+    await expect(rejection).rejects.toThrow(InvalidParamsError);
+    await expect(rejection).rejects.toThrow('enqueueMany("many_lanes_bad"): jobs[1]: "delay" must be a duration');
+    await expect(readJob('build_report:z1')).resolves.toBeUndefined();
+});
+
 test('a JSON scalar payload is stored as it is: null, a number, a boolean, a string', async () => {
     const payloads = [null, 0, false, '', 'text', []];
     const results = await sqlane.enqueueMany({ connection: testAdapter.pool, lane: testLane('scalar_payload'), jobs: payloads.map(payload => ({ payload })) });

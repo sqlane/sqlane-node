@@ -13,11 +13,11 @@ export declare function toJobInput(job: import('../new_job.js').NewJob): Record<
  */
 export declare function fairGroupColumn(jobs: import('../new_job.js').NewJob[]): string;
 /**
- * Inserts the jobs, their payloads and their reply addresses. With a notify channel, a NOTIFY of the lane when it
- * created a job, in the same statement.
+ * Inserts the jobs, their payloads and their reply addresses. With a notify channel, a NOTIFY of each lane that got a
+ * job, in the same statement.
  * @param {import('../types.js').Executor} executor
  * @param {string} p The table prefix.
- * @param {import('../new_job.js').NewJob[]} jobs Their ids are distinct, of one lane.
+ * @param {import('../new_job.js').NewJob[]} jobs Their ids are distinct; of one lane or more.
  * @param {{ enqueueToken: string, notifyChannel?: string | null }} options
  * @returns {Promise<Set<string>>} The ids that this call created.
  */

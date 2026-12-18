@@ -67,6 +67,16 @@ export async function replyTypes() {
     const replyDate = defineLane<ReplyPayload<A, { at: Date }>>({ name: 'shop.date' });
     const plain = defineLane<{ x: number }>({ name: 'shop.plain' });
 
+    // ---- enqueueMany with a lane on each job: the reply lane and its correlation checked per job
+    await sqlane.enqueueMany({ connection: pool, jobs: [
+        { lane: renderInvoice, payload: { invoiceId: 's' }, replyTo: { lane: invoiceRendered, correlation: { orderId: 1 } } },
+        { lane: plain, payload: { x: 1 } },
+    ] });
+    // @ts-expect-error orderId is a number
+    await sqlane.enqueueMany({ connection: pool, jobs: [{ lane: plain, payload: { x: 1 } }, { lane: renderInvoice, payload: { invoiceId: 's' }, replyTo: { lane: invoiceRendered, correlation: { orderId: 'x' } } }] });
+    // @ts-expect-error the reply lane's result is not the lane's
+    await sqlane.enqueueMany({ connection: pool, jobs: [{ lane: plain, payload: { x: 1 } }, { lane: renderInvoice, payload: { invoiceId: 's' }, replyTo: { lane: wrongResult, correlation: { orderId: 1 } } }] });
+
     // ---- enqueue: Correlation required
     await sqlane.enqueue({
         connection: pool,

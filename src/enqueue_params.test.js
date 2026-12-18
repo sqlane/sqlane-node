@@ -5,7 +5,8 @@ import { InvalidParamsError } from './errors.js';
 
 const report = defineLane({ name: 'report' });
 const ENQUEUE_FORM = 'enqueue(): takes one object: enqueue({ connection, lane, payload, ...settings })';
-const MANY_FORM = 'enqueueMany(): takes one object: enqueueMany({ connection, lane, jobs })';
+const MANY_FORM = 'enqueueMany(): takes one object: enqueueMany({ connection, lane, jobs }), or with a lane on each job: '
+    + 'enqueueMany({ connection, jobs })';
 
 /** A pool of a driver: an instance of a class, as the first argument of a positional call. */
 class Pool {
@@ -189,7 +190,8 @@ describe('enqueueMany: the params and the jobs', () => {
             'enqueueMany("report"): jobs[0]: "options" is not a key: put the settings beside "payload": '
             + '{ payload, ...settings }'],
         ['a job with a lane', { jobs: [{ payload: {} }, { lane: report, payload: {} }] },
-            'enqueueMany("report"): jobs[1]: unknown params: lane'],
+            'enqueueMany("report"): jobs[1]: "lane" is at the top and on the job: put one lane at the top, or a lane on '
+            + 'each job'],
         ['a job with mode', { jobs: [{ payload: {}, mode: 'batches' }] }, 'enqueueMany("report"): jobs[0]: unknown params: mode'],
         ['a job without payload', { jobs: [{ payload: {} }, { maxAttempts: 2 }] },
             'enqueueMany("report"): jobs[1]: "payload" is required: pass {} for none'],
@@ -234,5 +236,83 @@ describe('enqueueMany: the params and the jobs', () => {
             connection: pool,
             jobs: [{ id: 'report:a', payload: '{"a":1}', max_attempts: 2 }, { id: 'report:b', payload: '{"b":"x"}' }],
         }]);
+    });
+});
+
+describe('enqueueMany: a lane on each job', () => {
+    const invoice = defineLane({ name: 'invoice', maxAttempts: 7 });
+
+    test('jobs of several lanes: one statement, each job with its lane\'s settings; the results in their order',
+        async () => {
+            const { sqlane, statements } = recordingSqlane();
+            const pool = new Pool();
+            const results = await sqlane.enqueueMany({
+                connection: pool,
+                jobs: [
+                    { lane: invoice, payload: { a: 1 }, dedupeKey: 'a' },
+                    { lane: report, payload: { b: 2 }, dedupeKey: 'b', maxAttempts: 2 },
+                    { lane: invoice, payload: { c: 3 }, dedupeKey: 'c' },
+                ],
+            });
+
+            expect(results).toStrictEqual([
+                { id: 'invoice:a', created: true },
+                { id: 'report:b', created: true },
+                { id: 'invoice:c', created: true },
+            ]);
+            expect(statements).toMatchObject([{
+                connection: pool,
+                jobs: [
+                    { id: 'invoice:a', lane: 'invoice', payload: '{"a":1}', max_attempts: 7 },
+                    { id: 'report:b', lane: 'report', payload: '{"b":2}', max_attempts: 2 },
+                    { id: 'invoice:c', lane: 'invoice', payload: '{"c":3}', max_attempts: 7 },
+                ],
+            }]);
+        });
+
+    test.each([
+        ['a job without a lane', { jobs: [{ lane: invoice, payload: {} }, { payload: {} }] },
+            'enqueueMany(): jobs[1]: "lane" is required: on each job, or one at the top'],
+        ['a lane of a job that is a name, not a definition', { jobs: [{ lane: 'invoice', payload: {} }] },
+            'enqueueMany(): jobs[0]: "lane" must be a lane definition, from defineLane()'],
+        ['a bad setting of a job: its lane and its index', { jobs: [{ lane: invoice, payload: {} },
+            { lane: report, payload: {}, delay: 'soon' }] }, 'enqueueMany("report"): jobs[1]: "delay" must be a duration'],
+        ['an unknown key of a job', { jobs: [{ lane: invoice, payload: {}, mode: 'batches' }] },
+            'enqueueMany("invoice"): jobs[0]: unknown params: mode'],
+    ])('%s: an InvalidParamsError, no statement', async (_, params, message) => {
+        const { sqlane, statements } = recordingSqlane();
+        const rejection = sqlane.enqueueMany(/** @type {any} */ ({ connection: new Pool(), ...params }));
+
+        await expect(rejection).rejects.toThrow(InvalidParamsError);
+        await expect(rejection).rejects.toThrow(message);
+        expect(statements).toStrictEqual([]);
+    });
+
+    test('a lane of undefined at the top: the form with a lane on each job', async () => {
+        const { sqlane } = recordingSqlane();
+
+        await expect(sqlane.enqueueMany(/** @type {any} */ ({ connection: new Pool(), lane: undefined,
+            jobs: [{ lane: invoice, payload: {}, dedupeKey: 'a' }] }))).resolves.toStrictEqual([
+            { id: 'invoice:a', created: true },
+        ]);
+    });
+
+    test('one dedupeKey on two lanes: two jobs; twice on one lane: the first adds the job', async () => {
+        const { sqlane, statements } = recordingSqlane();
+        const results = await sqlane.enqueueMany({
+            connection: new Pool(),
+            jobs: [
+                { lane: invoice, payload: { n: 1 }, dedupeKey: 'k' },
+                { lane: report, payload: { n: 2 }, dedupeKey: 'k' },
+                { lane: invoice, payload: { n: 3 }, dedupeKey: 'k' },
+            ],
+        });
+
+        expect(results).toStrictEqual([
+            { id: 'invoice:k', created: true },
+            { id: 'report:k', created: true },
+            { id: 'invoice:k', created: false },
+        ]);
+        expect(statements).toMatchObject([{ jobs: [{ id: 'invoice:k', payload: '{"n":1}' }, { id: 'report:k' }] }]);
     });
 });

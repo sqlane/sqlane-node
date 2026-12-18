@@ -33,8 +33,8 @@ test('a missing column, jobs with a fair group and no replyTo: a SchemaNotReadyE
     async () => {
         const missing = Object.assign(new Error('column "fair_group" does not exist'), { code: '42703' });
         const enqueuer = failingEnqueuer(missing);
-        const rejection = enqueuer.enqueueMany(undefined, grouped, [{ payload: {} }, { payload: {}, options: {
-            replyTo: null } }]);
+        const rejection = enqueuer.enqueueMany(undefined, [{ lane: grouped, payload: {} }, { lane: grouped,
+            payload: {}, options: { replyTo: null } }]);
 
         await expect(rejection).rejects.toThrow(new SchemaNotReadyError('enqueue("grouped"): a job with a fair group '
             + 'needs the migration 0011_fair_groups: run schema.migrate()', { reason: 'missing_migrations' }));
@@ -45,9 +45,9 @@ test('a missing column, jobs with a fair group and a replyTo (the column may be 
     + 'that names no migration', async () => {
     const missing = Object.assign(new Error('column "reply_lane" does not exist'), { code: '42703' });
     const enqueuer = failingEnqueuer(missing);
-    const rejection = enqueuer.enqueueMany(undefined, grouped, [
-        { payload: {} },
-        { payload: {}, options: { replyTo: { lane: groupedDone } } },
+    const rejection = enqueuer.enqueueMany(undefined, [
+        { lane: grouped, payload: {} },
+        { lane: grouped, payload: {}, options: { replyTo: { lane: groupedDone } } },
     ]);
 
     await expect(rejection).rejects.toThrow(new SchemaNotReadyError(
@@ -67,7 +67,7 @@ test.each([
     const missing = Object.assign(new Error('missing'), fields);
     const enqueuer = failingEnqueuer(missing);
     const one = enqueuer.enqueue(undefined, groupedDone, {});
-    const many = enqueuer.enqueueMany(undefined, groupedDone, [{ payload: {} }]);
+    const many = enqueuer.enqueueMany(undefined, [{ lane: groupedDone, payload: {} }]);
     const message = 'the schema is not migrated: run schema.migrate()';
 
     await expect(one).rejects.toThrow(new SchemaNotReadyError(`enqueue(): ${message}`, {
@@ -84,7 +84,7 @@ test('another error of the database: as it is', async () => {
     const enqueuer = failingEnqueuer(down);
 
     await expect(enqueuer.enqueue(undefined, grouped, {})).rejects.toBe(down);
-    await expect(enqueuer.enqueueMany(undefined, groupedDone, [{ payload: {} }])).rejects.toBe(down);
+    await expect(enqueuer.enqueueMany(undefined, [{ lane: groupedDone, payload: {} }])).rejects.toBe(down);
 });
 
 test('an empty key value of a concurrency limit: an InvalidConcurrencyLimitError before any statement (the stored key '

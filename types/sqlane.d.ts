@@ -1,4 +1,4 @@
-import type { BulkParams, BulkResult, CloseParams, DatabaseScheduleFiring, DrainResult, EnqueueManyParams, EnqueueParams, EnqueueResult, HandlerPayload, JobGetParams, JobKeyStatsParams, JobKeyStatsResult, JobListParams, JobPage, JobRecord, JsonValue, LaneDefinition, LaneFairGroupStatsParams, LaneFairGroupStatsResult, LanePauseParams, LaneHandler, LaneStatsResult, MigrationStatus, MoveToLaneParams, MoveToLaneResult, RetryParams, ScheduleDefinition, ScheduleBulkResult, ScheduleCreateManyParams, ScheduleCreateParams, SchedulePage, SchedulePauseParams, ScheduleRecord, ScheduleGetParams, ScheduleListParams, ScheduleRemoveParams, ScheduleRemoveResult, ScheduleRunNowParams, ScheduleUpdateManyParams, ScheduleUpdateParams, ScheduleUpsertManyParams, ScheduleUpsertParams, ScheduleWriteResult, SchemaDropParams, SchemaDropResult, SchemaMigrateParams, SchemaMigrateResult, SchemaProblems, SchemaRollbackParams, SchemaRollbackResult, RunnerDrainParams, RunnerGetLaneStatusParams, RunnerGetScheduleStatusParams, RunnerLaneStatus, RunnerPauseParams, RunnerScheduleStatus } from './types.js';
+import type { BulkParams, BulkResult, CloseParams, DatabaseScheduleFiring, DrainResult, EnqueueManyLanesParams, EnqueueManyParams, EnqueueParams, EnqueueResult, HandlerPayload, JobGetParams, JobKeyStatsParams, JobKeyStatsResult, JobListParams, JobPage, JobRecord, JsonValue, LaneDefinition, LaneFairGroupStatsParams, LaneFairGroupStatsResult, LanePauseParams, LaneHandler, LaneStatsResult, MigrationStatus, MoveToLaneParams, MoveToLaneResult, RetryParams, ScheduleDefinition, ScheduleBulkResult, ScheduleCreateManyParams, ScheduleCreateParams, SchedulePage, SchedulePauseParams, ScheduleRecord, ScheduleGetParams, ScheduleListParams, ScheduleRemoveParams, ScheduleRemoveResult, ScheduleRunNowParams, ScheduleUpdateManyParams, ScheduleUpdateParams, ScheduleUpsertManyParams, ScheduleUpsertParams, ScheduleWriteResult, SchemaDropParams, SchemaDropResult, SchemaMigrateParams, SchemaMigrateResult, SchemaProblems, SchemaRollbackParams, SchemaRollbackResult, RunnerDrainParams, RunnerGetLaneStatusParams, RunnerGetScheduleStatusParams, RunnerLaneStatus, RunnerPauseParams, RunnerScheduleStatus } from './types.js';
 /**
  * The tables of sqlane: `sqlane.schema`. Each migration is tagged with the lowest version of sqlane that ships it.
  * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneschemamigrate | schema}
@@ -346,6 +346,19 @@ export interface Sqlane<C> {
      * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneenqueue | enqueue}
      */
     enqueue<J extends LaneDefinition, P = JsonValue, Correlation = any, V = Correlation>(params: EnqueueParams<C, J, P, Correlation, V>): Promise<EnqueueResult>;
+    /**
+     * Adds jobs of several lanes in one call: one statement, with your connection, in your transaction. A `lane` on
+     * each job, and none at the top. sqlane checks all the jobs before it writes, so one bad job adds no job.
+     * @param params `connection`: your transaction, or a connection in one, of the adapter's library; or a pool
+     *     (required). `jobs`: each a `lane`, a `payload` and the job's settings beside them, as in `enqueue`; each
+     *     job's payload, settings and reply address are checked against its own lane.
+     * @returns The results, in the order of the jobs; `[]` for no job. Two jobs with one lane and one `dedupeKey`: the
+     *     first adds the job, the next get `created: false`.
+     * @see {@link https://github.com/sqlane/sqlane-node/blob/main/docs/api.md#sqlaneenqueuemany | enqueueMany}
+     */
+    enqueueMany<const Jobs extends readonly {
+        lane: LaneDefinition;
+    }[]>(params: EnqueueManyLanesParams<C, Jobs>): Promise<EnqueueResult[]>;
     /**
      * Adds several jobs of one lane in one call, with your connection, in your transaction. sqlane checks all the jobs
      * before it writes, so one bad job adds no job.

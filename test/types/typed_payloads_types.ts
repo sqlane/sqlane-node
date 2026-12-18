@@ -11,6 +11,8 @@ import {
     defineSchedule,
 } from '@sqlane/core';
 import type {
+    EnqueueManyLaneJob,
+    EnqueueResult,
     Handler,
     HandlerPayload,
     HandlerResult,
@@ -45,6 +47,43 @@ export async function typedPayloadsTypes() {
 
     await sqlane.enqueue({ connection: pool, lane: buildReport, payload: { reportId: 'r1' } });
     await sqlane.enqueueMany({ connection: pool, lane: buildReport, jobs: [{ payload: { reportId: 'r1', pages: 2 } }] });
+    // enqueueMany with a lane on each job: each payload checked against its own lane
+    const sendEmail = defineLane<{ userId: number }>({ name: 'send_email' });
+    const untypedLane = defineLane({ name: 'untyped' });
+
+    expectTypeOf(await sqlane.enqueueMany({ connection: pool, jobs: [
+        { lane: buildReport, payload: { reportId: 'r1' }, dedupeKey: 'r1' },
+        { lane: sendEmail, payload: { userId: 1 }, delay: '1m' },
+        { lane: untypedLane, payload: { any: ['json'] } },
+    ] })).toEqualTypeOf<EnqueueResult[]>();
+    await sqlane.enqueueMany({ connection: pool, jobs: [
+        ...['r1', 'r2'].map(reportId => ({ lane: buildReport, payload: { reportId } })),
+        ...[1, 2].map(userId => ({ lane: sendEmail, payload: { userId } })),
+    ] });
+    const prebuilt: EnqueueManyLaneJob<typeof sendEmail> = { lane: sendEmail, payload: { userId: 2 } };
+    const mixedJobs: (EnqueueManyLaneJob<typeof sendEmail> | EnqueueManyLaneJob<typeof buildReport>)[] = [prebuilt];
+
+    await sqlane.enqueueMany({ connection: pool, jobs: mixedJobs });
+    await sqlane.enqueueMany({ connection: pool, jobs: [] });
+    // A bad job of the form with a lane on each job: "No overload matches this call", at each job written inline
+    const report1 = { lane: buildReport, payload: { reportId: 'r1' } };
+
+    // @ts-expect-error the payload of send_email: userId is a number
+    await sqlane.enqueueMany({ connection: pool, jobs: [report1, { lane: sendEmail, payload: { userId: 'x' } }] });
+    // @ts-expect-error the payload of build_report: reportId is required
+    await sqlane.enqueueMany({ connection: pool, jobs: [prebuilt, { lane: buildReport, payload: { userId: 1 } }] });
+    await sqlane.enqueueMany({
+        connection: pool,
+        lane: sendEmail,
+        // @ts-expect-error a lane at the top and on a job
+        jobs: [{ lane: sendEmail, payload: { userId: 1 } }],
+    });
+    // @ts-expect-error a job without a lane, and none at the top
+    await sqlane.enqueueMany({ connection: pool, jobs: [{ payload: { userId: 1 } }] });
+    // @ts-expect-error a lane name, not a definition
+    await sqlane.enqueueMany({ connection: pool, jobs: [{ lane: 'send_email', payload: { userId: 1 } }] });
+    // @ts-expect-error a payload that is not JSON on an untyped lane
+    await sqlane.enqueueMany({ connection: pool, jobs: [{ lane: untypedLane, payload: { at: new Date() } }] });
     // @ts-expect-error reportId is required
     await sqlane.enqueue({ connection: pool, lane: buildReport, payload: { pages: 2 } });
     // @ts-expect-error pages is a number

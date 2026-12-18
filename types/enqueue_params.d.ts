@@ -18,10 +18,9 @@ export type CheckedEnqueueMany = {
      * Not undefined or null: one of the adapter's connections, as given.
      */
     connection: any;
-    lane: import('./types.js').LaneDefinition;
     /**
-     * The jobs: each its payload and its settings apart, and the
-     * prefix of its errors (`enqueueMany("<lane>"): jobs[i]`).
+     * The jobs: each its lane (the one at the top, or its own), its
+     * payload and its settings apart, and the prefix of its errors (`enqueueMany("<lane>"): jobs[i]`).
      */
     items: import('./enqueue.js').EnqueueItem[];
 };
@@ -44,7 +43,8 @@ export type CheckedForward = {
  */
 export declare function checkEnqueue(params: unknown, extra: number): CheckedEnqueue;
 /**
- * The params of `sqlane.enqueueMany()`: `connection` is checked before the jobs, so also for `jobs: []`.
+ * The params of `sqlane.enqueueMany()`: `connection` is checked before the jobs, so also for `jobs: []`. Two forms: one
+ * `lane` at the top for all the jobs, or a `lane` on each job (none at the top); a lane at both places throws.
  * @param {unknown} params
  * @param {number} extra The count of the arguments after the params.
  * @returns {CheckedEnqueueMany}
