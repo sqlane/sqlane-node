@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { Pool } from 'pg';
 import { pgAdapter } from '../../../../src/adapters/pg.js';
 import { createRunner, createSqlane, defineConcurrencyLimit, defineHandler, defineLane } from '../../../../src/index.js';
-import { byLane, POOL } from './common.mjs';
+import { POOL } from './common.mjs';
 
 /** The queue's own pool: docs/quick_start.md recommends 2 or 3 */
 const POOL_MAX = 3;
@@ -17,7 +17,7 @@ export const adapter = {
     repo: 'https://github.com/sqlane/sqlane-node',
     backend: 'postgres',
     transactional: true,
-    enqueue: 'bulk in transaction',
+    enqueue: 'bulk in transaction: one multi-lane call',
     laneLimit: true,
     processCap: true,
     mapping: 'a lane per job name with `localConcurrencyLimits` of 4; `localMaxConcurrency: 200` per process',
@@ -55,16 +55,12 @@ export const adapter = {
         })));
 
         return {
-            // enqueueMany takes one lane: a call per lane, one after the other on the transaction's connection
+            // The multi-lane form: a lane on each job, one call (one statement) for the whole batch
             enqueueMany: async (jobs, client) => {
-                for (const [lane, payloads] of byLane(jobs)) {
-                    // oxlint-disable-next-line no-await-in-loop -- one connection: one call after the other
-                    await sqlane.enqueueMany({
-                        connection: client ?? pool,
-                        lane: definitions.get(lane),
-                        jobs: payloads.map(payload => ({ payload })),
-                    });
-                }
+                await sqlane.enqueueMany({
+                    connection: client ?? pool,
+                    jobs: jobs.map(({ lane, payload }) => ({ lane: definitions.get(lane), payload })),
+                });
             },
             start: async () => {
                 await runner?.start();
