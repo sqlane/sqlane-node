@@ -167,9 +167,9 @@ has about 55 statements at run time, and 40 more on the connection that runs `sc
 grow with the lanes, the keys or the batch sizes. A connection that has run them all keeps 2–3.5 MB of plans
 (PostgreSQL 17); the largest, the claims and `enqueueMany`, take about 0.3 MB each. The statements of a runner on the
 jobs (its probes, claims, lease renewals and results) are prepared again each time the jobs table grows or shrinks 4×
-(sqlane reads its size each second, without reading the table), so PostgreSQL plans them for the table as it is then: a
-plan that a connection cached while the queue was small or empty would keep reading the jobs in full once a backlog
-built up. A connection keeps those of each size that it saw: a few sets, as the sizes are 4× apart. This holds for
+(sqlane reads its size at most once a second while the runner works on jobs, without reading the table; an idle runner
+does not read it), so PostgreSQL plans them for the table as it is then: a plan that a connection cached while the
+queue was small or empty would keep reading the jobs in full once a backlog built up. A connection keeps those of each size that it saw: a few sets, as the sizes are 4× apart. This holds for
 every adapter that prepares sqlane's SQL.
 
 A pooler in transaction mode without prepared statement support, such as PgBouncer before 1.21, cannot keep them: set

@@ -9,7 +9,7 @@ the jobs for each claim and completion, and for each step of the probe of all la
 claims took tens of milliseconds, a probe could take seconds, and the backlog kept growing until the next analyze of
 the table. The statements of a runner on the jobs (probes, claims, lease renewals, results, recovery) are now prepared
 again each time the jobs table grows or shrinks 4×, so their plans fit the table as it is. sqlane reads the table's
-size once a second, without reading the table.
+size at most once a second while it works on jobs, without reading the table; an idle runner never reads it.
 
 On 1,000 lanes with 4 runners of 200 slots, a local limit of 4 per lane, 1 ms jobs and 10,000 jobs/s enqueued in
 batches of 100, from an empty table: 2,800 → 10,500 jobs/s (all that was enqueued), p99 latency 40 s → 0.07 s.

@@ -50,10 +50,14 @@ const PAGE_BYTES = 8192;
  * so the plans of the new band fit the backlog, analyzed or not. Planning each run instead (unnamed statements) cost
  * 2× the CPU of PostgreSQL at 1000 jobs/s: a claim plans in 0.3–0.5 ms, and runs in 0.1–0.3 ms.
  *
- * The size is read (`pg_relation_size`, no read of the table) by the first statement after `checkMs`, on its own
- * executor, before it runs: a transaction reads it in itself, not on another connection of the pool. A statement that
- * runs while another one reads it takes the band known so far. Each connection keeps the statements of each band that
- * it ran: a few bands, as the table grows by ×4 from one to the next.
+ * The size is read (`pg_relation_size`, no read of the table) by the first statement after `checkMs` once a statement
+ * returned or changed rows since the last read, on its own executor, before it runs: a transaction reads it in itself,
+ * not on another connection of the pool. An idle runner (its probes find no job) reads it never: no statement more per
+ * poll. A backlog wakes it: its first probe runs by the plan of the band known so far, the next statement reads the
+ * size. Until a first read, band 0: a prepared statement runs by custom plans for its first five runs, so a runner that
+ * starts on a backlog reads the size before a generic plan of band 0 is made. A statement that runs while another one
+ * reads it takes the band known so far. Each connection keeps the statements of each band that it ran: a few bands, as
+ * the table grows by ×4 from one to the next.
  * @param {string} p The table prefix, checked.
  * @param {number} checkMs
  * @returns {(executor: import('../types.js').Executor) => import('../types.js').Executor}
@@ -62,6 +66,8 @@ function sizeBandedPlans(p, checkMs) {
     let band = 0;
     let checkedAt = -Infinity;
     let checking = false;
+    /** A statement returned or changed rows since the last read of the size */
+    let active = false;
 
     /**
      * @param {import('../types.js').Executor} executor
@@ -69,7 +75,7 @@ function sizeBandedPlans(p, checkMs) {
      * @returns {Promise<string>} The SQL with the comment of the band.
      */
     const banded = async (executor, sql) => {
-        if (!checking && Date.now() - checkedAt >= checkMs) {
+        if (active && !checking && Date.now() - checkedAt >= checkMs) {
             checking = true;
 
             try {
@@ -78,6 +84,7 @@ function sizeBandedPlans(p, checkMs) {
 
                 band = Math.floor(Math.log(pages + 1) / Math.log(TABLE_SIZE_BAND_RATIO));
                 checkedAt = Date.now();
+                active = false;
             } finally {
                 checking = false;
             }
@@ -88,8 +95,20 @@ function sizeBandedPlans(p, checkMs) {
 
     return executor => ({
         ...executor,
-        query: async (sql, params) => executor.query(await banded(executor, sql), params),
-        run: async (sql, params) => executor.run(await banded(executor, sql), params),
+        query: async (sql, params) => {
+            const rows = await executor.query(await banded(executor, sql), params);
+
+            active ||= rows.length > 0;
+
+            return rows;
+        },
+        run: async (sql, params) => {
+            const changed = await executor.run(await banded(executor, sql), params);
+
+            active ||= changed > 0;
+
+            return changed;
+        },
     });
 }
 
