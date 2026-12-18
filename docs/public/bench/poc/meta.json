@@ -1,0 +1,60 @@
+{
+    "pass": "poc-synthetic",
+    "synthetic": true,
+    "windowSeconds": 5,
+    "stepSeconds": 60,
+    "warmupSeconds": 15,
+    "lanes": [10, 100, 500, 1000, 10000],
+    "rates": [1, 10, 100, 1000, 10000, 50000],
+    "workers": [1, 4],
+    "libs": [
+        {
+            "id": "sqlane",
+            "name": "sqlane",
+            "laneLimit": true,
+            "afterCommit": false
+        },
+        {
+            "id": "bullmq-redis",
+            "name": "BullMQ on Redis",
+            "laneLimit": true,
+            "afterCommit": true
+        },
+        {
+            "id": "bullmq-pg",
+            "name": "BullMQ on PostgreSQL",
+            "laneLimit": true,
+            "afterCommit": true
+        },
+        {
+            "id": "pg-boss",
+            "name": "pg-boss",
+            "laneLimit": true,
+            "afterCommit": false
+        },
+        {
+            "id": "graphile-worker",
+            "name": "Graphile Worker",
+            "laneLimit": false,
+            "afterCommit": false
+        },
+        {
+            "id": "river",
+            "name": "River",
+            "laneLimit": false,
+            "afterCommit": false
+        },
+        {
+            "id": "sidequest",
+            "name": "Sidequest",
+            "laneLimit": true,
+            "afterCommit": true
+        },
+        {
+            "id": "boring-node-queue",
+            "name": "Boring Node Queue",
+            "laneLimit": false,
+            "afterCommit": false
+        }
+    ]
+}

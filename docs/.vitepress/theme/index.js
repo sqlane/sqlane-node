@@ -68,5 +68,7 @@ export default {
         // Async: VitePress preloads on every page what the theme imports, even with import(), but not the imports of
         // those. So the small component is preloaded, and mermaid, which it imports, loads only where a diagram is.
         app.component('MermaidDiagram', defineAsyncComponent(() => import('./mermaid_diagram.vue')));
+        // The same for the performance chart and ECharts
+        app.component('PerfChart', defineAsyncComponent(() => import('./perf_chart.vue')));
     },
 };

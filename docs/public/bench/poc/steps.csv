@@ -1,0 +1,481 @@
+lib,lanes,workers,rate,run,status,note,slots_per_worker,lane_limit,lost,duplicated,table_bytes,dead_rows
+sqlane,10,1,1,1,ok,,40,true,0,0,51227,15
+sqlane,10,1,10,1,ok,,40,true,0,0,589489,141
+sqlane,10,1,100,1,ok,,40,true,0,0,5243426,1583
+sqlane,10,1,1000,1,ok,,40,true,0,0,51454824,18186
+sqlane,10,1,10000,1,overloaded,backlog 490871 at the end of the step,40,true,0,0,578898219,201671
+sqlane,10,1,50000,1,skipped,a lower rate overloaded,40,true,,,,
+sqlane,10,4,1,1,ok,,40,true,0,0,50125,23
+sqlane,10,4,10,1,ok,,40,true,0,0,499157,152
+sqlane,10,4,100,1,ok,,40,true,0,0,4988676,1853
+sqlane,10,4,1000,1,ok,,40,true,0,0,56038062,21414
+sqlane,10,4,10000,1,overloaded,backlog 164670 at the end of the step,40,true,0,0,515061253,136917
+sqlane,10,4,50000,1,skipped,a lower rate overloaded,40,true,,,,
+sqlane,100,1,1,1,ok,,400,true,0,0,50217,21
+sqlane,100,1,10,1,ok,,400,true,0,0,539752,223
+sqlane,100,1,100,1,ok,,400,true,0,0,4970018,2005
+sqlane,100,1,1000,1,ok,,400,true,0,0,59140493,20398
+sqlane,100,1,10000,1,overloaded,backlog 437548 at the end of the step,400,true,0,0,530298700,214109
+sqlane,100,1,50000,1,skipped,a lower rate overloaded,400,true,,,,
+sqlane,100,4,1,1,ok,,400,true,0,0,49416,17
+sqlane,100,4,10,1,ok,,400,true,0,0,558299,229
+sqlane,100,4,100,1,ok,,400,true,0,0,5037903,2034
+sqlane,100,4,1000,1,ok,,400,true,0,0,52809220,22252
+sqlane,100,4,10000,1,overloaded,backlog 82038 at the end of the step,400,true,0,0,578633389,153042
+sqlane,100,4,50000,1,skipped,a lower rate overloaded,400,true,,,,
+sqlane,500,1,1,1,ok,,2000,true,0,0,56317,13
+sqlane,500,1,10,1,ok,,2000,true,0,0,587955,165
+sqlane,500,1,100,1,ok,,2000,true,0,0,5283064,1961
+sqlane,500,1,1000,1,ok,,2000,true,0,0,56331397,16334
+sqlane,500,1,10000,1,overloaded,backlog 437627 at the end of the step,2000,true,0,0,534733141,218218
+sqlane,500,1,50000,1,skipped,a lower rate overloaded,2000,true,,,,
+sqlane,500,4,1,1,ok,,2000,true,0,0,54039,23
+sqlane,500,4,10,1,ok,,2000,true,0,0,574010,177
+sqlane,500,4,100,1,ok,,2000,true,0,0,5096300,2297
+sqlane,500,4,1000,1,ok,,2000,true,0,0,57623745,18067
+sqlane,500,4,10000,1,overloaded,backlog 75929 at the end of the step,2000,true,0,0,498537134,227793
+sqlane,500,4,50000,1,skipped,a lower rate overloaded,2000,true,,,,
+sqlane,1000,1,1,1,ok,,4000,true,0,0,52230,19
+sqlane,1000,1,10,1,ok,,4000,true,0,0,564712,189
+sqlane,1000,1,100,1,ok,,4000,true,0,0,5808917,1495
+sqlane,1000,1,1000,1,ok,,4000,true,0,0,50761302,22644
+sqlane,1000,1,10000,1,overloaded,backlog 437422 at the end of the step,4000,true,0,0,499004137,161676
+sqlane,1000,1,50000,1,skipped,a lower rate overloaded,4000,true,,,,
+sqlane,1000,4,1,1,ok,,4000,true,0,0,52017,18
+sqlane,1000,4,10,1,ok,,4000,true,0,0,546848,204
+sqlane,1000,4,100,1,ok,,4000,true,0,0,5361088,1924
+sqlane,1000,4,1000,1,ok,,4000,true,0,0,59276037,20111
+sqlane,1000,4,10000,1,overloaded,backlog 82483 at the end of the step,4000,true,0,0,489846056,130017
+sqlane,1000,4,50000,1,skipped,a lower rate overloaded,4000,true,,,,
+sqlane,10000,1,1,1,ok,,40000,true,0,0,48915,23
+sqlane,10000,1,10,1,ok,,40000,true,0,0,578379,196
+sqlane,10000,1,100,1,ok,,40000,true,0,0,5474487,1968
+sqlane,10000,1,1000,1,ok,,40000,true,0,0,54940404,15188
+sqlane,10000,1,10000,1,overloaded,backlog 436410 at the end of the step,40000,true,0,0,515721485,211758
+sqlane,10000,1,50000,1,skipped,a lower rate overloaded,40000,true,,,,
+sqlane,10000,4,1,1,ok,,40000,true,0,0,49044,21
+sqlane,10000,4,10,1,ok,,40000,true,0,0,560989,177
+sqlane,10000,4,100,1,ok,,40000,true,0,0,5299120,2331
+sqlane,10000,4,1000,1,ok,,40000,true,0,0,52743728,14341
+sqlane,10000,4,10000,1,overloaded,backlog 81174 at the end of the step,40000,true,0,0,576369869,192816
+sqlane,10000,4,50000,1,skipped,a lower rate overloaded,40000,true,,,,
+bullmq-redis,10,1,1,1,ok,,40,true,0,0,50590,17
+bullmq-redis,10,1,10,1,ok,,40,true,0,0,581529,146
+bullmq-redis,10,1,100,1,ok,,40,true,0,0,5062814,2117
+bullmq-redis,10,1,1000,1,ok,,40,true,0,0,58909557,12956
+bullmq-redis,10,1,10000,1,overloaded,backlog 489749 at the end of the step,40,true,0,0,496447419,185013
+bullmq-redis,10,1,50000,1,skipped,a lower rate overloaded,40,true,,,,
+bullmq-redis,10,4,1,1,ok,,40,true,0,0,54920,18
+bullmq-redis,10,4,10,1,ok,,40,true,0,0,576169,192
+bullmq-redis,10,4,100,1,ok,,40,true,0,0,5603465,2157
+bullmq-redis,10,4,1000,1,ok,,40,true,0,0,49433803,20760
+bullmq-redis,10,4,10000,1,overloaded,backlog 162038 at the end of the step,40,true,0,0,589946702,168115
+bullmq-redis,10,4,50000,1,skipped,a lower rate overloaded,40,true,,,,
+bullmq-redis,100,1,1,1,ok,,400,true,0,0,55394,19
+bullmq-redis,100,1,10,1,ok,,400,true,0,0,492271,146
+bullmq-redis,100,1,100,1,ok,,400,true,0,0,5760726,1273
+bullmq-redis,100,1,1000,1,ok,,400,true,0,0,50217660,17131
+bullmq-redis,100,1,10000,1,overloaded,backlog 193512 at the end of the step,400,true,0,0,520654544,186403
+bullmq-redis,100,1,50000,1,skipped,a lower rate overloaded,400,true,,,,
+bullmq-redis,100,4,1,1,ok,,400,true,0,0,49933,13
+bullmq-redis,100,4,10,1,ok,,400,true,0,0,487145,226
+bullmq-redis,100,4,100,1,ok,,400,true,0,0,5629185,1293
+bullmq-redis,100,4,1000,1,ok,,400,true,0,0,57693234,20343
+bullmq-redis,100,4,10000,1,ok,,400,true,0,0,590612293,176315
+bullmq-redis,100,4,50000,1,overloaded,backlog over 1000000 at 40 s,400,true,0,0,2572901788,1138571
+bullmq-redis,500,1,1,1,ok,,2000,true,0,0,49359,14
+bullmq-redis,500,1,10,1,ok,,2000,true,0,0,553380,149
+bullmq-redis,500,1,100,1,ok,,2000,true,0,0,5898430,1661
+bullmq-redis,500,1,1000,1,ok,,2000,true,0,0,55936877,14390
+bullmq-redis,500,1,10000,1,overloaded,backlog 190733 at the end of the step,2000,true,0,0,499593730,146090
+bullmq-redis,500,1,50000,1,skipped,a lower rate overloaded,2000,true,,,,
+bullmq-redis,500,4,1,1,ok,,2000,true,0,0,53870,23
+bullmq-redis,500,4,10,1,ok,,2000,true,0,0,513143,173
+bullmq-redis,500,4,100,1,ok,,2000,true,0,0,5025856,1883
+bullmq-redis,500,4,1000,1,ok,,2000,true,0,0,51017395,18522
+bullmq-redis,500,4,10000,1,ok,,2000,true,0,0,573042103,189799
+bullmq-redis,500,4,50000,1,overloaded,backlog over 1000000 at 40 s,2000,true,0,0,2581602075,978681
+bullmq-redis,1000,1,1,1,ok,,4000,true,0,0,50096,23
+bullmq-redis,1000,1,10,1,ok,,4000,true,0,0,539017,217
+bullmq-redis,1000,1,100,1,ok,,4000,true,0,0,5767671,1365
+bullmq-redis,1000,1,1000,1,ok,,4000,true,0,0,54249484,20417
+bullmq-redis,1000,1,10000,1,overloaded,backlog 197055 at the end of the step,4000,true,0,0,492105896,176272
+bullmq-redis,1000,1,50000,1,skipped,a lower rate overloaded,4000,true,,,,
+bullmq-redis,1000,4,1,1,ok,,4000,true,0,0,50924,14
+bullmq-redis,1000,4,10,1,ok,,4000,true,0,0,533422,170
+bullmq-redis,1000,4,100,1,ok,,4000,true,0,0,5297386,2243
+bullmq-redis,1000,4,1000,1,ok,,4000,true,0,0,57382202,14433
+bullmq-redis,1000,4,10000,1,ok,,4000,true,0,0,562158917,229461
+bullmq-redis,1000,4,50000,1,overloaded,backlog over 1000000 at 40 s,4000,true,0,0,2841546736,815067
+bullmq-redis,10000,1,1,1,failed,connections: one blocking Redis connection per queue,40000,true,,,,
+bullmq-redis,10000,1,10,1,failed,connections: one blocking Redis connection per queue,40000,true,,,,
+bullmq-redis,10000,1,100,1,failed,connections: one blocking Redis connection per queue,40000,true,,,,
+bullmq-redis,10000,1,1000,1,failed,connections: one blocking Redis connection per queue,40000,true,,,,
+bullmq-redis,10000,1,10000,1,failed,connections: one blocking Redis connection per queue,40000,true,,,,
+bullmq-redis,10000,1,50000,1,failed,connections: one blocking Redis connection per queue,40000,true,,,,
+bullmq-redis,10000,4,1,1,failed,connections: one blocking Redis connection per queue,40000,true,,,,
+bullmq-redis,10000,4,10,1,failed,connections: one blocking Redis connection per queue,40000,true,,,,
+bullmq-redis,10000,4,100,1,failed,connections: one blocking Redis connection per queue,40000,true,,,,
+bullmq-redis,10000,4,1000,1,failed,connections: one blocking Redis connection per queue,40000,true,,,,
+bullmq-redis,10000,4,10000,1,failed,connections: one blocking Redis connection per queue,40000,true,,,,
+bullmq-redis,10000,4,50000,1,failed,connections: one blocking Redis connection per queue,40000,true,,,,
+bullmq-pg,10,1,1,1,ok,,40,true,0,0,51732,20
+bullmq-pg,10,1,10,1,ok,,40,true,0,0,548302,217
+bullmq-pg,10,1,100,1,ok,,40,true,0,0,5075749,1850
+bullmq-pg,10,1,1000,1,ok,,40,true,0,0,50544455,19721
+bullmq-pg,10,1,10000,1,overloaded,backlog 490803 at the end of the step,40,true,0,0,583831909,167044
+bullmq-pg,10,1,50000,1,skipped,a lower rate overloaded,40,true,,,,
+bullmq-pg,10,4,1,1,ok,,40,true,0,0,57982,23
+bullmq-pg,10,4,10,1,ok,,40,true,0,0,501039,145
+bullmq-pg,10,4,100,1,ok,,40,true,0,0,5804951,1372
+bullmq-pg,10,4,1000,1,ok,,40,true,0,0,50165475,16657
+bullmq-pg,10,4,10000,1,overloaded,backlog 160580 at the end of the step,40,true,0,0,574707075,165364
+bullmq-pg,10,4,50000,1,skipped,a lower rate overloaded,40,true,,,,
+bullmq-pg,100,1,1,1,ok,,400,true,0,0,50861,19
+bullmq-pg,100,1,10,1,ok,,400,true,0,0,546423,214
+bullmq-pg,100,1,100,1,ok,,400,true,0,0,5480780,1906
+bullmq-pg,100,1,1000,1,ok,,400,true,0,0,50122619,22099
+bullmq-pg,100,1,10000,1,overloaded,backlog 420238 at the end of the step,400,true,0,0,549228142,140600
+bullmq-pg,100,1,50000,1,skipped,a lower rate overloaded,400,true,,,,
+bullmq-pg,100,4,1,1,ok,,400,true,0,0,51976,16
+bullmq-pg,100,4,10,1,ok,,400,true,0,0,568178,131
+bullmq-pg,100,4,100,1,ok,,400,true,0,0,5906046,1477
+bullmq-pg,100,4,1000,1,ok,,400,true,0,0,49599209,17562
+bullmq-pg,100,4,10000,1,ok,,400,true,0,0,538981992,158521
+bullmq-pg,100,4,50000,1,overloaded,backlog over 1000000 at 25 s,400,true,0,0,2558896489,768944
+bullmq-pg,500,1,1,1,ok,,2000,true,0,0,52907,20
+bullmq-pg,500,1,10,1,ok,,2000,true,0,0,529285,160
+bullmq-pg,500,1,100,1,ok,,2000,true,0,0,5058591,1475
+bullmq-pg,500,1,1000,1,ok,,2000,true,0,0,55802764,17238
+bullmq-pg,500,1,10000,1,overloaded,backlog 419806 at the end of the step,2000,true,0,0,563008387,175798
+bullmq-pg,500,1,50000,1,skipped,a lower rate overloaded,2000,true,,,,
+bullmq-pg,500,4,1,1,ok,,2000,true,0,0,54501,14
+bullmq-pg,500,4,10,1,ok,,2000,true,0,0,582754,176
+bullmq-pg,500,4,100,1,ok,,2000,true,0,0,5870334,1717
+bullmq-pg,500,4,1000,1,ok,,2000,true,0,0,52155345,17746
+bullmq-pg,500,4,10000,1,ok,,2000,true,0,0,506183194,156668
+bullmq-pg,500,4,50000,1,overloaded,backlog over 1000000 at 25 s,2000,true,0,0,2435368935,848202
+bullmq-pg,1000,1,1,1,ok,,4000,true,0,0,57434,13
+bullmq-pg,1000,1,10,1,ok,,4000,true,0,0,588484,202
+bullmq-pg,1000,1,100,1,ok,,4000,true,0,0,5781961,1638
+bullmq-pg,1000,1,1000,1,ok,,4000,true,0,0,51870471,23011
+bullmq-pg,1000,1,10000,1,overloaded,backlog 421031 at the end of the step,4000,true,0,0,589677626,187392
+bullmq-pg,1000,1,50000,1,skipped,a lower rate overloaded,4000,true,,,,
+bullmq-pg,1000,4,1,1,ok,,4000,true,0,0,57353,20
+bullmq-pg,1000,4,10,1,ok,,4000,true,0,0,565592,211
+bullmq-pg,1000,4,100,1,ok,,4000,true,0,0,5896043,1784
+bullmq-pg,1000,4,1000,1,ok,,4000,true,0,0,55971979,17119
+bullmq-pg,1000,4,10000,1,ok,,4000,true,0,0,506535575,195814
+bullmq-pg,1000,4,50000,1,overloaded,backlog over 1000000 at 25 s,4000,true,0,0,2746390559,1025836
+bullmq-pg,10000,1,1,1,ok,,40000,true,0,0,52394,13
+bullmq-pg,10000,1,10,1,ok,,40000,true,0,0,532999,155
+bullmq-pg,10000,1,100,1,ok,,40000,true,0,0,5353974,2024
+bullmq-pg,10000,1,1000,1,ok,,40000,true,0,0,56733175,15810
+bullmq-pg,10000,1,10000,1,overloaded,backlog 420829 at the end of the step,40000,true,0,0,506847874,152908
+bullmq-pg,10000,1,50000,1,skipped,a lower rate overloaded,40000,true,,,,
+bullmq-pg,10000,4,1,1,ok,,40000,true,0,0,48914,22
+bullmq-pg,10000,4,10,1,ok,,40000,true,0,0,562433,127
+bullmq-pg,10000,4,100,1,ok,,40000,true,0,0,5516011,1276
+bullmq-pg,10000,4,1000,1,ok,,40000,true,0,0,58422339,23219
+bullmq-pg,10000,4,10000,1,ok,,40000,true,0,0,506831192,156744
+bullmq-pg,10000,4,50000,1,overloaded,backlog over 1000000 at 25 s,40000,true,0,0,2718239796,778951
+pg-boss,10,1,1,1,ok,,40,true,0,0,56026,22
+pg-boss,10,1,10,1,ok,,40,true,0,0,543052,155
+pg-boss,10,1,100,1,ok,,40,true,0,0,4975330,1590
+pg-boss,10,1,1000,1,ok,,40,true,0,0,53562717,19063
+pg-boss,10,1,10000,1,overloaded,backlog 493672 at the end of the step,40,true,0,0,512915414,186140
+pg-boss,10,1,50000,1,skipped,a lower rate overloaded,40,true,,,,
+pg-boss,10,4,1,1,ok,,40,true,0,0,50785,14
+pg-boss,10,4,10,1,ok,,40,true,0,0,534001,219
+pg-boss,10,4,100,1,ok,,40,true,0,0,5435264,1830
+pg-boss,10,4,1000,1,ok,,40,true,0,0,56923078,17780
+pg-boss,10,4,10000,1,overloaded,backlog 161807 at the end of the step,40,true,0,0,589301002,226834
+pg-boss,10,4,50000,1,skipped,a lower rate overloaded,40,true,,,,
+pg-boss,100,1,1,1,ok,,400,true,0,0,49265,15
+pg-boss,100,1,10,1,ok,,400,true,0,0,507613,225
+pg-boss,100,1,100,1,ok,,400,true,0,0,5133905,1377
+pg-boss,100,1,1000,1,ok,,400,true,0,0,48868751,12868
+pg-boss,100,1,10000,1,overloaded,backlog 363270 at the end of the step,400,true,0,0,572058226,180247
+pg-boss,100,1,50000,1,skipped,a lower rate overloaded,400,true,,,,
+pg-boss,100,4,1,1,ok,,400,true,0,0,50474,18
+pg-boss,100,4,10,1,ok,,400,true,0,0,558799,138
+pg-boss,100,4,100,1,ok,,400,true,0,0,5152273,1885
+pg-boss,100,4,1000,1,ok,,400,true,0,0,49541846,21321
+pg-boss,100,4,10000,1,ok,,400,true,0,0,564400312,144577
+pg-boss,100,4,50000,1,overloaded,backlog over 1000000 at 40 s,400,true,0,0,2834336250,761703
+pg-boss,500,1,1,1,ok,,2000,true,0,0,49360,16
+pg-boss,500,1,10,1,ok,,2000,true,0,0,566088,166
+pg-boss,500,1,100,1,ok,,2000,true,0,0,5652177,1605
+pg-boss,500,1,1000,1,ok,,2000,true,0,0,51856846,13214
+pg-boss,500,1,10000,1,overloaded,backlog 358705 at the end of the step,2000,true,0,0,517090158,170862
+pg-boss,500,1,50000,1,skipped,a lower rate overloaded,2000,true,,,,
+pg-boss,500,4,1,1,ok,,2000,true,0,0,54261,22
+pg-boss,500,4,10,1,ok,,2000,true,0,0,573680,160
+pg-boss,500,4,100,1,ok,,2000,true,0,0,5552973,1735
+pg-boss,500,4,1000,1,ok,,2000,true,0,0,56641793,19785
+pg-boss,500,4,10000,1,ok,,2000,true,0,0,589059114,156197
+pg-boss,500,4,50000,1,overloaded,backlog over 1000000 at 40 s,2000,true,0,0,2852416506,954940
+pg-boss,1000,1,1,1,ok,,4000,true,0,0,52319,14
+pg-boss,1000,1,10,1,ok,,4000,true,0,0,518860,175
+pg-boss,1000,1,100,1,ok,,4000,true,0,0,5504581,1924
+pg-boss,1000,1,1000,1,ok,,4000,true,0,0,54893703,19384
+pg-boss,1000,1,10000,1,overloaded,backlog 358639 at the end of the step,4000,true,0,0,562665919,141787
+pg-boss,1000,1,50000,1,skipped,a lower rate overloaded,4000,true,,,,
+pg-boss,1000,4,1,1,ok,,4000,true,0,0,51950,20
+pg-boss,1000,4,10,1,ok,,4000,true,0,0,518802,165
+pg-boss,1000,4,100,1,ok,,4000,true,0,0,5728354,2084
+pg-boss,1000,4,1000,1,ok,,4000,true,0,0,55440735,16513
+pg-boss,1000,4,10000,1,ok,,4000,true,0,0,579598198,220218
+pg-boss,1000,4,50000,1,overloaded,backlog over 1000000 at 40 s,4000,true,0,0,2896694970,874293
+pg-boss,10000,1,1,1,ok,,40000,true,0,0,56517,19
+pg-boss,10000,1,10,1,ok,,40000,true,0,0,591114,172
+pg-boss,10000,1,100,1,ok,,40000,true,0,0,5477346,1311
+pg-boss,10000,1,1000,1,ok,,40000,true,0,0,55697177,21589
+pg-boss,10000,1,10000,1,overloaded,backlog 360829 at the end of the step,40000,true,0,0,579092111,199681
+pg-boss,10000,1,50000,1,skipped,a lower rate overloaded,40000,true,,,,
+pg-boss,10000,4,1,1,ok,,40000,true,0,0,53170,16
+pg-boss,10000,4,10,1,ok,,40000,true,0,0,571730,201
+pg-boss,10000,4,100,1,ok,,40000,true,0,0,5097563,2297
+pg-boss,10000,4,1000,1,ok,,40000,true,0,0,51663145,18354
+pg-boss,10000,4,10000,1,ok,,40000,true,0,0,501134933,197863
+pg-boss,10000,4,50000,1,overloaded,backlog over 1000000 at 40 s,40000,true,0,0,2804998183,974153
+graphile-worker,10,1,1,1,ok,,40,false,0,0,54426,20
+graphile-worker,10,1,10,1,ok,,40,false,0,0,515368,202
+graphile-worker,10,1,100,1,ok,,40,false,0,0,5199961,1857
+graphile-worker,10,1,1000,1,ok,,40,false,0,0,51996275,20400
+graphile-worker,10,1,10000,1,overloaded,backlog 497488 at the end of the step,40,false,0,0,533103513,138101
+graphile-worker,10,1,50000,1,skipped,a lower rate overloaded,40,false,,,,
+graphile-worker,10,4,1,1,ok,,40,false,0,0,53908,13
+graphile-worker,10,4,10,1,ok,,40,false,0,0,515435,218
+graphile-worker,10,4,100,1,ok,,40,false,0,0,5566455,1662
+graphile-worker,10,4,1000,1,ok,,40,false,0,0,53194488,12937
+graphile-worker,10,4,10000,1,overloaded,backlog 271040 at the end of the step,40,false,0,0,487060957,186280
+graphile-worker,10,4,50000,1,skipped,a lower rate overloaded,40,false,,,,
+graphile-worker,100,1,1,1,ok,,256,false,0,0,50706,17
+graphile-worker,100,1,10,1,ok,,256,false,0,0,583831,151
+graphile-worker,100,1,100,1,ok,,256,false,0,0,5231388,2267
+graphile-worker,100,1,1000,1,ok,,256,false,0,0,52244485,13222
+graphile-worker,100,1,10000,1,overloaded,backlog 496267 at the end of the step,256,false,0,0,554436640,228365
+graphile-worker,100,1,50000,1,skipped,a lower rate overloaded,256,false,,,,
+graphile-worker,100,4,1,1,ok,,256,false,0,0,55960,13
+graphile-worker,100,4,10,1,ok,,256,false,0,0,564614,184
+graphile-worker,100,4,100,1,ok,,256,false,0,0,5315097,1714
+graphile-worker,100,4,1000,1,ok,,256,false,0,0,56094852,13053
+graphile-worker,100,4,10000,1,overloaded,backlog 274503 at the end of the step,256,false,0,0,589695512,168068
+graphile-worker,100,4,50000,1,skipped,a lower rate overloaded,256,false,,,,
+graphile-worker,500,1,1,1,ok,,256,false,0,0,53683,16
+graphile-worker,500,1,10,1,ok,,256,false,0,0,492106,176
+graphile-worker,500,1,100,1,ok,,256,false,0,0,5022858,2299
+graphile-worker,500,1,1000,1,ok,,256,false,0,0,54982418,16936
+graphile-worker,500,1,10000,1,overloaded,backlog 498169 at the end of the step,256,false,0,0,578936676,165448
+graphile-worker,500,1,50000,1,skipped,a lower rate overloaded,256,false,,,,
+graphile-worker,500,4,1,1,ok,,256,false,0,0,58396,18
+graphile-worker,500,4,10,1,ok,,256,false,0,0,499884,219
+graphile-worker,500,4,100,1,ok,,256,false,0,0,5841579,1697
+graphile-worker,500,4,1000,1,ok,,256,false,0,0,55520748,15760
+graphile-worker,500,4,10000,1,overloaded,backlog 273779 at the end of the step,256,false,0,0,548568824,173549
+graphile-worker,500,4,50000,1,skipped,a lower rate overloaded,256,false,,,,
+graphile-worker,1000,1,1,1,ok,,256,false,0,0,50343,14
+graphile-worker,1000,1,10,1,ok,,256,false,0,0,565128,224
+graphile-worker,1000,1,100,1,ok,,256,false,0,0,5622886,1358
+graphile-worker,1000,1,1000,1,ok,,256,false,0,0,54131895,20530
+graphile-worker,1000,1,10000,1,overloaded,backlog 495612 at the end of the step,256,false,0,0,584172757,178419
+graphile-worker,1000,1,50000,1,skipped,a lower rate overloaded,256,false,,,,
+graphile-worker,1000,4,1,1,ok,,256,false,0,0,57380,16
+graphile-worker,1000,4,10,1,ok,,256,false,0,0,524157,202
+graphile-worker,1000,4,100,1,ok,,256,false,0,0,5056524,1312
+graphile-worker,1000,4,1000,1,ok,,256,false,0,0,52120988,20170
+graphile-worker,1000,4,10000,1,overloaded,backlog 276321 at the end of the step,256,false,0,0,524358915,222997
+graphile-worker,1000,4,50000,1,skipped,a lower rate overloaded,256,false,,,,
+graphile-worker,10000,1,1,1,ok,,256,false,0,0,53181,22
+graphile-worker,10000,1,10,1,ok,,256,false,0,0,525552,165
+graphile-worker,10000,1,100,1,ok,,256,false,0,0,5758108,2286
+graphile-worker,10000,1,1000,1,ok,,256,false,0,0,58584911,15805
+graphile-worker,10000,1,10000,1,overloaded,backlog 496727 at the end of the step,256,false,0,0,521746748,146710
+graphile-worker,10000,1,50000,1,skipped,a lower rate overloaded,256,false,,,,
+graphile-worker,10000,4,1,1,ok,,256,false,0,0,53491,13
+graphile-worker,10000,4,10,1,ok,,256,false,0,0,561135,190
+graphile-worker,10000,4,100,1,ok,,256,false,0,0,5634453,2318
+graphile-worker,10000,4,1000,1,ok,,256,false,0,0,58107131,13097
+graphile-worker,10000,4,10000,1,overloaded,backlog 276126 at the end of the step,256,false,0,0,499258678,140988
+graphile-worker,10000,4,50000,1,skipped,a lower rate overloaded,256,false,,,,
+river,10,1,1,1,ok,,40,false,0,0,59303,13
+river,10,1,10,1,ok,,40,false,0,0,544369,204
+river,10,1,100,1,ok,,40,false,0,0,5647096,1647
+river,10,1,1000,1,ok,,40,false,0,0,56047567,18145
+river,10,1,10000,1,overloaded,backlog 488798 at the end of the step,40,false,0,0,497124481,128210
+river,10,1,50000,1,skipped,a lower rate overloaded,40,false,,,,
+river,10,4,1,1,ok,,40,false,0,0,50203,19
+river,10,4,10,1,ok,,40,false,0,0,528537,170
+river,10,4,100,1,ok,,40,false,0,0,5735729,1666
+river,10,4,1000,1,ok,,40,false,0,0,57472838,13824
+river,10,4,10000,1,overloaded,backlog 160561 at the end of the step,40,false,0,0,586629599,130702
+river,10,4,50000,1,skipped,a lower rate overloaded,40,false,,,,
+river,100,1,1,1,ok,,256,false,0,0,48608,23
+river,100,1,10,1,ok,,256,false,0,0,547060,218
+river,100,1,100,1,ok,,256,false,0,0,5237768,1454
+river,100,1,1000,1,ok,,256,false,0,0,49604437,14231
+river,100,1,10000,1,overloaded,backlog 384739 at the end of the step,256,false,0,0,577667471,168262
+river,100,1,50000,1,skipped,a lower rate overloaded,256,false,,,,
+river,100,4,1,1,ok,,256,false,0,0,58649,20
+river,100,4,10,1,ok,,256,false,0,0,576304,220
+river,100,4,100,1,ok,,256,false,0,0,5192364,1261
+river,100,4,1000,1,ok,,256,false,0,0,50307378,20536
+river,100,4,10000,1,ok,,256,false,0,0,545320906,231271
+river,100,4,50000,1,overloaded,backlog over 1000000 at 30 s,256,false,0,0,2463263597,922000
+river,500,1,1,1,ok,,256,false,0,0,52062,16
+river,500,1,10,1,ok,,256,false,0,0,512856,143
+river,500,1,100,1,ok,,256,false,0,0,5365568,1929
+river,500,1,1000,1,ok,,256,false,0,0,55125963,14657
+river,500,1,10000,1,overloaded,backlog 383959 at the end of the step,256,false,0,0,540735912,199412
+river,500,1,50000,1,skipped,a lower rate overloaded,256,false,,,,
+river,500,4,1,1,ok,,256,false,0,0,57443,18
+river,500,4,10,1,ok,,256,false,0,0,546997,127
+river,500,4,100,1,ok,,256,false,0,0,5487376,1652
+river,500,4,1000,1,ok,,256,false,0,0,52277508,22362
+river,500,4,10000,1,ok,,256,false,0,0,570562409,134771
+river,500,4,50000,1,overloaded,backlog over 1000000 at 30 s,256,false,0,0,2774697804,639698
+river,1000,1,1,1,ok,,256,false,0,0,54359,13
+river,1000,1,10,1,ok,,256,false,0,0,572132,194
+river,1000,1,100,1,ok,,256,false,0,0,5859865,1462
+river,1000,1,1000,1,ok,,256,false,0,0,53901728,21734
+river,1000,1,10000,1,overloaded,backlog 385887 at the end of the step,256,false,0,0,491523527,218908
+river,1000,1,50000,1,skipped,a lower rate overloaded,256,false,,,,
+river,1000,4,1,1,ok,,256,false,0,0,50802,23
+river,1000,4,10,1,ok,,256,false,0,0,509659,191
+river,1000,4,100,1,ok,,256,false,0,0,5492004,1972
+river,1000,4,1000,1,ok,,256,false,0,0,53793280,23396
+river,1000,4,10000,1,ok,,256,false,0,0,543216990,205446
+river,1000,4,50000,1,overloaded,backlog over 1000000 at 30 s,256,false,0,0,2755353391,699100
+river,10000,1,1,1,ok,,256,false,0,0,53633,20
+river,10000,1,10,1,ok,,256,false,0,0,530269,209
+river,10000,1,100,1,ok,,256,false,0,0,5153585,2283
+river,10000,1,1000,1,ok,,256,false,0,0,50897864,16647
+river,10000,1,10000,1,overloaded,backlog 383224 at the end of the step,256,false,0,0,551185304,130387
+river,10000,1,50000,1,skipped,a lower rate overloaded,256,false,,,,
+river,10000,4,1,1,ok,,256,false,0,0,50401,19
+river,10000,4,10,1,ok,,256,false,0,0,558776,166
+river,10000,4,100,1,ok,,256,false,0,0,5104777,1369
+river,10000,4,1000,1,ok,,256,false,0,0,59267619,18852
+river,10000,4,10000,1,ok,,256,false,0,0,512418686,199958
+river,10000,4,50000,1,overloaded,backlog over 1000000 at 30 s,256,false,0,0,2944165499,1101668
+sidequest,10,1,1,1,ok,,40,true,0,0,58532,20
+sidequest,10,1,10,1,ok,,40,true,0,0,550584,227
+sidequest,10,1,100,1,ok,,40,true,0,0,5720250,2168
+sidequest,10,1,1000,1,overloaded,backlog 51820 at the end of the step,40,true,0,0,50812021,20109
+sidequest,10,1,10000,1,skipped,a lower rate overloaded,40,true,,,,
+sidequest,10,1,50000,1,skipped,a lower rate overloaded,40,true,,,,
+sidequest,10,4,1,1,ok,,40,true,0,0,55313,23
+sidequest,10,4,10,1,ok,,40,true,0,0,587700,163
+sidequest,10,4,100,1,ok,,40,true,0,0,5630303,2329
+sidequest,10,4,1000,1,overloaded,backlog 33093 at the end of the step,40,true,0,0,49307992,16527
+sidequest,10,4,10000,1,skipped,a lower rate overloaded,40,true,,,,
+sidequest,10,4,50000,1,skipped,a lower rate overloaded,40,true,,,,
+sidequest,100,1,1,1,ok,,400,true,0,0,58815,22
+sidequest,100,1,10,1,ok,,400,true,0,0,593940,129
+sidequest,100,1,100,1,ok,,400,true,0,0,5937347,1611
+sidequest,100,1,1000,1,overloaded,backlog 51550 at the end of the step,400,true,0,0,55203971,22428
+sidequest,100,1,10000,1,skipped,a lower rate overloaded,400,true,,,,
+sidequest,100,1,50000,1,skipped,a lower rate overloaded,400,true,,,,
+sidequest,100,4,1,1,ok,,400,true,0,0,48901,14
+sidequest,100,4,10,1,ok,,400,true,0,0,569622,162
+sidequest,100,4,100,1,ok,,400,true,0,0,5821840,1885
+sidequest,100,4,1000,1,overloaded,backlog 33292 at the end of the step,400,true,0,0,57762773,21239
+sidequest,100,4,10000,1,skipped,a lower rate overloaded,400,true,,,,
+sidequest,100,4,50000,1,skipped,a lower rate overloaded,400,true,,,,
+sidequest,500,1,1,1,ok,,2000,true,0,0,57156,18
+sidequest,500,1,10,1,ok,,2000,true,0,0,503515,221
+sidequest,500,1,100,1,ok,,2000,true,0,0,5102346,1804
+sidequest,500,1,1000,1,overloaded,backlog 51619 at the end of the step,2000,true,0,0,56900864,16955
+sidequest,500,1,10000,1,skipped,a lower rate overloaded,2000,true,,,,
+sidequest,500,1,50000,1,skipped,a lower rate overloaded,2000,true,,,,
+sidequest,500,4,1,1,ok,,2000,true,0,0,53523,15
+sidequest,500,4,10,1,ok,,2000,true,0,0,512654,222
+sidequest,500,4,100,1,ok,,2000,true,0,0,5279764,1503
+sidequest,500,4,1000,1,overloaded,backlog 33060 at the end of the step,2000,true,0,0,58862157,16858
+sidequest,500,4,10000,1,skipped,a lower rate overloaded,2000,true,,,,
+sidequest,500,4,50000,1,skipped,a lower rate overloaded,2000,true,,,,
+sidequest,1000,1,1,1,ok,,4000,true,0,0,52672,15
+sidequest,1000,1,10,1,ok,,4000,true,0,0,511984,209
+sidequest,1000,1,100,1,ok,,4000,true,0,0,5170075,1381
+sidequest,1000,1,1000,1,overloaded,backlog 51629 at the end of the step,4000,true,0,0,51172099,20522
+sidequest,1000,1,10000,1,skipped,a lower rate overloaded,4000,true,,,,
+sidequest,1000,1,50000,1,skipped,a lower rate overloaded,4000,true,,,,
+sidequest,1000,4,1,1,ok,,4000,true,0,0,58584,20
+sidequest,1000,4,10,1,ok,,4000,true,0,0,509083,173
+sidequest,1000,4,100,1,ok,,4000,true,0,0,5785022,2075
+sidequest,1000,4,1000,1,overloaded,backlog 32951 at the end of the step,4000,true,0,0,52443687,20355
+sidequest,1000,4,10000,1,skipped,a lower rate overloaded,4000,true,,,,
+sidequest,1000,4,50000,1,skipped,a lower rate overloaded,4000,true,,,,
+sidequest,10000,1,1,1,ok,,40000,true,0,0,56600,20
+sidequest,10000,1,10,1,ok,,40000,true,0,0,502979,200
+sidequest,10000,1,100,1,ok,,40000,true,0,0,4933890,1262
+sidequest,10000,1,1000,1,overloaded,backlog 51558 at the end of the step,40000,true,0,0,52799164,18632
+sidequest,10000,1,10000,1,skipped,a lower rate overloaded,40000,true,,,,
+sidequest,10000,1,50000,1,skipped,a lower rate overloaded,40000,true,,,,
+sidequest,10000,4,1,1,ok,,40000,true,0,0,50460,17
+sidequest,10000,4,10,1,ok,,40000,true,0,0,558671,180
+sidequest,10000,4,100,1,ok,,40000,true,0,0,5297632,2216
+sidequest,10000,4,1000,1,overloaded,backlog 33232 at the end of the step,40000,true,0,0,53394440,12881
+sidequest,10000,4,10000,1,skipped,a lower rate overloaded,40000,true,,,,
+sidequest,10000,4,50000,1,skipped,a lower rate overloaded,40000,true,,,,
+boring-node-queue,10,1,1,1,ok,,40,false,0,0,54656,22
+boring-node-queue,10,1,10,1,ok,,40,false,0,0,527753,186
+boring-node-queue,10,1,100,1,overloaded,backlog 570 at the end of the step,40,false,0,0,4884297,1874
+boring-node-queue,10,1,1000,1,skipped,a lower rate overloaded,40,false,,,,
+boring-node-queue,10,1,10000,1,skipped,a lower rate overloaded,40,false,,,,
+boring-node-queue,10,1,50000,1,skipped,a lower rate overloaded,40,false,,,,
+boring-node-queue,10,4,1,1,ok,,40,false,0,0,48863,13
+boring-node-queue,10,4,10,1,ok,,40,false,0,0,586713,210
+boring-node-queue,10,4,100,1,ok,,40,false,0,0,5019470,1861
+boring-node-queue,10,4,1000,1,overloaded,backlog 42995 at the end of the step,40,false,0,0,49161084,23382
+boring-node-queue,10,4,10000,1,skipped,a lower rate overloaded,40,false,,,,
+boring-node-queue,10,4,50000,1,skipped,a lower rate overloaded,40,false,,,,
+boring-node-queue,100,1,1,1,ok,,256,false,0,0,57830,16
+boring-node-queue,100,1,10,1,ok,,256,false,0,0,521494,194
+boring-node-queue,100,1,100,1,overloaded,backlog 598 at the end of the step,256,false,0,0,5032719,1598
+boring-node-queue,100,1,1000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,100,1,10000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,100,1,50000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,100,4,1,1,ok,,256,false,0,0,56445,13
+boring-node-queue,100,4,10,1,ok,,256,false,0,0,499057,148
+boring-node-queue,100,4,100,1,ok,,256,false,0,0,4950386,1697
+boring-node-queue,100,4,1000,1,overloaded,backlog 42743 at the end of the step,256,false,0,0,58752389,16085
+boring-node-queue,100,4,10000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,100,4,50000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,500,1,1,1,ok,,256,false,0,0,58079,15
+boring-node-queue,500,1,10,1,ok,,256,false,0,0,559886,189
+boring-node-queue,500,1,100,1,overloaded,backlog 568 at the end of the step,256,false,0,0,5015706,1859
+boring-node-queue,500,1,1000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,500,1,10000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,500,1,50000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,500,4,1,1,ok,,256,false,0,0,56621,19
+boring-node-queue,500,4,10,1,ok,,256,false,0,0,560266,233
+boring-node-queue,500,4,100,1,ok,,256,false,0,0,5661906,1893
+boring-node-queue,500,4,1000,1,overloaded,backlog 42718 at the end of the step,256,false,0,0,56063719,19451
+boring-node-queue,500,4,10000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,500,4,50000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,1000,1,1,1,ok,,256,false,0,0,59302,18
+boring-node-queue,1000,1,10,1,ok,,256,false,0,0,571017,149
+boring-node-queue,1000,1,100,1,overloaded,backlog 627 at the end of the step,256,false,0,0,5872812,1469
+boring-node-queue,1000,1,1000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,1000,1,10000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,1000,1,50000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,1000,4,1,1,ok,,256,false,0,0,50184,19
+boring-node-queue,1000,4,10,1,ok,,256,false,0,0,593098,210
+boring-node-queue,1000,4,100,1,ok,,256,false,0,0,5540435,1301
+boring-node-queue,1000,4,1000,1,overloaded,backlog 42908 at the end of the step,256,false,0,0,54683657,19004
+boring-node-queue,1000,4,10000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,1000,4,50000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,10000,1,1,1,ok,,256,false,0,0,51142,17
+boring-node-queue,10000,1,10,1,ok,,256,false,0,0,489626,229
+boring-node-queue,10000,1,100,1,overloaded,backlog 622 at the end of the step,256,false,0,0,5770543,2271
+boring-node-queue,10000,1,1000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,10000,1,10000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,10000,1,50000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,10000,4,1,1,ok,,256,false,0,0,56925,14
+boring-node-queue,10000,4,10,1,ok,,256,false,0,0,577879,234
+boring-node-queue,10000,4,100,1,ok,,256,false,0,0,5294370,2145
+boring-node-queue,10000,4,1000,1,overloaded,backlog 43012 at the end of the step,256,false,0,0,56753009,20985
+boring-node-queue,10000,4,10000,1,skipped,a lower rate overloaded,256,false,,,,
+boring-node-queue,10000,4,50000,1,skipped,a lower rate overloaded,256,false,,,,
