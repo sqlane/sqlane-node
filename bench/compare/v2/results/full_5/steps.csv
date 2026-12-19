@@ -1,0 +1,561 @@
+lib,lanes,workers,rate,run,status,note,slots_per_worker,lane_limit,lost,undrained,duplicated,table_bytes,dead_rows,target,enqueued,processed,errors,drain_ms,drained,producers_done,halted,end_backlog,connections,setup_ms,analyzed_at_ms,kernel_counted
+sqlane,10,1,0,1,ok,idle: no job sent,40,true,0,,0,319488,0,0,0,0,0,0,true,true,,0,4,1598,,true
+sqlane,10,1,1,1,ok,,40,true,0,,0,540672,17,60,60,60,0,0,true,true,,0,5,1598,10003,true
+sqlane,10,1,10,1,ok,,40,true,0,,0,1662976,261,600,600,600,0,101,true,true,,0,7,1598,10004,true
+sqlane,10,1,100,1,ok,,40,true,0,,0,12623872,3429,6000,6000,6000,0,100,true,true,,1,9,1598,10002,true
+sqlane,10,1,1000,1,ok,,40,true,0,,0,127827968,41830,60000,60000,60000,0,100,true,true,,10,11,1598,10007,true
+sqlane,10,1,10000,1,overloaded,"227,483 jobs left 60 s after the step",40,true,,227483,0,1319649280,131680,600000,594361,366878,0,60097,false,true,,436179,88,1598,10011,true
+sqlane,10,1,50000,1,skipped,a lower rate overloaded,40,true,,,,,,,,,,,,,,,,,,
+sqlane,10,4,0,1,ok,idle: no job sent,40,true,0,,0,319488,0,0,0,0,0,0,true,true,,0,13,1825,,true
+sqlane,10,4,1,1,ok,,40,true,0,,0,540672,18,60,60,60,0,0,true,true,,0,14,1825,10007,true
+sqlane,10,4,10,1,ok,,40,true,0,,0,1662976,300,600,600,600,0,100,true,true,,0,14,1825,10003,true
+sqlane,10,4,100,1,ok,,40,true,0,,0,12681216,3649,6000,6000,6000,0,101,true,true,,0,16,1825,10004,true
+sqlane,10,4,1000,1,ok,,40,true,0,,0,125919232,44133,60000,60000,60000,0,100,true,true,,0,19,1825,10003,true
+sqlane,10,4,10000,1,overloaded,"backlog 229,433 at the step's end: over 5 s of the rate",40,true,0,,0,1458077696,628559,600000,595458,595458,0,30623,true,true,,229433,97,1825,10015,true
+sqlane,10,4,50000,1,skipped,a lower rate overloaded,40,true,,,,,,,,,,,,,,,,,,
+sqlane,100,1,0,1,ok,idle: no job sent,200,true,0,,0,319488,0,0,0,0,0,0,true,true,,0,4,1671,,true
+sqlane,100,1,1,1,ok,,200,true,0,,0,540672,20,60,60,60,0,0,true,true,,0,5,1671,10007,true
+sqlane,100,1,10,1,ok,,200,true,0,,0,1654784,272,600,600,600,0,202,true,true,,0,5,1671,10003,true
+sqlane,100,1,100,1,ok,,200,true,0,,0,12681216,3711,6000,6000,6000,0,100,true,true,,1,9,1671,10003,true
+sqlane,100,1,1000,1,ok,,200,true,0,,0,125616128,42694,60000,60000,60000,0,100,true,true,,0,10,1671,10006,true
+sqlane,100,1,10000,1,overloaded,"backlog 207,174 at the step's end: over 5 s of the rate",200,true,0,,0,1437229056,551414,600000,593312,593312,0,21873,true,true,,207174,88,1671,10009,true
+sqlane,100,1,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sqlane,100,4,0,1,ok,idle: no job sent,200,true,0,,0,319488,0,0,0,0,0,0,true,true,,0,13,1870,,true
+sqlane,100,4,1,1,ok,,200,true,0,,0,540672,18,60,60,60,0,0,true,true,,0,14,1870,10004,true
+sqlane,100,4,10,1,ok,,200,true,0,,0,1630208,300,600,600,600,0,100,true,true,,0,14,1870,10006,true
+sqlane,100,4,100,1,ok,,200,true,0,,0,12558336,3693,6000,6000,6000,0,200,true,true,,0,16,1870,10007,true
+sqlane,100,4,1000,1,ok,,200,true,0,,0,125566976,44212,60000,60000,60000,0,100,true,true,,9,20,1870,10006,true
+sqlane,100,4,10000,1,ok,,200,true,0,,0,1553113088,1225279,600000,599976,599976,0,402,true,true,,5704,97,1870,10009,true
+sqlane,100,4,50000,1,overloaded,"backlog 484,090 at the step's end: over 5 s of the rate",200,true,0,,0,3897843712,2370390,3000000,1050054,1050054,0,48191,true,true,,484090,97,1870,10013,true
+sqlane,500,1,0,1,ok,idle: no job sent,200,true,0,,0,319488,0,0,0,0,0,0,true,true,,0,4,1115,,true
+sqlane,500,1,1,1,ok,,200,true,0,,0,540672,17,60,60,60,0,0,true,true,,0,5,1115,10005,true
+sqlane,500,1,10,1,ok,,200,true,0,,0,1662976,267,600,600,600,0,100,true,true,,0,5,1115,10004,true
+sqlane,500,1,100,1,ok,,200,true,0,,0,12099584,3660,6000,6000,6000,0,100,true,true,,0,8,1115,10006,true
+sqlane,500,1,1000,1,ok,,200,true,0,,0,121839616,43816,60000,59998,59998,0,100,true,true,,0,10,1115,10005,true
+sqlane,500,1,10000,1,overloaded,"backlog 237,484 at the step's end: over 5 s of the rate",200,true,0,,0,1417912320,602837,600000,595825,595825,0,31205,true,true,,237484,88,1115,10011,true
+sqlane,500,1,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sqlane,500,4,0,1,ok,idle: no job sent,200,true,0,,0,319488,0,0,0,0,0,0,true,true,,0,13,1870,,true
+sqlane,500,4,1,1,ok,,200,true,0,,0,540672,20,60,60,60,0,0,true,true,,0,14,1870,10008,true
+sqlane,500,4,10,1,ok,,200,true,0,,0,1646592,283,600,600,600,0,200,true,true,,0,14,1870,10008,true
+sqlane,500,4,100,1,ok,,200,true,0,,0,12500992,3909,6000,6000,6000,0,100,true,true,,0,30,1870,10007,true
+sqlane,500,4,1000,1,ok,,200,true,0,,0,122863616,44024,60000,59992,59992,0,100,true,true,,10,30,1870,10004,true
+sqlane,500,4,10000,1,ok,,200,true,0,,0,1533919232,1237754,600000,599888,599888,0,402,true,true,,102,97,1870,10011,true
+sqlane,500,4,50000,1,overloaded,"backlog 567,236 at the step's end: over 5 s of the rate",200,true,0,,0,4011253760,2527656,3000000,1114457,1114457,0,53714,true,true,,567236,97,1870,10015,true
+sqlane,1000,1,0,1,ok,idle: no job sent,200,true,0,,0,319488,0,0,0,0,0,0,true,true,,0,4,1099,,true
+sqlane,1000,1,1,1,ok,,200,true,0,,0,540672,20,60,60,60,0,0,true,true,,0,5,1099,10007,true
+sqlane,1000,1,10,1,ok,,200,true,0,,0,1646592,270,600,600,600,0,202,true,true,,0,5,1099,10007,true
+sqlane,1000,1,100,1,ok,,200,true,0,,0,12320768,3452,6000,6000,6000,0,100,true,true,,0,8,1099,10006,true
+sqlane,1000,1,1000,1,ok,,200,true,0,,0,121249792,43085,60000,60000,60000,0,100,true,true,,0,11,1099,10002,true
+sqlane,1000,1,10000,1,overloaded,"backlog 231,097 at the step's end: over 5 s of the rate",200,true,0,,0,1405370368,593356,600000,600000,600000,0,28195,true,true,,231097,88,1099,10008,true
+sqlane,1000,1,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sqlane,1000,4,0,1,ok,idle: no job sent,200,true,0,,0,319488,0,0,0,0,0,0,true,true,,0,13,1826,,true
+sqlane,1000,4,1,1,ok,,200,true,0,,0,540672,18,60,60,60,0,0,true,true,,0,14,1826,10006,true
+sqlane,1000,4,10,1,ok,,200,true,0,,0,1638400,283,600,600,600,0,200,true,true,,0,15,1826,10007,true
+sqlane,1000,4,100,1,ok,,200,true,0,,0,12500992,3666,6000,6000,6000,0,100,true,true,,0,17,1826,10005,true
+sqlane,1000,4,1000,1,ok,,200,true,0,,0,123117568,43521,60000,60000,60000,0,99,true,true,,0,18,1826,10005,true
+sqlane,1000,4,10000,1,ok,,200,true,0,,0,1485791232,1200489,600000,578830,578830,0,402,true,true,,334,97,1826,10009,true
+sqlane,1000,4,50000,1,overloaded,"backlog 577,545 at the step's end: over 5 s of the rate",200,true,0,,0,4122828800,2627392,3000000,1188421,1188421,0,46385,true,true,,577545,97,1826,10013,true
+sqlane,10000,1,0,1,ok,idle: no job sent,200,true,0,,0,319488,0,0,0,0,0,0,true,true,,0,4,1586,,true
+sqlane,10000,1,1,1,ok,,200,true,0,,0,540672,18,60,60,60,0,0,true,true,,0,5,1586,10004,true
+sqlane,10000,1,10,1,ok,,200,true,0,,0,1654784,276,600,600,600,0,202,true,true,,0,5,1586,10007,true
+sqlane,10000,1,100,1,ok,,200,true,0,,0,12591104,3561,6000,6000,6000,0,202,true,true,,1,7,1586,10003,true
+sqlane,10000,1,1000,1,ok,,200,true,0,,0,123453440,42587,60000,60000,60000,0,200,true,true,,0,10,1586,10006,true
+sqlane,10000,1,10000,1,overloaded,"8,510 jobs left 60 s after the step",200,true,,8510,0,1336008704,198518,600000,597333,588823,0,60098,false,true,,340135,88,1586,10010,true
+sqlane,10000,1,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sqlane,10000,4,0,1,ok,idle: no job sent,200,true,0,,0,319488,0,0,0,0,0,0,true,true,,0,13,2322,,true
+sqlane,10000,4,1,1,ok,,200,true,0,,0,540672,22,60,60,60,0,0,true,true,,0,14,2322,10007,true
+sqlane,10000,4,10,1,ok,,200,true,0,,0,1589248,291,600,600,600,0,101,true,true,,0,14,2322,10007,true
+sqlane,10000,4,100,1,ok,,200,true,0,,0,12271616,3850,6000,6000,6000,0,100,true,true,,0,19,2322,10006,true
+sqlane,10000,4,1000,1,ok,,200,true,0,,0,121593856,43320,60000,60000,60000,0,100,true,true,,0,19,2322,10006,true
+sqlane,10000,4,10000,1,saturated,"median p50 2,819 ms after the warm-up: over 1000 ms",200,true,0,,0,1400479744,272004,600000,580770,580770,0,502,true,true,,1545,97,2322,10013,true
+sqlane,10000,4,50000,1,overloaded,"65,259 jobs left 60 s after the step",200,true,,65259,0,3677691904,2289201,3000000,1074043,1008784,0,60036,false,true,,644955,97,2322,10014,true
+bullmq-redis,10,1,0,1,ok,idle: no job sent,40,true,0,,0,8192,0,0,0,0,0,0,true,true,,0,1,1576,,true
+bullmq-redis,10,1,1,1,ok,,40,true,0,,0,24576,0,60,60,60,0,0,true,true,,0,2,1576,10003,true
+bullmq-redis,10,1,10,1,ok,,40,true,0,,0,81920,0,600,600,600,0,202,true,true,,0,2,1576,10007,true
+bullmq-redis,10,1,100,1,ok,,40,true,0,,0,458752,0,6000,6000,6000,0,100,true,true,,0,4,1576,10007,true
+bullmq-redis,10,1,1000,1,ok,,40,true,0,,0,3964928,0,60000,60000,60000,0,100,true,true,,0,4,1576,10003,true
+bullmq-redis,10,1,10000,1,overloaded,"backlog 133,747 at the step's end: over 5 s of the rate",40,true,0,,0,47382528,0,600000,600000,600000,0,10335,true,true,,133747,21,1576,10008,true
+bullmq-redis,10,1,50000,1,skipped,a lower rate overloaded,40,true,,,,,,,,,,,,,,,,,,
+bullmq-redis,10,4,0,1,ok,idle: no job sent,40,true,0,,0,8192,0,0,0,0,0,0,true,true,,0,1,2308,,true
+bullmq-redis,10,4,1,1,ok,,40,true,0,,0,24576,0,60,60,60,0,0,true,true,,0,2,2308,10008,true
+bullmq-redis,10,4,10,1,ok,,40,true,0,,0,81920,0,600,600,600,0,200,true,true,,0,2,2308,10007,true
+bullmq-redis,10,4,100,1,ok,,40,true,0,,0,458752,0,6000,6000,6000,0,101,true,true,,0,3,2308,10005,true
+bullmq-redis,10,4,1000,1,ok,,40,true,0,,0,3964928,0,60000,60000,60000,0,101,true,true,,0,4,2308,10007,true
+bullmq-redis,10,4,10000,1,saturated,"median p50 1,277 ms after the warm-up: over 1000 ms",40,true,0,,0,47398912,0,600000,600000,600000,0,3414,true,true,,23702,29,2308,10008,true
+bullmq-redis,10,4,50000,1,overloaded,"backlog 565,738 at the step's end: over 5 s of the rate",40,true,0,,0,106389504,0,3000000,815308,815308,0,35618,true,true,,565738,29,2308,10009,true
+bullmq-redis,100,1,0,1,ok,idle: no job sent,400,true,0,,0,8192,0,0,0,0,0,0,true,true,,0,1,1610,,true
+bullmq-redis,100,1,1,1,ok,,400,true,0,,0,24576,0,60,60,60,0,0,true,true,,0,2,1610,10007,true
+bullmq-redis,100,1,10,1,ok,,400,true,0,,0,81920,0,600,600,600,0,201,true,true,,0,2,1610,10004,true
+bullmq-redis,100,1,100,1,ok,,400,true,0,,0,450560,0,6000,6000,6000,0,100,true,true,,0,3,1610,10006,true
+bullmq-redis,100,1,1000,1,ok,,400,true,0,,0,3964928,0,60000,60000,60000,0,100,true,true,,0,4,1610,10005,true
+bullmq-redis,100,1,10000,1,overloaded,"backlog 71,650 at the step's end: over 5 s of the rate",400,true,0,,0,47382528,0,600000,599998,599998,0,4616,true,true,,71650,25,1610,10008,true
+bullmq-redis,100,1,50000,1,skipped,a lower rate overloaded,400,true,,,,,,,,,,,,,,,,,,
+bullmq-redis,100,4,0,1,ok,idle: no job sent,400,true,0,,0,8192,0,0,0,0,0,0,true,true,,0,1,2368,,true
+bullmq-redis,100,4,1,1,ok,,400,true,0,,0,24576,0,60,60,60,0,0,true,true,,0,2,2368,10007,true
+bullmq-redis,100,4,10,1,ok,,400,true,0,,0,81920,0,600,600,600,0,101,true,true,,0,2,2368,10007,true
+bullmq-redis,100,4,100,1,ok,,400,true,0,,0,450560,0,6000,6000,6000,0,100,true,true,,1,4,2368,10004,true
+bullmq-redis,100,4,1000,1,ok,,400,true,0,,0,3964928,0,60000,60000,60000,0,100,true,true,,0,5,2368,10007,true
+bullmq-redis,100,4,10000,1,ok,,400,true,0,,0,47390720,0,600000,600000,600000,0,601,true,true,,3435,30,2368,10006,true
+bullmq-redis,100,4,50000,1,producer-bound,enqueued 25% of the target,400,true,0,,0,101474304,0,3000000,749123,749123,0,10481,true,true,,166364,30,2368,10009,true
+bullmq-redis,500,1,0,1,ok,idle: no job sent,2000,true,0,,0,8192,0,0,0,0,0,0,true,true,,0,1,2104,,true
+bullmq-redis,500,1,1,1,ok,,2000,true,0,,0,24576,0,60,60,60,0,0,true,true,,0,2,2104,10006,true
+bullmq-redis,500,1,10,1,ok,,2000,true,0,,0,81920,0,600,600,600,0,201,true,true,,0,2,2104,10007,true
+bullmq-redis,500,1,100,1,ok,,2000,true,0,,0,450560,0,6000,6000,6000,0,100,true,true,,0,4,2104,10003,true
+bullmq-redis,500,1,1000,1,ok,,2000,true,0,,0,3973120,0,60000,60000,60000,0,100,true,true,,0,5,2104,10005,true
+bullmq-redis,500,1,10000,1,saturated,"median p50 1,007 ms after the warm-up: over 1000 ms",2000,true,0,,0,47390720,0,600000,600000,600000,0,904,true,true,,8671,17,2104,10008,true
+bullmq-redis,500,1,50000,1,producer-bound,enqueued 21% of the target,2000,true,0,,0,92463104,0,3000000,624156,624156,0,1807,true,true,,18285,17,2104,10008,true
+bullmq-redis,500,4,0,1,ok,idle: no job sent,2000,true,0,,0,8192,0,0,0,0,0,1,true,true,,0,1,3860,,true
+bullmq-redis,500,4,1,1,ok,,2000,true,0,,0,24576,0,60,60,60,0,0,true,true,,0,2,3860,10008,true
+bullmq-redis,500,4,10,1,ok,,2000,true,0,,0,81920,0,600,600,600,0,200,true,true,,0,2,3860,10007,true
+bullmq-redis,500,4,100,1,ok,,2000,true,0,,0,450560,0,6000,6000,6000,0,101,true,true,,0,3,3860,10008,true
+bullmq-redis,500,4,1000,1,ok,,2000,true,0,,0,3973120,0,60000,59998,59998,0,101,true,true,,0,5,3860,10007,true
+bullmq-redis,500,4,10000,1,producer-bound,enqueued 79% of the target,2000,true,0,,0,38125568,0,600000,472623,472623,0,601,true,true,,1800,19,3860,10009,true
+bullmq-redis,500,4,50000,1,producer-bound,enqueued 16% of the target,2000,true,0,,0,71770112,0,3000000,465149,465149,0,702,true,true,,2386,19,3860,10009,true
+bullmq-redis,1000,1,0,1,ok,idle: no job sent,4000,true,0,,0,8192,0,0,0,0,0,0,true,true,,0,1,3093,,true
+bullmq-redis,1000,1,1,1,ok,,4000,true,0,,0,24576,0,60,60,60,0,0,true,true,,0,2,3093,10006,true
+bullmq-redis,1000,1,10,1,ok,,4000,true,0,,0,81920,0,600,600,600,0,201,true,true,,0,2,3093,10005,true
+bullmq-redis,1000,1,100,1,ok,,4000,true,0,,0,466944,0,6000,6000,6000,0,100,true,true,,0,5,3093,10004,true
+bullmq-redis,1000,1,1000,1,ok,,4000,true,0,,0,3981312,0,60000,60000,60000,0,100,true,true,,0,5,3093,10007,true
+bullmq-redis,1000,1,10000,1,producer-bound,enqueued 91% of the target,4000,true,0,,0,43409408,0,600000,545886,545886,0,1004,true,true,,3655,16,3093,10008,true
+bullmq-redis,1000,1,50000,1,producer-bound,enqueued 18% of the target,4000,true,0,,0,82747392,0,3000000,544446,544446,0,703,true,true,,2647,16,3093,10008,true
+bullmq-redis,1000,4,0,1,ok,idle: no job sent,4000,true,0,,0,8192,0,0,0,0,0,0,true,true,,0,1,5880,,true
+bullmq-redis,1000,4,1,1,ok,,4000,true,0,,0,24576,0,60,60,60,0,0,true,true,,0,2,5880,10008,true
+bullmq-redis,1000,4,10,1,ok,,4000,true,0,,0,81920,0,600,600,600,0,99,true,true,,0,2,5880,10007,true
+bullmq-redis,1000,4,100,1,ok,,4000,true,0,,0,450560,0,6000,6000,6000,0,100,true,true,,0,3,5880,10006,true
+bullmq-redis,1000,4,1000,1,ok,,4000,true,0,,0,3973120,0,60000,60000,60000,0,200,true,true,,6,4,5880,10006,true
+bullmq-redis,1000,4,10000,1,producer-bound,enqueued 58% of the target,4000,true,0,,0,29212672,0,600000,349560,349560,0,802,true,true,,2303,20,5880,10009,true
+bullmq-redis,1000,4,50000,1,producer-bound,enqueued 12% of the target,4000,true,0,,0,55336960,0,3000000,360988,360988,0,904,true,true,,2618,20,5880,10006,true
+bullmq-redis,10000,1,0,1,ok,idle: no job sent,40000,true,0,,0,8192,0,0,0,0,0,0,true,true,,0,1,28641,,true
+bullmq-redis,10000,1,1,1,ok,,40000,true,0,,0,24576,0,60,60,60,0,0,true,true,,0,2,28641,10007,true
+bullmq-redis,10000,1,10,1,ok,,40000,true,0,,0,81920,0,600,600,600,0,201,true,true,,0,2,28641,10005,true
+bullmq-redis,10000,1,100,1,ok,,40000,true,0,,0,466944,0,6000,6000,6000,0,301,true,true,,1,11,28641,10003,true
+bullmq-redis,10000,1,1000,1,ok,,40000,true,0,,0,3973120,0,60000,60000,60000,0,201,true,true,,0,11,28641,10007,true
+bullmq-redis,10000,1,10000,1,failed,"connections: needs 266 of PostgreSQL's 4000, 60000 of Redis's 50000 with 4 producers",40000,true,,,,,,,,,,,,,,,,,,
+bullmq-redis,10000,1,50000,1,failed,"connections: needs 266 of PostgreSQL's 4000, 60000 of Redis's 50000 with 4 producers",40000,true,,,,,,,,,,,,,,,,,,
+bullmq-redis,10000,4,0,1,failed,"connections: needs 74 of PostgreSQL's 4000, 90000 of Redis's 50000",40000,true,,,,,,,,,,,,,,,,,,
+bullmq-redis,10000,4,1,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-redis,10000,4,10,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-redis,10000,4,100,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-redis,10000,4,1000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-redis,10000,4,10000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-redis,10000,4,50000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,10,1,0,1,ok,idle: no job sent,40,true,0,,0,434176,20,0,0,0,0,0,true,true,,0,41,1599,,true
+bullmq-pg,10,1,1,1,ok,,40,true,0,,0,860160,59,60,60,60,0,0,true,true,,0,52,1599,10010,true
+bullmq-pg,10,1,10,1,ok,,40,true,0,,0,2605056,326,600,600,600,0,100,true,true,,0,52,1599,10005,true
+bullmq-pg,10,1,100,1,ok,,40,true,0,,0,22757376,11661,6000,6000,6000,0,300,true,true,,1,230,1599,10016,true
+bullmq-pg,10,1,1000,1,producer-bound,enqueued 29% of the target,40,true,0,,0,63365120,44064,60000,17354,17354,0,802,true,true,,0,236,1599,10016,true
+bullmq-pg,10,1,10000,1,producer-bound,enqueued 9% of the target,40,true,0,,0,250077184,173594,600000,55705,55705,0,1807,true,true,,32,421,1599,10024,true
+bullmq-pg,10,1,50000,1,producer-bound,enqueued 5% of the target,40,true,0,,0,700555264,467668,3000000,139941,139941,0,16857,true,true,,36265,421,1599,10025,true
+bullmq-pg,10,4,0,1,ok,idle: no job sent,40,true,0,,0,434176,20,0,0,0,0,0,true,true,,0,131,2399,,true
+bullmq-pg,10,4,1,1,ok,,40,true,0,,0,745472,60,60,60,60,0,0,true,true,,0,157,2399,10013,true
+bullmq-pg,10,4,10,1,ok,,40,true,0,,0,2514944,354,600,600,600,0,100,true,true,,0,165,2399,10014,true
+bullmq-pg,10,4,100,1,ok,,40,true,0,,0,17530880,12856,6000,6000,6000,0,100,true,true,,1,177,2399,10013,true
+bullmq-pg,10,4,1000,1,producer-bound,enqueued 9% of the target,40,true,0,,0,32833536,12638,60000,5568,5568,0,4819,true,true,,0,344,2399,10021,true
+bullmq-pg,10,4,10000,1,producer-bound,enqueued 4% of the target,40,true,0,,0,113115136,83955,600000,23723,23723,0,5322,true,true,,0,585,2399,10031,true
+bullmq-pg,10,4,50000,1,producer-bound,enqueued 2% of the target,40,true,0,,0,281198592,208484,3000000,52301,52301,0,2310,true,true,,0,595,2399,10048,true
+bullmq-pg,100,1,0,1,ok,idle: no job sent,400,true,0,,0,712704,100,0,0,0,0,0,true,true,,0,401,1677,,true
+bullmq-pg,100,1,1,1,ok,,400,true,0,,0,966656,119,60,60,60,0,0,true,true,,0,460,1677,10030,true
+bullmq-pg,100,1,10,1,ok,,400,true,0,,0,4784128,353,600,600,600,0,101,true,true,,0,502,1677,10023,true
+bullmq-pg,100,1,100,1,failed,postgres out of memory (710 connections),400,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,100,1,1000,1,skipped,the stage failed,400,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,100,1,10000,1,skipped,the stage failed,400,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,100,1,50000,1,skipped,the stage failed,400,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,100,4,0,1,ok,idle: no job sent,400,true,0,,0,7364608,107,0,0,0,0,1,true,true,,0,1302,2641,,true
+bullmq-pg,100,4,1,1,ok,,400,true,0,,0,7626752,155,60,60,60,0,0,true,true,,0,1361,2641,10090,true
+bullmq-pg,100,4,10,1,failed,postgres out of memory (1427 connections),400,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,100,4,100,1,skipped,the stage failed,400,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,100,4,1000,1,skipped,the stage failed,400,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,100,4,10000,1,failed,connections: needs 4714 of PostgreSQL's 4000 with 4 producers,400,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,100,4,50000,1,failed,connections: needs 4714 of PostgreSQL's 4000 with 4 producers,400,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,500,1,0,1,failed,postgres out of memory (1703 connections),2000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,500,1,1,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,500,1,10,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,500,1,100,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,500,1,1000,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,500,1,10000,1,failed,connections: needs 5314 of PostgreSQL's 4000 with 4 producers,2000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,500,1,50000,1,failed,connections: needs 5314 of PostgreSQL's 4000 with 4 producers,2000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,500,4,0,1,failed,connections: needs 12586 of PostgreSQL's 4000,2000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,500,4,1,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,500,4,10,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,500,4,100,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,500,4,1000,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,500,4,10000,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,500,4,50000,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,1000,1,0,1,failed,connections: needs 6586 of PostgreSQL's 4000,4000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,1000,1,1,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,1000,1,10,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,1000,1,100,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,1000,1,1000,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,1000,1,10000,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,1000,1,50000,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,1000,4,0,1,failed,connections: needs 24586 of PostgreSQL's 4000,4000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,1000,4,1,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,1000,4,10,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,1000,4,100,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,1000,4,1000,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,1000,4,10000,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,1000,4,50000,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,10000,1,0,1,failed,connections: needs 60586 of PostgreSQL's 4000,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,10000,1,1,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,10000,1,10,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,10000,1,100,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,10000,1,1000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,10000,1,10000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,10000,1,50000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,10000,4,0,1,failed,connections: needs 240586 of PostgreSQL's 4000,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,10000,4,1,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,10000,4,10,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,10000,4,100,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,10000,4,1000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,10000,4,10000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+bullmq-pg,10000,4,50000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+pg-boss,10,1,0,1,ok,idle: no job sent,40,true,0,,0,393216,17,0,0,0,0,0,true,true,,0,13,1618,,true
+pg-boss,10,1,1,1,ok,,40,true,0,,0,737280,64,60,60,60,0,0,true,true,,0,14,1618,10007,true
+pg-boss,10,1,10,1,ok,,40,true,0,,0,2572288,323,600,600,600,0,101,true,true,,0,14,1618,10008,true
+pg-boss,10,1,100,1,ok,,40,true,0,,0,19537920,3388,6000,6000,6000,0,100,true,true,,0,18,1618,10005,true
+pg-boss,10,1,1000,1,ok,,40,true,0,,0,167608320,42396,60000,60000,60000,0,301,true,true,,2,19,1618,10007,true
+pg-boss,10,1,10000,1,overloaded,"293,697 jobs left 60 s after the step",40,true,,293697,0,1656750080,531078,600000,589832,296135,0,60095,false,true,,461363,100,1618,10008,true
+pg-boss,10,1,50000,1,skipped,a lower rate overloaded,40,true,,,,,,,,,,,,,,,,,,
+pg-boss,10,4,0,1,ok,idle: no job sent,40,true,0,,0,434176,28,0,0,0,0,0,true,true,,0,40,3120,,true
+pg-boss,10,4,1,1,ok,,40,true,0,,0,737280,75,60,60,60,0,0,true,true,,0,41,3120,10008,true
+pg-boss,10,4,10,1,ok,,40,true,0,,0,2523136,382,600,600,600,0,101,true,true,,0,44,3120,10008,true
+pg-boss,10,4,100,1,ok,,40,true,0,,0,15147008,3947,6000,6000,6000,0,100,true,true,,0,107,3120,10011,true
+pg-boss,10,4,1000,1,ok,,40,true,0,,0,166092800,47056,60000,60000,60000,0,100,true,true,,11,107,3120,10012,true
+pg-boss,10,4,10000,1,overloaded,"173,066 jobs left 60 s after the step",40,true,,173066,0,1880129536,730888,600000,532976,359910,0,60031,false,true,,360219,175,3120,10015,true
+pg-boss,10,4,50000,1,skipped,a lower rate overloaded,40,true,,,,,,,,,,,,,,,,,,
+pg-boss,100,1,0,1,ok,idle: no job sent,200,true,0,,0,393216,29,0,0,0,0,0,true,true,,0,13,2528,,true
+pg-boss,100,1,1,1,ok,,200,true,0,,0,729088,65,60,60,60,0,0,true,true,,0,14,2528,10008,true
+pg-boss,100,1,10,1,ok,,200,true,0,,0,2498560,367,600,600,600,0,100,true,true,,0,14,2528,10008,true
+pg-boss,100,1,100,1,ok,,200,true,0,,0,19365888,3796,6000,6000,6000,0,100,true,true,,1,17,2528,10005,true
+pg-boss,100,1,1000,1,ok,,200,true,0,,0,161873920,45759,60000,60000,60000,0,101,true,true,,4,20,2528,10004,true
+pg-boss,100,1,10000,1,overloaded,"backlog 185,987 at the step's end: over 5 s of the rate",200,true,0,,0,2811117568,1341333,600000,598066,598066,0,18364,true,true,,185987,100,2528,10012,true
+pg-boss,100,1,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+pg-boss,100,4,0,1,ok,idle: no job sent,200,true,0,,0,425984,29,0,0,0,0,0,true,true,,0,41,2911,,true
+pg-boss,100,4,1,1,ok,,200,true,0,,0,729088,75,60,60,60,0,0,true,true,,0,42,2911,10007,true
+pg-boss,100,4,10,1,ok,,200,true,0,,0,2547712,369,600,600,600,0,101,true,true,,0,43,2911,10008,true
+pg-boss,100,4,100,1,ok,,200,true,0,,0,15089664,3869,6000,6000,6000,0,100,true,true,,2,49,2911,10008,true
+pg-boss,100,4,1000,1,ok,,200,true,0,,0,161095680,44833,60000,60000,60000,0,100,true,true,,10,51,2911,10010,true
+pg-boss,100,4,10000,1,overloaded,"backlog 73,913 at the step's end: over 5 s of the rate",200,true,0,,0,2674745344,1258051,600000,544530,544530,0,7325,true,true,,73913,131,2911,10009,true
+pg-boss,100,4,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+pg-boss,500,1,0,1,ok,idle: no job sent,200,true,0,,0,393216,17,0,0,0,0,0,true,true,,0,13,2629,,true
+pg-boss,500,1,1,1,ok,,200,true,0,,0,729088,65,60,60,60,0,0,true,true,,0,14,2629,10008,true
+pg-boss,500,1,10,1,ok,,200,true,0,,0,2482176,377,600,600,600,0,100,true,true,,0,14,2629,10008,true
+pg-boss,500,1,100,1,ok,,200,true,0,,0,18776064,3877,6000,6000,6000,0,101,true,true,,1,17,2629,10007,true
+pg-boss,500,1,1000,1,ok,,200,true,0,,0,161521664,45118,60000,60000,60000,0,200,true,true,,10,20,2629,10006,true
+pg-boss,500,1,10000,1,overloaded,"backlog 147,218 at the step's end: over 5 s of the rate",200,true,0,,0,2677219328,1229710,600000,591851,591851,0,16354,true,true,,147218,100,2629,10009,true
+pg-boss,500,1,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+pg-boss,500,4,0,1,ok,idle: no job sent,200,true,0,,0,425984,27,0,0,0,0,0,true,true,,0,39,2670,,true
+pg-boss,500,4,1,1,ok,,200,true,0,,0,729088,73,60,60,60,0,0,true,true,,0,41,2670,10003,true
+pg-boss,500,4,10,1,ok,,200,true,0,,0,2588672,366,600,600,600,0,100,true,true,,0,41,2670,10009,true
+pg-boss,500,4,100,1,ok,,200,true,0,,0,14573568,3728,6000,6000,6000,0,100,true,true,,1,47,2670,10009,true
+pg-boss,500,4,1000,1,ok,,200,true,0,,0,167247872,44628,60000,60000,60000,0,300,true,true,,0,51,2670,10008,true
+pg-boss,500,4,10000,1,producer-bound,enqueued 89% of the target,200,true,0,,0,2467774464,1110384,600000,536657,536657,0,1303,true,true,,8986,130,2670,10013,true
+pg-boss,500,4,50000,1,overloaded,"backlog 307,900 at the step's end: over 5 s of the rate",200,true,0,,0,4803665920,2096002,3000000,547542,547542,0,44846,true,true,,307900,130,2670,10013,true
+pg-boss,1000,1,0,1,ok,idle: no job sent,200,true,0,,0,393216,28,0,0,0,0,0,true,true,,0,12,1584,,true
+pg-boss,1000,1,1,1,ok,,200,true,0,,0,737280,64,60,60,60,0,0,true,true,,0,13,1584,10003,true
+pg-boss,1000,1,10,1,ok,,200,true,0,,0,2621440,356,600,600,600,0,200,true,true,,0,19,1584,10003,true
+pg-boss,1000,1,100,1,ok,,200,true,0,,0,19726336,3673,6000,6000,6000,0,100,true,true,,0,34,1584,10008,true
+pg-boss,1000,1,1000,1,ok,,200,true,0,,0,164577280,43799,60000,60000,60000,0,100,true,true,,11,34,1584,10007,true
+pg-boss,1000,1,10000,1,overloaded,"backlog 157,250 at the step's end: over 5 s of the rate",200,true,0,,0,2702163968,1232762,600000,599012,599012,0,13646,true,true,,157250,101,1584,10012,true
+pg-boss,1000,1,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+pg-boss,1000,4,0,1,ok,idle: no job sent,200,true,0,,0,425984,28,0,0,0,0,0,true,true,,0,43,2305,,true
+pg-boss,1000,4,1,1,ok,,200,true,0,,0,737280,70,60,60,60,0,0,true,true,,0,44,2305,10008,true
+pg-boss,1000,4,10,1,ok,,200,true,0,,0,2621440,345,600,600,600,0,200,true,true,,0,52,2305,10007,true
+pg-boss,1000,4,100,1,ok,,200,true,0,,0,15032320,3632,6000,6000,6000,0,100,true,true,,1,53,2305,10011,true
+pg-boss,1000,4,1000,1,ok,,200,true,0,,0,165683200,43214,60000,60000,60000,0,101,true,true,,11,54,2305,10006,true
+pg-boss,1000,4,10000,1,producer-bound,enqueued 92% of the target,200,true,0,,0,2514493440,1138885,600000,550656,550656,0,2612,true,true,,28544,132,2305,10014,true
+pg-boss,1000,4,50000,1,producer-bound,enqueued 16% of the target,200,true,0,,0,4547723264,1979649,3000000,477006,477006,0,26410,true,true,,226408,132,2305,10014,true
+pg-boss,10000,1,0,1,ok,idle: no job sent,200,true,0,,0,393216,17,0,0,0,0,0,true,true,,0,12,1604,,true
+pg-boss,10000,1,1,1,ok,,200,true,0,,0,737280,65,60,60,60,0,0,true,true,,0,13,1604,10006,true
+pg-boss,10000,1,10,1,ok,,200,true,0,,0,2637824,338,600,600,600,0,100,true,true,,0,13,1604,10007,true
+pg-boss,10000,1,100,1,ok,,200,true,0,,0,19693568,3553,6000,6000,6000,0,100,true,true,,0,15,1604,10007,true
+pg-boss,10000,1,1000,1,ok,,200,true,0,,0,166789120,43048,60000,60000,60000,0,201,true,true,,11,19,1604,10007,true
+pg-boss,10000,1,10000,1,overloaded,"backlog 147,483 at the step's end: over 5 s of the rate",200,true,0,,0,2684952576,1231472,600000,596080,596080,0,16154,true,true,,147483,100,1604,10012,true
+pg-boss,10000,1,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+pg-boss,10000,4,0,1,ok,idle: no job sent,200,true,0,,0,425984,28,0,0,0,0,0,true,true,,0,42,2879,,true
+pg-boss,10000,4,1,1,ok,,200,true,0,,0,729088,72,60,60,60,0,1,true,true,,0,43,2879,10009,true
+pg-boss,10000,4,10,1,ok,,200,true,0,,0,2621440,370,600,600,600,0,100,true,true,,0,50,2879,10009,true
+pg-boss,10000,4,100,1,ok,,200,true,0,,0,14852096,3879,6000,6000,6000,0,101,true,true,,1,50,2879,10010,true
+pg-boss,10000,4,1000,1,ok,,200,true,0,,0,168771584,44850,60000,60000,60000,0,301,true,true,,10,50,2879,10009,true
+pg-boss,10000,4,10000,1,producer-bound,enqueued 89% of the target,200,true,0,,0,2459123712,1102240,600000,534741,534741,0,1908,true,true,,20041,132,2879,10012,true
+pg-boss,10000,4,50000,1,overloaded,"backlog 367,403 at the step's end: over 5 s of the rate",200,true,0,,0,5233098752,2250536,3000000,649158,649158,0,54052,true,true,,367403,132,2879,10009,true
+graphile-worker,10,1,0,1,ok,idle: no job sent,40,true,0,,0,163840,0,0,0,0,0,0,true,true,,0,51,1974,,true
+graphile-worker,10,1,1,1,ok,,40,true,0,,0,237568,20,60,60,60,0,0,true,true,,0,52,1974,10005,true
+graphile-worker,10,1,10,1,ok,,40,true,0,,0,434176,279,600,600,600,0,201,true,true,,0,68,1974,10009,true
+graphile-worker,10,1,100,1,ok,,40,true,0,,0,2662400,3741,6000,6000,6000,0,100,true,true,,0,68,1974,10007,true
+graphile-worker,10,1,1000,1,ok,,40,true,0,,0,56369152,44528,60000,60000,60000,0,1004,true,true,,173,152,1974,10009,true
+graphile-worker,10,1,10000,1,overloaded,"281,143 jobs left 60 s after the step",40,true,,281143,0,844185600,142334,600000,571959,290816,0,60008,false,true,,445402,214,1974,10016,true
+graphile-worker,10,1,50000,1,skipped,a lower rate overloaded,40,true,,,,,,,,,,,,,,,,,,
+graphile-worker,10,4,0,1,ok,idle: no job sent,40,true,0,,0,163840,0,0,0,0,0,1,true,true,,0,201,1869,,true
+graphile-worker,10,4,1,1,ok,,40,true,0,,0,237568,20,60,60,60,0,0,true,true,,0,202,1869,10014,true
+graphile-worker,10,4,10,1,ok,,40,true,0,,0,376832,271,600,600,600,0,100,true,true,,0,202,1869,10015,true
+graphile-worker,10,4,100,1,ok,,40,true,0,,0,2793472,3749,6000,6000,6000,0,101,true,true,,0,206,1869,10018,true
+graphile-worker,10,4,1000,1,saturated,"median p50 1,068 ms after the warm-up: over 1000 ms",40,true,0,,0,74883072,47770,60000,60000,60000,0,402,true,true,,115,452,1869,10026,true
+graphile-worker,10,4,10000,1,overloaded,"backlog 92,649 at the step's end: over 5 s of the rate",40,true,0,,0,342499328,53608,600000,221782,221782,0,45863,true,true,,92649,509,1869,10029,true
+graphile-worker,10,4,50000,1,skipped,a lower rate overloaded,40,true,,,,,,,,,,,,,,,,,,
+graphile-worker,100,1,0,1,ok,idle: no job sent,400,true,0,,0,163840,0,0,0,0,0,0,true,true,,0,501,1646,,true
+graphile-worker,100,1,1,1,ok,,400,true,0,,0,237568,19,60,60,60,0,0,true,true,,0,502,1646,10031,true
+graphile-worker,100,1,10,1,ok,,400,true,0,,0,393216,285,600,600,600,0,100,true,true,,0,506,1646,10036,true
+graphile-worker,100,1,100,1,ok,,400,true,0,,0,2637824,3594,6000,6000,6000,0,100,true,true,,0,509,1646,10037,true
+graphile-worker,100,1,1000,1,producer-bound,enqueued 86% of the target,400,true,0,,0,62865408,46684,60000,51389,51389,0,703,true,true,,4,1052,1646,10059,true
+graphile-worker,100,1,10000,1,producer-bound,enqueued 5% of the target,400,true,0,,0,82214912,31293,600000,27424,27424,0,4615,true,true,,70,1113,1646,10067,true
+graphile-worker,100,1,50000,1,producer-bound,enqueued 6% of the target,400,true,0,,0,283525120,274257,3000000,187309,187309,0,30815,true,true,,59734,1113,1646,10077,true
+graphile-worker,100,4,0,1,failed,postgres out of memory (1374 connections),400,true,,,,,,,,,,,,,,,,,,
+graphile-worker,100,4,1,1,skipped,the stage failed,400,true,,,,,,,,,,,,,,,,,,
+graphile-worker,100,4,10,1,skipped,the stage failed,400,true,,,,,,,,,,,,,,,,,,
+graphile-worker,100,4,100,1,skipped,the stage failed,400,true,,,,,,,,,,,,,,,,,,
+graphile-worker,100,4,1000,1,skipped,the stage failed,400,true,,,,,,,,,,,,,,,,,,
+graphile-worker,100,4,10000,1,skipped,the stage failed,400,true,,,,,,,,,,,,,,,,,,
+graphile-worker,100,4,50000,1,skipped,the stage failed,400,true,,,,,,,,,,,,,,,,,,
+graphile-worker,500,1,0,1,failed,postgres out of memory (1484 connections),2000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,500,1,1,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,500,1,10,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,500,1,100,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,500,1,1000,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,500,1,10000,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,500,1,50000,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,500,4,0,1,failed,connections: needs 12074 of PostgreSQL's 4000,2000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,500,4,1,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,500,4,10,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,500,4,100,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,500,4,1000,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,500,4,10000,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,500,4,50000,1,skipped,the stage failed,2000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,1000,1,0,1,failed,connections: needs 6074 of PostgreSQL's 4000,4000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,1000,1,1,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,1000,1,10,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,1000,1,100,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,1000,1,1000,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,1000,1,10000,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,1000,1,50000,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,1000,4,0,1,failed,connections: needs 24074 of PostgreSQL's 4000,4000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,1000,4,1,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,1000,4,10,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,1000,4,100,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,1000,4,1000,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,1000,4,10000,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,1000,4,50000,1,skipped,the stage failed,4000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,10000,1,0,1,failed,connections: needs 60074 of PostgreSQL's 4000,40000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,10000,1,1,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,10000,1,10,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,10000,1,100,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,10000,1,1000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,10000,1,10000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,10000,1,50000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,10000,4,0,1,failed,connections: needs 240074 of PostgreSQL's 4000,40000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,10000,4,1,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,10000,4,10,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,10000,4,100,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,10000,4,1000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,10000,4,10000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+graphile-worker,10000,4,50000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+river,10,1,0,1,ok,idle: no job sent,40,true,0,,0,237568,42,0,0,0,0,0,true,true,,0,11,1104,,true
+river,10,1,1,1,ok,,40,true,0,,0,622592,93,60,60,60,0,0,true,true,,0,12,1104,10007,true
+river,10,1,10,1,ok,,40,true,0,,0,2891776,309,600,600,600,0,100,true,true,,0,12,1104,10004,true
+river,10,1,100,1,ok,,40,true,0,,0,22962176,3634,6000,6000,6000,0,200,true,true,,1,15,1104,10006,true
+river,10,1,1000,1,ok,,40,true,0,,0,186769408,40824,60000,60000,60000,0,101,true,true,,2,17,1104,10004,true
+river,10,1,10000,1,overloaded,"418,383 jobs left 60 s after the step",40,true,,418383,0,840663040,4395,600000,452458,34075,0,60093,false,true,,421469,95,1104,10012,true
+river,10,1,50000,1,skipped,a lower rate overloaded,40,true,,,,,,,,,,,,,,,,,,
+river,10,4,0,1,ok,idle: no job sent,40,true,0,,0,237568,63,0,0,0,0,0,true,true,,0,32,1829,,true
+river,10,4,1,1,ok,,40,true,0,,0,655360,83,60,60,60,0,0,true,true,,0,33,1829,10008,true
+river,10,4,10,1,ok,,40,true,0,,0,2842624,369,600,600,600,0,101,true,true,,0,34,1829,10007,true
+river,10,4,100,1,ok,,40,true,0,,0,20873216,3886,6000,6000,6000,0,100,true,true,,0,36,1829,10007,true
+river,10,4,1000,1,ok,,40,true,0,,0,171139072,42189,60000,60000,60000,0,101,true,true,,10,47,1829,10009,true
+river,10,4,10000,1,overloaded,"149,438 jobs left 60 s after the step",40,true,,149438,0,607633408,41670,600000,215115,65677,0,60010,false,true,,161299,107,1829,10011,true
+river,10,4,50000,1,skipped,a lower rate overloaded,40,true,,,,,,,,,,,,,,,,,,
+river,100,1,0,1,ok,idle: no job sent,400,true,0,,0,237568,14,0,0,0,0,0,true,true,,0,8,1122,,true
+river,100,1,1,1,ok,,400,true,0,,0,638976,45,60,60,60,0,0,true,true,,0,9,1122,10007,true
+river,100,1,10,1,ok,,400,true,0,,0,2818048,324,600,600,600,0,101,true,true,,0,9,1122,10006,true
+river,100,1,100,1,ok,,400,true,0,,0,23453696,3741,6000,6000,6000,0,100,true,true,,0,12,1122,10005,true
+river,100,1,1000,1,ok,,400,true,0,,0,187670528,42649,60000,60000,60000,0,201,true,true,,11,18,1122,10007,true
+river,100,1,10000,1,overloaded,"379,499 jobs left 60 s after the step",400,true,,379499,0,1022066688,116249,600000,484670,105171,0,60091,false,true,,422998,94,1122,10011,true
+river,100,1,50000,1,skipped,a lower rate overloaded,400,true,,,,,,,,,,,,,,,,,,
+river,100,4,0,1,ok,idle: no job sent,400,true,0,,0,237568,32,0,0,0,0,0,true,true,,0,28,2471,,true
+river,100,4,1,1,ok,,400,true,0,,0,614400,49,60,60,60,0,0,true,true,,0,29,2471,10008,true
+river,100,4,10,1,ok,,400,true,0,,0,2703360,350,600,600,600,0,100,true,true,,0,29,2471,10009,true
+river,100,4,100,1,ok,,400,true,0,,0,20570112,4060,6000,6000,6000,0,101,true,true,,0,32,2471,10006,true
+river,100,4,1000,1,ok,,400,true,0,,0,174530560,44958,60000,60000,60000,0,200,true,true,,11,48,2471,10008,true
+river,100,4,10000,1,overloaded,"68,308 jobs left 60 s after the step",400,true,,68308,0,985964544,99912,600000,296526,228218,0,60096,false,true,,174140,111,2471,10014,true
+river,100,4,50000,1,skipped,a lower rate overloaded,400,true,,,,,,,,,,,,,,,,,,
+river,500,1,0,1,ok,idle: no job sent,2000,true,0,,0,311296,63,0,0,0,0,1,true,true,,0,11,2119,,true
+river,500,1,1,1,ok,,2000,true,0,,0,688128,108,60,60,60,0,0,true,true,,0,12,2119,10007,true
+river,500,1,10,1,ok,,2000,true,0,,0,2932736,397,600,600,600,0,100,true,true,,0,12,2119,10007,true
+river,500,1,100,1,ok,,2000,true,0,,0,20774912,3958,6000,6000,6000,0,101,true,true,,0,19,2119,10007,true
+river,500,1,1000,1,ok,,2000,true,0,,0,178110464,46447,60000,60000,60000,0,100,true,true,,10,19,2119,10007,true
+river,500,1,10000,1,overloaded,"352,738 jobs left 60 s after the step",2000,true,,352738,0,1286782976,87240,600000,567440,214702,0,60007,false,true,,460995,94,2119,10010,true
+river,500,1,50000,1,skipped,a lower rate overloaded,2000,true,,,,,,,,,,,,,,,,,,
+river,500,4,0,1,ok,idle: no job sent,2000,true,0,,0,327680,40,0,0,0,0,0,true,true,,0,41,3658,,true
+river,500,4,1,1,ok,,2000,true,0,,0,704512,144,60,60,60,0,0,true,true,,0,42,3658,10008,true
+river,500,4,10,1,ok,,2000,true,0,,0,2818048,488,600,600,600,0,100,true,true,,0,42,3658,10009,true
+river,500,4,100,1,ok,,2000,true,0,,0,18825216,4191,6000,6000,6000,0,101,true,true,,1,45,3658,10009,true
+river,500,4,1000,1,ok,,2000,true,0,,0,172687360,47244,60000,60000,60000,0,100,true,true,,19,47,3658,10008,true
+river,500,4,10000,1,overloaded,"42,131 jobs left 60 s after the step",2000,true,,42131,0,1290575872,510157,600000,403434,361303,0,60074,false,true,,238267,111,3658,10013,true
+river,500,4,50000,1,skipped,a lower rate overloaded,2000,true,,,,,,,,,,,,,,,,,,
+river,1000,1,0,1,ok,idle: no job sent,4000,true,0,,0,368640,12,0,0,0,0,0,true,true,,0,11,3770,,true
+river,1000,1,1,1,ok,,4000,true,0,,0,745472,53,60,60,60,0,0,true,true,,0,12,3770,10006,true
+river,1000,1,10,1,ok,,4000,true,0,,0,2342912,375,600,600,600,0,100,true,true,,0,12,3770,10006,true
+river,1000,1,100,1,ok,,4000,true,0,,0,19791872,4128,6000,6000,6000,0,100,true,true,,1,75,3770,10006,true
+river,1000,1,1000,1,ok,,4000,true,0,,0,179150848,47742,60000,60000,60000,0,100,true,true,,0,75,3770,10006,true
+river,1000,1,10000,1,overloaded,"303,978 jobs left 60 s after the step",4000,true,,303978,0,1429381120,392357,600000,582228,278250,0,60012,false,true,,457236,138,3770,10013,true
+river,1000,1,50000,1,skipped,a lower rate overloaded,4000,true,,,,,,,,,,,,,,,,,,
+river,1000,4,0,1,ok,idle: no job sent,4000,true,0,,0,385024,84,0,0,0,0,0,true,true,,0,41,6162,,true
+river,1000,4,1,1,ok,,4000,true,0,,0,753664,159,60,60,60,0,0,true,true,,0,42,6162,10008,true
+river,1000,4,10,1,ok,,4000,true,0,,0,2752512,517,600,600,600,0,100,true,true,,0,42,6162,10009,true
+river,1000,4,100,1,ok,,4000,true,0,,0,17481728,4744,6000,6000,6000,0,100,true,true,,1,64,6162,10009,true
+river,1000,4,1000,1,ok,,4000,true,0,,0,178225152,52850,60000,60000,60000,0,302,true,true,,16,91,6162,10010,true
+river,1000,4,10000,1,overloaded,"backlog 245,153 at the step's end: over 5 s of the rate",4000,true,0,,0,1602945024,696723,600000,459978,459978,0,56135,true,true,,245153,145,6162,10020,true
+river,1000,4,50000,1,skipped,a lower rate overloaded,4000,true,,,,,,,,,,,,,,,,,,
+river,10000,1,0,1,failed,setup timeout: over 5 minutes,40000,true,,,,,,,,,,,,,,,,,,
+river,10000,1,1,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+river,10000,1,10,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+river,10000,1,100,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+river,10000,1,1000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+river,10000,1,10000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+river,10000,1,50000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+river,10000,4,0,1,failed,setup timeout: over 5 minutes,40000,true,,,,,,,,,,,,,,,,,,
+river,10000,4,1,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+river,10000,4,10,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+river,10000,4,100,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+river,10000,4,1000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+river,10000,4,10000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+river,10000,4,50000,1,skipped,the stage failed,40000,true,,,,,,,,,,,,,,,,,,
+sidequest,10,1,0,1,ok,idle: no job sent,40,true,0,,0,131072,2,0,0,0,0,0,true,true,,0,4,1617,,true
+sidequest,10,1,1,1,ok,,40,true,0,,0,303104,28,60,60,60,0,0,true,true,,0,6,1617,10008,true
+sidequest,10,1,10,1,ok,,40,true,0,,0,1302528,147,600,600,600,0,101,true,true,,0,6,1617,10007,true
+sidequest,10,1,100,1,ok,,40,true,0,,0,12296192,1315,6000,6000,6000,0,101,true,true,,2,16,1617,10005,true
+sidequest,10,1,1000,1,overloaded,"35,872 jobs left 60 s after the step",40,true,,35872,0,106602496,2928,60000,60000,24128,0,60067,false,true,,45545,27,1617,10008,true
+sidequest,10,1,10000,1,skipped,a lower rate overloaded,40,true,,,,,,,,,,,,,,,,,,
+sidequest,10,1,50000,1,skipped,a lower rate overloaded,40,true,,,,,,,,,,,,,,,,,,
+sidequest,10,4,0,1,ok,idle: no job sent,40,true,0,,0,131072,2,0,0,0,0,0,true,true,,0,13,2301,,true
+sidequest,10,4,1,1,ok,,40,true,0,,0,327680,30,60,60,60,0,0,true,true,,0,15,2301,10004,true
+sidequest,10,4,10,1,ok,,40,true,0,,0,1302528,252,600,600,600,0,99,true,true,,0,15,2301,10007,true
+sidequest,10,4,100,1,ok,,40,true,0,,0,12312576,1579,6000,6000,6000,0,201,true,true,,3,26,2301,10007,true
+sidequest,10,4,1000,1,overloaded,"backlog 10,968 at the step's end: over 5 s of the rate",40,true,0,,0,146857984,37613,60000,60000,60000,0,16659,true,true,,10968,58,2301,10009,true
+sidequest,10,4,10000,1,skipped,a lower rate overloaded,40,true,,,,,,,,,,,,,,,,,,
+sidequest,10,4,50000,1,skipped,a lower rate overloaded,40,true,,,,,,,,,,,,,,,,,,
+sidequest,100,1,0,1,ok,idle: no job sent,200,true,0,,0,131072,2,0,0,0,0,0,true,true,,0,4,1606,,true
+sidequest,100,1,1,1,ok,,200,true,0,,0,303104,20,60,60,60,0,0,true,true,,0,6,1606,10007,true
+sidequest,100,1,10,1,ok,,200,true,0,,0,1671168,62,600,600,600,0,100,true,true,,1,6,1606,10006,true
+sidequest,100,1,100,1,ok,,200,true,0,,0,12451840,1273,6000,6000,6000,0,601,true,true,,20,14,1606,10006,true
+sidequest,100,1,1000,1,overloaded,"16,639 jobs left 60 s after the step",200,true,,16639,0,112279552,8799,60000,60000,43361,0,60054,false,true,,38436,26,1606,10007,true
+sidequest,100,1,10000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sidequest,100,1,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sidequest,100,4,0,1,ok,idle: no job sent,200,true,0,,0,131072,16,0,0,0,0,0,true,true,,0,13,2348,,true
+sidequest,100,4,1,1,ok,,200,true,0,,0,311296,42,60,60,60,0,0,true,true,,0,15,2348,10007,true
+sidequest,100,4,10,1,ok,,200,true,0,,0,1351680,211,600,600,600,0,201,true,true,,1,15,2348,10006,true
+sidequest,100,4,100,1,ok,,200,true,0,,0,12812288,1741,6000,6000,6000,0,702,true,true,,25,24,2348,10008,true
+sidequest,100,4,1000,1,ok,,200,true,0,,0,127418368,17974,60000,60000,60000,0,1103,true,true,,719,57,2348,10009,true
+sidequest,100,4,10000,1,overloaded,"73,249 jobs left 60 s after the step",200,true,,73249,0,421199872,23422,600000,176728,103479,0,60019,false,true,,126612,101,2348,10013,true
+sidequest,100,4,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sidequest,500,1,0,1,ok,idle: no job sent,200,true,0,,0,221184,2,0,0,0,0,0,true,true,,0,4,3111,,true
+sidequest,500,1,1,1,ok,,200,true,0,,0,401408,67,60,60,60,0,0,true,true,,0,6,3111,10007,true
+sidequest,500,1,10,1,saturated,"median p50 1,619 ms after the warm-up: over 1000 ms",200,true,0,,0,1523712,127,600,600,600,0,1201,true,true,,13,7,3111,10007,true
+sidequest,500,1,100,1,saturated,"median p50 2,013 ms after the warm-up: over 1000 ms",200,true,0,,0,12574720,1265,6000,6000,6000,0,2405,true,true,,32,17,3111,10005,true
+sidequest,500,1,1000,1,overloaded,"15,050 jobs left 60 s after the step",200,true,,15050,0,110796800,9102,60000,60000,44950,0,60065,false,true,,38195,27,3111,10007,true
+sidequest,500,1,10000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sidequest,500,1,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sidequest,500,4,0,1,ok,idle: no job sent,200,true,0,,0,311296,2,0,0,0,0,0,true,true,,0,13,3408,,true
+sidequest,500,4,1,1,ok,,200,true,0,,0,507904,28,60,60,60,0,0,true,true,,0,15,3408,10007,true
+sidequest,500,4,10,1,ok,,200,true,0,,0,1613824,149,600,600,600,0,601,true,true,,2,15,3408,10007,true
+sidequest,500,4,100,1,saturated,"median p50 1,302 ms after the warm-up: over 1000 ms",200,true,0,,0,13803520,1941,6000,6000,6000,0,1103,true,true,,198,25,3408,10008,true
+sidequest,500,4,1000,1,saturated,"median p50 2,764 ms after the warm-up: over 1000 ms",200,true,0,,0,129228800,19204,60000,60000,60000,0,4214,true,true,,3101,59,3408,10012,true
+sidequest,500,4,10000,1,overloaded,"49,354 jobs left 60 s after the step",200,true,,49354,0,444030976,40217,600000,179789,130435,0,60019,false,true,,118786,101,3408,10013,true
+sidequest,500,4,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sidequest,1000,1,0,1,ok,idle: no job sent,200,true,0,,0,278528,2,0,0,0,0,0,true,true,,0,4,4603,,true
+sidequest,1000,1,1,1,ok,,200,true,0,,0,450560,69,60,60,60,0,0,true,true,,0,6,4603,10002,true
+sidequest,1000,1,10,1,saturated,"median p50 2,054 ms after the warm-up: over 1000 ms",200,true,0,,0,1605632,122,600,600,600,0,5210,true,true,,32,7,4603,10006,true
+sidequest,1000,1,100,1,saturated,"median p50 3,794 ms after the warm-up: over 1000 ms",200,true,0,,0,13131776,1392,6000,6000,6000,0,602,true,true,,61,17,4603,10004,true
+sidequest,1000,1,1000,1,overloaded,"15,642 jobs left 60 s after the step",200,true,,15642,0,113123328,7728,60000,60000,44358,0,60054,false,true,,38623,27,4603,10007,true
+sidequest,1000,1,10000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sidequest,1000,1,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sidequest,1000,4,0,1,ok,idle: no job sent,200,true,0,,0,499712,2,0,0,0,0,0,true,true,,0,13,4876,,true
+sidequest,1000,4,1,1,ok,,200,true,0,,0,679936,24,60,60,60,0,0,true,true,,0,15,4876,10007,true
+sidequest,1000,4,10,1,saturated,"median p50 1,556 ms after the warm-up: over 1000 ms",200,true,0,,0,1818624,155,600,600,600,0,3911,true,true,,31,15,4876,10008,true
+sidequest,1000,4,100,1,saturated,"median p50 2,933 ms after the warm-up: over 1000 ms",200,true,0,,0,14573568,2031,6000,6000,6000,0,5114,true,true,,260,24,4876,10007,true
+sidequest,1000,4,1000,1,overloaded,"backlog 5,841 at the step's end: over 5 s of the rate",200,true,0,,0,135184384,21509,60000,60000,60000,0,8127,true,true,,5841,58,4876,10008,true
+sidequest,1000,4,10000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sidequest,1000,4,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sidequest,10000,1,0,1,ok,idle: no job sent,200,true,0,,0,1392640,2,0,0,0,0,0,true,true,,0,4,35172,,true
+sidequest,10000,1,1,1,ok,,200,true,0,,0,1556480,66,60,60,60,0,0,true,true,,0,6,35172,10006,true
+sidequest,10000,1,10,1,saturated,"median p50 1,935 ms after the warm-up: over 1000 ms",200,true,0,,0,2686976,159,600,600,600,0,3608,true,true,,28,9,35172,10006,true
+sidequest,10000,1,100,1,overloaded,"backlog 2,499 at the step's end: over 5 s of the rate",200,true,0,,0,14712832,1314,6000,6000,6000,0,48101,true,true,,2499,12,35172,10002,true
+sidequest,10000,1,1000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sidequest,10000,1,10000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sidequest,10000,1,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sidequest,10000,4,0,1,ok,idle: no job sent,200,true,0,,0,3866624,2,0,0,0,0,0,true,true,,0,13,36893,,true
+sidequest,10000,4,1,1,ok,,200,true,0,,0,4055040,81,60,60,60,0,0,true,true,,0,15,36893,10007,true
+sidequest,10000,4,10,1,saturated,"median p50 1,685 ms after the warm-up: over 1000 ms",200,true,0,,0,5234688,247,600,600,600,0,3610,true,true,,28,17,36893,10008,true
+sidequest,10000,4,100,1,overloaded,"backlog 2,211 at the step's end: over 5 s of the rate",200,true,0,,0,17072128,2106,6000,6000,6000,0,39093,true,true,,2211,28,36893,10008,true
+sidequest,10000,4,1000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sidequest,10000,4,10000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+sidequest,10000,4,50000,1,skipped,a lower rate overloaded,200,true,,,,,,,,,,,,,,,,,,
+boring-node-queue,10,1,0,1,ok,idle: no job sent,40,false,0,,0,81920,0,0,0,0,0,0,true,true,,0,3,1590,,true
+boring-node-queue,10,1,1,1,ok,,40,false,0,,0,163840,17,60,60,60,0,0,true,true,,0,5,1590,10007,true
+boring-node-queue,10,1,10,1,ok,,40,false,0,,0,327680,267,600,600,600,0,201,true,true,,0,5,1590,10006,true
+boring-node-queue,10,1,100,1,overloaded,"backlog 1,218 at the step's end: over 5 s of the rate",40,false,0,,0,7921664,5310,6000,6000,6000,0,15330,true,true,,1218,10,1590,10006,true
+boring-node-queue,10,1,1000,1,skipped,a lower rate overloaded,40,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,10,1,10000,1,skipped,a lower rate overloaded,40,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,10,1,50000,1,skipped,a lower rate overloaded,40,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,10,4,0,1,ok,idle: no job sent,40,false,0,,0,81920,0,0,0,0,0,0,true,true,,0,9,2314,,true
+boring-node-queue,10,4,1,1,ok,,40,false,0,,0,163840,20,60,60,60,0,0,true,true,,0,11,2314,10008,true
+boring-node-queue,10,4,10,1,ok,,40,false,0,,0,335872,305,600,600,600,0,100,true,true,,0,14,2314,10007,true
+boring-node-queue,10,4,100,1,ok,,40,false,0,,0,5578752,3636,6000,6000,6000,0,402,true,true,,12,20,2314,10006,true
+boring-node-queue,10,4,1000,1,overloaded,"24,250 jobs left 60 s after the step",40,false,,24250,0,81485824,13964,60000,60000,35750,0,60079,false,true,,42990,23,2314,10007,true
+boring-node-queue,10,4,10000,1,skipped,a lower rate overloaded,40,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,10,4,50000,1,skipped,a lower rate overloaded,40,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,100,1,0,1,ok,idle: no job sent,200,false,0,,0,81920,0,0,0,0,0,0,true,true,,0,3,1598,,true
+boring-node-queue,100,1,1,1,ok,,200,false,0,,0,163840,19,60,60,60,0,0,true,true,,0,5,1598,10005,true
+boring-node-queue,100,1,10,1,ok,,200,false,0,,0,335872,277,600,600,600,0,100,true,true,,0,5,1598,10007,true
+boring-node-queue,100,1,100,1,overloaded,"backlog 1,171 at the step's end: over 5 s of the rate",200,false,0,,0,7708672,5162,6000,6000,6000,0,14631,true,true,,1171,9,1598,10006,true
+boring-node-queue,100,1,1000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,100,1,10000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,100,1,50000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,100,4,0,1,ok,idle: no job sent,200,false,0,,0,81920,0,0,0,0,0,0,true,true,,0,9,2311,,true
+boring-node-queue,100,4,1,1,ok,,200,false,0,,0,163840,20,60,60,60,0,0,true,true,,0,13,2311,10008,true
+boring-node-queue,100,4,10,1,ok,,200,false,0,,0,335872,279,600,600,600,0,99,true,true,,0,14,2311,10007,true
+boring-node-queue,100,4,100,1,ok,,200,false,0,,0,4538368,3733,6000,6000,6000,0,100,true,true,,1,21,2311,10008,true
+boring-node-queue,100,4,1000,1,overloaded,"24,699 jobs left 60 s after the step",200,false,,24699,0,81985536,13453,60000,60000,35301,0,60080,false,true,,43400,24,2311,10008,true
+boring-node-queue,100,4,10000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,100,4,50000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,500,1,0,1,ok,idle: no job sent,200,false,0,,0,81920,0,0,0,0,0,0,true,true,,0,3,1599,,true
+boring-node-queue,500,1,1,1,ok,,200,false,0,,0,163840,17,60,60,60,0,0,true,true,,0,5,1599,10007,true
+boring-node-queue,500,1,10,1,ok,,200,false,0,,0,409600,278,600,600,600,0,100,true,true,,0,5,1599,10006,true
+boring-node-queue,500,1,100,1,overloaded,"backlog 1,170 at the step's end: over 5 s of the rate",200,false,0,,0,7897088,5158,6000,6000,6000,0,14626,true,true,,1170,10,1599,10006,true
+boring-node-queue,500,1,1000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,500,1,10000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,500,1,50000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,500,4,0,1,ok,idle: no job sent,200,false,0,,0,81920,0,0,0,0,0,1,true,true,,0,9,2295,,true
+boring-node-queue,500,4,1,1,ok,,200,false,0,,0,163840,22,60,60,60,0,0,true,true,,0,14,2295,10008,true
+boring-node-queue,500,4,10,1,ok,,200,false,0,,0,360448,279,600,600,600,0,100,true,true,,0,14,2295,10005,true
+boring-node-queue,500,4,100,1,ok,,200,false,0,,0,5505024,3712,6000,6000,6000,0,401,true,true,,15,22,2295,10003,true
+boring-node-queue,500,4,1000,1,overloaded,"24,401 jobs left 60 s after the step",200,false,,24401,0,81494016,13816,60000,60000,35599,0,60087,false,true,,43104,24,2295,10007,true
+boring-node-queue,500,4,10000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,500,4,50000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,1000,1,0,1,ok,idle: no job sent,200,false,0,,0,81920,0,0,0,0,0,0,true,true,,0,3,1602,,true
+boring-node-queue,1000,1,1,1,ok,,200,false,0,,0,163840,19,60,60,60,0,0,true,true,,0,5,1602,10007,true
+boring-node-queue,1000,1,10,1,ok,,200,false,0,,0,352256,277,600,600,600,0,200,true,true,,0,5,1602,10007,true
+boring-node-queue,1000,1,100,1,overloaded,"backlog 1,182 at the step's end: over 5 s of the rate",200,false,0,,0,7446528,5139,6000,6000,6000,0,14831,true,true,,1182,12,1602,10006,true
+boring-node-queue,1000,1,1000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,1000,1,10000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,1000,1,50000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,1000,4,0,1,ok,idle: no job sent,200,false,0,,0,81920,0,0,0,0,0,0,true,true,,0,9,2279,,true
+boring-node-queue,1000,4,1,1,ok,,200,false,0,,0,163840,19,60,60,60,0,0,true,true,,0,12,2279,10007,true
+boring-node-queue,1000,4,10,1,ok,,200,false,0,,0,344064,292,600,600,600,0,201,true,true,,0,14,2279,10003,true
+boring-node-queue,1000,4,100,1,ok,,200,false,0,,0,6184960,3569,6000,6000,6000,0,101,true,true,,0,19,2279,10008,true
+boring-node-queue,1000,4,1000,1,overloaded,"24,050 jobs left 60 s after the step",200,false,,24050,0,81330176,13315,60000,60000,35950,0,60089,false,true,,42799,25,2279,10008,true
+boring-node-queue,1000,4,10000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,1000,4,50000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,10000,1,0,1,ok,idle: no job sent,200,false,0,,0,81920,0,0,0,0,0,0,true,true,,0,3,1602,,true
+boring-node-queue,10000,1,1,1,ok,,200,false,0,,0,163840,17,60,60,60,0,0,true,true,,0,5,1602,10007,true
+boring-node-queue,10000,1,10,1,ok,,200,false,0,,0,425984,283,600,600,600,0,201,true,true,,0,13,1602,10006,true
+boring-node-queue,10000,1,100,1,overloaded,"backlog 1,187 at the step's end: over 5 s of the rate",200,false,0,,0,7708672,5186,6000,6000,6000,0,15132,true,true,,1187,14,1602,10007,true
+boring-node-queue,10000,1,1000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,10000,1,10000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,10000,1,50000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,10000,4,0,1,ok,idle: no job sent,200,false,0,,0,81920,0,0,0,0,0,0,true,true,,0,9,2327,,true
+boring-node-queue,10000,4,1,1,ok,,200,false,0,,0,163840,20,60,60,60,0,0,true,true,,0,13,2327,10008,true
+boring-node-queue,10000,4,10,1,ok,,200,false,0,,0,360448,296,600,600,600,0,101,true,true,,0,15,2327,10007,true
+boring-node-queue,10000,4,100,1,ok,,200,false,0,,0,5488640,3827,6000,6000,6000,0,100,true,true,,1,21,2327,10007,true
+boring-node-queue,10000,4,1000,1,overloaded,"22,971 jobs left 60 s after the step",200,false,,22971,0,79585280,13376,60000,60000,37029,0,60080,false,true,,41687,26,2327,10007,true
+boring-node-queue,10000,4,10000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,
+boring-node-queue,10000,4,50000,1,skipped,a lower rate overloaded,200,false,,,,,,,,,,,,,,,,,,

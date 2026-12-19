@@ -1,2 +1,7 @@
-results/
+results/*
+!results/full_5/
+results/full_5/*
+!results/full_5/steps.csv
+!results/full_5/windows.csv
+!results/full_5/meta.json
 .commit

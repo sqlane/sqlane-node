@@ -1,0 +1,349 @@
+{
+    "pass": "full-5",
+    "created": "2026-12-19T08:47:47.036Z",
+    "sqlane": {
+        "commit": "e7bfc65bbd8e3c158c4a403998b585451e8130fb",
+        "srcSha256": "49d1b257d2a52e00e7e8fc6febeba0e1f7f0fb52b15f85fd0fc133b707193c47"
+    },
+    "harness": {
+        "sha256": "a47b0bae7581c734fc94696dc5591e6c7829130e68ecaa9e5915df9b627cd86d"
+    },
+    "versions": {
+        "sqlane": "12.3.0",
+        "bullmq-redis": "6.7.4",
+        "bullmq-pg": "6.7.4",
+        "pg-boss": "12.38.2",
+        "graphile-worker": "0.18.0",
+        "river": "0.3.2",
+        "sidequest": "1.17.0",
+        "boring-node-queue": "0.10.0"
+    },
+    "image": {
+        "id": "f70f322f37405572114c898dc467559537d6b5a4db1548cd744073688ba566fd",
+        "name": "localhost/sqlane-bench:v3",
+        "node": "v26.13.0",
+        "postgres": "postgres (PostgreSQL) 18.7 (Debian 18.7-1.pgdg13+5)",
+        "redis": "Redis server v=8.12.2 sha=00000000:1 malloc=jemalloc-5.3.0 bits=64 build=66950827263a2302"
+    },
+    "libs": {
+        "sqlane": {
+            "name": "sqlane",
+            "repo": "https://github.com/sqlane/sqlane-node",
+            "backend": "postgres",
+            "transactional": true,
+            "enqueue": "bulk in transaction: one multi-lane call",
+            "laneLimit": true,
+            "processCap": true,
+            "mapping": "a lane per job name with `localConcurrencyLimits` of 4; `localMaxConcurrency: 200` per process",
+            "retention": "completed jobs kept 1 hour (`retention.completed`)",
+            "settings": [
+                {
+                    "setting": "`localMaxConcurrency: 200`",
+                    "default": "10",
+                    "why": "the process cap of every library that has one: a process runs no more jobs at once than its database pool can serve"
+                },
+                {
+                    "setting": "`notify: true` on the pg adapter: NOTIFY wakes the other processes",
+                    "default": "off: a poll"
+                },
+                {
+                    "setting": "a pg `Pool` of 3 per process (the queue's own pool), no idle timeout",
+                    "default": "the application passes its pool",
+                    "why": "docs recommend 2 or 3: docs/quick_start.md, docs/learn/lanes_enqueue_and_runners.md#two-pools"
+                }
+            ]
+        },
+        "bullmq-redis": {
+            "name": "BullMQ on Redis",
+            "repo": "https://github.com/taskforcesh/bullmq",
+            "backend": "redis",
+            "transactional": false,
+            "enqueue": "bulk after commit",
+            "laneLimit": true,
+            "processCap": false,
+            "mapping": "a queue and a worker per job name, `concurrency: 4` each (group concurrency is BullMQ Pro); no process-wide limit: lanes × 4",
+            "retention": "completed jobs kept (`removeOnComplete` default)",
+            "settings": [
+                {
+                    "setting": "`maxRetriesPerRequest: null` on ioredis",
+                    "default": "20",
+                    "why": "required by a Worker"
+                }
+            ]
+        },
+        "bullmq-pg": {
+            "name": "BullMQ on PostgreSQL",
+            "repo": "https://github.com/taskforcesh/bullmq",
+            "backend": "postgres",
+            "transactional": false,
+            "enqueue": "bulk after commit",
+            "laneLimit": true,
+            "processCap": false,
+            "mapping": "a queue and a worker per job name, `concurrency: 4` each (no process-wide limit: lanes × 4), a pool (default 10) per queue and worker plus the worker's LISTEN connection",
+            "retention": "completed jobs kept (`removeOnComplete` default)",
+            "settings": [
+                {
+                    "setting": "the pg pool of each queue and worker at its default size, no idle timeout (plus a LISTEN client of its own per worker)",
+                    "default": "default: the backend builds a node-postgres `Pool`, `max: 10` (bullmq/dist/esm/postgres/postgres-connection.js)"
+                }
+            ]
+        },
+        "pg-boss": {
+            "name": "pg-boss",
+            "repo": "https://github.com/timgit/pg-boss",
+            "backend": "postgres",
+            "transactional": true,
+            "enqueue": "bulk in transaction",
+            "laneLimit": true,
+            "processCap": true,
+            "mapping": "one queue, a group per job name: `localGroupConcurrency: 4`; `localConcurrency: 8` fetch loops × `batchSize` min(lanes × 4, 200) / 8: at most 200 jobs per process",
+            "retention": "completed jobs kept 7 days, then deleted (`deleteAfterSeconds` default)",
+            "settings": [
+                {
+                    "setting": "`useListenNotify: true`, `notify: true` on the queue",
+                    "default": "off: a poll every 2 s"
+                },
+                {
+                    "setting": "`batchSize` min(lanes × 4, 200) / 8 (at most 25), `burstWhenBatchFull: true`",
+                    "default": "1, off",
+                    "why": "the process cap of every library that has one, 200 = 8 × 25: a process runs no more jobs at once than its database pool can serve"
+                },
+                {
+                    "setting": "`localConcurrency: 8`",
+                    "default": "1"
+                },
+                {
+                    "setting": "its pg pool at the default `max: 10`, no idle timeout",
+                    "default": "default: `max: 10` (pg-boss/dist/db.js)"
+                }
+            ]
+        },
+        "graphile-worker": {
+            "name": "Graphile Worker",
+            "repo": "https://github.com/graphile/worker",
+            "backend": "postgres",
+            "transactional": true,
+            "enqueue": "bulk in transaction",
+            "laneLimit": true,
+            "processCap": false,
+            "mapping": "a runner per job name with only its task, `concurrency: 4` each; a pool (default 10) per runner, one connection for its LISTEN; no process-wide limit: lanes × 4",
+            "retention": "completed jobs are deleted",
+            "settings": [
+                {
+                    "setting": "a pg `Pool` of 10 per runner (one for its LISTEN), no idle timeout",
+                    "default": "default: `maxPoolSize: 10` (graphile-worker/dist/config.js); it warns below `concurrency`"
+                }
+            ]
+        },
+        "river": {
+            "name": "River",
+            "repo": "https://github.com/riverqueue/river",
+            "backend": "postgres",
+            "transactional": true,
+            "enqueue": "bulk in transaction",
+            "laneLimit": true,
+            "processCap": false,
+            "mapping": "a queue per job name, `maxWorkers: 4` each, one client per process; no process-wide limit: lanes × 4",
+            "retention": "completed jobs kept 24 hours (`completedJobRetentionPeriod` default)",
+            "settings": [
+                {
+                    "setting": "`fetchCooldown: 1 ms`",
+                    "default": "100 ms: at most one fetch per queue every 100 ms"
+                },
+                {
+                    "setting": "a pg `Pool` at node-postgres's default `max: 10`, no idle timeout",
+                    "default": "default: the README passes `new Pool({ connectionString })`"
+                }
+            ]
+        },
+        "sidequest": {
+            "name": "Sidequest",
+            "repo": "https://github.com/sidequestjs/sidequest",
+            "backend": "postgres",
+            "transactional": false,
+            "enqueue": "single after commit",
+            "laneLimit": true,
+            "processCap": true,
+            "mapping": "a queue per job name, `concurrency: 4` each; `maxConcurrentJobs: 200` per process",
+            "retention": "completed jobs kept 30 days (`cleanupFinishedJobsOlderThan` default)",
+            "settings": [
+                {
+                    "setting": "`maxConcurrentJobs: 200`",
+                    "default": "10",
+                    "why": "the process cap of every library that has one: a process runs no more jobs at once than its database pool can serve"
+                },
+                {
+                    "setting": "its Knex pool at the default size (2 to 10), no idle timeout",
+                    "default": "default: Knex `{ min: 2, max: 10 }` (knex/lib/client.js), idle 30 s"
+                }
+            ]
+        },
+        "boring-node-queue": {
+            "name": "Boring Node Queue",
+            "repo": "https://github.com/boringnode/queue",
+            "backend": "postgres",
+            "transactional": true,
+            "enqueue": "bulk in transaction",
+            "laneLimit": false,
+            "processCap": true,
+            "mapping": "one job class, one worker per process with a global `concurrency` of min(lanes × 4, 200): no limit per job name",
+            "retention": "completed jobs are deleted",
+            "settings": [
+                {
+                    "setting": "`notifications: true` on its Knex adapter: LISTEN/NOTIFY wakes the workers",
+                    "default": "off: a poll every 2 s when idle"
+                },
+                {
+                    "setting": "a Knex pool at its default size (2 to 10) per worker, no idle timeout; of 64 in a producer, where it holds the business transactions",
+                    "default": "default: Knex `{ min: 2, max: 10 }` (knex/lib/client.js)",
+                    "why": "producer: the harness's business pool of 64, as the other libraries' producers"
+                }
+            ]
+        }
+    },
+    "host": {
+        "cpu": "AMD Ryzen 5 3600 6-Core Processor",
+        "logicalCpus": 12,
+        "memoryBytes": 67333480448,
+        "kernel": "7.3.6-17-omarchy",
+        "engine": "podman version 6.2.1",
+        "node": "v26.13.1",
+        "perfEventParanoid": "1",
+        "governor": "performance"
+    },
+    "settings": {
+        "windowMs": 5000,
+        "stepMs": 60000,
+        "warmupMs": 15000,
+        "drainMs": 60000,
+        "setupMs": 300000,
+        "backlogCap": 1000000,
+        "perLane": 4,
+        "processCap": 200,
+        "endBacklogS": 5,
+        "saturatedP50Ms": 1000,
+        "saturatedGrowthS": 1
+    },
+    "notes": [
+        "Each library's pool is the size its docs recommend, else its default (meta.libs.*.settings): sqlane 3 (docs), pg-boss, River, Graphile Worker (per runner), BullMQ on PostgreSQL (per queue and worker), Sidequest and Boring Node Queue's workers 10 (defaults). Pools never close idle connections (the counters of a closed backend are lost). A stage whose estimated connections exceed PostgreSQL's max_connections fails without running.",
+        "The producer model: open loop, batched. Every 10 ms each producer process takes the jobs that became due and commits them as one business transaction: a multi-row INSERT into orders and the library's bulk enqueue in it (meta.libs.*.enqueue: \"bulk in transaction\"); a library whose enqueue cannot join the transaction enqueues after the COMMIT, in bulk (\"bulk after commit\", BullMQ's addBulk per lane queue) or one call per job, all at once (\"single after commit\", Sidequest: no bulk API). A job's latency counts from its own due time, not the tick's.",
+        "Each producer process holds its business transactions on a pool of 64 (Boring Node Queue: its Knex pool of 64) and keeps at most 512 jobs in open transactions (later jobs wait); one producer up to 1000 jobs/s, four above.",
+        "A step is overloaded when it is not drained 60 s after its end, or when its backlog at its end (t = 60 s) exceeds 5 s of its target rate (stage.mjs stepStatus(); merge recomputes the statuses with it). It records `undrained`, the jobs no worker ran 60 s after its end (or at the halt), and a null `lost`: `lost` counts only the committed jobs no worker ran after a full drain. Overloaded and failed steps skip the higher rates.",
+        "A step that keeps its rate by that rule is saturated, not ok, when the median p50 latency of its windows after the warm-up exceeds 1000 ms, or when its backlog grows over them (the last window's over the first's by more than 1 s of the target rate). A saturated step does not skip the higher rates.",
+        "The handler waits 1 ms; it does no CPU work, so a worker's CPU is the library's own. The payload is 1 kB of JSON.",
+        "The first step of each stage runs at 0 jobs/s: 60 s with the producers sending nothing, for the libraries' idle CPU, instructions, network and memory; its latency columns are empty, its status ok unless a process fails, and it never skips the higher rates.",
+        "ANALYZE runs 10 s into each step's warm-up (every step but the 0 jobs/s one), which the medians exclude (the first 15 s): each step's plans use statistics of its own load. Best-effort: the step's analyzedAtMs (ms after its start) is null when it failed.",
+        "A worker process runs at most 200 jobs at once (lanes × 4 below that) in every library with a process-wide limit: sqlane `localMaxConcurrency`, pg-boss `localConcurrency` × `batchSize`, Sidequest `maxConcurrentJobs`, Boring Node Queue `concurrency` (its only limit: none per lane). In a real app a process runs no more jobs at once than its database pool can serve. BullMQ, River and Graphile Worker have no process-wide limit: lanes × 4 (meta.libs.*.processCap).",
+        "Redo (repo-v3, local commit 9d03255, sqlane still e7bfc65): the stages bullmq-pg 100x1, 100x4, 500x1 and graphile-worker 100x4, 500x1 failed in the first run because PostgreSQL ran out of its 4 GB (the kernel killed the postmaster, so the container and its counter daemon died: \"the counters of ... exited: 137\", or \"Connection terminated unexpectedly\" for graphile-worker 500x1). They ran again with --redo --force under a harness that differs from the first run only by: a step in which PostgreSQL runs out of memory fails as \"postgres out of memory (N connections)\" (the backends are the OOM killer victims, oom_score_adj 1000, the container 500), the daemon reports its processes per kind, and stepStatus() has the median p99 rule (saturated over 2 s), which merge applies to every step. runs[].forced records the harness hash."
+    ],
+    "runs": [
+        {
+            "at": "2026-12-19T08:47:47.057Z",
+            "args": [
+                "run",
+                "--pass",
+                "full-5",
+                "--lanes",
+                "10,100,500,1000,10000",
+                "--workers",
+                "1,4",
+                "--rate",
+                "0,1,10,100,1000,10000,50000",
+                "--image",
+                "localhost/sqlane-bench:v3"
+            ]
+        },
+        {
+            "at": "2026-12-19T16:42:04.259Z",
+            "args": [
+                "run",
+                "--pass",
+                "full-5",
+                "--image",
+                "localhost/sqlane-bench:v3",
+                "--redo",
+                "--force",
+                "--lib",
+                "bullmq-pg",
+                "--lanes",
+                "100",
+                "--workers",
+                "1,4"
+            ],
+            "forced": {
+                "harness": {
+                    "sha256": "2a6b96aa0acc319756fce516734662c3e702c0f85fd422710813358629a3a7a2"
+                }
+            }
+        },
+        {
+            "at": "2026-12-19T16:48:17.327Z",
+            "args": [
+                "run",
+                "--pass",
+                "full-5",
+                "--image",
+                "localhost/sqlane-bench:v3",
+                "--redo",
+                "--force",
+                "--lib",
+                "bullmq-pg",
+                "--lanes",
+                "500",
+                "--workers",
+                "1"
+            ],
+            "forced": {
+                "harness": {
+                    "sha256": "2a6b96aa0acc319756fce516734662c3e702c0f85fd422710813358629a3a7a2"
+                }
+            }
+        },
+        {
+            "at": "2026-12-19T16:48:34.983Z",
+            "args": [
+                "run",
+                "--pass",
+                "full-5",
+                "--image",
+                "localhost/sqlane-bench:v3",
+                "--redo",
+                "--force",
+                "--lib",
+                "graphile-worker",
+                "--lanes",
+                "100",
+                "--workers",
+                "4"
+            ],
+            "forced": {
+                "harness": {
+                    "sha256": "2a6b96aa0acc319756fce516734662c3e702c0f85fd422710813358629a3a7a2"
+                }
+            }
+        },
+        {
+            "at": "2026-12-19T16:48:45.160Z",
+            "args": [
+                "run",
+                "--pass",
+                "full-5",
+                "--image",
+                "localhost/sqlane-bench:v3",
+                "--redo",
+                "--force",
+                "--lib",
+                "graphile-worker",
+                "--lanes",
+                "500",
+                "--workers",
+                "1"
+            ],
+            "forced": {
+                "harness": {
+                    "sha256": "2a6b96aa0acc319756fce516734662c3e702c0f85fd422710813358629a3a7a2"
+                }
+            }
+        }
+    ]
+}
