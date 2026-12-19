@@ -16,6 +16,11 @@
 // drain records `undrained`, the jobs no worker ran at its end (DRAIN_MS after the step, or at the halt), and a null
 // `lost`: `lost` counts only the committed jobs that no worker ran after a full drain.
 //
+// A step fails with `postgres out of memory (N connections)` when the kernel killed a process of PostgreSQL's container
+// for its 4 GB (its cgroup's memory.events), N the most client connections its counters saw: the backends a library
+// opens fill the server's memory. The backends' oom_score_adj is the highest of the container, so that the kernel kills
+// one of them, not the postmaster or the counter daemon (whose exit would hide the cause).
+//
 // The numbers of a window:
 //   enqueued, processed: the jobs that the producers committed and that the workers completed in it;
 //   backlog: enqueued minus processed since the step's start;
@@ -56,6 +61,10 @@ const BUSINESS_POOL = 64;
 export const PG_CONNECTIONS = 4000;
 export const REDIS_CLIENTS = 50_000;
 const MEMORY = '4g';
+/** The oom_score_adj of a container's processes (the counter daemon keeps the engine's 200), and of PostgreSQL's
+ * backends (PG_OOM_ADJUST_VALUE): out of memory, the kernel kills a backend, not the postmaster or the daemon */
+const OOM_SCORE_ADJ = 500;
+const PG_BACKEND_OOM_SCORE_ADJ = 1000;
 const NODE_HEAP_MB = 3584;
 /** The logical CPUs of each role on a 6-core, 12-thread host (CPU n and n + 6 share a core) */
 const CPUS = {
@@ -106,6 +115,9 @@ class Counters {
     /** @type {Map<number, (reply: any) => void>} */
     waiting = new Map();
     exited = '';
+    /** The most processes of a PostgreSQL client connection ("backend") that a read saw: the connections at the
+     * server's busiest, for a failure note */
+    peakBackends = 0;
 
     /**
      * @param {string} container
@@ -161,9 +173,16 @@ class Counters {
         /** @type {PromiseWithResolvers<{ instructions: number, selfSeconds: number }>} */
         const result = Promise.withResolvers();
 
-        this.waiting.set(id, reply => (reply.error
-            ? result.reject(new Error(reply.error))
-            : result.resolve({ instructions: reply.result.all.instructions, selfSeconds: reply.self })));
+        this.waiting.set(id, (reply) => {
+            if (reply.error) {
+                result.reject(new Error(reply.error));
+
+                return;
+            }
+
+            this.peakBackends = Math.max(this.peakBackends, reply.result.all.byCommand.backend?.[3] ?? 0);
+            result.resolve({ instructions: reply.result.all.instructions, selfSeconds: reply.self });
+        });
         this.child.stdin.write(`${JSON.stringify({ id, processes: { all: '*' } })}\n`);
 
         return result.promise;
@@ -292,6 +311,9 @@ export async function runStage(spec) {
             image, 'bash', '-c', [
                 'set -e',
                 'tc qdisc add dev eth0 root netem delay 0.5ms rate 1gbit limit 100000',
+                // Out of its 4 GB, a container's processes go before its counter daemon: the daemon (podman exec, 200
+                // as conmon) cannot lower its score without CAP_SYS_RESOURCE on the host, these can raise theirs
+                `echo ${OOM_SCORE_ADJ} > /proc/self/oom_score_adj`,
                 `exec setpriv --reuid=1000 --regid=1000 --init-groups taskset -c ${cpus} bash -c ${quote(command)}`,
             ].join('\n'));
 
@@ -342,7 +364,10 @@ export async function runStage(spec) {
             'exec postgres -D /pgdata -c "listen_addresses=*" -c unix_socket_directories=/tmp',
             `-c max_connections=${PG_CONNECTIONS}`,
             '-c shared_buffers=1GB -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=top',
-        ].join(' '), extra: ['-v', `${pgdata}:/pgdata`, '--shm-size', '1g', '-e', 'PATH=/usr/lib/postgresql/18/bin:/usr/sbin:/usr/bin:/sbin:/bin'] });
+        ].join(' '), extra: [
+            '-v', `${pgdata}:/pgdata`, '--shm-size', '1g', '-e', 'PATH=/usr/lib/postgresql/18/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+            '-e', 'PG_OOM_ADJUST_FILE=/proc/self/oom_score_adj', '-e', `PG_OOM_ADJUST_VALUE=${PG_BACKEND_OOM_SCORE_ADJ}`,
+        ] });
         await waitFor(() => psql(`${id}-postgres`, 'SELECT 1').then(() => true, () => false), 60_000, 'PostgreSQL');
         await psql(`${id}-postgres`, 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements');
 
@@ -356,7 +381,10 @@ export async function runStage(spec) {
         await start('setup', 'setup', { cpus: CPUS.workers.join(','), command: `${node} --role setup --name setup` });
 
         const ready = async (/** @type {string[]} */ names, /** @type {number} */ timeoutMs) => {
-            await waitFor(() => {
+            await waitFor(async () => {
+                // The connections as the processes open them, for the note of a server out of memory
+                await containers.get(`${id}-postgres`)?.counters.read().catch(() => {});
+
                 const failed = readdirSync(join(shared, 'error'), { withFileTypes: true }).map(each => each.name);
 
                 if (failed.length) {
@@ -389,7 +417,7 @@ export async function runStage(spec) {
                 Math.max(10_000, SETUP_MS - (Date.now() - setupStarted)));
             setupMs = Date.now() - setupStarted;
         } catch (error) {
-            const note = String(/** @type {Error} */ (error).message);
+            const note = oomNote(containers) || String(/** @type {Error} */ (error).message);
 
             log(`failed: ${note}`);
             writeStep(todo[0], { status: 'failed', note: note.startsWith('setup timeout') ? 'setup timeout: over 5 minutes' : connectionsNote(note) });
@@ -420,7 +448,9 @@ export async function runStage(spec) {
                 seq, rate, producers, shared, containers, setupMs,
                 key: [lib, lanes, workers, rate, 1],
                 db: `${id}-postgres`, log,
-            }).catch(error => ({ record: { status: 'failed', note: String(error.message) }, rows: [] }));
+            }).catch(error => ({
+                record: { status: 'failed', note: oomNote(containers) || String(error.message) }, rows: [],
+            }));
 
             result.record.note &&= connectionsNote(result.record.note);
 
@@ -586,6 +616,16 @@ async function runStep({ seq, rate, producers, shared, containers, key, setupMs,
         await sleep(Math.max(0, goAt + ((w + 1) * WINDOW_MS) - Date.now()));
         samples.push(await sample(containers));
 
+        // Out of memory first: the processes' errors and exits that follow are its effects
+        const oom = oomNote(containers);
+
+        if (oom) {
+            control.halt = true;
+            writeControl();
+
+            return { record: { status: 'failed', note: oom }, rows: [] };
+        }
+
         const failed = readdirSync(join(shared, 'error'));
 
         if (failed.length) {
@@ -664,6 +704,13 @@ async function runStep({ seq, rate, producers, shared, containers, key, setupMs,
             ...ROLES.map(role => after.roles[role].memBytes),
             round(Math.max(0, (after.hostCpuMs - before.hostCpuMs) - (rolesCpuUs(before, after) / 1000))),
         ]);
+    }
+
+    // A kill during the drain fails the step too
+    const oom = oomNote(containers);
+
+    if (oom) {
+        return { record: { status: 'failed', note: oom }, rows: [] };
     }
 
     const ids = countIds(shared, seq);
@@ -942,6 +989,33 @@ async function waitFor(done, timeoutMs, what) {
 
         await sleep(500);
     }
+}
+
+/**
+ * @param {Map<string, { role: string, cgroup: string, counters: Counters }>} containers
+ * @returns {string} Why the stage failed when the kernel killed a process of one of its containers for its memory
+ *     limit (its cgroup's memory.events, oom_kill), else ''. The connections of PostgreSQL are the most its counters
+ *     saw: a library's connection count is what fills a server's memory, each backend with its own memory and page
+ *     tables.
+ */
+function oomNote(containers) {
+    for (const [name, { role, cgroup, counters }] of containers) {
+        let kills = 0;
+
+        try {
+            kills = Number(/^oom_kill (\d+)$/mu.exec(readFileSync(join(cgroup, 'memory.events'), 'utf8'))?.[1] ?? 0);
+        } catch {
+            // The container is gone, its cgroup with it
+        }
+
+        if (kills > 0) {
+            return role === 'db'
+                ? `postgres out of memory (${counters.peakBackends} connections)`
+                : `${name} out of memory`;
+        }
+    }
+
+    return '';
 }
 
 /**

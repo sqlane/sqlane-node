@@ -236,6 +236,9 @@ async function passMeta() {
                 + 'Sidequest and Boring Node Queue\'s workers 10 (defaults). Pools never close idle connections '
                 + '(the counters of a closed backend are lost). A stage whose estimated connections exceed '
                 + 'PostgreSQL\'s max_connections fails without running.',
+                'PostgreSQL has 4 GB, as every container (shared_buffers 1 GB): a step in which the kernel kills one of '
+                + 'its processes for that limit fails as `postgres out of memory (N connections)`, N the most client '
+                + 'connections seen, and skips the higher rates.',
                 'The producer model: open loop, batched. Every 10 ms each producer process takes the jobs that became '
                 + 'due and commits them as one business transaction: a multi-row INSERT into orders and the '
                 + 'library\'s bulk enqueue in it (meta.libs.*.enqueue: "bulk in transaction"); a library whose '

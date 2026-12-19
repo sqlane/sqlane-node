@@ -11,7 +11,8 @@ Protocol: one JSON request per line on stdin, {"id": n, "processes": {"<label>":
 process and its descendants (the processes of a PostgreSQL server), or '*' for every process but this one (a container
 of its own: bench/compare/v2). The reply's "self" is this process's own CPU time, which a cgroup's total includes. One JSON reply per line on stdout,
 {"id": n, "result": {label: {"instructions": n, "cycles": n, "cpuSeconds": s, "byCommand": {...}}}}, as proc_usage.py
-prints on macOS. A process that exited counts as zero.
+prints on macOS, a byCommand entry with a 4th number here: its live processes (PostgreSQL's "backend": its client
+connections). A process that exited counts as zero.
 """
 import ctypes
 import json
@@ -190,10 +191,11 @@ def snapshot(counters, specs):
         by_command = {}
         for pid in pids:
             value = counts.get(pid, dict.fromkeys(CONFIG, 0))
-            entry = by_command.setdefault(table[pid][2], [0, 0, 0.0])
+            entry = by_command.setdefault(table[pid][2], [0, 0, 0.0, 0])
             entry[0] += value['instructions']
             entry[1] += value['cycles']
             entry[2] += table[pid][1]
+            entry[3] += 1
         # '*': the processes that exited count too, so that a container's total never goes down
         gone = counters.gone_read if spec == '*' else dict.fromkeys(CONFIG, 0)
         result[label] = {
