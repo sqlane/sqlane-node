@@ -20,6 +20,9 @@ const JOB_S = 0.022; // 2 ms of CPU + 20 ms of sleep
 const PER_LANE = 4;
 const FALLBACK_SLOTS = 256;
 const BACKLOG_CAP = 1_000_000;
+/** As the harness (bench/compare/v2/stage.mjs): a step that keeps its rate but lags is saturated */
+const SATURATED_P50_MS = 1000;
+const SATURATED_GROWTH_S = 1;
 
 /**
  * A toy model per library: max jobs/s of one worker process, CPU instructions per job (M), idle instructions per lane
@@ -107,6 +110,8 @@ function step({ lib, lanes, workers, rate, key, slots, capacity }) {
     let backlog = 0;
     let status = 'ok';
     let note = '';
+    /** @type {{ p50: number, backlog: number }[]} */
+    const measured = [];
 
     for (let t = WINDOW_S; t <= STEP_S; t += WINDOW_S) {
         const enqueued = Math.round(noise(offered * WINDOW_S, 0.01));
@@ -116,6 +121,10 @@ function step({ lib, lanes, workers, rate, key, slots, capacity }) {
         const perJobMs = backlog > 0 ? (backlog / capacity) * 1000 : 0;
         const p50 = noise(lib.lat + perJobMs, 0.08);
         const p99 = noise((lib.lat * (lib.id === 'pg-boss' ? 30 : 1.5)) + (perJobMs * 1.2), 0.15);
+
+        if (t > WARMUP_S) {
+            measured.push({ p50, backlog });
+        }
         const idleInstr = lib.idle * 1000 * lanes * WINDOW_S;
         const jobInstr = lib.instr * 1e6 * processed;
         const dbShare = lib.id === 'bullmq-redis' ? 0.05 : 0.45;
@@ -159,6 +168,14 @@ function step({ lib, lanes, workers, rate, key, slots, capacity }) {
     if (status === 'ok' && producerBound) {
         status = 'producer-bound';
         note = 'enqueued 20% below the target rate';
+    }
+
+    const p50 = measured.map(each => each.p50).toSorted((a, b) => a - b)[Math.floor(measured.length / 2)];
+
+    if (status === 'ok' && measured.length > 0 && (p50 > SATURATED_P50_MS
+        || measured.at(-1).backlog > measured[0].backlog + (rate * SATURATED_GROWTH_S))) {
+        status = 'saturated';
+        note = 'lags: median p50 over 1 s or a growing backlog';
     }
 
     steps.push([
@@ -205,6 +222,10 @@ const markOf = (status) => {
         return ' ⚠';
     }
 
+    if (status === 'saturated') {
+        return ' ⧗';
+    }
+
     return status === 'producer-bound' ? ' ⓟ' : '';
 };
 const fmt = n => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : n.toFixed(n >= 10 ? 0 : 1));
@@ -243,8 +264,8 @@ for (const workers of WORKERS) {
 
 const page = readFileSync(PAGE, 'utf8');
 const generated = [
-    'Each cell: processed jobs/s · p99 latency, medians of the 5 s windows after the warm-up. ⚠ overloaded, ⓟ',
-    'producer-bound, — skipped after a lower rate overloaded, ¹ no per-lane limit: global concurrency, at most 256.',
+    'Each cell: processed jobs/s · p99 latency, medians of the 5 s windows after the warm-up. ⚠ overloaded, ⧗',
+    'saturated (the rate kept, but a median p50 over 1 s or a growing backlog), ⓟ producer-bound, — skipped after a lower rate overloaded, ¹ no per-lane limit: global concurrency, at most 256.',
     '',
     ...tables,
 ].join('\n');

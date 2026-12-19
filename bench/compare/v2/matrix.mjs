@@ -25,8 +25,8 @@ import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { LIBS } from './libs/index.mjs';
 import {
-    BACKLOG_CAP, DRAIN_MS, END_BACKLOG_S, PER_LANE, PROCESS_CAP, REPO, runStage, SETUP_MS, STEP_MS, stepPath,
-    stepStatus, WARMUP_MS, WINDOW_MS,
+    BACKLOG_CAP, DRAIN_MS, END_BACKLOG_S, PER_LANE, PROCESS_CAP, REPO, runStage, SATURATED_GROWTH_S, SATURATED_P50_MS,
+    SETUP_MS, STEP_MS, stepPath, statusWindows, stepStatus, WARMUP_MS, WINDOW_MS,
 } from './stage.mjs';
 
 // oxlint-disable-next-line node/no-process-env -- the container engine of the host
@@ -225,6 +225,7 @@ async function passMeta() {
             settings: {
                 windowMs: WINDOW_MS, stepMs: STEP_MS, warmupMs: WARMUP_MS, drainMs: DRAIN_MS, setupMs: SETUP_MS,
                 backlogCap: BACKLOG_CAP, perLane: PER_LANE, processCap: PROCESS_CAP, endBacklogS: END_BACKLOG_S,
+                saturatedP50Ms: SATURATED_P50_MS, saturatedGrowthS: SATURATED_GROWTH_S,
             },
             // What the harness chose for every library, beyond each library's own settings (meta.libs.*.settings)
             notes: [
@@ -244,7 +245,13 @@ async function passMeta() {
                 + '1000 jobs/s, four above.',
                 `A step is overloaded when it is not drained ${DRAIN_MS / 1000} s after its end, or when its backlog at `
                 + `its end (t = ${STEP_MS / 1000} s) exceeds ${END_BACKLOG_S} s of its target rate (stage.mjs `
-                + 'stepStatus(); merge recomputes the statuses with it).',
+                + 'stepStatus(); merge recomputes the statuses with it). It records `undrained`, the jobs no worker ran '
+                + `${DRAIN_MS / 1000} s after its end (or at the halt), and a null \`lost\`: \`lost\` counts only the `
+                + 'committed jobs no worker ran after a full drain. Overloaded and failed steps skip the higher rates.',
+                'A step that keeps its rate by that rule is saturated, not ok, when the median p50 latency of its windows '
+                + `after the warm-up exceeds ${SATURATED_P50_MS} ms, or when its backlog grows over them (the last `
+                + `window's over the first's by more than ${SATURATED_GROWTH_S} s of the target rate). A saturated step `
+                + 'does not skip the higher rates.',
                 'The handler waits 1 ms; it does no CPU work, so a worker\'s CPU is the library\'s own. The payload is '
                 + '1 kB of JSON.',
                 'The first step of each stage runs at 0 jobs/s: 60 s with the producers sending nothing, for the '
@@ -427,7 +434,7 @@ async function merge() {
         .toSorted((a, b) => (order.indexOf(a.lib) - order.indexOf(b.lib)) || (a.key[0] - b.key[0])
             || (a.key[1] - b.key[1]) || (a.key[2] - b.key[2]));
     const first = ['lib', 'lanes', 'workers', 'rate', 'run', 'status', 'note', 'slots_per_worker', 'lane_limit', 'lost',
-        'duplicated', 'table_bytes', 'dead_rows'];
+        'undrained', 'duplicated', 'table_bytes', 'dead_rows'];
     const records = files.map(({ lib, base }) => {
         const record = recomputed(JSON.parse(readFileSync(`${base}.json`, 'utf8')), base);
         const { laneLimit, processCap } = adapters[lib];
@@ -494,25 +501,27 @@ function slotsPerWorker(lanes, { laneLimit, processCap }, fallbackSlots) {
 
 /**
  * @param {Record<string, any>} record A step's .json.
- * @param {string} base Its path without the extension: its .csv gives the backlog at the step's end when the record
- *     lacks it (a step of an earlier harness).
+ * @param {string} base Its path without the extension: its .csv gives the windows (and the backlog at the step's end
+ *     when the record lacks it: a step of an earlier harness).
  * @returns {Record<string, any>} The record with its status recomputed by stepStatus(), the rule of the current
- *     harness, when it ran (ok, overloaded or producer-bound); a status that changes keeps the old one as
- *     `recordedStatus`.
+ *     harness, from its end-of-step numbers and its windows, when it ran (ok, overloaded, producer-bound or
+ *     saturated); a status that changes keeps the old one as `recordedStatus`. A record of an earlier harness gets its
+ *     `undrained` from its totals.
  */
 function recomputed(record, base) {
-    if (!['ok', 'overloaded', 'producer-bound'].includes(record.status) || typeof record.enqueued !== 'number') {
+    if (!['ok', 'overloaded', 'producer-bound', 'saturated'].includes(record.status)
+        || typeof record.enqueued !== 'number') {
         return record;
     }
 
     let { endBacklog } = record;
+    let windows = [];
 
-    if (endBacklog === undefined && existsSync(`${base}.csv`)) {
+    if (existsSync(`${base}.csv`)) {
         const [head, ...rows] = readFileSync(`${base}.csv`, 'utf8').split('\n').filter(Boolean);
-        const columns = head.split(',');
-        const end = rows.map(row => row.split(',')).find(row => Number(row[columns.indexOf('t_s')]) === STEP_MS / 1000);
 
-        endBacklog = end ? Number(end[columns.indexOf('backlog')]) : 0;
+        windows = statusWindows(head.split(','), rows.map(row => row.split(',')));
+        endBacklog ??= windows.find(window => window.tS === STEP_MS / 1000)?.backlog ?? 0;
     }
 
     // An earlier harness's record: drained when it counted the lost jobs, halted by its note
@@ -521,12 +530,15 @@ function recomputed(record, base) {
     const { status, note } = stepStatus({
         rate: record.rate, target: record.target, enqueued: record.enqueued, processed: record.processed, drained,
         producersDone: record.producersDone ?? !record.note?.startsWith('the producers'), halted,
-        endBacklog: endBacklog ?? 0,
+        endBacklog: endBacklog ?? 0, windows,
     });
+    const undrained = record.undrained !== undefined || drained
+        ? record.undrained ?? null
+        : Math.max(0, record.enqueued - record.processed);
 
     return status === record.status
-        ? { ...record, endBacklog }
-        : { ...record, status, note, endBacklog, recordedStatus: record.status };
+        ? { ...record, endBacklog, undrained }
+        : { ...record, status, note, endBacklog, undrained, recordedStatus: record.status };
 }
 
 /**

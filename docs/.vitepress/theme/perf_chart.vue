@@ -127,7 +127,7 @@ const windowsOf = (lib, r = rate.value) => windows.value
 const steadyOf = (lib, r) => windowsOf(lib, r).filter(w => w.t_s > meta.value.warmupSeconds);
 const metricValue = (w, m = metric.value) => METRICS[m].value(w, role.value, meta.value.windowSeconds);
 
-const STATUS = { 'overloaded': 'Overloaded', 'producer-bound': 'Producer-bound', 'failed': 'Failed', 'skipped': 'Skipped' };
+const STATUS = { 'overloaded': 'Overloaded', 'saturated': 'Saturated', 'producer-bound': 'Producer-bound', 'failed': 'Failed', 'skipped': 'Skipped' };
 
 /** The libraries' steps of the selection that are not ok: shown under the chart, as words, not only as marks */
 const notes = computed(() => (meta.value

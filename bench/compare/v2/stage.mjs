@@ -7,6 +7,14 @@
 // step with a rate above 0, an ANALYZE of the whole database gives the planner statistics of that step's own load
 // (best-effort; the step's `analyzedAtMs`, ms after its start, is null when it failed or did not run).
 //
+// A step's status (stepStatus()): overloaded (halted, not drained, or a backlog at its end over END_BACKLOG_S seconds
+// of the rate) and failed skip the higher rates; producer-bound (under 95% of the target committed) does not. A step
+// that keeps the rate by that rule but lags is saturated, and does not skip the higher rates either: the median p50
+// latency of its measured windows (after WARMUP_MS) over SATURATED_P50_MS, or a backlog that grows over them (its
+// last measured window's over its first's by more than SATURATED_GROWTH_S seconds of the rate). A step that did not
+// drain records `undrained`, the jobs no worker ran at its end (DRAIN_MS after the step, or at the halt), and a null
+// `lost`: `lost` counts only the committed jobs that no worker ran after a full drain.
+//
 // The numbers of a window:
 //   enqueued, processed: the jobs that the producers committed and that the workers completed in it;
 //   backlog: enqueued minus processed since the step's start;
@@ -418,7 +426,7 @@ export async function runStage(spec) {
             writeStep(rate, result.record, result.rows);
             log(`${rate}/s: ${result.record.status}${result.record.note ? ` (${result.record.note})` : ''}`);
 
-            if (result.record.status !== 'ok' && result.record.status !== 'producer-bound') {
+            if (!['ok', 'producer-bound', 'saturated'].includes(result.record.status)) {
                 skipFrom(rate + 1, result.record.status === 'failed' ? 'the stage failed' : 'a lower rate overloaded');
                 break;
             }
@@ -430,6 +438,11 @@ export async function runStage(spec) {
 
 /** A step whose backlog at its end exceeds this many seconds of its target rate is overloaded, drained or not */
 export const END_BACKLOG_S = 5;
+/** A step that keeps its rate but whose median p50 latency of the measured windows exceeds this is saturated */
+export const SATURATED_P50_MS = 1000;
+/** A step that keeps its rate but whose backlog grows over the measured windows by more than this many seconds of its
+ * target rate (the last window's over the first's) is saturated */
+export const SATURATED_GROWTH_S = 1;
 
 /**
  * The status of a step, from its end-of-step numbers: the one rule, which merge also applies to recompute the statuses.
@@ -437,12 +450,16 @@ export const END_BACKLOG_S = 5;
  *   overloaded: halted (a backlog over BACKLOG_CAP), not drained within DRAIN_MS, or a backlog at the step's end
  *       (t = 60 s) over END_BACKLOG_S seconds of the target rate;
  *   producer-bound: the producers committed under 95% of the target;
+ *   saturated: the rate kept, but the median p50 latency of the measured windows (t > WARMUP_MS) over
+ *       SATURATED_P50_MS, or their backlog grown from the first to the last by over SATURATED_GROWTH_S seconds of the
+ *       target rate;
  *   ok: otherwise.
  * @param {{ rate: number, target: number, enqueued: number, processed: number, drained: boolean,
- *     producersDone: boolean, halted: string, endBacklog: number }} step
- * @returns {{ status: 'ok' | 'overloaded' | 'producer-bound', note: string }}
+ *     producersDone: boolean, halted: string, endBacklog: number,
+ *     windows: { tS: number, backlog: number, latP50Ms: number | null }[] }} step
+ * @returns {{ status: 'ok' | 'overloaded' | 'producer-bound' | 'saturated', note: string }}
  */
-export function stepStatus({ rate, target, enqueued, processed, drained, producersDone, halted, endBacklog }) {
+export function stepStatus({ rate, target, enqueued, processed, drained, producersDone, halted, endBacklog, windows }) {
     // An idle step: no job, nothing to overload or to fall short of
     if (rate === 0) {
         return { status: 'ok', note: 'idle: no job sent' };
@@ -472,7 +489,44 @@ export function stepStatus({ rate, target, enqueued, processed, drained, produce
         return { status: 'producer-bound', note: `enqueued ${Math.round(100 * enqueued / target)}% of the target` };
     }
 
+    const measured = windows.filter(window => window.tS > WARMUP_MS / 1000);
+    const p50s = measured.map(window => window.latP50Ms).filter(value => typeof value === 'number' && Number.isFinite(value))
+        .toSorted((a, b) => a - b);
+    const p50 = p50s.length % 2 === 1
+        ? p50s[(p50s.length - 1) / 2]
+        : (p50s[(p50s.length / 2) - 1] + p50s[p50s.length / 2]) / 2;
+
+    if (p50s.length > 0 && p50 > SATURATED_P50_MS) {
+        return {
+            status: 'saturated',
+            note: `median p50 ${Math.round(p50).toLocaleString('en-US')} ms after the warm-up: over ${SATURATED_P50_MS} ms`,
+        };
+    }
+
+    if (measured.length > 1 && measured.at(-1).backlog > measured[0].backlog + (rate * SATURATED_GROWTH_S)) {
+        return {
+            status: 'saturated',
+            note: `backlog ${measured[0].backlog.toLocaleString('en-US')} → ${measured.at(-1).backlog.toLocaleString('en-US')} `
+                + `after the warm-up: grew over ${SATURATED_GROWTH_S} s of the rate`,
+        };
+    }
+
     return { status: 'ok', note: '' };
+}
+
+/**
+ * @param {string[]} columns A step's window columns (WINDOW_COLUMNS).
+ * @param {(string | number)[][]} rows Its windows, as rows of those columns.
+ * @returns {{ tS: number, backlog: number, latP50Ms: number | null }[]} What stepStatus() takes of them.
+ */
+export function statusWindows(columns, rows) {
+    const at = (/** @type {string} */ name) => columns.indexOf(name);
+
+    return rows.map(row => ({
+        tS: Number(row[at('t_s')]),
+        backlog: Number(row[at('backlog')]),
+        latP50Ms: row[at('lat_p50_ms')] === '' ? null : Number(row[at('lat_p50_ms')]),
+    }));
 }
 
 /**
@@ -601,7 +655,7 @@ async function runStep({ seq, rate, producers, shared, containers, key, setupMs,
     const endBacklog = Math.max(0, enqueuedSum - processedSum);
     const { status, note } = stepStatus({
         rate, target, enqueued: totals.enqueued, processed: totals.processed, drained: isDrained, producersDone,
-        halted, endBacklog,
+        halted, endBacklog, windows: statusWindows(WINDOW_COLUMNS, rows),
     });
 
     log(`${rate}/s: enqueued ${totals.enqueued}, processed ${totals.processed}, lost ${ids.lost}, duplicated ${ids.duplicated}`);
@@ -612,6 +666,8 @@ async function runStep({ seq, rate, producers, shared, containers, key, setupMs,
             target, enqueued: totals.enqueued, processed: totals.processed, errors: totals.errors,
             // A step that did not drain left jobs that no worker ran yet: they are not lost
             drainMs, lost: isDrained ? ids.lost : null, duplicated: ids.duplicated,
+            // The jobs that no worker ran at the end of a step that did not drain: DRAIN_MS after it, or at the halt
+            undrained: isDrained ? null : Math.max(0, totals.enqueued - totals.processed),
             // What stepStatus() takes, for merge to recompute the status
             drained: isDrained, producersDone, halted, endBacklog,
             tableBytes, deadRows, connections, setupMs, analyzedAtMs,
