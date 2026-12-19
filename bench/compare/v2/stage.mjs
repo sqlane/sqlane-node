@@ -10,8 +10,9 @@
 // A step's status (stepStatus()): overloaded (halted, not drained, or a backlog at its end over END_BACKLOG_S seconds
 // of the rate) and failed skip the higher rates; producer-bound (under 95% of the target committed) does not. A step
 // that keeps the rate by that rule but lags is saturated, and does not skip the higher rates either: the median p50
-// latency of its measured windows (after WARMUP_MS) over SATURATED_P50_MS, or a backlog that grows over them (its
-// last measured window's over its first's by more than SATURATED_GROWTH_S seconds of the rate). A step that did not
+// latency of its measured windows (after WARMUP_MS) over SATURATED_P50_MS, their median p99 over SATURATED_P99_MS,
+// or a backlog that grows over them (its last measured window's over its first's by more than SATURATED_GROWTH_S
+// seconds of the rate). A step that did not
 // drain records `undrained`, the jobs no worker ran at its end (DRAIN_MS after the step, or at the halt), and a null
 // `lost`: `lost` counts only the committed jobs that no worker ran after a full drain.
 //
@@ -440,6 +441,8 @@ export async function runStage(spec) {
 export const END_BACKLOG_S = 5;
 /** A step that keeps its rate but whose median p50 latency of the measured windows exceeds this is saturated */
 export const SATURATED_P50_MS = 1000;
+/** A step that keeps its rate but whose median p99 latency of the measured windows exceeds this is saturated */
+export const SATURATED_P99_MS = 2000;
 /** A step that keeps its rate but whose backlog grows over the measured windows by more than this many seconds of its
  * target rate (the last window's over the first's) is saturated */
 export const SATURATED_GROWTH_S = 1;
@@ -451,12 +454,12 @@ export const SATURATED_GROWTH_S = 1;
  *       (t = 60 s) over END_BACKLOG_S seconds of the target rate;
  *   producer-bound: the producers committed under 95% of the target;
  *   saturated: the rate kept, but the median p50 latency of the measured windows (t > WARMUP_MS) over
- *       SATURATED_P50_MS, or their backlog grown from the first to the last by over SATURATED_GROWTH_S seconds of the
- *       target rate;
+ *       SATURATED_P50_MS, their median p99 over SATURATED_P99_MS, or their backlog grown from the first to the
+ *       last by over SATURATED_GROWTH_S seconds of the target rate;
  *   ok: otherwise.
  * @param {{ rate: number, target: number, enqueued: number, processed: number, drained: boolean,
  *     producersDone: boolean, halted: string, endBacklog: number,
- *     windows: { tS: number, backlog: number, latP50Ms: number | null }[] }} step
+ *     windows: { tS: number, backlog: number, latP50Ms: number | null, latP99Ms: number | null }[] }} step
  * @returns {{ status: 'ok' | 'overloaded' | 'producer-bound' | 'saturated', note: string }}
  */
 export function stepStatus({ rate, target, enqueued, processed, drained, producersDone, halted, endBacklog, windows }) {
@@ -490,16 +493,20 @@ export function stepStatus({ rate, target, enqueued, processed, drained, produce
     }
 
     const measured = windows.filter(window => window.tS > WARMUP_MS / 1000);
-    const p50s = measured.map(window => window.latP50Ms).filter(value => typeof value === 'number' && Number.isFinite(value))
-        .toSorted((a, b) => a - b);
-    const p50 = p50s.length % 2 === 1
-        ? p50s[(p50s.length - 1) / 2]
-        : (p50s[(p50s.length / 2) - 1] + p50s[p50s.length / 2]) / 2;
+    const p50 = medianOf(measured.map(window => window.latP50Ms));
+    const p99 = medianOf(measured.map(window => window.latP99Ms));
 
-    if (p50s.length > 0 && p50 > SATURATED_P50_MS) {
+    if (p50 !== null && p50 > SATURATED_P50_MS) {
         return {
             status: 'saturated',
             note: `median p50 ${Math.round(p50).toLocaleString('en-US')} ms after the warm-up: over ${SATURATED_P50_MS} ms`,
+        };
+    }
+
+    if (p99 !== null && p99 > SATURATED_P99_MS) {
+        return {
+            status: 'saturated',
+            note: `median p99 ${Math.round(p99).toLocaleString('en-US')} ms after the warm-up: over ${SATURATED_P99_MS} ms`,
         };
     }
 
@@ -515,9 +522,26 @@ export function stepStatus({ rate, target, enqueued, processed, drained, produce
 }
 
 /**
+ * @param {(number | null)[]} values Values, some missing.
+ * @returns {number | null} The median of the finite ones, or null when there is none.
+ */
+function medianOf(values) {
+    const sorted = values.filter(value => typeof value === 'number' && Number.isFinite(value)).toSorted((a, b) => a - b);
+
+    if (sorted.length === 0) {
+        return null;
+    }
+
+    const middle = sorted.length / 2;
+
+    return sorted.length % 2 === 1 ? sorted[(sorted.length - 1) / 2] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+/**
  * @param {string[]} columns A step's window columns (WINDOW_COLUMNS).
  * @param {(string | number)[][]} rows Its windows, as rows of those columns.
- * @returns {{ tS: number, backlog: number, latP50Ms: number | null }[]} What stepStatus() takes of them.
+ * @returns {{ tS: number, backlog: number, latP50Ms: number | null, latP99Ms: number | null }[]} What stepStatus()
+ *     takes of them.
  */
 export function statusWindows(columns, rows) {
     const at = (/** @type {string} */ name) => columns.indexOf(name);
@@ -526,6 +550,7 @@ export function statusWindows(columns, rows) {
         tS: Number(row[at('t_s')]),
         backlog: Number(row[at('backlog')]),
         latP50Ms: row[at('lat_p50_ms')] === '' ? null : Number(row[at('lat_p50_ms')]),
+        latP99Ms: row[at('lat_p99_ms')] === '' ? null : Number(row[at('lat_p99_ms')]),
     }));
 }
 

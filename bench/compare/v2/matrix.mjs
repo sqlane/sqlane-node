@@ -26,6 +26,7 @@ import { parseArgs } from 'node:util';
 import { LIBS } from './libs/index.mjs';
 import {
     BACKLOG_CAP, DRAIN_MS, END_BACKLOG_S, PER_LANE, PROCESS_CAP, REPO, runStage, SATURATED_GROWTH_S, SATURATED_P50_MS,
+    SATURATED_P99_MS,
     SETUP_MS, STEP_MS, stepPath, statusWindows, stepStatus, WARMUP_MS, WINDOW_MS,
 } from './stage.mjs';
 
@@ -225,7 +226,8 @@ async function passMeta() {
             settings: {
                 windowMs: WINDOW_MS, stepMs: STEP_MS, warmupMs: WARMUP_MS, drainMs: DRAIN_MS, setupMs: SETUP_MS,
                 backlogCap: BACKLOG_CAP, perLane: PER_LANE, processCap: PROCESS_CAP, endBacklogS: END_BACKLOG_S,
-                saturatedP50Ms: SATURATED_P50_MS, saturatedGrowthS: SATURATED_GROWTH_S,
+                saturatedP50Ms: SATURATED_P50_MS, saturatedP99Ms: SATURATED_P99_MS,
+                saturatedGrowthS: SATURATED_GROWTH_S,
             },
             // What the harness chose for every library, beyond each library's own settings (meta.libs.*.settings)
             notes: [
@@ -249,7 +251,8 @@ async function passMeta() {
                 + `${DRAIN_MS / 1000} s after its end (or at the halt), and a null \`lost\`: \`lost\` counts only the `
                 + 'committed jobs no worker ran after a full drain. Overloaded and failed steps skip the higher rates.',
                 'A step that keeps its rate by that rule is saturated, not ok, when the median p50 latency of its windows '
-                + `after the warm-up exceeds ${SATURATED_P50_MS} ms, or when its backlog grows over them (the last `
+                + `after the warm-up exceeds ${SATURATED_P50_MS} ms, their median p99 exceeds ${SATURATED_P99_MS} ms, `
+                + 'or when its backlog grows over them (the last '
                 + `window's over the first's by more than ${SATURATED_GROWTH_S} s of the target rate). A saturated step `
                 + 'does not skip the higher rates.',
                 'The handler waits 1 ms; it does no CPU work, so a worker\'s CPU is the library\'s own. The payload is '

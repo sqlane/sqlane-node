@@ -22,6 +22,7 @@ const FALLBACK_SLOTS = 256;
 const BACKLOG_CAP = 1_000_000;
 /** As the harness (bench/compare/v2/stage.mjs): a step that keeps its rate but lags is saturated */
 const SATURATED_P50_MS = 1000;
+const SATURATED_P99_MS = 2000;
 const SATURATED_GROWTH_S = 1;
 
 /**
@@ -110,7 +111,7 @@ function step({ lib, lanes, workers, rate, key, slots, capacity }) {
     let backlog = 0;
     let status = 'ok';
     let note = '';
-    /** @type {{ p50: number, backlog: number }[]} */
+    /** @type {{ p50: number, p99: number, backlog: number }[]} */
     const measured = [];
 
     for (let t = WINDOW_S; t <= STEP_S; t += WINDOW_S) {
@@ -123,7 +124,7 @@ function step({ lib, lanes, workers, rate, key, slots, capacity }) {
         const p99 = noise((lib.lat * (lib.id === 'pg-boss' ? 30 : 1.5)) + (perJobMs * 1.2), 0.15);
 
         if (t > WARMUP_S) {
-            measured.push({ p50, backlog });
+            measured.push({ p50, p99, backlog });
         }
         const idleInstr = lib.idle * 1000 * lanes * WINDOW_S;
         const jobInstr = lib.instr * 1e6 * processed;
@@ -171,11 +172,12 @@ function step({ lib, lanes, workers, rate, key, slots, capacity }) {
     }
 
     const p50 = measured.map(each => each.p50).toSorted((a, b) => a - b)[Math.floor(measured.length / 2)];
+    const p99 = measured.map(each => each.p99).toSorted((a, b) => a - b)[Math.floor(measured.length / 2)];
 
-    if (status === 'ok' && measured.length > 0 && (p50 > SATURATED_P50_MS
+    if (status === 'ok' && measured.length > 0 && (p50 > SATURATED_P50_MS || p99 > SATURATED_P99_MS
         || measured.at(-1).backlog > measured[0].backlog + (rate * SATURATED_GROWTH_S))) {
         status = 'saturated';
-        note = 'lags: median p50 over 1 s or a growing backlog';
+        note = 'lags: median p50 over 1 s, median p99 over 2 s or a growing backlog';
     }
 
     steps.push([
