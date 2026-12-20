@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
 import { pgAdapter } from '../../src/adapters/pg.js';
 import { createSqlane } from '../../src/index.js';
 import { createStore } from '../../src/store/store.js';
+import { recordingAdapter } from './helpers/statements.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
 import { testLane } from '../support/runners.js';
@@ -135,6 +136,56 @@ describe.runIf(inject('databaseDialect') === 'postgres')('postgres: the plans of
             await pool.query('SELECT pg_stat_force_next_flush()');
 
             expect(await seqScans(`${p}jobs`) - before).toBe(0);
+        } finally {
+            await pool.end();
+        }
+    });
+
+    test('the claim of several lanes plans at the cost of the jobs it may take, not of the backlogs of its lanes', async () => {
+        // A plan whose cost grows with the backlog of a lane passes jit_above_cost (100000 by default) at about 35k
+        // pending jobs a lane: each claim then compiled its expressions, 30 ms, for a few jobs
+        const { p, sqlane } = await freshTables();
+        const pool = new Pool({ connectionString: inject('databaseUrl'), max: 1 });
+        /** @type {import('./helpers/statements.js').Statement[]} */
+        const statements = [];
+        const store = createStore(recordingAdapter(pgAdapter(pool, { dialect: 'postgres' }), statements), p);
+        const lanes = ['a', 'b'];
+        /** @param {number} jobs Added to each lane. */
+        const add = async (jobs) => {
+            for (const name of lanes) {
+                // oxlint-disable-next-line no-await-in-loop -- one lane after the other
+                await sqlane.enqueueMany({
+                    connection: testAdapter.pool,
+                    lane: testLane(name),
+                    jobs: Array.from({ length: jobs }, () => ({ payload: {}, runAt: ago(1) })),
+                });
+            }
+
+            await database.query(`ANALYZE ${p}jobs`);
+        };
+        /** @returns {Promise<number>} The planned cost of the claim of the lanes, as the runner sends it. */
+        const claimCost = async () => {
+            statements.length = 0;
+            await store.claimDue({
+                requests: lanes.map((name, tie) => request(name, tie)), limitRooms: [2, 2], free: 4, lockToken: 'T',
+                lockedBy: 'test:T', leaseMs: LEASE_MS, choose: rows => rows,
+            });
+
+            const claim = statements.find(statement => statement.sql.includes('SKIP LOCKED'));
+            const [row] = /** @type {{ 'QUERY PLAN': { Plan: { 'Total Cost': number } }[] }[]} */ (
+                await database.query(`EXPLAIN (FORMAT JSON) ${claim?.sql}`, claim?.params));
+
+            return row['QUERY PLAN'][0].Plan['Total Cost'];
+        };
+
+        try {
+            await add(2000);
+
+            const shallow = await claimCost();
+
+            await add(38_000);
+
+            await expect(claimCost()).resolves.toBeLessThan(2 * shallow);
         } finally {
             await pool.end();
         }
