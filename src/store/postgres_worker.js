@@ -688,11 +688,16 @@ export async function claimDue(executor, p, {
             SELECT due.id, due.run_at, due.limited, request.name, request.limits, request.tie, request.running,
                    request.weight
               FROM request
+             -- The outer LIMIT of the free slots (a request's max_jobs is within them) is the planner's estimate of
+             -- the rows of a lane: of max_jobs, a column, it assumes 10% of the lane's pending jobs, and the cost of a
+             -- claim of lanes with deep backlogs passed jit_above_cost, JIT compiling each claim (30 ms)
              CROSS JOIN LATERAL (
-                 SELECT id, run_at, ${LIMITED} AS limited FROM ${p}jobs
-                  WHERE status = 'pending' AND lane = request.name AND run_at <= clock_timestamp()
-                  ORDER BY run_at, id LIMIT request.max_jobs
-                    FOR UPDATE SKIP LOCKED
+                 SELECT * FROM (
+                     SELECT id, run_at, ${LIMITED} AS limited FROM ${p}jobs
+                      WHERE status = 'pending' AND lane = request.name AND run_at <= clock_timestamp()
+                      ORDER BY run_at, id LIMIT request.max_jobs
+                        FOR UPDATE SKIP LOCKED
+                 ) AS lane_due LIMIT $8
              ) AS due
         ),
         -- The rows with global limits (from their enqueue options) are left to the claim of lanes with limits
