@@ -95,52 +95,6 @@ function repositoryLinks(md) {
     });
 }
 
-/** The raw URL of a file of docs/ on GitHub, at any ref, as bench/generate_docs.mjs links the charts */
-const RAW_DOCS = /^https:\/\/raw\.githubusercontent\.com\/sqlane\/sqlane-node\/[^/]+\/docs\/(?<file>[^"]+)$/u;
-
-/**
- * Shows each chart of the performance page in the colours of the site's theme toggle. The documents show a chart as a
- * <picture> with a dark <source> (bench/generate_docs.mjs), which follows the system's colour scheme, not the toggle,
- * and GitHub keeps that. Here it becomes two <img>, one per theme, and custom.css hides the other theme's. Each takes
- * the SVG of this build (Vite bundles `./images/…`), and links to the full-size SVG at the ref of this build, for
- * narrow screens.
- *
- * @param {import('vitepress').MarkdownRenderer} md
- */
-function themePictures(md) {
-    md.core.ruler.push('sqlane_theme_pictures', (state) => {
-        const file = state.env?.path;
-
-        if (typeof file !== 'string') {
-            return;
-        }
-
-        for (const token of state.tokens) {
-            if (token.type !== 'html_block' || !token.content.startsWith('<picture>')) {
-                continue;
-            }
-
-            const dark = RAW_DOCS.exec(/<source [^>]*srcset="([^"]+)"/u.exec(token.content)?.[1] ?? '')?.groups?.file;
-            const img = /<img ([^>]*)src="([^"]+)"([^>]*)>/u.exec(token.content);
-            const light = RAW_DOCS.exec(img?.[2] ?? '')?.groups?.file;
-
-            if (!dark || !img || !light) {
-                continue;
-            }
-
-            const attributes = `${img[1]}${img[3]}`.trim();
-            const html = (/** @type {string} */ theme, /** @type {string} */ path) => {
-                const local = relative(dirname(file), resolve(SRC_DIR, path));
-
-                return `<a class="${theme}-only" href="https://raw.githubusercontent.com/sqlane/sqlane-node/${ref}/docs/${path}" `
-                    + `target="_blank" rel="noreferrer"><img ${attributes} loading="lazy" src="./${local}"></a>`;
-            };
-
-            token.content = `<p class="sqlane-chart">${html('light', light)}${html('dark', dark)}</p>\n`;
-        }
-    });
-}
-
 /** The symbols of the comparison tables, with the words that a screen reader says instead of their emoji names */
 const SYMBOLS = { '✅': 'yes', '❌': 'no', '🟠': 'partly' };
 const SYMBOL = /([✅❌🟠])/u;
@@ -335,6 +289,43 @@ function homeData(summary) {
     });
 }
 
+/**
+ * The datasets of pages (schema.org Dataset), by the page's file in docs/ (its path before `rewrites`): the full
+ * benchmark report's, written with the page by bench/compare/v2/pages.mjs, from the data. Its URLs are relative: a path
+ * of the repository, or of the site.
+ *
+ * @type {Record<string, Record<string, any>>}
+ */
+const DATASETS = JSON.parse(readFileSync(resolve(SRC_DIR, '.vitepress/datasets.json'), 'utf8'));
+
+/**
+ * @param {Record<string, any>} dataset A page's dataset, its URLs relative.
+ * @param {string} page The page's URL path, without the base.
+ * @returns {string} The JSON of its `<script type="application/ld+json">`: the URLs absolute, a file of the repository
+ *     at the ref of this build.
+ */
+function datasetData(dataset, page) {
+    const absolute = (/** @type {string} */ path) => (path.startsWith('/')
+        ? `${SITE}${base}${path.slice(1)}`
+        : `https://raw.githubusercontent.com/sqlane/sqlane-node/${ref}/${path}`);
+
+    return JSON.stringify({
+        ...dataset,
+        url: `${SITE}${base}${page}`,
+        distribution: dataset.distribution
+            .map((/** @type {Record<string, any>} */ d) => ({ ...d, contentUrl: absolute(d.contentUrl) })),
+    });
+}
+
+/**
+ * The pages that moved within the site, by their file in docs/, and the path they now send to. The file stays, a line
+ * that links the new page, so that a link to it on GitHub still leads there; on the site its head sends the visitor
+ * on (a meta refresh, in dev too) and names the new page as canonical. It is not in the sitemap.
+ *
+ * @type {Record<string, string>}
+ */
+const FORWARDS = { 'performance_vs_other_libs.md': '/benchmark' };
+
 /** @type {import('vitepress').UserConfig<ThemeConfig>} */
 const config = {
     title: 'sqlane',
@@ -360,7 +351,6 @@ const config = {
         theme: { light: 'github-light-default', dark: monokaiAlt },
         config: (md) => {
             repositoryLinks(md);
-            themePictures(md);
             symbolLabels(md);
             codeBreaks(md);
             footnotes(md);
@@ -372,9 +362,21 @@ const config = {
     },
     // The description of a page, for search results and link previews: its first paragraph. Pages have no front
     // matter, so that they read as they are on GitHub.
-    // A title that starts with the name (`sqlane vs BullMQ, …`) has no ` | sqlane` after it.
+    // A title that names sqlane (`sqlane vs BullMQ, …`, `Node.js job queue benchmark: sqlane vs …`) has no ` | sqlane`
+    // after it.
     transformPageData(pageData, { siteConfig }) {
-        const titleTemplate = pageData.title.startsWith('sqlane ') ? { titleTemplate: false } : {};
+        const titleTemplate = /\bsqlane\b/u.test(pageData.title) ? { titleTemplate: false } : {};
+        const forward = FORWARDS[pageData.filePath];
+
+        if (forward) {
+            const head = [
+                ['meta', { 'http-equiv': 'refresh', 'content': `0; url=${base}${forward.slice(1)}` }],
+                ['link', { rel: 'canonical', href: `${SITE}${base}${forward.slice(1)}` }],
+                ['meta', { name: 'robots', content: 'noindex' }],
+            ];
+
+            return { frontmatter: { ...pageData.frontmatter, head: [...(pageData.frontmatter.head ?? []), ...head] } };
+        }
 
         if (pageData.description || pageData.frontmatter.layout === 'home') {
             return titleTemplate;
@@ -399,9 +401,17 @@ const config = {
             ['meta', { property: 'og:image:height', content: '630' }],
             ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
             ...(pageData.frontmatter.layout === 'home' ? [['script', { type: 'application/ld+json' }, homeData(description)]] : []),
+            ...(DATASETS[pageData.filePath]
+                ? [['script', { type: 'application/ld+json' }, datasetData(DATASETS[pageData.filePath], page)]]
+                : []),
         ];
     },
-    sitemap: { hostname: `${SITE}${base}` },
+    sitemap: {
+        hostname: `${SITE}${base}`,
+        // A page that sends on (FORWARDS) is not a page of its own
+        transformItems: items => items.filter(item => !Object.keys(FORWARDS)
+            .some(file => item.url === file.replace(/\.md$/u, '').replaceAll('_', '-'))),
+    },
     themeConfig: {
         logo: { light: '/logo_light.svg', dark: '/logo_dark.svg', alt: 'sqlane' },
         siteTitle: false,
@@ -417,7 +427,7 @@ const config = {
                 text: 'More',
                 items: [
                     { text: 'Features vs other libs', link: '/features-vs-other-libs' },
-                    { text: 'Performance vs other libs', link: '/performance-vs-other-libs' },
+                    { text: 'Benchmark', link: '/benchmark' },
                     { text: 'Changelog', link: `${REPOSITORY}/blob/${ref}/CHANGELOG.md` },
                     { text: 'Contributing', link: `${REPOSITORY}/blob/${ref}/CONTRIBUTING.md` },
                 ],
@@ -429,7 +439,11 @@ const config = {
                 items: [
                     { text: 'Quick start', link: '/quick-start' },
                     { text: 'Features vs other libs', link: '/features-vs-other-libs' },
-                    { text: 'Performance vs other libs', link: '/performance-vs-other-libs' },
+                    {
+                        text: 'Benchmark',
+                        link: '/benchmark',
+                        items: [{ text: 'Full report', link: '/benchmark-full' }],
+                    },
                 ],
             },
             { text: 'Learn', items: LEARN },

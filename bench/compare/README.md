@@ -1,8 +1,9 @@
 # Queue comparison
 
-The harness behind [docs/features_vs_other_libs.md](../../docs/features_vs_other_libs.md) (features) and
-[docs/performance_vs_other_libs.md](../../docs/performance_vs_other_libs.md) (performance). It runs the libraries; the
-documents report what they did.
+The harness behind [docs/features_vs_other_libs.md](../../docs/features_vs_other_libs.md) (features). It runs the
+libraries; the document reports what they did. Its performance workloads are an earlier comparison: the benchmark,
+[docs/benchmark.md](../../docs/benchmark.md) and its [full report](../../docs/benchmark_full.md), comes from
+[v2](v2/matrix.mjs) and `node bench/compare/v2/pages.mjs`.
 
 ```sh
 pnpm bench:vs-other-libs                                # checks, performance of jobs, and throughput
@@ -27,9 +28,7 @@ in a temporary directory, and stops them at the end. It writes `results.json` he
 (`machines`: also the loopback's delay, `latency`, whether the counters count the kernel, `kernelCounted`, the
 part's `seconds`, and the runs: `repeats` and `timingRepeats` for the jobs, `repeats` for the schedules and the
 throughput, with its `backlog`, `windowSeconds` and `concurrency`), and prints
-Markdown tables. `pnpm bench:generate-docs` ([generate_docs.mjs](../generate_docs.mjs)) then
-draws the documents' charts from it into `docs/images` and rewrites the generated blocks of the documents (between
-`<!-- generated:NAME -->` markers); the prose around them is written by hand.
+Markdown tables.
 
 ### Linux: the published numbers
 

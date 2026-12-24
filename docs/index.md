@@ -36,6 +36,7 @@ once. sqlane counts them in your database, so they hold across every worker proc
 - **Rate limited upstream?** Throw `RateLimitedError`: that key pauses, and no attempt is used.
 
 Of [eight Node.js queues](features_vs_other_libs.md#capabilities), only sqlane puts several limit keys on one job.
+Their throughput and cost: [the benchmark](benchmark.md).
 
 [How limits work →](learn/limits_and_fair_share.md)
 

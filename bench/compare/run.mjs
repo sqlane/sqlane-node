@@ -1,7 +1,7 @@
-// The comparison of docs/features_vs_other_libs.md and docs/performance_vs_other_libs.md: the feature checks, the
-// performance workloads of jobs, the throughput and the schedules, on PostgreSQL (BullMQ also on Redis) of this host:
-// Linux in the container of linux.dockerfile (bench/run_linux.sh vs-other-libs: the published numbers, with 0.5 ms
-// each way on the loopback), or macOS with Homebrew.
+// The comparison of docs/features_vs_other_libs.md: the feature checks, and the earlier performance workloads of jobs,
+// the throughput and the schedules (the performance page comes from v2/), on PostgreSQL (BullMQ also on Redis) of
+// this host: Linux in the container of linux.dockerfile (bench/run_linux.sh vs-other-libs, with 0.5 ms each way on the
+// loopback), or macOS with Homebrew.
 //
 //   pnpm bench:vs-other-libs                    # checks, perf and throughput
 //   pnpm bench:vs-other-libs --only checks      # or: perf (the jobs), throughput, cron (the schedules)

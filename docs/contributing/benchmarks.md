@@ -1,15 +1,16 @@
 # Benchmarks
 
 The benchmarks have two jobs: to catch a performance regression of sqlane before it ships, on every supported
-database, and to compare sqlane with other job queues for the [performance page](../performance_vs_other_libs.md).
+database, and to compare sqlane with other job queues for the [benchmark](../benchmark.md).
 
-| Command                    | What it does                                                                                    | Time              |
-| -------------------------- | ----------------------------------------------------------------------------------------------- | ----------------- |
-| `pnpm bench:statements`    | Statements, rows and blocks of sqlane's hot paths on each supported version, against a snapshot | 2 min (CI)        |
-| `pnpm bench:regression`    | CPU instructions and statements per operation: the working tree against `main`                  | 7–8 min           |
-| `pnpm bench:vs-other-libs` | sqlane and seven other queues on PostgreSQL ([bench/compare](../../bench/compare/README.md))    | 19 min            |
-| `pnpm bench:generate-docs` | The charts and the generated blocks of the performance page and the README, from the results    | a second          |
-| `pnpm test:scale`          | A million database-defined schedules on each database ([Scale](#scale))                         | 11 min a database |
+| Command                            | What it does                                                                                                                    | Time              |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `pnpm bench:statements`            | Statements, rows and blocks of sqlane's hot paths on each supported version, against a snapshot                                 | 2 min (CI)        |
+| `pnpm bench:regression`            | CPU instructions and statements per operation: the working tree against `main`                                                  | 7–8 min           |
+| `pnpm bench:vs-other-libs`         | The feature checks of sqlane and seven other queues ([bench/compare](../../bench/compare/README.md))                            | 19 min            |
+| `node bench/compare/v2/matrix.mjs` | The performance comparison: a container per role, drain and fixed-rate passes ([matrix.mjs](../../bench/compare/v2/matrix.mjs)) | hours             |
+| `node bench/compare/v2/pages.mjs`  | The benchmark pages, their charts and data, and the README's summary, from the results of the passes                            | seconds           |
+| `pnpm test:scale`                  | A million database-defined schedules on each database ([Scale](#scale))                                                         | 11 min a database |
 
 ## Regressions
 
@@ -125,19 +126,21 @@ in the container of `bench/compare/linux.dockerfile`, with the counters of `benc
 
 ## Publishing
 
-The performance page's charts and the README's summary table come from one Linux machine:
+The benchmark pages' charts and the README's summary come from the passes of the v2 comparison on one Linux machine
+with Podman (`bench/compare/v2/results/<pass>`); the commands are in the
+[full report](../benchmark_full.md#reproduce-it-and-check-any-number):
 
 ```sh
-# bench/compare/results.json
-bench/run_linux.sh vs-other-libs
-# sqlane on each backend
-bench/run_linux.sh regression --ref . --save bench/regression/results.json
-# the charts and the generated blocks
-pnpm bench:generate-docs
+# a pass: its steps, then its CSVs
+node bench/compare/v2/matrix.mjs run --pass <pass> --drain
+node bench/compare/v2/matrix.mjs merge --pass <pass>
+# the pages, their charts and data, and the README's summary
+node bench/compare/v2/pages.mjs
 ```
 
-`bench/regression/results.json` has no Linux numbers yet for `schedule_end` and `schedule_database`:
-the next `bench/run_linux.sh regression` run adds them.
+The regression numbers of sqlane on each backend come from `bench/run_linux.sh regression --ref . --save
+bench/regression/results.json`. It has no Linux numbers yet for `schedule_end` and `schedule_database`: the next run
+adds them.
 
 `kernel.perf_event_paranoid` must be 1 or less on the host, or the counters see user space only: the results say so
 (`kernelCounted`), and the runs warn.

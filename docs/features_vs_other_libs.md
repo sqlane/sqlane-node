@@ -2,14 +2,15 @@
 
 sqlane and seven other job queues for Node.js, as a user of their public API sees them. Rows marked 🔬 were verified
 by running the same scenario against each library ([method](../bench/compare/README.md#checks)); the others come from
-each library's documentation and types. Versions are [at the bottom](#versions). For CPU, latency and idle cost, see
-[performance vs other libraries](performance_vs_other_libs.md).
+each library's documentation and types. Versions are [at the bottom](#versions). For throughput, CPU per job and idle
+cost, see the [benchmark](benchmark.md).
 
 ✅ yes · 🟠 partly, see the note · ❌ no
 
 ## Which queue to choose
 
-A summary of the tables below, for sqlane and three other queues.
+A summary of the tables below, for sqlane and three other queues. How fast each runs, and at what cost: the
+[benchmark](benchmark.md), measured as its [full report](benchmark_full.md#setup-and-method) says.
 
 | Choose          | When                                                                                                                                            |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -191,8 +192,8 @@ River has no rate limit; Boring Node Queue, Sidequest and Izi Queue only throttl
 
 ## Versions
 
-Checked on 8 December 2026 on PostgreSQL 17, on the Linux machine of the [performance
-comparison](performance_vs_other_libs.md#conditions): sqlane (measured on 8 December 2026), [BullMQ](https://github.com/taskforcesh/bullmq)
+Checked on 8 December 2026 on PostgreSQL 17, on Linux in the container of
+[bench/compare](../bench/compare/README.md#linux-the-published-numbers): sqlane (measured on 8 December 2026), [BullMQ](https://github.com/taskforcesh/bullmq)
 6.7.4, [pg-boss](https://github.com/timgit/pg-boss) 12.38.2, [Graphile Worker](https://github.com/graphile/worker)
 0.18.0, [Boring Node Queue](https://github.com/boringnode/queue) 0.10.0, [River for
 JavaScript](https://github.com/riverqueue/river) 0.3.2, [Sidequest](https://github.com/sidequestjs/sidequest) 1.17.0

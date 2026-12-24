@@ -5,6 +5,7 @@ import {
     baseOf,
     brokenLinks,
     buildSources,
+    isForward,
     missingAnchors,
     newestTag,
     notFoundPage,
@@ -137,6 +138,11 @@ test('a page gets its canonical at the end of its head, or in place of its own',
         .toBe('<head><title>API</title><link rel="canonical" href="https://node.sqlane.com/v12/api"></head>');
     expect(withCanonical('<head><link rel="canonical" href="https://node.sqlane.com/v11/api"></head>', url))
         .toBe('<head><link rel="canonical" href="https://node.sqlane.com/v12/api"></head>');
+});
+
+test('a page that sends on is one with a meta refresh', () => {
+    expect(isForward('<head><meta http-equiv="refresh" content="0; url=/benchmark"></head>')).toBe(true);
+    expect(isForward('<head><title>API</title></head>')).toBe(false);
 });
 
 test('the root 404 page knows the listed majors, the newest first', () => {
