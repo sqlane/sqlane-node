@@ -19,11 +19,7 @@ export const FIXED = 'full_5';
 export const CEILING = 'drain_ceiling';
 /** The idle cost of the short page: 100 lanes, 1 worker process, measured after the harness stopped polling */
 export const IDLE_SHORT = 'idle_1';
-/**
- * The idle cost of the full report, by lanes and worker processes: `idle_2` once it is in results/. Until then, the
- * 0 jobs/s steps of `full_5`, measured with the harness that polled its control file (proc.mjs), which added about
- * 0.3% of a core to every process; the full report says so at the top and in its section.
- */
+/** The idle cost of the full report, by lanes and worker processes, measured with the same harness as idle_1 */
 export const IDLE_FULL = 'idle_2';
 /** The passes of the history: the ones that the pages above replaced */
 export const HISTORY = ['drain_1', 'drain_io_check'];
@@ -250,8 +246,8 @@ export const env = {
     tickMs: Number(constant(procSource, /TICK_MS = (\d+)/u)),
 };
 
-/** The CPU columns of a window, in the parts of the charts: the database or Redis, the workers, the producers */
-export const CPU_PARTS = ['DB or Redis', 'workers', 'producers'];
+/** The CPU columns of a window, in the parts of the charts: the database or Redis, the workers, the app adding jobs */
+export const CPU_PARTS = ['Database or Redis', 'Workers', 'App adding jobs'];
 
 // ---- failures in words ----
 
@@ -294,7 +290,7 @@ export function detail(note) {
     let m = CONN.exec(note);
 
     if (m) {
-        const tail = m[5] ? `, with ${/\d+/u.exec(m[5])?.[0]} producer processes` : '';
+        const tail = m[5] ? `, with ${/\d+/u.exec(m[5])?.[0]} processes adding jobs` : '';
 
         return m[3] && Number(m[3]) > Number(m[4])
             ? `needed ${int(Number(m[3]))} of Redis's ${int(Number(m[4]))} clients${tail}; it did not run`
@@ -329,7 +325,7 @@ export function detail(note) {
     m = /setup timeout: over (\d+) minutes/u.exec(note);
 
     if (m) {
-        return `its setup took over ${m[1]} minutes`;
+        return `it took over ${m[1]} minutes to start`;
     }
 
     throw new Error(`no detail for: ${note}`);
@@ -524,9 +520,9 @@ export const WAIT_SLOWEST = { value: ws => median(ws.map(w => num(w.lat_p99_ms))
  * @type {[string, (w: Record<string, string>, lib: string) => number][]}
  */
 export const IDLE_PARTS = [
-    ['DB or Redis', (w, lib) => (lib === 'bullmq-redis' ? 0 : num(w.cpu_ms_db)) + num(w.cpu_ms_redis)],
-    ['workers', w => num(w.cpu_ms_workers)],
-    ['producer', w => num(w.cpu_ms_producer)],
+    [CPU_PARTS[0], (w, lib) => (lib === 'bullmq-redis' ? 0 : num(w.cpu_ms_db)) + num(w.cpu_ms_redis)],
+    [CPU_PARTS[1], w => num(w.cpu_ms_workers)],
+    [CPU_PARTS[2], w => num(w.cpu_ms_producer)],
 ];
 
 /**

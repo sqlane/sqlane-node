@@ -2,31 +2,33 @@
 
 # Benchmarks
 
-How sqlane compares with 7 other Node.js job queue setups: the same machine, the same jobs, from 10 to 10,000 lanes.
-A lane is a separate line of jobs, for example one per customer.
+How sqlane compares with 7 other Node.js job queue setups: the same machine, the same jobs. A lane is a
+separate line of jobs, for example one per customer, with its own limit on how many run at once. Other queues call it a
+queue per customer, or a group in pg-boss. We tested from 10 to 10,000 lanes.
 
-Run by the sqlane authors, December 2026, sqlane 12.3.1. Every number comes from the raw
-data in this repository. **[Full report](./benchmark_full.md)**
+Run by the sqlane authors, December 2026. Every number comes from the [raw data](https://github.com/sqlane/sqlane-node/tree/main/bench/compare/v2/results).
+**[Full report](./benchmark_full.md)**
 
 ## At a glance
 
 With 100 lanes and 4 worker processes:
 
-- **Clears a backlog at 8,719 jobs/s**, 1.9× pg-boss, the next fastest on
-  PostgreSQL. [Chart](#clearing-a-backlog)
-- **Keeps up with 10,000 new jobs/s.** No other PostgreSQL queue kept up with more than
-  1,000. [Chart](#keeping-up-with-new-jobs)
+- **Clears a backlog at 8,719 jobs/s**, 1.9 times as fast as pg-boss, the
+  next fastest on PostgreSQL. [Chart](#clearing-a-backlog)
+- **Keeps up with 10,000 new jobs/s.** None of the other PostgreSQL queues kept up with
+  10,000. [Chart](#keeping-up-with-new-jobs)
 - **Uses 0.59 CPU cores** for 1,000 jobs/s, about a quarter of pg-boss's
-  2.41. [Chart](#cpu-for-the-same-work)
-- **Idle, with 1 worker process, it uses 0.18% of one CPU core** and 172 B/s of network.
-  [Chart](#what-it-costs-when-idle)
+  2.41. [Chart](#cpu-under-load)
+- **Idle, it costs almost nothing:** 0.18% of one CPU core with 1 worker process, on par with
+  Boring Node Queue, the lowest. [Chart](#cpu-when-idle)
 - **A typical job starts 15 ms after it is added**, the slowest 1 in 100 within
   20 ms. [Table](#how-long-a-job-waits)
 - **BullMQ on Redis clears a backlog faster:** 16,841 jobs/s. [Where others win](#where-others-win)
 
 ## Clearing a backlog
 
-A large backlog of jobs is waiting, and the workers run them as fast as they can.
+A large backlog of jobs is waiting, and the workers run them as fast as they can. ✕: the queue could not run with that
+many lanes. [Why each one failed](./benchmark_full.md#where-each-library-failed-and-why)
 
 <div class="sqlane-chart">
 <picture class="light-only"><source media="(max-width: 640px)" srcset="./public/bench/short/backlog_narrow_light.svg" width="360" height="999"><img src="./public/bench/short/backlog_light.svg#gh-light-mode-only" width="680" height="395" loading="lazy" decoding="async" alt="Jobs per second clearing a backlog, 4 worker processes, higher is better. sqlane: 10 lanes 4,591, 100 lanes 8,719, 1,000 lanes 10,186, 10,000 lanes 7,206. BullMQ on Redis: 10 lanes 16,431, 100 lanes 16,841, 1,000 lanes 16,018, 10,000 lanes failed, Redis client limit. BullMQ on PostgreSQL: 10 lanes 2,321, 100 lanes failed, out of memory, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. River: 10 lanes 23, 100 lanes 3,965, 1,000 lanes failed, did not start, 10,000 lanes failed, did not start. pg-boss: 10 lanes 2,887, 100 lanes 4,635, 1,000 lanes 4,425, 10,000 lanes 2,693. Graphile Worker: 10 lanes 1,892, 100 lanes 1,698, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. Sidequest: 10 lanes 3, 100 lanes 118, 1,000 lanes 577, 10,000 lanes failed, slow to add jobs. Boring Node Queue: 10 lanes 317, 100 lanes 315, 1,000 lanes 317, 10,000 lanes 156."></picture>
@@ -50,12 +52,13 @@ A large backlog of jobs is waiting, and the workers run them as fast as they can
 </details>
 
 sqlane still ran 7,206 jobs/s with 10,000 lanes. Only pg-boss and Boring Node Queue also ran at that
-size. ✕ means the queue could not run that setup at all.
+size.
 
 ## Keeping up with new jobs
 
-The app adds new jobs at a steady rate, the way a busy service would. A queue kept up when every job ran, no backlog
-built up, a typical job started within 1 second and the slowest 1 in 100 within 2 seconds.
+The app adds new jobs at a steady rate, the way a busy service would. We tried 1, 10, 100, 1,000, 10,000 and 50,000 jobs/s. A queue
+shows the highest rate it passed: every job ran, no backlog built up, a typical job started within 1 second
+and the slowest 1 in 100 within 2 seconds.
 
 <div class="sqlane-chart">
 <picture class="light-only"><source media="(max-width: 640px)" srcset="./public/bench/short/kept_up_narrow_light.svg" width="360" height="1019"><img src="./public/bench/short/kept_up_light.svg#gh-light-mode-only" width="680" height="395" loading="lazy" decoding="async" alt="The highest rate of new jobs each queue kept up with, 4 worker processes, higher is better. sqlane: 10 lanes 1,000/s, 100 lanes 10,000/s, 1,000 lanes 10,000/s, 10,000 lanes 1,000/s. BullMQ on Redis: 10 lanes 1,000/s, 100 lanes 10,000/s, 1,000 lanes 1,000/s, 10,000 lanes failed, Redis client limit. BullMQ on PostgreSQL: 10 lanes 100/s, 100 lanes 10/s, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. River: 10 lanes 1,000/s, 100 lanes 1,000/s, 1,000 lanes 1,000/s, 10,000 lanes failed, did not start. pg-boss: 10 lanes 1,000/s, 100 lanes 1,000/s, 1,000 lanes 1,000/s, 10,000 lanes 1,000/s. Graphile Worker: 10 lanes 1,000/s, 100 lanes 1,000/s, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. Sidequest: 10 lanes 100/s, 100 lanes 1,000/s, 1,000 lanes 1/s, 10,000 lanes 1/s. Boring Node Queue: 10 lanes 100/s, 100 lanes 100/s, 1,000 lanes 100/s, 10,000 lanes 100/s."></picture>
@@ -81,9 +84,10 @@ built up, a typical job started within 1 second and the slowest 1 in 100 within 
 At 10,000 jobs/s sqlane kept up with 100 and 1,000 lanes, but jobs waited longer: a
 typical job 367 ms to 733 ms, the slowest 1 in 100 up to 1.9 s.
 
-## CPU for the same work
+## CPU under load
 
-Every queue gets the same 1,000 new jobs per second. Less CPU means a smaller, cheaper server.
+Every queue gets the same 1,000 new jobs per second. CPU counts the database or Redis, the workers and the app
+adding jobs. Less CPU means a smaller, cheaper server. Fell behind: the queue could not keep up with 1,000 jobs/s, so its CPU isn't comparable.
 
 <div class="sqlane-chart">
 <picture class="light-only"><source media="(max-width: 640px)" srcset="./public/bench/short/cpu_narrow_light.svg" width="360" height="999"><img src="./public/bench/short/cpu_light.svg#gh-light-mode-only" width="680" height="395" loading="lazy" decoding="async" alt="CPU cores used at 1,000 jobs per second, 4 worker processes, lower is better. sqlane: 10 lanes 0.57, 100 lanes 0.59, 1,000 lanes 0.58, 10,000 lanes 0.57. BullMQ on Redis: 10 lanes 0.72, 100 lanes 0.82, 1,000 lanes 0.88, 10,000 lanes failed, Redis client limit. BullMQ on PostgreSQL: 10 lanes fell behind, 100 lanes fell behind, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. River: 10 lanes 0.93, 100 lanes 2.76, 1,000 lanes 3.89, 10,000 lanes failed, did not start. pg-boss: 10 lanes 2.46, 100 lanes 2.41, 1,000 lanes 2.36, 10,000 lanes 2.34. Graphile Worker: 10 lanes 4.24, 100 lanes 4.38, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. Sidequest: 10 lanes fell behind, 100 lanes 3.58, 1,000 lanes fell behind, 10,000 lanes fell behind. Boring Node Queue: 10 lanes fell behind, 100 lanes fell behind, 1,000 lanes fell behind, 10,000 lanes fell behind."></picture>
@@ -106,45 +110,40 @@ Every queue gets the same 1,000 new jobs per second. Less CPU means a smaller, c
 
 </details>
 
-CPU is the total of everything in the test: the database (and Redis), the worker processes and the app adding jobs.
-For each 5-second window we add these up, and the chart shows the middle value. sqlane used 0.57 to 0.59
-cores from 10 to 10,000 lanes.
+sqlane's CPU stays flat from 10 to 10,000 lanes: 0.57 to 0.59 cores.
 
-## What it costs when idle
+## CPU when idle
 
-With 100 lanes, 1 worker process and nothing to do, sqlane uses 0.18% of one CPU core
-and 172 B/s of network; River uses 7.99% and 252 kB/s.
+No jobs are added: what a quiet app pays all day. sqlane and Boring Node Queue use the least.
 
 <div class="sqlane-chart">
-<picture class="light-only"><source media="(max-width: 640px)" srcset="./public/bench/short/idle_narrow_light.svg" width="360" height="638"><img src="./public/bench/short/idle_light.svg#gh-light-mode-only" width="680" height="476" loading="lazy" decoding="async" alt="What each queue costs when idle, 100 lanes, 1 worker process, lower is better. sqlane: CPU 0.18% of one core (DB or Redis 0.03%, workers 0.08%, producer 0.06%), network 172 B/s. BullMQ on Redis: CPU 0.56% of one core (DB or Redis 0.23%, workers 0.26%, producer 0.06%), network 19.9 kB/s. BullMQ on PostgreSQL: CPU 1.74% of one core (DB or Redis 1.01%, workers 0.51%, producer 0.06%), network 66.4 kB/s. River: CPU 7.99% of one core (DB or Redis 5.13%, workers 2.77%, producer 0.05%), network 252 kB/s. pg-boss: CPU 0.43% of one core (DB or Redis 0.07%, workers 0.27%, producer 0.07%), network 1.43 kB/s. Graphile Worker: CPU 3.09% of one core (DB or Redis 1.88%, workers 1.17%, producer 0.05%), network 134 kB/s. Sidequest: CPU 0.89% of one core (DB or Redis 0.24%, workers 0.54%, producer 0.06%), network 2.95 kB/s. Boring Node Queue: CPU 0.17% of one core (DB or Redis 0.02%, workers 0.08%, producer 0.06%), network 56 B/s."></picture>
-<picture class="dark-only"><source media="(max-width: 640px)" srcset="./public/bench/short/idle_narrow_dark.svg" width="360" height="638"><img src="./public/bench/short/idle_dark.svg#gh-dark-mode-only" width="680" height="476" loading="lazy" decoding="async" alt="What each queue costs when idle, 100 lanes, 1 worker process, lower is better. sqlane: CPU 0.18% of one core (DB or Redis 0.03%, workers 0.08%, producer 0.06%), network 172 B/s. BullMQ on Redis: CPU 0.56% of one core (DB or Redis 0.23%, workers 0.26%, producer 0.06%), network 19.9 kB/s. BullMQ on PostgreSQL: CPU 1.74% of one core (DB or Redis 1.01%, workers 0.51%, producer 0.06%), network 66.4 kB/s. River: CPU 7.99% of one core (DB or Redis 5.13%, workers 2.77%, producer 0.05%), network 252 kB/s. pg-boss: CPU 0.43% of one core (DB or Redis 0.07%, workers 0.27%, producer 0.07%), network 1.43 kB/s. Graphile Worker: CPU 3.09% of one core (DB or Redis 1.88%, workers 1.17%, producer 0.05%), network 134 kB/s. Sidequest: CPU 0.89% of one core (DB or Redis 0.24%, workers 0.54%, producer 0.06%), network 2.95 kB/s. Boring Node Queue: CPU 0.17% of one core (DB or Redis 0.02%, workers 0.08%, producer 0.06%), network 56 B/s."></picture>
+<picture class="light-only"><source media="(max-width: 640px)" srcset="./public/bench/short/idle_narrow_light.svg" width="360" height="658"><img src="./public/bench/short/idle_light.svg#gh-light-mode-only" width="680" height="476" loading="lazy" decoding="async" alt="What each queue costs when idle, 100 lanes, 1 worker process, lower is better. sqlane: CPU 0.18% of one core (Database or Redis 0.03%, Workers 0.08%, App adding jobs 0.06%), network 0.17 kB/s. BullMQ on Redis: CPU 0.56% of one core (Database or Redis 0.23%, Workers 0.26%, App adding jobs 0.06%), network 19.9 kB/s. BullMQ on PostgreSQL: CPU 1.74% of one core (Database or Redis 1.01%, Workers 0.51%, App adding jobs 0.06%), network 66.4 kB/s. River: CPU 7.99% of one core (Database or Redis 5.13%, Workers 2.77%, App adding jobs 0.05%), network 252 kB/s. pg-boss: CPU 0.43% of one core (Database or Redis 0.07%, Workers 0.27%, App adding jobs 0.07%), network 1.43 kB/s. Graphile Worker: CPU 3.09% of one core (Database or Redis 1.88%, Workers 1.17%, App adding jobs 0.05%), network 134 kB/s. Sidequest: CPU 0.89% of one core (Database or Redis 0.24%, Workers 0.54%, App adding jobs 0.06%), network 2.95 kB/s. Boring Node Queue: CPU 0.17% of one core (Database or Redis 0.02%, Workers 0.08%, App adding jobs 0.06%), network 0.06 kB/s."></picture>
+<picture class="dark-only"><source media="(max-width: 640px)" srcset="./public/bench/short/idle_narrow_dark.svg" width="360" height="658"><img src="./public/bench/short/idle_dark.svg#gh-dark-mode-only" width="680" height="476" loading="lazy" decoding="async" alt="What each queue costs when idle, 100 lanes, 1 worker process, lower is better. sqlane: CPU 0.18% of one core (Database or Redis 0.03%, Workers 0.08%, App adding jobs 0.06%), network 0.17 kB/s. BullMQ on Redis: CPU 0.56% of one core (Database or Redis 0.23%, Workers 0.26%, App adding jobs 0.06%), network 19.9 kB/s. BullMQ on PostgreSQL: CPU 1.74% of one core (Database or Redis 1.01%, Workers 0.51%, App adding jobs 0.06%), network 66.4 kB/s. River: CPU 7.99% of one core (Database or Redis 5.13%, Workers 2.77%, App adding jobs 0.05%), network 252 kB/s. pg-boss: CPU 0.43% of one core (Database or Redis 0.07%, Workers 0.27%, App adding jobs 0.07%), network 1.43 kB/s. Graphile Worker: CPU 3.09% of one core (Database or Redis 1.88%, Workers 1.17%, App adding jobs 0.05%), network 134 kB/s. Sidequest: CPU 0.89% of one core (Database or Redis 0.24%, Workers 0.54%, App adding jobs 0.06%), network 2.95 kB/s. Boring Node Queue: CPU 0.17% of one core (Database or Redis 0.02%, Workers 0.08%, App adding jobs 0.06%), network 0.06 kB/s."></picture>
 </div>
 
 <div class="sqlane-chart-table sqlane-idle-table">
 
-| Queue                | CPU: DB or Redis | CPU: workers | CPU: producer | CPU: total |     Network |
-| :------------------- | ---------------: | -----------: | ------------: | ---------: | ----------: |
-| **sqlane**           |        **0.03%** |    **0.08%** |     **0.06%** |  **0.18%** | **172 B/s** |
-| BullMQ on Redis      |            0.23% |        0.26% |         0.06% |      0.56% |   19.9 kB/s |
-| BullMQ on PostgreSQL |            1.01% |        0.51% |         0.06% |      1.74% |   66.4 kB/s |
-| River                |            5.13% |        2.77% |         0.05% |      7.99% |    252 kB/s |
-| pg-boss              |            0.07% |        0.27% |         0.07% |      0.43% |   1.43 kB/s |
-| Graphile Worker      |            1.88% |        1.17% |         0.05% |      3.09% |    134 kB/s |
-| Sidequest            |            0.24% |        0.54% |         0.06% |      0.89% |   2.95 kB/s |
-| Boring Node Queue    |            0.02% |        0.08% |         0.06% |      0.17% |      56 B/s |
+| Queue                | CPU: Database or Redis | CPU: Workers | CPU: App adding jobs | CPU: Total | Network, kB/s |
+| :------------------- | ---------------------: | -----------: | -------------------: | ---------: | ------------: |
+| **sqlane**           |              **0.03%** |    **0.08%** |            **0.06%** |  **0.18%** |      **0.17** |
+| BullMQ on Redis      |                  0.23% |        0.26% |                0.06% |      0.56% |          19.9 |
+| BullMQ on PostgreSQL |                  1.01% |        0.51% |                0.06% |      1.74% |          66.4 |
+| River                |                  5.13% |        2.77% |                0.05% |      7.99% |           252 |
+| pg-boss              |                  0.07% |        0.27% |                0.07% |      0.43% |          1.43 |
+| Graphile Worker      |                  1.88% |        1.17% |                0.05% |      3.09% |           134 |
+| Sidequest            |                  0.24% |        0.54% |                0.06% |      0.89% |          2.95 |
+| Boring Node Queue    |                  0.02% |        0.08% |                0.06% |      0.17% |          0.06 |
 
 </div>
 
-CPU is a share of one core: 100% is one core fully busy. For each 5-second window we take each part, and the table shows
-the middle value; the total is the middle value of the windows' totals. Network is the traffic between the workers and
-the database or Redis. BullMQ on Redis leaves out its PostgreSQL, which it does not use. These numbers come from a
-separate run (sqlane 12.3.1), after the benchmark stopped checking its own control file 10 times a
-second, which had cost every process about 0.3% of one core.
+CPU is a share of one core: 100% is one core fully busy. Network is the traffic between the workers and the database or
+Redis. For BullMQ on Redis only Redis is counted.
 
 ## How long a job waits
 
-At 1,000 new jobs per second, with 100 lanes and 4 worker processes. The time from adding
-a job to its start. The app collects new jobs for up to 10 ms before it adds them, and that time is in every number.
+The time from adding a job until it starts, at 1,000 new jobs per second, 100 lanes and
+4 worker processes. Every number includes up to 10 ms the test app holds new jobs to add them in
+batches. Fell behind: the queue could not keep up with 1,000 jobs/s, so its waits aren't comparable.
 
 | Queue                | Typical job | Slowest 1 in 100 |
 | :------------------- | ----------: | ---------------: |
@@ -159,28 +158,23 @@ a job to its start. The app collects new jobs for up to 10 ms before it adds the
 
 ## Where others win
 
-- **BullMQ on Redis clears a backlog 1.6× to 3.6× faster**
-  up to 1,000 lanes. It needs a Redis server next to your database, and its jobs cannot be added in the same
-  transaction as your data.
-- **BullMQ on Redis keeps up with only 1,000 new jobs/s at
-  500 and 1,000 lanes.** At 10,000 jobs/s Redis was fully busy and the app could
-  add only 58 to 79% of the jobs.
-- **With 1 worker process and 10,000 lanes, pg-boss is faster:** 3,403 jobs/s against sqlane's
-  2,960.
-- **In the best case** (no network delay, empty jobs), pg-boss comes within 2% of sqlane:
-  14,514 against 14,740 jobs/s.
+- **BullMQ on Redis clears a backlog 1.6 to 3.6 times as fast** up to 1,000 lanes. It needs a Redis server next to your database,
+  and its jobs cannot be added in the same transaction as your data.
+- **With a single worker process ([full report](./benchmark_full.md#clearing-a-backlog)), pg-boss is faster at 10,000
+  lanes:** 3,403 against 2,960 jobs/s.
 - **At a small load every queue is fine.** All 8 kept up with 100 new jobs/s at 10 lanes. Choose on
   [features](./features_vs_other_libs.md) instead.
 
 ## How we tested
 
-- One machine (AMD Ryzen 5 3600). The database (and Redis) had 4 CPU cores, the
-  worker processes 4, and each part 4 GB of memory. Every network call took 1 ms there and back.
-- Each job carries 1 kB of data and takes 1 ms. A lane runs at most 4 jobs at once. In most libraries a lane became a
-  queue of its own (in pg-boss a group); Boring Node Queue has no limit per lane.
+- One machine (AMD Ryzen 5 3600). The database or Redis had 4 CPU cores, the
+  worker processes 4, and each part 4 GB of memory. We added 1 ms of delay to every network round trip, like a database
+  on another machine.
+- Each job carries 1 kB of data and takes 1 ms. A lane runs at most 4 jobs at once; Boring Node Queue has no limit per
+  lane.
 - Only PostgreSQL and Redis were tested; MySQL and MariaDB were not. Not measured: whether lanes share the workers
   fairly.
-- Each library was set up as its docs recommend, else with its defaults. Versions: sqlane 12.3.1 (12.3.0 in the steady-rate tests), BullMQ 6.7.4, pg-boss 12.38.2, Graphile Worker 0.18.0, River 0.3.2, Sidequest 1.17.0, Boring Node Queue 0.10.0.
+- Each library was set up as its docs recommend, else with its defaults. Versions: BullMQ 6.7.4, pg-boss 12.38.2, Graphile Worker 0.18.0, River 0.3.2, Sidequest 1.17.0, Boring Node Queue 0.10.0.
 
-The [full report](./benchmark_full.md) has every setup, 1 and 4 worker processes, memory, idle cost, the best case, each
-library's settings and how to run it yourself.
+The [full report](./benchmark_full.md) has 1-worker results, memory use, why each queue failed, each library's settings and
+how to rerun the tests.

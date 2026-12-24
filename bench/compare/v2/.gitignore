@@ -1,4 +1,5 @@
 results/*
+!results/README.md
 !results/full_5/
 results/full_5/*
 !results/full_5/steps.csv

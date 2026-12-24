@@ -258,14 +258,14 @@ How sqlane compares with BullMQ, pg-boss and 5 more:
 
 With 100 lanes and 4 worker processes:
 
-- **Clears a backlog at 8,719 jobs/s**, 1.9× pg-boss, the next fastest on
-  PostgreSQL. [Chart](https://node.sqlane.com/benchmark#clearing-a-backlog)
-- **Keeps up with 10,000 new jobs/s.** No other PostgreSQL queue kept up with more than
-  1,000. [Chart](https://node.sqlane.com/benchmark#keeping-up-with-new-jobs)
+- **Clears a backlog at 8,719 jobs/s**, 1.9 times as fast as pg-boss, the
+  next fastest on PostgreSQL. [Chart](https://node.sqlane.com/benchmark#clearing-a-backlog)
+- **Keeps up with 10,000 new jobs/s.** None of the other PostgreSQL queues kept up with
+  10,000. [Chart](https://node.sqlane.com/benchmark#keeping-up-with-new-jobs)
 - **Uses 0.59 CPU cores** for 1,000 jobs/s, about a quarter of pg-boss's
-  2.41. [Chart](https://node.sqlane.com/benchmark#cpu-for-the-same-work)
-- **Idle, with 1 worker process, it uses 0.18% of one CPU core** and 172 B/s of network.
-  [Chart](https://node.sqlane.com/benchmark#what-it-costs-when-idle)
+  2.41. [Chart](https://node.sqlane.com/benchmark#cpu-under-load)
+- **Idle, it costs almost nothing:** 0.18% of one CPU core with 1 worker process, on par with
+  Boring Node Queue, the lowest. [Chart](https://node.sqlane.com/benchmark#cpu-when-idle)
 - **A typical job starts 15 ms after it is added**, the slowest 1 in 100 within
   20 ms. [Table](https://node.sqlane.com/benchmark#how-long-a-job-waits)
 - **BullMQ on Redis clears a backlog faster:** 16,841 jobs/s. [Where others win](https://node.sqlane.com/benchmark#where-others-win)

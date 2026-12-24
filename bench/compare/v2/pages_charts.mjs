@@ -14,7 +14,7 @@ export const THEMES = {
         surface: '#ffffff', border: '#e2e2e3', ink: '#1f1f1f', ink2: '#5c5f66', grid: '#ececec', axis: '#c4c4c4',
         other: '#a8a8a8', band: '#f4f4f5',
         ramp: ['#f2f2f2', '#e4e4e4', '#d2d2d2', '#bcbcbc', '#a2a2a2', '#8c8c8c'],
-        /** The parts of a stacked bar: DB or Redis, workers, producers */
+        /** The parts of a stacked bar: database or Redis, workers, app adding jobs */
         seg: ['#55585e', '#93969c', '#c9cbcf'],
     },
     dark: {
@@ -538,7 +538,7 @@ export function writeChart(folder, chart, draw) {
 /** The titles of the two panels */
 const IDLE_PANELS = {
     cpu: { title: 'CPU', sub: '% of one core. Lower is better.' },
-    net: { title: 'Network', sub: 'Bytes per second between the workers and the DB or Redis. Lower is better.' },
+    net: { title: 'Network', sub: 'kB per second between the workers and the database or Redis. Lower is better.' },
 };
 
 /**

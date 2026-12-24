@@ -127,8 +127,8 @@ in the container of `bench/compare/linux.dockerfile`, with the counters of `benc
 ## Publishing
 
 The benchmark pages' charts and the README's summary come from the passes of the v2 comparison on one Linux machine
-with Podman (`bench/compare/v2/results/<pass>`); the commands are in the
-[full report](../benchmark_full.md#reproduce-it-and-check-any-number):
+with Podman (`bench/compare/v2/results/<pass>`); the commands of every pass of the pages are in
+[the results' README](../../bench/compare/v2/results/README.md#rerun):
 
 ```sh
 # a pass: its steps, then its CSVs
