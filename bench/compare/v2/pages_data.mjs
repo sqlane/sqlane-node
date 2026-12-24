@@ -17,10 +17,10 @@ export const DRAIN = 'drain_2';
 export const FIXED = 'full_5';
 /** The best case: not realistic, an upper bound (its meta.json's first note) */
 export const CEILING = 'drain_ceiling';
-/** The idle cost of the short page: 100 lanes, 1 worker process, measured after the harness stopped polling */
-export const IDLE_SHORT = 'idle_1';
-/** The idle cost of the full report, by lanes and worker processes, measured with the same harness as idle_1 */
-export const IDLE_FULL = 'idle_2';
+/** The idle cost of both pages, by lanes and worker processes, measured after the harness stopped polling */
+export const IDLE = 'idle_2';
+/** The first pass with that harness, 100 lanes × 1 only: in the history, replaced by IDLE */
+export const IDLE_OLD = 'idle_1';
 /** The passes of the history: the ones that the pages above replaced */
 export const HISTORY = ['drain_1', 'drain_io_check'];
 
@@ -181,7 +181,7 @@ export const IDS = LIBS.map(l => l.id);
 export const STARS_DATE = 'December 22, 2026';
 export const NAME = Object.fromEntries(LIBS.map(l => [l.id, l.name]));
 
-for (const id of [DRAIN, FIXED, CEILING, IDLE_SHORT, IDLE_FULL, ...HISTORY]) {
+for (const id of [DRAIN, FIXED, CEILING, IDLE, IDLE_OLD, ...HISTORY]) {
     const { meta } = pass(id);
 
     if (IDS.toSorted().join(',') !== Object.keys(meta.libs).toSorted().join(',')) {
@@ -280,6 +280,12 @@ export function reason(note) {
 
     throw new Error(`no plain reason for: ${note}`);
 }
+
+/** The reasons of reason() in a word or two, for a chart's cell too narrow for them: the table under it has them all */
+export const SHORT_REASON = /** @type {Record<string, string>} */ ({
+    'connection limit': 'connections', 'Redis client limit': 'Redis clients', 'out of memory': 'memory',
+    'Redis out of memory': 'memory', 'did not start': 'no start', 'slow to add jobs': 'slow to add',
+});
 
 /**
  * @param {string} note The note of a failed run or step.

@@ -108,10 +108,15 @@ html:not(.dark) .sqlane-chart .dark-only {
     display: none;
 }
 
-/* The table of a chart's numbers, in small text */
+/* The tables of numbers of the benchmark pages, in small text, so that they fit the column at 1280 px; pages.mjs keeps
+   their short cells on one line (&nbsp;). A label over a table, where a block has several. */
 .vp-doc .sqlane-chart-table p {
     margin: 0 0 4px;
     color: var(--vp-c-text-2);
+}
+
+.vp-doc .sqlane-chart-table table + p {
+    margin-top: 20px;
 }
 
 .vp-doc .sqlane-chart-table table {
@@ -187,6 +192,16 @@ html:not(.dark) .sqlane-chart .dark-only {
         max-width: 40vw;
         overflow-wrap: break-word;
         background-color: var(--vp-c-bg);
+    }
+
+    /* The tables of numbers of the benchmark pages: narrower cells, so that fewer of them scroll; the wide ones scroll
+       anyway, so their cells stay on one line rather than wrap in a narrow column */
+    .vp-doc .sqlane-chart-table :is(th, td) {
+        padding: 4px;
+    }
+
+    .vp-doc .sqlane-chart-table td {
+        white-space: nowrap;
     }
 
     /* Opaque, so that the other columns pass under it: the tint of a striped row over the page colour */

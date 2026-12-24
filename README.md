@@ -264,8 +264,8 @@ With 100 lanes and 4 worker processes:
   10,000. [Chart](https://node.sqlane.com/benchmark#keeping-up-with-new-jobs)
 - **Uses 0.59 CPU cores** for 1,000 jobs/s, about a quarter of pg-boss's
   2.41. [Chart](https://node.sqlane.com/benchmark#cpu-under-load)
-- **Idle, it costs almost nothing:** 0.18% of one CPU core with 1 worker process, on par with
-  Boring Node Queue, the lowest. [Chart](https://node.sqlane.com/benchmark#cpu-when-idle)
+- **Idle, it costs almost nothing:** 0.17% of one CPU core with 1 worker process, on par with
+  Boring Node Queue; the other queues use more. [Chart](https://node.sqlane.com/benchmark#cpu-when-idle)
 - **A typical job starts 15 ms after it is added**, the slowest 1 in 100 within
   20 ms. [Table](https://node.sqlane.com/benchmark#how-long-a-job-waits)
 - **BullMQ on Redis clears a backlog faster:** 16,841 jobs/s. [Where others win](https://node.sqlane.com/benchmark#where-others-win)

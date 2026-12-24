@@ -16,7 +16,7 @@ import { resolve } from 'node:path';
 import { idleNarrow, idleWide, resetFolder, writeChart } from './pages_charts.mjs';
 import {
     atRateCell, CEILING, columnsOf, CORES, coresText, CPU_PARTS, day, dec, detail, DRAIN, drainCell,
-    drainRun, env, FIXED, grouped, HISTORY, IDLE_FULL, IDLE_PARTS, IDLE_SHORT, idleCell, idleValue, IDS, int,
+    drainRun, env, FIXED, grouped, HISTORY, IDLE, IDLE_OLD, IDLE_PARTS, idleCell, idleValue, IDS, int,
     keptUpCell, lanesText, LIBS, list, median, MEMORY, month, metaNote, ms, NAME, NETWORK, num, pass, pctText,
     POSTGRES, range, rateText, reason, RESULTS, RESULTS_PATH, ROOT, shapeText, stageSteps, STARS_DATE, sum,
     times, value, WAIT_SLOWEST, WAIT_TYPICAL, windowsOf, workersText,
@@ -46,8 +46,7 @@ const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'));
 const drainMeta = pass(DRAIN).meta;
 const fixedMeta = pass(FIXED).meta;
 const ceilingMeta = pass(CEILING).meta;
-const idleMeta = pass(IDLE_SHORT).meta;
-const idleFullMeta = pass(IDLE_FULL).meta;
+const idleMeta = pass(IDLE).meta;
 /** The repository on GitHub, and its raw data */
 const REPO = drainMeta.libs.sqlane.repo;
 const RAW_DATA = `${REPO}/tree/main/${RESULTS_PATH}`;
@@ -69,7 +68,7 @@ const spreadOf = runs => num(runs[0].rate) / num(runs.at(-1)?.rate);
 
 /** What a cell of a step that did not keep up says, in the full report */
 const BEHIND_WORDS = 'Where a queue did not keep up, the chart shows its status instead of a bar '
-    + '([what each means](#statuses)); ✕: it could not run that shape.';
+    + '([what each means](#statuses)); ✕: it could not run that shape, and the numbers under the chart say why.';
 /** The words of a status of steps.csv, on the pages: the raw ids are only in the results' README */
 const STATUS_WORDS = /** @type {Record<string, string>} */ ({
     'ok': 'kept up', 'saturated': 'too slow', 'enqueue-bound': 'could not add', 'overloaded': 'fell behind',
@@ -77,7 +76,7 @@ const STATUS_WORDS = /** @type {Record<string, string>} */ ({
 });
 /** The tests, by pass */
 const TEST = /** @type {Record<string, string>} */ ({
-    [DRAIN]: 'Clearing a backlog', [FIXED]: 'Steady rate', [IDLE_FULL]: 'Idle', [CEILING]: 'Best case',
+    [DRAIN]: 'Clearing a backlog', [FIXED]: 'Steady rate', [IDLE]: 'Idle', [CEILING]: 'Best case',
 });
 
 /**
@@ -131,6 +130,15 @@ function cellText(c, format, failed) {
 
 /** @type {(id: string) => (s: string) => string} Bold for sqlane's row */
 const bold = id => s => (id === 'sqlane' && s ? `**${s}**` : s);
+/** @type {(s: string) => string} A short text of a table cell on one line: `10 lanes`, `kept up`, `1,000 × 4` */
+const nb = s => s.replaceAll(' ', '&nbsp;');
+
+/**
+ * @param {Cell} c
+ * @param {(v: number) => string} format
+ * @returns {string} The cell in a table: on one line, but for a failure's reason, whose ✕ stays with its first word.
+ */
+const tableCell = (c, format) => (c.kind === 'failed' ? `✕&nbsp;${c.text}` : nb(cellText(c, format, '')));
 
 /**
  * @param {Cell[][]} cells
@@ -138,31 +146,34 @@ const bold = id => s => (id === 'sqlane' && s ? `**${s}**` : s);
  * @returns {string} The numbers of a grid chart as a Markdown table.
  */
 function gridTable(cells, { format, corner, cols }) {
-    const rows = LIBS.map(({ id, name }, r) => [name, ...cells[r].map(c => cellText(c, format, '✕ '))].map(bold(id)));
+    const rows = LIBS.map(({ id, name }, r) => [name, ...cells[r].map(c => tableCell(c, format))].map(bold(id)));
 
-    return markdownTable([corner, ...cols], rows);
+    return markdownTable([corner, ...cols.map(nb)], rows);
 }
 
 /**
  * @param {Cell[][]} cells A stacked chart's cells.
  * @param {{ format: (v: number) => string, cols: string[], colHead: string, parts: string[] }} t
- * @returns {string} Its numbers as a long Markdown table: a row per library and column, the total and its parts.
+ * @returns {string} Its numbers as a long Markdown table: a row per library and column, the total and its parts; a
+ *     cell without a value has its words in the total, on one line: the parts leave it room.
  */
 function stackTable(cells, { format, cols, colHead, parts }) {
     const rows = LIBS.flatMap(({ id, name }, r) => cols.map((col, c) => {
         const cell = cells[r][c];
         const values = cell.kind === 'value'
             ? [format(cell.value), ...(cell.parts ?? []).map(format)]
-            : Array.from({ length: parts.length + 1 }, () => cellText(cell, format, '✕ '));
+            : [nb(cellText(cell, format, '✕ ')), ...parts.map(() => '')];
 
-        return [name, col, ...values].map(bold(id));
+        return [name, nb(col), ...values].map(bold(id));
     }));
 
     return markdownTable(['Queue', colHead, 'Total', ...parts.map(p => p[0].toUpperCase() + p.slice(1))], rows, 2);
 }
 
 const details = (/** @type {string} */ label, /** @type {string} */ md) => `<details>\n<summary>${label}</summary>\n\n${md}\n\n</details>`;
-const numbers = (/** @type {string} */ md) => details('The numbers', md);
+/** @type {(md: string) => string} Tables of numbers in small text (custom.css), so that they fit the column */
+const compact = md => `<div class="sqlane-chart-table">\n\n${md}\n\n</div>`;
+const numbers = (/** @type {string} */ md) => details('The numbers', compact(md));
 
 /**
  * @param {string} intro
@@ -181,15 +192,36 @@ const altOf = (intro, cells, { format, cols }) =>
  */
 const at = (g, lib, c) => g[IDS.indexOf(lib)][c];
 
+/** @type {(heading: string) => string} A heading's anchor, as the site's (GitHub's) slugs: `Two pools`, `two-pools` */
+const slug = h => h.toLowerCase().replaceAll(/[^\w\s-]/gu, '').trim().replaceAll(/\s+/gu, '-');
+
+/**
+ * @param {string} path A page of docs/, with an anchor or not: `learn/lanes_enqueue_and_runners.md#two-pools`.
+ * @returns {string} Its title, or the heading of its anchor: `Two pools`.
+ */
+function docTitle(path) {
+    const [file, anchor] = path.split('#');
+    const heads = [...readFileSync(resolve(ROOT, 'docs', file), 'utf8').matchAll(/^#+ (.+)$/gmu)].map(m => m[1]);
+    const title = anchor ? heads.find(h => slug(h) === anchor) : heads[0];
+
+    if (!title) {
+        throw new Error(`docs/${path}: no such heading`);
+    }
+
+    return title;
+}
+
 /**
  * @param {string} text A text of meta.json: Markdown with bare docs URLs and paths of docs/.
- * @returns {string} The text with its numbers grouped, those as links, and `{ … }` as code.
+ * @returns {string} The text with its numbers grouped, those as links (a page of docs/ by its title), and `{ … }` as
+ *     code.
  */
 function linked(text) {
     const DOCS = /(?<![\w/.])((?:docs\.bullmq\.io|worker\.graphile\.org|timgit\.github\.io)\/[^\s;,)]*)/gu;
     const PAGE = /(?<![\w/])docs\/([\w/]+\.md(?:#[\w-]+)?)/gu;
     // Not inside code
-    const prose = (/** @type {string} */ part) => part.replaceAll(DOCS, '[$1](https://$1)').replaceAll(PAGE, '[$1]($1)')
+    const prose = (/** @type {string} */ part) => part.replaceAll(DOCS, '[$1](https://$1)')
+        .replaceAll(PAGE, (_, path) => `[${docTitle(path)}](${path})`)
         .replaceAll(/\{ [^}]* \}/gu, m => `\`${m}\``);
 
     return grouped(text).split(/(`[^`]*`)/u).map((part, i) => (i % 2 ? part : prose(part))).join('');
@@ -314,22 +346,23 @@ const smallOk = LIBS.every((_, r) => KEPT_UP[r][0].kind === 'value' && value(KEP
 // ---- the idle cost: 100 lanes, 1 worker process, no jobs ----
 
 const IDLE_WORKERS = 1;
-const IDLE = IDS.map(lib => idleCell(IDLE_SHORT, { lib, lanes: TYPICAL_LANES, workers: IDLE_WORKERS }));
-const idleSq = idleValue(IDLE[0]);
+const IDLE_CELLS = IDS.map(lib => idleCell(IDLE, { lib, lanes: TYPICAL_LANES, workers: IDLE_WORKERS }));
+const idleSq = idleValue(IDLE_CELLS[0]);
 /**
  * @param {'total' | 'net'} key CPU, or network.
  * @returns {string[]} The libraries by their idle cost, least first.
  */
-const idleBy = key => IDS.filter((_, r) => IDLE[r].kind === 'value')
-    .toSorted((a, b) => idleValue(IDLE[IDS.indexOf(a)])[key] - idleValue(IDLE[IDS.indexOf(b)])[key]);
-const idleLeast = idleBy('total')[0];
-const idleLeastCell = idleValue(IDLE[IDS.indexOf(idleLeast)]);
+const idleBy = key => IDS.filter((_, r) => IDLE_CELLS[r].kind === 'value')
+    .toSorted((a, b) => idleValue(IDLE_CELLS[IDS.indexOf(a)])[key] - idleValue(IDLE_CELLS[IDS.indexOf(b)])[key]);
+/** The other queue of the two that cost the least idle */
+const idlePeer = idleBy('total').slice(0, 2).find(id => id !== 'sqlane') ?? '';
+const idlePeerCell = idleValue(IDLE_CELLS[IDS.indexOf(idlePeer)]);
 
-// "on par with Boring Node Queue, the lowest", and "sqlane and Boring Node Queue use the least"
-if (idleLeast !== 'boring-node-queue' || (idleSq.total - idleLeastCell.total) / idleLeastCell.total > 0.1
-    || idleBy('total').slice(0, 2).toSorted().join(',') !== 'boring-node-queue,sqlane'
+// "on par with Boring Node Queue; the other queues use more", and "sqlane and Boring Node Queue use the least"
+if (idlePeer !== 'boring-node-queue' || !idleBy('total').slice(0, 2).includes('sqlane')
+    || Math.abs(idleSq.total - idlePeerCell.total) / Math.min(idleSq.total, idlePeerCell.total) > 0.1
     || idleBy('net').slice(0, 2).toSorted().join(',') !== 'boring-node-queue,sqlane') {
-    throw new Error('the idle cost of sqlane is no longer on par with Boring Node Queue\'s, the least: reword the page');
+    throw new Error('sqlane and Boring Node Queue no longer cost the least idle, on par: reword the page');
 }
 
 /**
@@ -350,10 +383,10 @@ const idleAltOf = (cells, intro) => `${intro} ${LIBS.map(({ name }, r) => {
 }).join(' ')}`;
 
 const idleRows = LIBS.map(({ id, name }, r) => {
-    const c = IDLE[r];
+    const c = IDLE_CELLS[r];
     const cells = c.kind === 'value'
         ? [...c.parts.map(pctText), pctText(c.total), kbText(c.net)]
-        : Array.from({ length: IDLE_PARTS.length + 2 }, () => `✕ ${c.text}`);
+        : Array.from({ length: IDLE_PARTS.length + 2 }, () => `✕&nbsp;${c.text}`);
 
     return [name, ...cells].map(bold(id));
 });
@@ -403,24 +436,17 @@ const idleChart = writeChart(SHORT_CHARTS, {
     file: 'idle',
     title: 'What each queue costs when idle',
     sub: `No jobs added. ${int(TYPICAL_LANES)} lanes, 1 worker process. Lower is better.`,
-    cells: IDLE,
+    cells: IDLE_CELLS,
     parts: IDLE_PARTS.map(([label]) => label),
     pct: pctText,
     bytes: v => `${kbText(v)} kB/s`,
     stamp: stamp(idleMeta),
-    alt: idleAltOf(IDLE, `What each queue costs when idle, ${int(TYPICAL_LANES)} lanes, 1 worker process, lower is better.`),
+    alt: idleAltOf(IDLE_CELLS, `What each queue costs when idle, ${int(TYPICAL_LANES)} lanes, 1 worker process, lower is better.`),
 }, { wide: idleWide, narrow: idleNarrow });
 
 // ---- the short page ----
 
-const waitRows = LIBS.map(({ id, name }, r) => {
-    const b = bold(id);
-    const [typical, slowest] = WAIT[r];
-
-    return typical.kind === 'value'
-        ? [b(name), b(ms(typical.value)), b(ms(value(slowest)))]
-        : [b(name), typical.text, typical.text];
-});
+const waitRows = LIBS.map(({ id, name }, r) => [name, ...WAIT[r].map(c => tableCell(c, ms))].map(bold(id)));
 const waitTable = markdownTable(['Queue', 'Typical job', 'Slowest 1 in 100'], waitRows);
 const smallLoad = smallOk
     ? `- **At a small load every queue is fine.** All 8 kept up with 100 new jobs/s at 10 lanes. Choose on
@@ -450,14 +476,14 @@ const glance = link => `- **Clears a backlog at ${int(drainSq)} jobs/s**, ${dec(
 - **Uses ${coresText(cpuSq)} CPU cores** for ${int(RATE)} jobs/s, about a quarter of ${NAME['pg-boss']}'s
   ${coresText(cpuBoss)}. [Chart](${link('cpu-under-load')})
 - **Idle, it costs almost nothing:** ${pctText(idleSq.total)} of one CPU core with 1 worker process, on par with
-  ${NAME[idleLeast]}, the lowest. [Chart](${link('cpu-when-idle')})
+  ${NAME[idlePeer]}; the other queues use more. [Chart](${link('cpu-when-idle')})
 - **A typical job starts ${ms(waitSqTypical)} after it is added**, the slowest 1 in 100 within
   ${ms(waitSqSlowest)}. [Table](${link('how-long-a-job-waits')})
 - **BullMQ on Redis clears a backlog faster:** ${int(drainRedis)} jobs/s. [Where others win](${link('where-others-win')})`;
 
 const shortPage = `<!-- ${GENERATED} -->
 
-# Benchmarks
+# Benchmark
 
 How sqlane compares with ${IDS.length - 1} other Node.js job queue setups: the same machine, the same jobs. A lane is a
 separate line of jobs, for example one per customer, with its own limit on how many run at once. Other queues call it a
@@ -510,7 +536,7 @@ sqlane's CPU stays flat from ${int(LANES[0])} to ${int(LANES.at(-1) ?? 0)} lanes
 
 ## CPU when idle
 
-No jobs are added: what a quiet app pays all day. sqlane and ${NAME[idleLeast]} use the least.
+No jobs are added: what a quiet app pays all day. sqlane and ${NAME[idlePeer]} use the least.
 
 ${idleChart}
 
@@ -529,7 +555,7 @@ The time from adding a job until it starts, at ${int(RATE)} new jobs per second,
 ${WORKERS} worker processes. Every number includes up to ${env.tickMs} ms the test app holds new jobs to add them in
 batches. ${FELL_BEHIND} waits aren't comparable.
 
-${waitTable}
+${compact(waitTable)}
 
 ## Where others win
 
@@ -662,6 +688,8 @@ const SHORTER = {
 };
 /** The packages whose source a default cites: their names on the page */
 const SOURCES = /** @type {Record<string, string>} */ ({ 'bullmq': 'BullMQ', 'pg-boss': 'pg-boss', 'graphile-worker': 'Graphile Worker', 'knex': 'Knex' });
+/** A package's source that a default cites, as plainSetting writes it */
+const SOURCE = / \((\w[\w -]*) source, v([\d.]+)\)/u;
 /** The why of the process cap, said once in Setup and method */
 const PROCESS_CAP = /the process cap of every library that has one(, [^:]+)?: a process runs no more jobs[^.]+/u;
 
@@ -703,8 +731,15 @@ function settings() {
 
             const s = shorter ?? meta;
             const why = s.why ? `: ${linked(plainSetting(s.why))}` : '';
+            // The package whose source the default cites, before the default: no parentheses inside the parentheses
+            const def = plainSetting(s.default.replace(/^default: /u, ''));
+            const source = SOURCE.exec(def);
+            const bare = source ? def.replace(SOURCE, '') : def;
+            const defText = source
+                ? `default in ${source[1]} ${source[2]}: ${bare.startsWith(`${source[1]} `) ? bare.slice(source[1].length + 1) : bare}`
+                : `default: ${def}`;
 
-            return `    - ${linked(plainSetting(s.setting))} (default: ${linked(plainSetting(s.default.replace(/^default: /u, '')))})${why}.`;
+            return `    - ${linked(plainSetting(s.setting))} (${linked(defText)})${why}.`;
         });
 
         return [
@@ -751,10 +786,10 @@ function setup() {
     const walDefault = metaNote(drainMeta, /at its default 1 GB, which ([\w, ]+) ran with/u);
     const COW = /Before (\w+), the data lay in the pass's \.work directory on that btrfs with CoW/u;
     const cow = metaNote(drainMeta, COW);
-    const tests = [DRAIN, FIXED, IDLE_FULL, CEILING];
+    const tests = [DRAIN, FIXED, IDLE, CEILING];
 
     if (!walDefault.includes(FIXED) || !walDefault.includes(HISTORY[0]) || cow !== HISTORY[1] || fixedMeta.storage
-        || ![drainMeta, idleMeta, idleFullMeta, ceilingMeta].every(m => m.storage?.nocow)
+        || ![drainMeta, idleMeta, ceilingMeta].every(m => m.storage?.nocow)
         || fixedMeta.created > pass(HISTORY[1]).meta.created) {
         throw new Error('the storage and max_wal_size of the passes changed: reword the full report');
     }
@@ -946,7 +981,7 @@ function backlogSection() {
         const run = drainRun(DRAIN, { lib: id, lanes: l, workers: w });
 
         if (run.status !== 'ok') {
-            return [name, `${int(l)} × ${w}`, `✕ ${reason(run.note)}`, '', '', ''];
+            return [name, nb(`${int(l)} × ${w}`), `✕&nbsp;${reason(run.note)}`, '', '', ''];
         }
 
         const flags = pass(DRAIN).steps.filter(r => r.lib === id && num(r.lanes) === l && num(r.workers) === w && r.status === 'ok')
@@ -954,8 +989,8 @@ function backlogSection() {
         const n = num(run.shape_runs);
 
         return [
-            name, `${int(l)} × ${w}`, int(num(run.shape_rate_median)),
-            n > 1 ? `${int(num(run.shape_rate_min))} to ${int(num(run.shape_rate_max))}` : '',
+            name, nb(`${int(l)} × ${w}`), int(num(run.shape_rate_median)),
+            n > 1 ? nb(`${int(num(run.shape_rate_min))} to ${int(num(run.shape_rate_max))}`) : '',
             String(n), [...new Set(flags.map(x => x.replace(/ \(\d+\)/u, '')))].join(', '),
         ].map(bold(id));
     })));
@@ -996,9 +1031,9 @@ function backlogSection() {
         + `median of the full windows before that, at least ${shortMin} of them; **lower bound** with fewer. `
         + `**Degrading** when the mean of the last ${d.degradingWindows} measured windows is under `
         + `${Math.round(d.degradingShare * 100)}% of the first ${d.degradingWindows}'s: the rate fell during the run.`,
-        details('Every shape: median, range and runs', markdownTable(
+        details('Every shape: median, range and runs', compact(markdownTable(
             ['Queue', 'Shape', 'Median jobs/s', 'Slowest to fastest', 'Runs', 'Flags'], spreadRows, 2,
-        )),
+        ))),
         `River at ${shapeText(riverFall.lanes, riverFall.workers)} ran about ${range(riverFall.first, int)} jobs/s until `
         + `${range(riverFall.at, String)} s into each run, then about ${int(riverFall.after)} jobs/s to the end; the cause `
         + 'was not investigated.',
@@ -1032,12 +1067,12 @@ function riverAtTen() {
 
 /**
  * @param {number} workers
- * @returns {string} The status of every step of the fixed-rate pass at a number of worker processes.
+ * @returns {string} The status of every step of the fixed-rate pass at a number of worker processes: a table per
+ *     library, so that the rates fit the column.
  */
-function statusTable(workers) {
-    const rows = LIBS.flatMap(({ id, name }) => FIXED_LANES.map(l => [
-        name, int(l),
-        ...ALL_RATES.map((rate) => {
+function statusTables(workers) {
+    return compact(LIBS.map(({ id, name }) => {
+        const statusAt = (/** @type {number} */ l, /** @type {number} */ rate) => {
             const step = stageSteps({ lib: id, lanes: l, workers }).find(r => num(r.rate) === rate);
             const status = step ? STATUS_WORDS[step.status] : 'not run';
 
@@ -1045,11 +1080,12 @@ function statusTable(workers) {
                 throw new Error(`a status without words: ${step?.status}`);
             }
 
-            return status;
-        }),
-    ].map(bold(id))));
+            return nb(status);
+        };
+        const rows = ALL_RATES.map(rate => [rateText(rate)].concat(FIXED_LANES.map(l => statusAt(l, rate))));
 
-    return markdownTable(['Queue', 'Lanes', ...ALL_RATES.map(int)], rows, 2);
+        return `**${name}**\n\n${markdownTable(['Rate', ...FIXED_COLS.map(nb)], rows)}`;
+    }).join('\n\n'));
 }
 
 /** @returns {string} The section */
@@ -1100,10 +1136,10 @@ function keptUpSection() {
         + `${list(redisBoundLanes.map(int))} lanes: at ${int(keptRate)} jobs/s Redis was fully busy and the app could add `
         + `only ${Math.min(...redisBoundShare)}% to ${Math.max(...redisBoundShare)}% of the jobs.`,
         '### The status of every step',
-        `For each shape, the steady-rate steps ran lowest rate first, ${fixedMeta.settings.stepMs / 1000} s each. The `
-        + 'columns are the rates of new jobs, per second.',
-        details(`Every step, ${workersText(4)}`, statusTable(4)),
-        details(`Every step, ${workersText(1)}`, statusTable(1)),
+        `For each shape, the steady-rate steps ran lowest rate first, ${fixedMeta.settings.stepMs / 1000} s each. A table `
+        + 'per queue: a row per rate of new jobs, a column per number of lanes.',
+        details(`Every step, ${workersText(4)}`, statusTables(4)),
+        details(`Every step, ${workersText(1)}`, statusTables(1)),
     ].join('\n\n');
 }
 
@@ -1207,15 +1243,15 @@ function costSection() {
 // ---- idle cost ----
 
 /**
- * The harness's own idle cost before idle_1: what the producer process, which does nothing at 0 jobs/s, spent in
- * full_5 more than in idle_1, at 100 lanes × 1, the median over the libraries.
+ * The harness's own idle cost before IDLE_OLD: what the producer process, which does nothing at 0 jobs/s, spent in
+ * FIXED more than in IDLE_OLD, at 100 lanes × 1, the median over the libraries.
  *
  * @returns {number} % of one core.
  */
 function harnessCost() {
     const diffs = IDS.map((lib) => {
         const before = windowsOf(FIXED, { lib, lanes: TYPICAL_LANES, workers: 1, rate: 0 });
-        const after = windowsOf(IDLE_SHORT, { lib, lanes: TYPICAL_LANES, workers: 1, rate: 0 });
+        const after = windowsOf(IDLE_OLD, { lib, lanes: TYPICAL_LANES, workers: 1, rate: 0 });
         return producerPct(before) - producerPct(after);
     });
     const cost = median(diffs);
@@ -1229,32 +1265,53 @@ function harnessCost() {
 
 const HARNESS_COST = harnessCost();
 
+/** @type {(row: Cell[]) => number[]} The values of a row of cells */
+const valuesOf = row => row.filter(c => c.kind === 'value').map(value);
+
+/**
+ * River's idle cost can be many times the others': its bars would leave theirs too short to see on a linear scale.
+ *
+ * @param {Cell[][]} cells An idle chart's cells.
+ * @returns {{ clip?: number, words: string }} Where the scale ends, the others' highest, if River goes past 3 times
+ *     that, and the words of the chart's subtitle that say so.
+ */
+function riverClip(cells) {
+    const river = Math.max(...valuesOf(cells[IDS.indexOf('river')]));
+    const others = Math.max(...cells.filter((_, r) => IDS[r] !== 'river').flatMap(valuesOf));
+
+    return river > 3 * others ? { clip: others, words: ' River\'s longer bars are cut.' } : { words: '' };
+}
+
 /** @returns {string} The section */
 function idleSection() {
-    const lanes = [...new Set(pass(IDLE_FULL).steps.filter(r => num(r.rate) === 0).map(r => num(r.lanes)))]
+    const lanes = [...new Set(pass(IDLE).steps.filter(r => num(r.rate) === 0).map(r => num(r.lanes)))]
         .toSorted((a, b) => a - b);
     const cols = lanes.map(lanesHead);
-    const workers = [...new Set(pass(IDLE_FULL).steps.map(r => num(r.workers)))].toSorted((a, b) => b - a);
+    const workers = [...new Set(pass(IDLE).steps.map(r => num(r.workers)))].toSorted((a, b) => b - a);
     const blocks = workers.map((w) => {
-        const cells = IDS.map(lib => lanes.map(l => idleCell(IDLE_FULL, { lib, lanes: l, workers: w })));
+        const cells = IDS.map(lib => lanes.map(l => idleCell(IDLE, { lib, lanes: l, workers: w })));
         /** @typedef {{ value: number, parts?: number[] }} Got */
         /** @type {(get: (c: { total: number, net: number, parts: number[] }) => Got) => Cell[][]} */
         const as = get => cells.map(row => row.map(c => (c.kind === 'value' ? { kind: 'value', ...get(c) } : c)));
         const cpu = as(c => ({ value: c.total, parts: c.parts }));
         const net = as(c => ({ value: c.net }));
+        const cpuClip = riverClip(cpu);
+        const netClip = riverClip(net);
         const cpuMd = fullChart({
             file: `idle_cpu_${w}_workers`,
             title: `CPU when idle, ${workersText(w)}`,
-            sub: '% of one core, no jobs added, by number of lanes. Lower is better.',
-            cols, cells: cpu, kind: 'stack', legend: IDLE_PARTS.map(([p]) => p), format: pctText, stamp: stamp(idleFullMeta),
+            sub: `% of one core, no jobs added, by number of lanes. Lower is better.${cpuClip.words}`,
+            clip: cpuClip.clip,
+            cols, cells: cpu, kind: 'stack', legend: IDLE_PARTS.map(([p]) => p), format: pctText, stamp: stamp(idleMeta),
             alt: altOf(`CPU when idle in % of one core, ${workersText(w)}, lower is better.`, cpu, { format: pctText, cols }),
         });
         const netFormat = kbText;
         const netMd = fullChart({
             file: `idle_network_${w}_workers`,
             title: `Network when idle, ${workersText(w)}`,
-            sub: 'kB per second between the workers and the database or Redis, no jobs added. Lower is better.',
-            cols, cells: net, kind: 'bar', format: netFormat, stamp: stamp(idleFullMeta),
+            sub: `kB per second between the workers and the database or Redis, no jobs added. Lower is better.${netClip.words}`,
+            clip: netClip.clip,
+            cols, cells: net, kind: 'bar', format: netFormat, stamp: stamp(idleMeta),
             alt: altOf(`kB per second of network when idle, ${workersText(w)}, lower is better.`, net, { format: netFormat, cols }),
         });
 
@@ -1433,14 +1490,18 @@ function lostSection() {
         throw new Error('sqlane lost or duplicated a job: reword the full report, and look into it');
     }
 
-    const table = markdownTable(
-        ['Test', 'Queue', 'Steps or runs', 'Checked for lost', 'Lost', 'Ran twice', 'Late steps', 'Jobs left'],
-        rows.map(r => [
-            TEST[r.id], r.name, int(r.runs), int(r.checked), int(r.lost), int(r.duplicated),
-            r.id === FIXED ? int(r.undrained) : 'n/a', r.id === FIXED ? int(r.jobs) : 'n/a',
-        ].map(bold(r.lib))),
-        2,
-    );
+    // A table per test: late steps and jobs left only in the steady-rate test
+    const tables = ids.map((id) => {
+        const steady = id === FIXED;
+        const heads = ['Queue', steady ? 'Steps' : 'Runs', 'Checked for lost', 'Lost', 'Ran twice',
+            ...(steady ? ['Late steps', 'Jobs left'] : [])];
+        const body = rows.filter(r => r.id === id).map(r => [
+            r.name, int(r.runs), int(r.checked), int(r.lost), int(r.duplicated),
+            ...(steady ? [int(r.undrained), int(r.jobs)] : []),
+        ].map(bold(r.lib)));
+
+        return `**${TEST[id]}**\n\n${markdownTable(heads, body)}`;
+    });
     const backlogRows = rows.filter(r => r.id !== FIXED);
 
     if (backlogRows.some(r => r.checked > r.runs)
@@ -1456,10 +1517,10 @@ function lostSection() {
         'Every job carries an id, and every run of a handler records it. **Lost** counts the jobs that were added but never '
         + 'ran, only where every job had time to run (a step whose jobs all ran within '
         + `${fixedMeta.settings.drainMs / 1000} s, or a backlog that emptied); **ran twice** counts runs beyond one per `
-        + 'job. A **late step** still had jobs left that long after its end: they are not lost, only late, and the table '
-        + 'counts them as jobs left. A backlog run is checked for lost jobs only when its backlog emptied before the end; '
+        + 'job. A **late step** still had jobs left that long after its end: they are not lost, only late, and the '
+        + 'steady-rate table counts them as jobs left. A backlog run is checked for lost jobs only when its backlog emptied before the end; '
         + 'the others stop with most of the backlog left, by design.',
-        details('Every queue and test', table),
+        details('Every queue and test', compact(tables.join('\n\n'))),
     ].join('\n\n');
 }
 
@@ -1527,8 +1588,8 @@ function fairSection() {
         ['The steady-rate test ran first, with an earlier sqlane release and the older disk settings', '',
             'Every queue alike'],
         [
-            `Steady-rate test: the harness was pinned to its own CPUs (${env.cpus.counters}) only from the re-run of `
-            + `${list(IDS.filter(id => rerun.has(id)).map(id => NAME[id]))} on`,
+            `Steady-rate test: the harness was pinned to its own CPUs (${env.cpus.counters}) only for the re-runs of `
+            + `${list(IDS.filter(id => rerun.has(id)).map(id => NAME[id]))}`,
             '',
             `${list(unpinned.map(id => NAME[id]))}: their steps ran with the harness unpinned, so it could use their `
             + 'CPUs; not measured',
@@ -1569,7 +1630,7 @@ function failSection() {
     ].toSorted((a, b) => IDS.indexOf(a.r.lib) - IDS.indexOf(b.r.lib) || num(a.r.lanes) - num(b.r.lanes)
         || num(b.r.workers) - num(a.r.workers));
     const table = markdownTable(['Queue', 'Shape', 'Test', 'Why', 'What happened'], failed.map(({ test, r }) => [
-        NAME[r.lib], shapeText(num(r.lanes), num(r.workers)), test, reason(r.note), detail(r.note),
+        NAME[r.lib], nb(`${int(num(r.lanes))} × ${num(r.workers)}`), test, reason(r.note), detail(r.note),
     ].map(bold(r.lib))), 5);
     const by = (/** @type {string} */ why) => [...new Set(failed.filter(f => reason(f.r.note) === why)
         .map(f => f.r.lib))];
@@ -1650,10 +1711,8 @@ function rerunCommands() {
         `node bench/compare/v2/matrix.mjs merge --pass ${DRAIN}`,
         `node bench/compare/v2/matrix.mjs ${args(fixedMeta)}`.replaceAll(/ (?=--(?:lanes|rate) )/gu, ' \\\n    '),
         `node bench/compare/v2/matrix.mjs merge --pass ${FIXED}`,
-        `node bench/compare/v2/matrix.mjs ${args(idleMeta)}`,
-        `node bench/compare/v2/matrix.mjs merge --pass ${IDLE_SHORT}`,
-        `node bench/compare/v2/matrix.mjs ${args(idleFullMeta)}`.replaceAll(/ (?=--(?:lanes) )/gu, ' \\\n    '),
-        `node bench/compare/v2/matrix.mjs merge --pass ${IDLE_FULL}`,
+        `node bench/compare/v2/matrix.mjs ${args(idleMeta)}`.replaceAll(/ (?=--(?:lanes) )/gu, ' \\\n    '),
+        `node bench/compare/v2/matrix.mjs merge --pass ${IDLE}`,
         `for run in ${ceilingMeta.runs.map((/** @type {any} */ _, /** @type {number} */ i) => i + 1).join(' ')}; do   # best case`,
         `    node bench/compare/v2/matrix.mjs ${ceilingArgs[0]} --run $run`.replaceAll(/ (?=--(?:no-latency|lanes) )/gu, ' \\\n        '),
         'done',
@@ -1677,13 +1736,15 @@ function reproduceSection() {
         + 'from them.**',
         `Each pass has steps.csv (a row per step or run), windows.csv (every ${fixedMeta.settings.windowMs / 1000} s window) `
         + 'and meta.json (versions, settings, notes, and every run with its reason): '
-        + `${list([DRAIN, FIXED, IDLE_FULL, CEILING].map(passLink))}; [the history](#history) has the older ones. `
+        + `${list([DRAIN, FIXED, IDLE, CEILING].map(passLink))}; [the history](#history) has the older ones. `
         + `[The data dictionary](${RESULTS_README_LINK}#columns) says what each column holds. To check a number, read its `
         + `row: sqlane's rate clearing a backlog at ${int(TYPICAL_LANES)} × ${WORKERS}, ${int(num(probe.shape_rate_median))} `
         + 'jobs/s, is',
-        ['```sh', `grep '^sqlane,${TYPICAL_LANES},${WORKERS},1,' ${RESULTS_PATH}/${DRAIN}/steps.csv | cut -d, -f${field}`, '```']
-            .join('\n'),
-        'To measure it all again, see [Benchmarks](contributing/benchmarks.md#publishing): a pass takes hours.',
+        // Two lines: one would scroll in the column at 1280 px
+        ['```sh', `grep '^sqlane,${TYPICAL_LANES},${WORKERS},1,' ${RESULTS_PATH}/${DRAIN}/steps.csv \\`,
+            `    | cut -d, -f${field}`, '```'].join('\n'),
+        'To measure it all again, see [the benchmark contributing guide](contributing/benchmarks.md#publishing): a pass '
+        + 'takes hours.',
     ].join('\n\n');
 }
 
@@ -1837,7 +1898,7 @@ function describe(kind, col) {
 
 /** @returns {string} The results' README: the statuses, a table of columns per kind of file, the commands */
 function resultsReadme() {
-    const fixedPasses = [FIXED, IDLE_SHORT, IDLE_FULL];
+    const fixedPasses = [FIXED, IDLE_OLD, IDLE];
     const drainPasses = [DRAIN, CEILING, ...HISTORY];
     const kinds = /** @type {const} */ ([
         ['step', 'steps.csv of a steady-rate pass', fixedPasses, 'steps.csv'],
@@ -1846,7 +1907,7 @@ function resultsReadme() {
         ['drain window', 'windows.csv of a backlog (drain) pass', drainPasses, 'windows.csv'],
     ]);
     const statuses = Object.keys(STATUS_WORDS);
-    const used = [...new Set([FIXED, IDLE_SHORT, IDLE_FULL].flatMap(id => pass(id).steps.map(r => r.status)))];
+    const used = [...new Set([FIXED, IDLE_OLD, IDLE].flatMap(id => pass(id).steps.map(r => r.status)))];
 
     if (used.some(x => !statuses.includes(x))) {
         throw new Error(`a status without words: ${used.find(x => !statuses.includes(x))}`);
@@ -1877,7 +1938,7 @@ function resultsReadme() {
         }),
         '## Rerun',
         'On Linux with Podman, the passes of the pages, then the pages; a pass takes hours. '
-        + `[Benchmarks](${DOCS_FROM_RESULTS}/contributing/benchmarks.md#publishing) has the details.`,
+        + `[The benchmark contributing guide](${DOCS_FROM_RESULTS}/contributing/benchmarks.md#publishing) has the details.`,
         rerunCommands(),
     ];
 
@@ -1905,8 +1966,7 @@ function historySection() {
     const line = (/** @type {string} */ id, /** @type {string} */ text) => `- **${passLink(id)}** (${daysOf(id)}): ${text}`;
 
     return [
-        `**The pages use ${list([DRAIN, FIXED, IDLE_FULL, CEILING].map(passLink))}; the short page's idle chart uses `
-        + `${passLink(IDLE_SHORT)}. The passes before them are kept.**`,
+        `**The pages use ${list([DRAIN, FIXED, IDLE, CEILING].map(passLink))}. The passes before them are kept.**`,
         [
             line(FIXED, 'the steady-rate test. Some shapes ran again after a review of the pools and of River\'s '
             + 'settings; meta.json has each re-run and its reason. In use.'),
@@ -1918,12 +1978,11 @@ function historySection() {
             line(DRAIN, `every shape again on that storage, with max_wal_size ${env.maxWalSize} GB; repeats only where `
             + 'runs varied. In use.'),
             line(CEILING, 'the best case. In use.'),
-            line(IDLE_SHORT, `the idle cost at ${shapeText(TYPICAL_LANES, 1)}, after the harness stopped checking its `
+            line(IDLE_OLD, `the idle cost at ${shapeText(TYPICAL_LANES, 1)}, after the harness stopped checking its `
             + 'control file 10 times a second and rewriting its totals 4 times a second. That had cost every process '
             + `about ${dec(HARNESS_COST, 2)}% of one core, the same for every queue: the idle CPU of the app adding jobs `
-            + `at ${shapeText(TYPICAL_LANES, 1)} fell by that much from ${FIXED} to ${IDLE_SHORT}. In use on the short `
-            + 'page.'),
-            line(IDLE_FULL, 'the idle cost of every shape, with that harness. In use.'),
+            + `at ${shapeText(TYPICAL_LANES, 1)} fell by that much from ${FIXED} to ${IDLE_OLD}. Replaced by ${IDLE}.`),
+            line(IDLE, 'the idle cost of every shape, with that harness. In use.'),
         ].join('\n'),
     ].join('\n\n');
 }
@@ -1946,7 +2005,7 @@ function summary() {
         'Redis out of memory': 'memory', 'did not start': 'time', 'slow to add jobs': 'time',
     });
     const limits = [...new Set([...reasons].map(r => LIMITS[r]))];
-    const idle = idleValue(idleCell(IDLE_FULL, { lib: 'sqlane', lanes: TYPICAL_LANES, workers: 1 }));
+    const idle = idleValue(idleCell(IDLE, { lib: 'sqlane', lanes: TYPICAL_LANES, workers: 1 }));
 
     if (!leads) {
         throw new Error('sqlane is not the fastest PostgreSQL queue at every lane count with 4 workers: reword the summary');
@@ -2112,7 +2171,7 @@ and the data.`;
 
 /** @returns {object} The Dataset of the full report, its URLs relative: config.js makes them absolute */
 function dataset() {
-    const ids = [DRAIN, FIXED, IDLE_FULL, IDLE_SHORT, CEILING];
+    const ids = [DRAIN, FIXED, IDLE, CEILING];
     const runs = ids.flatMap(id => pass(id).meta.runs.map((/** @type {any} */ r) => r.at)).toSorted();
 
     return {

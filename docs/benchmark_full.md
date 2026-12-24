@@ -46,11 +46,11 @@ Each library is set up as its docs advise, else with its defaults:
 - **sqlane:** a lane per job name with `localConcurrencyLimits` of 4; `localMaxConcurrency: 200` per process. Jobs are added bulk in transaction: one multi-lane call; completed jobs kept 1 hour (`retention.completed`).
     - `localMaxConcurrency: 200` (default: 10): the process cap.
     - `notify: true` on the pg adapter: NOTIFY wakes the other processes (default: off, polling).
-    - a pg `Pool` of 3 per process (the queue's own pool), no idle timeout (default: the application passes its pool): docs recommend 2 or 3: [quick_start.md](quick_start.md), [learn/lanes_enqueue_and_runners.md#two-pools](learn/lanes_enqueue_and_runners.md#two-pools).
+    - a pg `Pool` of 3 per process (the queue's own pool), no idle timeout (default: the application passes its pool): docs recommend 2 or 3: [Quick start](quick_start.md), [Two pools](learn/lanes_enqueue_and_runners.md#two-pools).
 - **BullMQ on Redis:** a queue and a worker per job name, `concurrency: 4` each (group concurrency is BullMQ Pro); no process-wide limit: lanes × 4. Jobs are added bulk after commit; completed jobs kept (`removeOnComplete` default).
     - `maxRetriesPerRequest: null` on ioredis (default: 20): required by a BullMQ `Worker`.
 - **BullMQ on PostgreSQL:** a queue and a worker per job name, `concurrency: 4` each (no process-wide limit: lanes × 4). Jobs are added bulk after commit; completed jobs kept (`removeOnComplete` default).
-    - one pg `Pool` per process, `max: lanes + 10`, shared by every queue and worker; each worker holds one connection of it for its LISTEN (default: a pool of `max: 10` per queue and worker, plus a LISTEN client per worker (BullMQ source, v6.7.4)): the documented setup ([docs.bullmq.io/guide/postgresql](https://docs.bullmq.io/guide/postgresql)); a larger pool, as the docs size it, ran PostgreSQL out of memory ([history](#history)).
+    - one pg `Pool` per process, `max: lanes + 10`, shared by every queue and worker; each worker holds one connection of it for its LISTEN (default in BullMQ 6.7.4: a pool of `max: 10` per queue and worker, plus a LISTEN client per worker): the documented setup ([docs.bullmq.io/guide/postgresql](https://docs.bullmq.io/guide/postgresql)); a larger pool, as the docs size it, ran PostgreSQL out of memory ([history](#history)).
 - **River:** a queue per job name, `maxWorkers: 4` each, one client per process; no process-wide limit: lanes × 4. Jobs are added bulk in transaction; completed jobs kept 24 hours (`completedJobRetentionPeriod` default).
     - `fetchCooldown` at its default (default: 100 ms: at most one fetch per queue every 100 ms, so at most `maxWorkers` (4) jobs per lane per worker every 100 ms): the library's default; a shorter cooldown would favour River.
     - a pg `Pool` at node-postgres's default `max: 10`, no idle timeout (default: the README passes `new Pool({ connectionString })`).
@@ -58,15 +58,15 @@ Each library is set up as its docs advise, else with its defaults:
     - `useListenNotify: true`, `notify: true` on the queue (default: off, polling every 2 s): tuned per pg-boss's docs, for latency.
     - `batchSize` min(lanes × 4, 200) / 8 (at most 25), `burstWhenBatchFull: true` (default: 1, off): tuned per pg-boss's docs, for throughput, to the process cap, 200 = 8 × 25.
     - `localConcurrency: 8` (default: 1): tuned per pg-boss's docs, for throughput.
-    - its pg pool at the default `max: 10`, no idle timeout (default: `max: 10` (pg-boss source, v12.38.2)).
+    - its pg pool at the default `max: 10`, no idle timeout (default in pg-boss 12.38.2: `max: 10`).
 - **Graphile Worker:** a runner per job name with only its task, `concurrency: 4` each; no process-wide limit: lanes × 4. Jobs are added bulk in transaction; completed jobs are deleted.
-    - one pg `Pool` per worker process, shared by its runners: `max: lanes × 6` up to 10 lanes, `lanes + 10` above; each runner holds one connection of it for its LISTEN (default: a pool of `maxPoolSize: 10` per runner (Graphile Worker source, v0.18.0)): a shared `pgPool` is documented. Both sizes were measured and each shape takes the faster: from 100 lanes the docs' size kept PostgreSQL fully busy ([history](#history)).
+    - one pg `Pool` per worker process, shared by its runners: `max: lanes × 6` up to 10 lanes, `lanes + 10` above; each runner holds one connection of it for its LISTEN (default in Graphile Worker 0.18.0: a pool of `maxPoolSize: 10` per runner): a shared `pgPool` is documented. Both sizes were measured and each shape takes the faster: from 100 lanes the docs' size kept PostgreSQL fully busy ([history](#history)).
 - **Sidequest:** a queue per job name, `concurrency: 4` each; `maxConcurrentJobs: 200` per process. Jobs are added single after commit; completed jobs kept 30 days (`cleanupFinishedJobsOlderThan` default).
     - `maxConcurrentJobs: 200` (default: 10): the process cap.
-    - its Knex pool at the default size (2 to 10), no idle timeout (default: Knex `{ min: 2, max: 10 }` (Knex source, v3.3.0), idle 30 s).
+    - its Knex pool at the default size (2 to 10), no idle timeout (default in Knex 3.3.0: `{ min: 2, max: 10 }`, idle 30 s).
 - **Boring Node Queue:** one job class, one worker per process with a global `concurrency` of min(lanes × 4, 200): no limit per job name. Jobs are added bulk in transaction; completed jobs are deleted.
     - `notifications: true` on its Knex adapter: LISTEN/NOTIFY wakes the workers (default: off, polling every 2 s when idle).
-    - a Knex pool at its default size (2 to 10) per worker, no idle timeout; of 64 in the app adding jobs, where it holds the business transactions (default: Knex `{ min: 2, max: 10 }` (Knex source, v3.3.0)): every library's app adding jobs has a pool of 64.
+    - a Knex pool at its default size (2 to 10) per worker, no idle timeout; of 64 in the app adding jobs, where it holds the business transactions (default in Knex 3.3.0: `{ min: 2, max: 10 }`): every library's app adding jobs has a pool of 64.
 
 ## Setup and method
 
@@ -124,16 +124,20 @@ A backlog of max(1,000,000, 1,000 × lanes) jobs waits, and the workers run them
 <details>
 <summary>The numbers</summary>
 
-| Jobs/s               |  10 lanes |       100 lanes |        1,000 lanes |         10,000 lanes |
-| :------------------- | --------: | --------------: | -----------------: | -------------------: |
-| **sqlane**           | **4,591** |       **8,719** |         **10,186** |            **7,206** |
-| BullMQ on Redis      |    16,431 |          16,841 |             16,018 | ✕ Redis client limit |
-| BullMQ on PostgreSQL |     2,321 | ✕ out of memory | ✕ connection limit |   ✕ connection limit |
-| River                |        23 |           3,965 |    ✕ did not start |      ✕ did not start |
-| pg-boss              |     2,887 |           4,635 |              4,425 |                2,693 |
-| Graphile Worker      |     1,892 |           1,698 | ✕ connection limit |   ✕ connection limit |
-| Sidequest            |         3 |             118 |                577 |   ✕ slow to add jobs |
-| Boring Node Queue    |       317 |             315 |                317 |                  156 |
+<div class="sqlane-chart-table">
+
+| Jobs/s               | 10&nbsp;lanes |       100&nbsp;lanes |        1,000&nbsp;lanes |         10,000&nbsp;lanes |
+| :------------------- | ------------: | -------------------: | ----------------------: | ------------------------: |
+| **sqlane**           |     **4,591** |            **8,719** |              **10,186** |                 **7,206** |
+| BullMQ on Redis      |        16,431 |               16,841 |                  16,018 | ✕&nbsp;Redis client limit |
+| BullMQ on PostgreSQL |         2,321 | ✕&nbsp;out of memory | ✕&nbsp;connection limit |   ✕&nbsp;connection limit |
+| River                |            23 |                3,965 |    ✕&nbsp;did not start |      ✕&nbsp;did not start |
+| pg-boss              |         2,887 |                4,635 |                   4,425 |                     2,693 |
+| Graphile Worker      |         1,892 |                1,698 | ✕&nbsp;connection limit |   ✕&nbsp;connection limit |
+| Sidequest            |             3 |                  118 |                     577 |   ✕&nbsp;slow to add jobs |
+| Boring Node Queue    |           317 |                  315 |                     317 |                       156 |
+
+</div>
 
 </details>
 
@@ -148,16 +152,20 @@ A backlog of max(1,000,000, 1,000 × lanes) jobs waits, and the workers run them
 <details>
 <summary>The numbers</summary>
 
-| Jobs/s               |  10 lanes |       100 lanes |     1,000 lanes |          10,000 lanes |
-| :------------------- | --------: | --------------: | --------------: | --------------------: |
-| **sqlane**           | **3,404** |       **6,110** |       **5,175** |             **2,960** |
-| BullMQ on Redis      |    13,085 |          16,069 |          14,103 | ✕ Redis out of memory |
-| BullMQ on PostgreSQL |     1,269 | ✕ out of memory | ✕ out of memory |    ✕ connection limit |
-| River                |       398 |           2,241 |           2,604 |       ✕ did not start |
-| pg-boss              |     2,496 |           5,718 |           4,775 |                 3,403 |
-| Graphile Worker      |     2,156 |           1,540 | ✕ out of memory |    ✕ connection limit |
-| Sidequest            |         2 |              84 |             250 |    ✕ slow to add jobs |
-| Boring Node Queue    |        82 |              82 |              82 |                    49 |
+<div class="sqlane-chart-table">
+
+| Jobs/s               | 10&nbsp;lanes |       100&nbsp;lanes |     1,000&nbsp;lanes |          10,000&nbsp;lanes |
+| :------------------- | ------------: | -------------------: | -------------------: | -------------------------: |
+| **sqlane**           |     **3,404** |            **6,110** |            **5,175** |                  **2,960** |
+| BullMQ on Redis      |        13,085 |               16,069 |               14,103 | ✕&nbsp;Redis out of memory |
+| BullMQ on PostgreSQL |         1,269 | ✕&nbsp;out of memory | ✕&nbsp;out of memory |    ✕&nbsp;connection limit |
+| River                |           398 |                2,241 |                2,604 |       ✕&nbsp;did not start |
+| pg-boss              |         2,496 |                5,718 |                4,775 |                      3,403 |
+| Graphile Worker      |         2,156 |                1,540 | ✕&nbsp;out of memory |    ✕&nbsp;connection limit |
+| Sidequest            |             2 |                   84 |                  250 |    ✕&nbsp;slow to add jobs |
+| Boring Node Queue    |            82 |                   82 |                   82 |                         49 |
+
+</div>
 
 </details>
 
@@ -176,72 +184,76 @@ The flags: **short window** when a backlog emptied before the measured windows e
 <details>
 <summary>Every shape: median, range and runs</summary>
 
-| Queue                | Shape          |         Median jobs/s |  Slowest to fastest |  Runs |                   Flags |
-| :------------------- | :------------- | --------------------: | ------------------: | ----: | ----------------------: |
-| **sqlane**           | **10 × 4**     |             **4,591** |  **3,706 to 5,188** | **3** |                         |
-| **sqlane**           | **100 × 4**    |             **8,719** | **8,345 to 11,714** | **3** |        **short window** |
-| **sqlane**           | **1,000 × 4**  |            **10,186** | **9,900 to 10,471** | **2** |        **short window** |
-| **sqlane**           | **10,000 × 4** |             **7,206** |  **6,743 to 7,669** | **2** |           **degrading** |
-| BullMQ on Redis      | 10 × 4         |                16,431 |                     |     1 |            short window |
-| BullMQ on Redis      | 100 × 4        |                16,841 |                     |     1 |            short window |
-| BullMQ on Redis      | 1,000 × 4      |                16,018 |                     |     1 |            short window |
-| BullMQ on Redis      | 10,000 × 4     |  ✕ Redis client limit |                     |       |                         |
-| BullMQ on PostgreSQL | 10 × 4         |                 2,321 |      1,960 to 2,405 |     3 |               degrading |
-| BullMQ on PostgreSQL | 100 × 4        |       ✕ out of memory |                     |       |                         |
-| BullMQ on PostgreSQL | 1,000 × 4      |    ✕ connection limit |                     |       |                         |
-| BullMQ on PostgreSQL | 10,000 × 4     |    ✕ connection limit |                     |       |                         |
-| River                | 10 × 4         |                    23 |            22 to 23 |     2 |               degrading |
-| River                | 100 × 4        |                 3,965 |      3,649 to 4,383 |     3 |               degrading |
-| River                | 1,000 × 4      |       ✕ did not start |                     |       |                         |
-| River                | 10,000 × 4     |       ✕ did not start |                     |       |                         |
-| pg-boss              | 10 × 4         |                 2,887 |      2,862 to 3,499 |     3 |                         |
-| pg-boss              | 100 × 4        |                 4,635 |      3,839 to 4,906 |     3 |                         |
-| pg-boss              | 1,000 × 4      |                 4,425 |      3,385 to 6,220 |     3 |               degrading |
-| pg-boss              | 10,000 × 4     |                 2,693 |                     |     1 |               degrading |
-| Graphile Worker      | 10 × 4         |                 1,892 |      1,852 to 1,931 |     2 |                         |
-| Graphile Worker      | 100 × 4        |                 1,698 |      1,341 to 1,741 |     3 |                         |
-| Graphile Worker      | 1,000 × 4      |    ✕ connection limit |                     |       |                         |
-| Graphile Worker      | 10,000 × 4     |    ✕ connection limit |                     |       |                         |
-| Sidequest            | 10 × 4         |                     3 |                     |     1 |                         |
-| Sidequest            | 100 × 4        |                   118 |                     |     1 |                         |
-| Sidequest            | 1,000 × 4      |                   577 |                     |     1 |                         |
-| Sidequest            | 10,000 × 4     |    ✕ slow to add jobs |                     |       |                         |
-| Boring Node Queue    | 10 × 4         |                   317 |                     |     1 |                         |
-| Boring Node Queue    | 100 × 4        |                   315 |                     |     1 |                         |
-| Boring Node Queue    | 1,000 × 4      |                   317 |                     |     1 |                         |
-| Boring Node Queue    | 10,000 × 4     |                   156 |                     |     1 |               degrading |
-| **sqlane**           | **10 × 1**     |             **3,404** |  **3,272 to 3,535** | **2** |                         |
-| **sqlane**           | **100 × 1**    |             **6,110** |  **5,040 to 6,202** | **3** |                         |
-| **sqlane**           | **1,000 × 1**  |             **5,175** |  **5,090 to 5,260** | **2** |                         |
-| **sqlane**           | **10,000 × 1** |             **2,960** |  **2,890 to 3,030** | **2** |                         |
-| BullMQ on Redis      | 10 × 1         |                13,085 |                     |     1 |            short window |
-| BullMQ on Redis      | 100 × 1        |                16,069 |                     |     1 |            short window |
-| BullMQ on Redis      | 1,000 × 1      |                14,103 |                     |     1 |            short window |
-| BullMQ on Redis      | 10,000 × 1     | ✕ Redis out of memory |                     |       |                         |
-| BullMQ on PostgreSQL | 10 × 1         |                 1,269 |        945 to 1,429 |     3 |                         |
-| BullMQ on PostgreSQL | 100 × 1        |       ✕ out of memory |                     |       |                         |
-| BullMQ on PostgreSQL | 1,000 × 1      |       ✕ out of memory |                     |       |                         |
-| BullMQ on PostgreSQL | 10,000 × 1     |    ✕ connection limit |                     |       |                         |
-| River                | 10 × 1         |                   398 |          397 to 398 |     2 |               degrading |
-| River                | 100 × 1        |                 2,241 |      2,190 to 2,918 |     3 |               degrading |
-| River                | 1,000 × 1      |                 2,604 |      1,716 to 3,146 |     3 |               degrading |
-| River                | 10,000 × 1     |       ✕ did not start |                     |       |                         |
-| pg-boss              | 10 × 1         |                 2,496 |      2,438 to 2,554 |     2 |               degrading |
-| pg-boss              | 100 × 1        |                 5,718 |      4,320 to 6,370 |     3 | short window, degrading |
-| pg-boss              | 1,000 × 1      |                 4,775 |      3,228 to 6,785 |     3 |                         |
-| pg-boss              | 10,000 × 1     |                 3,403 |                     |     1 |                         |
-| Graphile Worker      | 10 × 1         |                 2,156 |      2,054 to 2,638 |     3 |                         |
-| Graphile Worker      | 100 × 1        |                 1,540 |      1,000 to 1,622 |     3 |                         |
-| Graphile Worker      | 1,000 × 1      |       ✕ out of memory |                     |       |                         |
-| Graphile Worker      | 10,000 × 1     |    ✕ connection limit |                     |       |                         |
-| Sidequest            | 10 × 1         |                     2 |                     |     1 |                         |
-| Sidequest            | 100 × 1        |                    84 |                     |     1 |                         |
-| Sidequest            | 1,000 × 1      |                   250 |                     |     1 |                         |
-| Sidequest            | 10,000 × 1     |    ✕ slow to add jobs |                     |       |                         |
-| Boring Node Queue    | 10 × 1         |                    82 |                     |     1 |                         |
-| Boring Node Queue    | 100 × 1        |                    82 |                     |     1 |                         |
-| Boring Node Queue    | 1,000 × 1      |                    82 |                     |     1 |               degrading |
-| Boring Node Queue    | 10,000 × 1     |                    49 |                     |     1 |               degrading |
+<div class="sqlane-chart-table">
+
+| Queue                | Shape                    |              Median jobs/s |            Slowest to fastest |  Runs |                   Flags |
+| :------------------- | :----------------------- | -------------------------: | ----------------------------: | ----: | ----------------------: |
+| **sqlane**           | **10&nbsp;×&nbsp;4**     |                  **4,591** |  **3,706&nbsp;to&nbsp;5,188** | **3** |                         |
+| **sqlane**           | **100&nbsp;×&nbsp;4**    |                  **8,719** | **8,345&nbsp;to&nbsp;11,714** | **3** |        **short window** |
+| **sqlane**           | **1,000&nbsp;×&nbsp;4**  |                 **10,186** | **9,900&nbsp;to&nbsp;10,471** | **2** |        **short window** |
+| **sqlane**           | **10,000&nbsp;×&nbsp;4** |                  **7,206** |  **6,743&nbsp;to&nbsp;7,669** | **2** |           **degrading** |
+| BullMQ on Redis      | 10&nbsp;×&nbsp;4         |                     16,431 |                               |     1 |            short window |
+| BullMQ on Redis      | 100&nbsp;×&nbsp;4        |                     16,841 |                               |     1 |            short window |
+| BullMQ on Redis      | 1,000&nbsp;×&nbsp;4      |                     16,018 |                               |     1 |            short window |
+| BullMQ on Redis      | 10,000&nbsp;×&nbsp;4     |  ✕&nbsp;Redis client limit |                               |       |                         |
+| BullMQ on PostgreSQL | 10&nbsp;×&nbsp;4         |                      2,321 |      1,960&nbsp;to&nbsp;2,405 |     3 |               degrading |
+| BullMQ on PostgreSQL | 100&nbsp;×&nbsp;4        |       ✕&nbsp;out of memory |                               |       |                         |
+| BullMQ on PostgreSQL | 1,000&nbsp;×&nbsp;4      |    ✕&nbsp;connection limit |                               |       |                         |
+| BullMQ on PostgreSQL | 10,000&nbsp;×&nbsp;4     |    ✕&nbsp;connection limit |                               |       |                         |
+| River                | 10&nbsp;×&nbsp;4         |                         23 |            22&nbsp;to&nbsp;23 |     2 |               degrading |
+| River                | 100&nbsp;×&nbsp;4        |                      3,965 |      3,649&nbsp;to&nbsp;4,383 |     3 |               degrading |
+| River                | 1,000&nbsp;×&nbsp;4      |       ✕&nbsp;did not start |                               |       |                         |
+| River                | 10,000&nbsp;×&nbsp;4     |       ✕&nbsp;did not start |                               |       |                         |
+| pg-boss              | 10&nbsp;×&nbsp;4         |                      2,887 |      2,862&nbsp;to&nbsp;3,499 |     3 |                         |
+| pg-boss              | 100&nbsp;×&nbsp;4        |                      4,635 |      3,839&nbsp;to&nbsp;4,906 |     3 |                         |
+| pg-boss              | 1,000&nbsp;×&nbsp;4      |                      4,425 |      3,385&nbsp;to&nbsp;6,220 |     3 |               degrading |
+| pg-boss              | 10,000&nbsp;×&nbsp;4     |                      2,693 |                               |     1 |               degrading |
+| Graphile Worker      | 10&nbsp;×&nbsp;4         |                      1,892 |      1,852&nbsp;to&nbsp;1,931 |     2 |                         |
+| Graphile Worker      | 100&nbsp;×&nbsp;4        |                      1,698 |      1,341&nbsp;to&nbsp;1,741 |     3 |                         |
+| Graphile Worker      | 1,000&nbsp;×&nbsp;4      |    ✕&nbsp;connection limit |                               |       |                         |
+| Graphile Worker      | 10,000&nbsp;×&nbsp;4     |    ✕&nbsp;connection limit |                               |       |                         |
+| Sidequest            | 10&nbsp;×&nbsp;4         |                          3 |                               |     1 |                         |
+| Sidequest            | 100&nbsp;×&nbsp;4        |                        118 |                               |     1 |                         |
+| Sidequest            | 1,000&nbsp;×&nbsp;4      |                        577 |                               |     1 |                         |
+| Sidequest            | 10,000&nbsp;×&nbsp;4     |    ✕&nbsp;slow to add jobs |                               |       |                         |
+| Boring Node Queue    | 10&nbsp;×&nbsp;4         |                        317 |                               |     1 |                         |
+| Boring Node Queue    | 100&nbsp;×&nbsp;4        |                        315 |                               |     1 |                         |
+| Boring Node Queue    | 1,000&nbsp;×&nbsp;4      |                        317 |                               |     1 |                         |
+| Boring Node Queue    | 10,000&nbsp;×&nbsp;4     |                        156 |                               |     1 |               degrading |
+| **sqlane**           | **10&nbsp;×&nbsp;1**     |                  **3,404** |  **3,272&nbsp;to&nbsp;3,535** | **2** |                         |
+| **sqlane**           | **100&nbsp;×&nbsp;1**    |                  **6,110** |  **5,040&nbsp;to&nbsp;6,202** | **3** |                         |
+| **sqlane**           | **1,000&nbsp;×&nbsp;1**  |                  **5,175** |  **5,090&nbsp;to&nbsp;5,260** | **2** |                         |
+| **sqlane**           | **10,000&nbsp;×&nbsp;1** |                  **2,960** |  **2,890&nbsp;to&nbsp;3,030** | **2** |                         |
+| BullMQ on Redis      | 10&nbsp;×&nbsp;1         |                     13,085 |                               |     1 |            short window |
+| BullMQ on Redis      | 100&nbsp;×&nbsp;1        |                     16,069 |                               |     1 |            short window |
+| BullMQ on Redis      | 1,000&nbsp;×&nbsp;1      |                     14,103 |                               |     1 |            short window |
+| BullMQ on Redis      | 10,000&nbsp;×&nbsp;1     | ✕&nbsp;Redis out of memory |                               |       |                         |
+| BullMQ on PostgreSQL | 10&nbsp;×&nbsp;1         |                      1,269 |        945&nbsp;to&nbsp;1,429 |     3 |                         |
+| BullMQ on PostgreSQL | 100&nbsp;×&nbsp;1        |       ✕&nbsp;out of memory |                               |       |                         |
+| BullMQ on PostgreSQL | 1,000&nbsp;×&nbsp;1      |       ✕&nbsp;out of memory |                               |       |                         |
+| BullMQ on PostgreSQL | 10,000&nbsp;×&nbsp;1     |    ✕&nbsp;connection limit |                               |       |                         |
+| River                | 10&nbsp;×&nbsp;1         |                        398 |          397&nbsp;to&nbsp;398 |     2 |               degrading |
+| River                | 100&nbsp;×&nbsp;1        |                      2,241 |      2,190&nbsp;to&nbsp;2,918 |     3 |               degrading |
+| River                | 1,000&nbsp;×&nbsp;1      |                      2,604 |      1,716&nbsp;to&nbsp;3,146 |     3 |               degrading |
+| River                | 10,000&nbsp;×&nbsp;1     |       ✕&nbsp;did not start |                               |       |                         |
+| pg-boss              | 10&nbsp;×&nbsp;1         |                      2,496 |      2,438&nbsp;to&nbsp;2,554 |     2 |               degrading |
+| pg-boss              | 100&nbsp;×&nbsp;1        |                      5,718 |      4,320&nbsp;to&nbsp;6,370 |     3 | short window, degrading |
+| pg-boss              | 1,000&nbsp;×&nbsp;1      |                      4,775 |      3,228&nbsp;to&nbsp;6,785 |     3 |                         |
+| pg-boss              | 10,000&nbsp;×&nbsp;1     |                      3,403 |                               |     1 |                         |
+| Graphile Worker      | 10&nbsp;×&nbsp;1         |                      2,156 |      2,054&nbsp;to&nbsp;2,638 |     3 |                         |
+| Graphile Worker      | 100&nbsp;×&nbsp;1        |                      1,540 |      1,000&nbsp;to&nbsp;1,622 |     3 |                         |
+| Graphile Worker      | 1,000&nbsp;×&nbsp;1      |       ✕&nbsp;out of memory |                               |       |                         |
+| Graphile Worker      | 10,000&nbsp;×&nbsp;1     |    ✕&nbsp;connection limit |                               |       |                         |
+| Sidequest            | 10&nbsp;×&nbsp;1         |                          2 |                               |     1 |                         |
+| Sidequest            | 100&nbsp;×&nbsp;1        |                         84 |                               |     1 |                         |
+| Sidequest            | 1,000&nbsp;×&nbsp;1      |                        250 |                               |     1 |                         |
+| Sidequest            | 10,000&nbsp;×&nbsp;1     |    ✕&nbsp;slow to add jobs |                               |       |                         |
+| Boring Node Queue    | 10&nbsp;×&nbsp;1         |                         82 |                               |     1 |                         |
+| Boring Node Queue    | 100&nbsp;×&nbsp;1        |                         82 |                               |     1 |                         |
+| Boring Node Queue    | 1,000&nbsp;×&nbsp;1      |                         82 |                               |     1 |               degrading |
+| Boring Node Queue    | 10,000&nbsp;×&nbsp;1     |                         49 |                               |     1 |               degrading |
+
+</div>
 
 </details>
 
@@ -261,16 +273,20 @@ The app adds new jobs at a steady rate, the way a busy service would. We tried 1
 <details>
 <summary>The numbers</summary>
 
-| Highest rate kept up |    10 lanes |    100 lanes |       500 lanes |        1,000 lanes |         10,000 lanes |
-| :------------------- | ----------: | -----------: | --------------: | -----------------: | -------------------: |
-| **sqlane**           | **1,000/s** | **10,000/s** |    **10,000/s** |       **10,000/s** |          **1,000/s** |
-| BullMQ on Redis      |     1,000/s |     10,000/s |         1,000/s |            1,000/s | ✕ Redis client limit |
-| BullMQ on PostgreSQL |       100/s |         10/s | ✕ out of memory | ✕ connection limit |   ✕ connection limit |
-| River                |     1,000/s |      1,000/s |         1,000/s |            1,000/s |      ✕ did not start |
-| pg-boss              |     1,000/s |      1,000/s |         1,000/s |            1,000/s |              1,000/s |
-| Graphile Worker      |     1,000/s |      1,000/s | ✕ out of memory | ✕ connection limit |   ✕ connection limit |
-| Sidequest            |       100/s |      1,000/s |            10/s |                1/s |                  1/s |
-| Boring Node Queue    |       100/s |        100/s |           100/s |              100/s |                100/s |
+<div class="sqlane-chart-table">
+
+| Highest rate kept up | 10&nbsp;lanes | 100&nbsp;lanes |       500&nbsp;lanes |        1,000&nbsp;lanes |         10,000&nbsp;lanes |
+| :------------------- | ------------: | -------------: | -------------------: | ----------------------: | ------------------------: |
+| **sqlane**           |   **1,000/s** |   **10,000/s** |         **10,000/s** |            **10,000/s** |               **1,000/s** |
+| BullMQ on Redis      |       1,000/s |       10,000/s |              1,000/s |                 1,000/s | ✕&nbsp;Redis client limit |
+| BullMQ on PostgreSQL |         100/s |           10/s | ✕&nbsp;out of memory | ✕&nbsp;connection limit |   ✕&nbsp;connection limit |
+| River                |       1,000/s |        1,000/s |              1,000/s |                 1,000/s |      ✕&nbsp;did not start |
+| pg-boss              |       1,000/s |        1,000/s |              1,000/s |                 1,000/s |                   1,000/s |
+| Graphile Worker      |       1,000/s |        1,000/s | ✕&nbsp;out of memory | ✕&nbsp;connection limit |   ✕&nbsp;connection limit |
+| Sidequest            |         100/s |        1,000/s |                 10/s |                     1/s |                       1/s |
+| Boring Node Queue    |         100/s |          100/s |                100/s |                   100/s |                     100/s |
+
+</div>
 
 </details>
 
@@ -285,16 +301,20 @@ The app adds new jobs at a steady rate, the way a busy service would. We tried 1
 <details>
 <summary>The numbers</summary>
 
-| Highest rate kept up |    10 lanes |   100 lanes |   500 lanes | 1,000 lanes |       10,000 lanes |
-| :------------------- | ----------: | ----------: | ----------: | ----------: | -----------------: |
-| **sqlane**           | **1,000/s** | **1,000/s** | **1,000/s** | **1,000/s** |        **1,000/s** |
-| BullMQ on Redis      |     1,000/s |     1,000/s |     1,000/s |     1,000/s |            1,000/s |
-| BullMQ on PostgreSQL |       100/s |       100/s |        10/s |        10/s | ✕ connection limit |
-| River                |       100/s |     1,000/s |     1,000/s |     1,000/s |    ✕ did not start |
-| pg-boss              |     1,000/s |     1,000/s |     1,000/s |     1,000/s |            1,000/s |
-| Graphile Worker      |     1,000/s |     1,000/s |       100/s |        10/s | ✕ connection limit |
-| Sidequest            |       100/s |       100/s |         1/s |         1/s |                1/s |
-| Boring Node Queue    |        10/s |        10/s |        10/s |        10/s |               10/s |
+<div class="sqlane-chart-table">
+
+| Highest rate kept up | 10&nbsp;lanes | 100&nbsp;lanes | 500&nbsp;lanes | 1,000&nbsp;lanes |       10,000&nbsp;lanes |
+| :------------------- | ------------: | -------------: | -------------: | ---------------: | ----------------------: |
+| **sqlane**           |   **1,000/s** |    **1,000/s** |    **1,000/s** |      **1,000/s** |             **1,000/s** |
+| BullMQ on Redis      |       1,000/s |        1,000/s |        1,000/s |          1,000/s |                 1,000/s |
+| BullMQ on PostgreSQL |         100/s |          100/s |           10/s |             10/s | ✕&nbsp;connection limit |
+| River                |         100/s |        1,000/s |        1,000/s |          1,000/s |    ✕&nbsp;did not start |
+| pg-boss              |       1,000/s |        1,000/s |        1,000/s |          1,000/s |                 1,000/s |
+| Graphile Worker      |       1,000/s |        1,000/s |          100/s |             10/s | ✕&nbsp;connection limit |
+| Sidequest            |         100/s |          100/s |            1/s |              1/s |                     1/s |
+| Boring Node Queue    |          10/s |           10/s |           10/s |             10/s |                    10/s |
+
+</div>
 
 </details>
 
@@ -306,101 +326,215 @@ BullMQ on Redis kept up with only 1,000 new jobs/s at 500 and 1,000 lanes: at 10
 
 ### The status of every step
 
-For each shape, the steady-rate steps ran lowest rate first, 60 s each. The columns are the rates of new jobs, per second.
+For each shape, the steady-rate steps ran lowest rate first, 60 s each. A table per queue: a row per rate of new jobs, a column per number of lanes.
 
 <details>
 <summary>Every step, 4 worker processes</summary>
 
-| Queue                | Lanes      |           0 |           1 |          10 |         100 |         1,000 |          10,000 |          50,000 |
-| :------------------- | :--------- | ----------: | ----------: | ----------: | ----------: | ------------: | --------------: | --------------: |
-| **sqlane**           | **10**     | **kept up** | **kept up** | **kept up** | **kept up** |   **kept up** | **fell behind** |     **not run** |
-| **sqlane**           | **100**    | **kept up** | **kept up** | **kept up** | **kept up** |   **kept up** |     **kept up** | **fell behind** |
-| **sqlane**           | **500**    | **kept up** | **kept up** | **kept up** | **kept up** |   **kept up** |     **kept up** | **fell behind** |
-| **sqlane**           | **1,000**  | **kept up** | **kept up** | **kept up** | **kept up** |   **kept up** |     **kept up** | **fell behind** |
-| **sqlane**           | **10,000** | **kept up** | **kept up** | **kept up** | **kept up** |   **kept up** |    **too slow** | **fell behind** |
-| BullMQ on Redis      | 10         |     kept up |     kept up |     kept up |     kept up |       kept up |        too slow |     fell behind |
-| BullMQ on Redis      | 100        |     kept up |     kept up |     kept up |     kept up |       kept up |         kept up |   could not add |
-| BullMQ on Redis      | 500        |     kept up |     kept up |     kept up |     kept up |       kept up |   could not add |   could not add |
-| BullMQ on Redis      | 1,000      |     kept up |     kept up |     kept up |     kept up |       kept up |   could not add |   could not add |
-| BullMQ on Redis      | 10,000     |    ✕ failed |     not run |     not run |     not run |       not run |         not run |         not run |
-| BullMQ on PostgreSQL | 10         |     kept up |     kept up |     kept up |     kept up | could not add |   could not add |   could not add |
-| BullMQ on PostgreSQL | 100        |     kept up |     kept up |     kept up | fell behind |       not run |         not run |         not run |
-| BullMQ on PostgreSQL | 500        |    ✕ failed |     not run |     not run |     not run |       not run |        ✕ failed |        ✕ failed |
-| BullMQ on PostgreSQL | 1,000      |    ✕ failed |     not run |     not run |     not run |       not run |         not run |         not run |
-| BullMQ on PostgreSQL | 10,000     |    ✕ failed |     not run |     not run |     not run |       not run |         not run |         not run |
-| River                | 10         |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |         not run |
-| River                | 100        |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |         not run |
-| River                | 500        |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |         not run |
-| River                | 1,000      |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |         not run |
-| River                | 10,000     |    ✕ failed |     not run |     not run |     not run |       not run |         not run |         not run |
-| pg-boss              | 10         |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |         not run |
-| pg-boss              | 100        |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |         not run |
-| pg-boss              | 500        |     kept up |     kept up |     kept up |     kept up |       kept up |   could not add |     fell behind |
-| pg-boss              | 1,000      |     kept up |     kept up |     kept up |     kept up |       kept up |   could not add |   could not add |
-| pg-boss              | 10,000     |     kept up |     kept up |     kept up |     kept up |       kept up |   could not add |     fell behind |
-| Graphile Worker      | 10         |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |         not run |
-| Graphile Worker      | 100        |     kept up |     kept up |     kept up |    too slow |       kept up |     fell behind |         not run |
-| Graphile Worker      | 500        |    ✕ failed |     not run |     not run |     not run |       not run |         not run |         not run |
-| Graphile Worker      | 1,000      |    ✕ failed |     not run |     not run |     not run |       not run |         not run |         not run |
-| Graphile Worker      | 10,000     |    ✕ failed |     not run |     not run |     not run |       not run |         not run |         not run |
-| Sidequest            | 10         |     kept up |     kept up |     kept up |     kept up |   fell behind |         not run |         not run |
-| Sidequest            | 100        |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |         not run |
-| Sidequest            | 500        |     kept up |     kept up |     kept up |    too slow |      too slow |     fell behind |         not run |
-| Sidequest            | 1,000      |     kept up |     kept up |    too slow |    too slow |   fell behind |         not run |         not run |
-| Sidequest            | 10,000     |     kept up |     kept up |    too slow | fell behind |       not run |         not run |         not run |
-| Boring Node Queue    | 10         |     kept up |     kept up |     kept up |     kept up |   fell behind |         not run |         not run |
-| Boring Node Queue    | 100        |     kept up |     kept up |     kept up |     kept up |   fell behind |         not run |         not run |
-| Boring Node Queue    | 500        |     kept up |     kept up |     kept up |     kept up |   fell behind |         not run |         not run |
-| Boring Node Queue    | 1,000      |     kept up |     kept up |     kept up |     kept up |   fell behind |         not run |         not run |
-| Boring Node Queue    | 10,000     |     kept up |     kept up |     kept up |     kept up |   fell behind |         not run |         not run |
+<div class="sqlane-chart-table">
+
+**sqlane**
+
+| Rate     |    10&nbsp;lanes |   100&nbsp;lanes |   500&nbsp;lanes | 1,000&nbsp;lanes | 10,000&nbsp;lanes |
+| :------- | ---------------: | ---------------: | ---------------: | ---------------: | ----------------: |
+| 0/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 1/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 10/s     |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 100/s    |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 1,000/s  |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 10,000/s | fell&nbsp;behind |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     too&nbsp;slow |
+| 50,000/s |     not&nbsp;run | fell&nbsp;behind | fell&nbsp;behind | fell&nbsp;behind |  fell&nbsp;behind |
+
+**BullMQ on Redis**
+
+| Rate     |    10&nbsp;lanes |          100&nbsp;lanes |          500&nbsp;lanes |        1,000&nbsp;lanes | 10,000&nbsp;lanes |
+| :------- | ---------------: | ----------------------: | ----------------------: | ----------------------: | ----------------: |
+| 0/s      |     kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |     ✕&nbsp;failed |
+| 1/s      |     kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |      not&nbsp;run |
+| 10/s     |     kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |      not&nbsp;run |
+| 100/s    |     kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |      not&nbsp;run |
+| 1,000/s  |     kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |      not&nbsp;run |
+| 10,000/s |    too&nbsp;slow |            kept&nbsp;up | could&nbsp;not&nbsp;add | could&nbsp;not&nbsp;add |      not&nbsp;run |
+| 50,000/s | fell&nbsp;behind | could&nbsp;not&nbsp;add | could&nbsp;not&nbsp;add | could&nbsp;not&nbsp;add |      not&nbsp;run |
+
+**BullMQ on PostgreSQL**
+
+| Rate     |           10&nbsp;lanes |   100&nbsp;lanes | 500&nbsp;lanes | 1,000&nbsp;lanes | 10,000&nbsp;lanes |
+| :------- | ----------------------: | ---------------: | -------------: | ---------------: | ----------------: |
+| 0/s      |            kept&nbsp;up |     kept&nbsp;up |  ✕&nbsp;failed |    ✕&nbsp;failed |     ✕&nbsp;failed |
+| 1/s      |            kept&nbsp;up |     kept&nbsp;up |   not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 10/s     |            kept&nbsp;up |     kept&nbsp;up |   not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 100/s    |            kept&nbsp;up | fell&nbsp;behind |   not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 1,000/s  | could&nbsp;not&nbsp;add |     not&nbsp;run |   not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 10,000/s | could&nbsp;not&nbsp;add |     not&nbsp;run |  ✕&nbsp;failed |     not&nbsp;run |      not&nbsp;run |
+| 50,000/s | could&nbsp;not&nbsp;add |     not&nbsp;run |  ✕&nbsp;failed |     not&nbsp;run |      not&nbsp;run |
+
+**River**
+
+| Rate     |    10&nbsp;lanes |   100&nbsp;lanes |   500&nbsp;lanes | 1,000&nbsp;lanes | 10,000&nbsp;lanes |
+| :------- | ---------------: | ---------------: | ---------------: | ---------------: | ----------------: |
+| 0/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     ✕&nbsp;failed |
+| 1/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      not&nbsp;run |
+| 10/s     |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      not&nbsp;run |
+| 100/s    |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      not&nbsp;run |
+| 1,000/s  |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      not&nbsp;run |
+| 10,000/s | fell&nbsp;behind | fell&nbsp;behind | fell&nbsp;behind | fell&nbsp;behind |      not&nbsp;run |
+| 50,000/s |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+
+**pg-boss**
+
+| Rate     |    10&nbsp;lanes |   100&nbsp;lanes |          500&nbsp;lanes |        1,000&nbsp;lanes |       10,000&nbsp;lanes |
+| :------- | ---------------: | ---------------: | ----------------------: | ----------------------: | ----------------------: |
+| 0/s      |     kept&nbsp;up |     kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |
+| 1/s      |     kept&nbsp;up |     kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |
+| 10/s     |     kept&nbsp;up |     kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |
+| 100/s    |     kept&nbsp;up |     kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |
+| 1,000/s  |     kept&nbsp;up |     kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |
+| 10,000/s | fell&nbsp;behind | fell&nbsp;behind | could&nbsp;not&nbsp;add | could&nbsp;not&nbsp;add | could&nbsp;not&nbsp;add |
+| 50,000/s |     not&nbsp;run |     not&nbsp;run |        fell&nbsp;behind | could&nbsp;not&nbsp;add |        fell&nbsp;behind |
+
+**Graphile Worker**
+
+| Rate     |    10&nbsp;lanes |   100&nbsp;lanes | 500&nbsp;lanes | 1,000&nbsp;lanes | 10,000&nbsp;lanes |
+| :------- | ---------------: | ---------------: | -------------: | ---------------: | ----------------: |
+| 0/s      |     kept&nbsp;up |     kept&nbsp;up |  ✕&nbsp;failed |    ✕&nbsp;failed |     ✕&nbsp;failed |
+| 1/s      |     kept&nbsp;up |     kept&nbsp;up |   not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 10/s     |     kept&nbsp;up |     kept&nbsp;up |   not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 100/s    |     kept&nbsp;up |    too&nbsp;slow |   not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 1,000/s  |     kept&nbsp;up |     kept&nbsp;up |   not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 10,000/s | fell&nbsp;behind | fell&nbsp;behind |   not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 50,000/s |     not&nbsp;run |     not&nbsp;run |   not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+
+**Sidequest**
+
+| Rate     |    10&nbsp;lanes |   100&nbsp;lanes |   500&nbsp;lanes | 1,000&nbsp;lanes | 10,000&nbsp;lanes |
+| :------- | ---------------: | ---------------: | ---------------: | ---------------: | ----------------: |
+| 0/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 1/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 10/s     |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |    too&nbsp;slow |     too&nbsp;slow |
+| 100/s    |     kept&nbsp;up |     kept&nbsp;up |    too&nbsp;slow |    too&nbsp;slow |  fell&nbsp;behind |
+| 1,000/s  | fell&nbsp;behind |     kept&nbsp;up |    too&nbsp;slow | fell&nbsp;behind |      not&nbsp;run |
+| 10,000/s |     not&nbsp;run | fell&nbsp;behind | fell&nbsp;behind |     not&nbsp;run |      not&nbsp;run |
+| 50,000/s |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+
+**Boring Node Queue**
+
+| Rate     |    10&nbsp;lanes |   100&nbsp;lanes |   500&nbsp;lanes | 1,000&nbsp;lanes | 10,000&nbsp;lanes |
+| :------- | ---------------: | ---------------: | ---------------: | ---------------: | ----------------: |
+| 0/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 1/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 10/s     |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 100/s    |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 1,000/s  | fell&nbsp;behind | fell&nbsp;behind | fell&nbsp;behind | fell&nbsp;behind |  fell&nbsp;behind |
+| 10,000/s |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 50,000/s |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+
+</div>
 
 </details>
 
 <details>
 <summary>Every step, 1 worker process</summary>
 
-| Queue                | Lanes      |           0 |           1 |          10 |         100 |         1,000 |          10,000 |        50,000 |
-| :------------------- | :--------- | ----------: | ----------: | ----------: | ----------: | ------------: | --------------: | ------------: |
-| **sqlane**           | **10**     | **kept up** | **kept up** | **kept up** | **kept up** |   **kept up** | **fell behind** |   **not run** |
-| **sqlane**           | **100**    | **kept up** | **kept up** | **kept up** | **kept up** |   **kept up** | **fell behind** |   **not run** |
-| **sqlane**           | **500**    | **kept up** | **kept up** | **kept up** | **kept up** |   **kept up** | **fell behind** |   **not run** |
-| **sqlane**           | **1,000**  | **kept up** | **kept up** | **kept up** | **kept up** |   **kept up** | **fell behind** |   **not run** |
-| **sqlane**           | **10,000** | **kept up** | **kept up** | **kept up** | **kept up** |   **kept up** | **fell behind** |   **not run** |
-| BullMQ on Redis      | 10         |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |       not run |
-| BullMQ on Redis      | 100        |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |       not run |
-| BullMQ on Redis      | 500        |     kept up |     kept up |     kept up |     kept up |       kept up |        too slow | could not add |
-| BullMQ on Redis      | 1,000      |     kept up |     kept up |     kept up |     kept up |       kept up |   could not add | could not add |
-| BullMQ on Redis      | 10,000     |     kept up |     kept up |     kept up |     kept up |       kept up |        ✕ failed |      ✕ failed |
-| BullMQ on PostgreSQL | 10         |     kept up |     kept up |     kept up |     kept up | could not add |     fell behind |       not run |
-| BullMQ on PostgreSQL | 100        |     kept up |     kept up |     kept up |     kept up |   fell behind |         not run |       not run |
-| BullMQ on PostgreSQL | 500        |     kept up |     kept up |     kept up | fell behind |       not run |         not run |       not run |
-| BullMQ on PostgreSQL | 1,000      |     kept up |     kept up |     kept up |    ✕ failed |       not run |         not run |       not run |
-| BullMQ on PostgreSQL | 10,000     |    ✕ failed |     not run |     not run |     not run |       not run |         not run |       not run |
-| River                | 10         |     kept up |     kept up |     kept up |     kept up |   fell behind |         not run |       not run |
-| River                | 100        |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |       not run |
-| River                | 500        |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |       not run |
-| River                | 1,000      |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |       not run |
-| River                | 10,000     |    ✕ failed |     not run |     not run |     not run |       not run |         not run |       not run |
-| pg-boss              | 10         |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |       not run |
-| pg-boss              | 100        |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |       not run |
-| pg-boss              | 500        |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |       not run |
-| pg-boss              | 1,000      |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |       not run |
-| pg-boss              | 10,000     |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |       not run |
-| Graphile Worker      | 10         |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |       not run |
-| Graphile Worker      | 100        |     kept up |     kept up |     kept up |     kept up |       kept up |     fell behind |       not run |
-| Graphile Worker      | 500        |     kept up |     kept up |     kept up |     kept up |   fell behind |         not run |       not run |
-| Graphile Worker      | 1,000      |     kept up |     kept up |     kept up |    too slow |   fell behind |         not run |       not run |
-| Graphile Worker      | 10,000     |    ✕ failed |     not run |     not run |     not run |       not run |         not run |       not run |
-| Sidequest            | 10         |     kept up |     kept up |     kept up |     kept up |   fell behind |         not run |       not run |
-| Sidequest            | 100        |     kept up |     kept up |     kept up |     kept up |   fell behind |         not run |       not run |
-| Sidequest            | 500        |     kept up |     kept up |    too slow |    too slow |   fell behind |         not run |       not run |
-| Sidequest            | 1,000      |     kept up |     kept up |    too slow |    too slow |   fell behind |         not run |       not run |
-| Sidequest            | 10,000     |     kept up |     kept up |    too slow | fell behind |       not run |         not run |       not run |
-| Boring Node Queue    | 10         |     kept up |     kept up |     kept up | fell behind |       not run |         not run |       not run |
-| Boring Node Queue    | 100        |     kept up |     kept up |     kept up | fell behind |       not run |         not run |       not run |
-| Boring Node Queue    | 500        |     kept up |     kept up |     kept up | fell behind |       not run |         not run |       not run |
-| Boring Node Queue    | 1,000      |     kept up |     kept up |     kept up | fell behind |       not run |         not run |       not run |
-| Boring Node Queue    | 10,000     |     kept up |     kept up |     kept up | fell behind |       not run |         not run |       not run |
+<div class="sqlane-chart-table">
+
+**sqlane**
+
+| Rate     |    10&nbsp;lanes |   100&nbsp;lanes |   500&nbsp;lanes | 1,000&nbsp;lanes | 10,000&nbsp;lanes |
+| :------- | ---------------: | ---------------: | ---------------: | ---------------: | ----------------: |
+| 0/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 1/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 10/s     |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 100/s    |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 1,000/s  |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 10,000/s | fell&nbsp;behind | fell&nbsp;behind | fell&nbsp;behind | fell&nbsp;behind |  fell&nbsp;behind |
+| 50,000/s |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+
+**BullMQ on Redis**
+
+| Rate     |    10&nbsp;lanes |   100&nbsp;lanes |          500&nbsp;lanes |        1,000&nbsp;lanes | 10,000&nbsp;lanes |
+| :------- | ---------------: | ---------------: | ----------------------: | ----------------------: | ----------------: |
+| 0/s      |     kept&nbsp;up |     kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |      kept&nbsp;up |
+| 1/s      |     kept&nbsp;up |     kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |      kept&nbsp;up |
+| 10/s     |     kept&nbsp;up |     kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |      kept&nbsp;up |
+| 100/s    |     kept&nbsp;up |     kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |      kept&nbsp;up |
+| 1,000/s  |     kept&nbsp;up |     kept&nbsp;up |            kept&nbsp;up |            kept&nbsp;up |      kept&nbsp;up |
+| 10,000/s | fell&nbsp;behind | fell&nbsp;behind |           too&nbsp;slow | could&nbsp;not&nbsp;add |     ✕&nbsp;failed |
+| 50,000/s |     not&nbsp;run |     not&nbsp;run | could&nbsp;not&nbsp;add | could&nbsp;not&nbsp;add |     ✕&nbsp;failed |
+
+**BullMQ on PostgreSQL**
+
+| Rate     |           10&nbsp;lanes |   100&nbsp;lanes |   500&nbsp;lanes | 1,000&nbsp;lanes | 10,000&nbsp;lanes |
+| :------- | ----------------------: | ---------------: | ---------------: | ---------------: | ----------------: |
+| 0/s      |            kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     ✕&nbsp;failed |
+| 1/s      |            kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      not&nbsp;run |
+| 10/s     |            kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      not&nbsp;run |
+| 100/s    |            kept&nbsp;up |     kept&nbsp;up | fell&nbsp;behind |    ✕&nbsp;failed |      not&nbsp;run |
+| 1,000/s  | could&nbsp;not&nbsp;add | fell&nbsp;behind |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 10,000/s |        fell&nbsp;behind |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 50,000/s |            not&nbsp;run |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+
+**River**
+
+| Rate     |    10&nbsp;lanes |   100&nbsp;lanes |   500&nbsp;lanes | 1,000&nbsp;lanes | 10,000&nbsp;lanes |
+| :------- | ---------------: | ---------------: | ---------------: | ---------------: | ----------------: |
+| 0/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     ✕&nbsp;failed |
+| 1/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      not&nbsp;run |
+| 10/s     |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      not&nbsp;run |
+| 100/s    |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      not&nbsp;run |
+| 1,000/s  | fell&nbsp;behind |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      not&nbsp;run |
+| 10,000/s |     not&nbsp;run | fell&nbsp;behind | fell&nbsp;behind | fell&nbsp;behind |      not&nbsp;run |
+| 50,000/s |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+
+**pg-boss**
+
+| Rate     |    10&nbsp;lanes |   100&nbsp;lanes |   500&nbsp;lanes | 1,000&nbsp;lanes | 10,000&nbsp;lanes |
+| :------- | ---------------: | ---------------: | ---------------: | ---------------: | ----------------: |
+| 0/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 1/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 10/s     |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 100/s    |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 1,000/s  |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 10,000/s | fell&nbsp;behind | fell&nbsp;behind | fell&nbsp;behind | fell&nbsp;behind |  fell&nbsp;behind |
+| 50,000/s |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+
+**Graphile Worker**
+
+| Rate     |    10&nbsp;lanes |   100&nbsp;lanes |   500&nbsp;lanes | 1,000&nbsp;lanes | 10,000&nbsp;lanes |
+| :------- | ---------------: | ---------------: | ---------------: | ---------------: | ----------------: |
+| 0/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     ✕&nbsp;failed |
+| 1/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      not&nbsp;run |
+| 10/s     |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      not&nbsp;run |
+| 100/s    |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |    too&nbsp;slow |      not&nbsp;run |
+| 1,000/s  |     kept&nbsp;up |     kept&nbsp;up | fell&nbsp;behind | fell&nbsp;behind |      not&nbsp;run |
+| 10,000/s | fell&nbsp;behind | fell&nbsp;behind |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 50,000/s |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+
+**Sidequest**
+
+| Rate     |    10&nbsp;lanes |   100&nbsp;lanes |   500&nbsp;lanes | 1,000&nbsp;lanes | 10,000&nbsp;lanes |
+| :------- | ---------------: | ---------------: | ---------------: | ---------------: | ----------------: |
+| 0/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 1/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 10/s     |     kept&nbsp;up |     kept&nbsp;up |    too&nbsp;slow |    too&nbsp;slow |     too&nbsp;slow |
+| 100/s    |     kept&nbsp;up |     kept&nbsp;up |    too&nbsp;slow |    too&nbsp;slow |  fell&nbsp;behind |
+| 1,000/s  | fell&nbsp;behind | fell&nbsp;behind | fell&nbsp;behind | fell&nbsp;behind |      not&nbsp;run |
+| 10,000/s |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 50,000/s |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+
+**Boring Node Queue**
+
+| Rate     |    10&nbsp;lanes |   100&nbsp;lanes |   500&nbsp;lanes | 1,000&nbsp;lanes | 10,000&nbsp;lanes |
+| :------- | ---------------: | ---------------: | ---------------: | ---------------: | ----------------: |
+| 0/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 1/s      |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 10/s     |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |     kept&nbsp;up |      kept&nbsp;up |
+| 100/s    | fell&nbsp;behind | fell&nbsp;behind | fell&nbsp;behind | fell&nbsp;behind |  fell&nbsp;behind |
+| 1,000/s  |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 10,000/s |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+| 50,000/s |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |     not&nbsp;run |      not&nbsp;run |
+
+</div>
 
 </details>
 
@@ -408,7 +542,7 @@ For each shape, the steady-rate steps ran lowest rate first, 60 s each. The colu
 
 **At 1,000 jobs/s sqlane used the least CPU of the queues that kept up, at every lane count: 0.57 to 0.59 cores.**
 
-Every queue gets the same 1,000 new jobs per second, with 4 worker processes. Each bar is split into the database or Redis, the workers and the app adding jobs. Where a queue did not keep up, the chart shows its status instead of a bar ([what each means](#statuses)); ✕: it could not run that shape. The workers' share of sqlane's CPU was 25% to 28%.
+Every queue gets the same 1,000 new jobs per second, with 4 worker processes. Each bar is split into the database or Redis, the workers and the app adding jobs. Where a queue did not keep up, the chart shows its status instead of a bar ([what each means](#statuses)); ✕: it could not run that shape, and the numbers under the chart say why. The workers' share of sqlane's CPU was 25% to 28%.
 
 <div class="sqlane-chart">
 <picture class="light-only"><source media="(max-width: 640px)" srcset="./public/bench/full/cpu_by_part_1000_narrow_light.svg" width="360" height="1283"><img src="./public/bench/full/cpu_by_part_1000_light.svg#gh-light-mode-only" width="680" height="419" loading="lazy" decoding="async" alt="CPU cores used at 1,000 jobs per second, 4 worker processes, lower is better. sqlane: 10 lanes 0.57, 100 lanes 0.59, 500 lanes 0.58, 1,000 lanes 0.58, 10,000 lanes 0.57. BullMQ on Redis: 10 lanes 0.72, 100 lanes 0.82, 500 lanes 0.92, 1,000 lanes 0.88, 10,000 lanes failed, Redis client limit. BullMQ on PostgreSQL: 10 lanes could not add, 100 lanes not run, 500 lanes failed, out of memory, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. River: 10 lanes 0.93, 100 lanes 2.76, 500 lanes 3.77, 1,000 lanes 3.89, 10,000 lanes failed, did not start. pg-boss: 10 lanes 2.46, 100 lanes 2.41, 500 lanes 2.36, 1,000 lanes 2.36, 10,000 lanes 2.34. Graphile Worker: 10 lanes 4.24, 100 lanes 4.38, 500 lanes failed, out of memory, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. Sidequest: 10 lanes fell behind, 100 lanes 3.58, 500 lanes too slow, 1,000 lanes fell behind, 10,000 lanes not run. Boring Node Queue: 10 lanes fell behind, 100 lanes fell behind, 500 lanes fell behind, 1,000 lanes fell behind, 10,000 lanes fell behind."></picture>
@@ -418,48 +552,52 @@ Every queue gets the same 1,000 new jobs per second, with 4 worker processes. Ea
 <details>
 <summary>The numbers</summary>
 
-| Queue                | Lanes      |                Total |    Database or Redis |              Workers |      App adding jobs |
-| :------------------- | :--------- | -------------------: | -------------------: | -------------------: | -------------------: |
-| **sqlane**           | **10**     |             **0.57** |             **0.40** |             **0.14** |             **0.04** |
-| **sqlane**           | **100**    |             **0.59** |             **0.40** |             **0.16** |             **0.04** |
-| **sqlane**           | **500**    |             **0.58** |             **0.39** |             **0.15** |             **0.04** |
-| **sqlane**           | **1,000**  |             **0.58** |             **0.39** |             **0.15** |             **0.04** |
-| **sqlane**           | **10,000** |             **0.57** |             **0.38** |             **0.16** |             **0.04** |
-| BullMQ on Redis      | 10         |                 0.72 |                 0.27 |                 0.35 |                 0.09 |
-| BullMQ on Redis      | 100        |                 0.82 |                 0.29 |                 0.40 |                 0.12 |
-| BullMQ on Redis      | 500        |                 0.92 |                 0.28 |                 0.47 |                 0.13 |
-| BullMQ on Redis      | 1,000      |                 0.88 |                 0.29 |                 0.43 |                 0.13 |
-| BullMQ on Redis      | 10,000     | ✕ Redis client limit | ✕ Redis client limit | ✕ Redis client limit | ✕ Redis client limit |
-| BullMQ on PostgreSQL | 10         |        could not add |        could not add |        could not add |        could not add |
-| BullMQ on PostgreSQL | 100        |              not run |              not run |              not run |              not run |
-| BullMQ on PostgreSQL | 500        |      ✕ out of memory |      ✕ out of memory |      ✕ out of memory |      ✕ out of memory |
-| BullMQ on PostgreSQL | 1,000      |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |
-| BullMQ on PostgreSQL | 10,000     |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |
-| River                | 10         |                 0.93 |                 0.63 |                 0.22 |                 0.08 |
-| River                | 100        |                 2.76 |                 2.19 |                 0.46 |                 0.10 |
-| River                | 500        |                 3.77 |                 3.03 |                 0.62 |                 0.12 |
-| River                | 1,000      |                 3.89 |                 3.14 |                 0.68 |                 0.11 |
-| River                | 10,000     |      ✕ did not start |      ✕ did not start |      ✕ did not start |      ✕ did not start |
-| pg-boss              | 10         |                 2.46 |                 2.17 |                 0.24 |                 0.05 |
-| pg-boss              | 100        |                 2.41 |                 2.12 |                 0.24 |                 0.05 |
-| pg-boss              | 500        |                 2.36 |                 2.07 |                 0.24 |                 0.05 |
-| pg-boss              | 1,000      |                 2.36 |                 2.07 |                 0.23 |                 0.05 |
-| pg-boss              | 10,000     |                 2.34 |                 2.06 |                 0.23 |                 0.05 |
-| Graphile Worker      | 10         |                 4.24 |                 3.73 |                 0.44 |                 0.04 |
-| Graphile Worker      | 100        |                 4.38 |                 3.68 |                 0.66 |                 0.04 |
-| Graphile Worker      | 500        |      ✕ out of memory |      ✕ out of memory |      ✕ out of memory |      ✕ out of memory |
-| Graphile Worker      | 1,000      |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |
-| Graphile Worker      | 10,000     |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |
-| Sidequest            | 10         |          fell behind |          fell behind |          fell behind |          fell behind |
-| Sidequest            | 100        |                 3.58 |                 1.77 |                 1.43 |                 0.38 |
-| Sidequest            | 500        |             too slow |             too slow |             too slow |             too slow |
-| Sidequest            | 1,000      |          fell behind |          fell behind |          fell behind |          fell behind |
-| Sidequest            | 10,000     |              not run |              not run |              not run |              not run |
-| Boring Node Queue    | 10         |          fell behind |          fell behind |          fell behind |          fell behind |
-| Boring Node Queue    | 100        |          fell behind |          fell behind |          fell behind |          fell behind |
-| Boring Node Queue    | 500        |          fell behind |          fell behind |          fell behind |          fell behind |
-| Boring Node Queue    | 1,000      |          fell behind |          fell behind |          fell behind |          fell behind |
-| Boring Node Queue    | 10,000     |          fell behind |          fell behind |          fell behind |          fell behind |
+<div class="sqlane-chart-table">
+
+| Queue                | Lanes      |                               Total | Database or Redis |  Workers | App adding jobs |
+| :------------------- | :--------- | ----------------------------------: | ----------------: | -------: | --------------: |
+| **sqlane**           | **10**     |                            **0.57** |          **0.40** | **0.14** |        **0.04** |
+| **sqlane**           | **100**    |                            **0.59** |          **0.40** | **0.16** |        **0.04** |
+| **sqlane**           | **500**    |                            **0.58** |          **0.39** | **0.15** |        **0.04** |
+| **sqlane**           | **1,000**  |                            **0.58** |          **0.39** | **0.15** |        **0.04** |
+| **sqlane**           | **10,000** |                            **0.57** |          **0.38** | **0.16** |        **0.04** |
+| BullMQ on Redis      | 10         |                                0.72 |              0.27 |     0.35 |            0.09 |
+| BullMQ on Redis      | 100        |                                0.82 |              0.29 |     0.40 |            0.12 |
+| BullMQ on Redis      | 500        |                                0.92 |              0.28 |     0.47 |            0.13 |
+| BullMQ on Redis      | 1,000      |                                0.88 |              0.29 |     0.43 |            0.13 |
+| BullMQ on Redis      | 10,000     | ✕&nbsp;Redis&nbsp;client&nbsp;limit |                   |          |                 |
+| BullMQ on PostgreSQL | 10         |             could&nbsp;not&nbsp;add |                   |          |                 |
+| BullMQ on PostgreSQL | 100        |                        not&nbsp;run |                   |          |                 |
+| BullMQ on PostgreSQL | 500        |      ✕&nbsp;out&nbsp;of&nbsp;memory |                   |          |                 |
+| BullMQ on PostgreSQL | 1,000      |        ✕&nbsp;connection&nbsp;limit |                   |          |                 |
+| BullMQ on PostgreSQL | 10,000     |        ✕&nbsp;connection&nbsp;limit |                   |          |                 |
+| River                | 10         |                                0.93 |              0.63 |     0.22 |            0.08 |
+| River                | 100        |                                2.76 |              2.19 |     0.46 |            0.10 |
+| River                | 500        |                                3.77 |              3.03 |     0.62 |            0.12 |
+| River                | 1,000      |                                3.89 |              3.14 |     0.68 |            0.11 |
+| River                | 10,000     |      ✕&nbsp;did&nbsp;not&nbsp;start |                   |          |                 |
+| pg-boss              | 10         |                                2.46 |              2.17 |     0.24 |            0.05 |
+| pg-boss              | 100        |                                2.41 |              2.12 |     0.24 |            0.05 |
+| pg-boss              | 500        |                                2.36 |              2.07 |     0.24 |            0.05 |
+| pg-boss              | 1,000      |                                2.36 |              2.07 |     0.23 |            0.05 |
+| pg-boss              | 10,000     |                                2.34 |              2.06 |     0.23 |            0.05 |
+| Graphile Worker      | 10         |                                4.24 |              3.73 |     0.44 |            0.04 |
+| Graphile Worker      | 100        |                                4.38 |              3.68 |     0.66 |            0.04 |
+| Graphile Worker      | 500        |      ✕&nbsp;out&nbsp;of&nbsp;memory |                   |          |                 |
+| Graphile Worker      | 1,000      |        ✕&nbsp;connection&nbsp;limit |                   |          |                 |
+| Graphile Worker      | 10,000     |        ✕&nbsp;connection&nbsp;limit |                   |          |                 |
+| Sidequest            | 10         |                    fell&nbsp;behind |                   |          |                 |
+| Sidequest            | 100        |                                3.58 |              1.77 |     1.43 |            0.38 |
+| Sidequest            | 500        |                       too&nbsp;slow |                   |          |                 |
+| Sidequest            | 1,000      |                    fell&nbsp;behind |                   |          |                 |
+| Sidequest            | 10,000     |                        not&nbsp;run |                   |          |                 |
+| Boring Node Queue    | 10         |                    fell&nbsp;behind |                   |          |                 |
+| Boring Node Queue    | 100        |                    fell&nbsp;behind |                   |          |                 |
+| Boring Node Queue    | 500        |                    fell&nbsp;behind |                   |          |                 |
+| Boring Node Queue    | 1,000      |                    fell&nbsp;behind |                   |          |                 |
+| Boring Node Queue    | 10,000     |                    fell&nbsp;behind |                   |          |                 |
+
+</div>
 
 </details>
 
@@ -475,16 +613,20 @@ The bytes per second at the database's or Redis's end: what the workers and the 
 <details>
 <summary>The numbers</summary>
 
-| kB/s                 |      10 lanes |   100 lanes |       500 lanes |        1,000 lanes |         10,000 lanes |
-| :------------------- | ------------: | ----------: | --------------: | -----------------: | -------------------: |
-| **sqlane**           |     **3,585** |   **3,673** |       **3,681** |          **3,679** |            **3,681** |
-| BullMQ on Redis      |         6,297 |       6,661 |           6,653 |              6,670 | ✕ Redis client limit |
-| BullMQ on PostgreSQL | could not add |     not run | ✕ out of memory | ✕ connection limit |   ✕ connection limit |
-| River                |         6,808 |      12,345 |          15,602 |             15,799 |      ✕ did not start |
-| pg-boss              |         7,383 |       7,338 |           7,314 |              7,307 |                7,300 |
-| Graphile Worker      |         8,465 |      10,499 | ✕ out of memory | ✕ connection limit |   ✕ connection limit |
-| Sidequest            |   fell behind |      18,671 |        too slow |        fell behind |              not run |
-| Boring Node Queue    |   fell behind | fell behind |     fell behind |        fell behind |          fell behind |
+<div class="sqlane-chart-table">
+
+| kB/s                 |           10&nbsp;lanes |   100&nbsp;lanes |       500&nbsp;lanes |        1,000&nbsp;lanes |         10,000&nbsp;lanes |
+| :------------------- | ----------------------: | ---------------: | -------------------: | ----------------------: | ------------------------: |
+| **sqlane**           |               **3,585** |        **3,673** |            **3,681** |               **3,679** |                 **3,681** |
+| BullMQ on Redis      |                   6,297 |            6,661 |                6,653 |                   6,670 | ✕&nbsp;Redis client limit |
+| BullMQ on PostgreSQL | could&nbsp;not&nbsp;add |     not&nbsp;run | ✕&nbsp;out of memory | ✕&nbsp;connection limit |   ✕&nbsp;connection limit |
+| River                |                   6,808 |           12,345 |               15,602 |                  15,799 |      ✕&nbsp;did not start |
+| pg-boss              |                   7,383 |            7,338 |                7,314 |                   7,307 |                     7,300 |
+| Graphile Worker      |                   8,465 |           10,499 | ✕&nbsp;out of memory | ✕&nbsp;connection limit |   ✕&nbsp;connection limit |
+| Sidequest            |        fell&nbsp;behind |           18,671 |        too&nbsp;slow |        fell&nbsp;behind |              not&nbsp;run |
+| Boring Node Queue    |        fell&nbsp;behind | fell&nbsp;behind |     fell&nbsp;behind |        fell&nbsp;behind |          fell&nbsp;behind |
+
+</div>
 
 </details>
 
@@ -500,16 +642,20 @@ The highest, over the measured windows, of the memory of the workers', the app's
 <details>
 <summary>The numbers</summary>
 
-| MB                   |      10 lanes |   100 lanes |       500 lanes |        1,000 lanes |         10,000 lanes |
-| :------------------- | ------------: | ----------: | --------------: | -----------------: | -------------------: |
-| **sqlane**           |       **446** |     **464** |         **506** |            **510** |              **627** |
-| BullMQ on Redis      |           704 |         925 |           1,491 |              2,718 | ✕ Redis client limit |
-| BullMQ on PostgreSQL | could not add |     not run | ✕ out of memory | ✕ connection limit |   ✕ connection limit |
-| River                |           610 |         616 |             668 |                797 |      ✕ did not start |
-| pg-boss              |           456 |         467 |             508 |                513 |                  484 |
-| Graphile Worker      |           529 |         570 | ✕ out of memory | ✕ connection limit |   ✕ connection limit |
-| Sidequest            |   fell behind |         610 |        too slow |        fell behind |              not run |
-| Boring Node Queue    |   fell behind | fell behind |     fell behind |        fell behind |          fell behind |
+<div class="sqlane-chart-table">
+
+| MB                   |           10&nbsp;lanes |   100&nbsp;lanes |       500&nbsp;lanes |        1,000&nbsp;lanes |         10,000&nbsp;lanes |
+| :------------------- | ----------------------: | ---------------: | -------------------: | ----------------------: | ------------------------: |
+| **sqlane**           |                 **446** |          **464** |              **506** |                 **510** |                   **627** |
+| BullMQ on Redis      |                     704 |              925 |                1,491 |                   2,718 | ✕&nbsp;Redis client limit |
+| BullMQ on PostgreSQL | could&nbsp;not&nbsp;add |     not&nbsp;run | ✕&nbsp;out of memory | ✕&nbsp;connection limit |   ✕&nbsp;connection limit |
+| River                |                     610 |              616 |                  668 |                     797 |      ✕&nbsp;did not start |
+| pg-boss              |                     456 |              467 |                  508 |                     513 |                       484 |
+| Graphile Worker      |                     529 |              570 | ✕&nbsp;out of memory | ✕&nbsp;connection limit |   ✕&nbsp;connection limit |
+| Sidequest            |        fell&nbsp;behind |              610 |        too&nbsp;slow |        fell&nbsp;behind |              not&nbsp;run |
+| Boring Node Queue    |        fell&nbsp;behind | fell&nbsp;behind |     fell&nbsp;behind |        fell&nbsp;behind |          fell&nbsp;behind |
+
+</div>
 
 </details>
 
@@ -525,48 +671,52 @@ The same, at each rate up to 10,000 jobs/s, with 100 lanes and 4 worker processe
 <details>
 <summary>The numbers</summary>
 
-| Queue                | Rate         |       Total | Database or Redis |     Workers | App adding jobs |
-| :------------------- | :----------- | ----------: | ----------------: | ----------: | --------------: |
-| **sqlane**           | **1/s**      |   **0.028** |         **0.004** |   **0.018** |       **0.004** |
-| **sqlane**           | **10/s**     |   **0.049** |         **0.021** |   **0.020** |       **0.005** |
-| **sqlane**           | **100/s**    |    **0.34** |          **0.22** |   **0.092** |       **0.028** |
-| **sqlane**           | **1,000/s**  |    **0.59** |          **0.40** |    **0.16** |       **0.035** |
-| **sqlane**           | **10,000/s** |    **3.83** |          **3.07** |    **0.41** |        **0.28** |
-| BullMQ on Redis      | 1/s          |       0.035 |             0.007 |       0.022 |           0.004 |
-| BullMQ on Redis      | 10/s         |       0.042 |             0.010 |       0.026 |           0.007 |
-| BullMQ on Redis      | 100/s        |        0.16 |             0.060 |       0.065 |           0.034 |
-| BullMQ on Redis      | 1,000/s      |        0.82 |              0.29 |        0.40 |            0.12 |
-| BullMQ on Redis      | 10,000/s     |        3.70 |              1.54 |        0.91 |            1.27 |
-| BullMQ on PostgreSQL | 1/s          |        0.16 |              0.12 |       0.029 |           0.003 |
-| BullMQ on PostgreSQL | 10/s         |        0.80 |              0.71 |       0.075 |           0.008 |
-| BullMQ on PostgreSQL | 100/s        | fell behind |       fell behind | fell behind |     fell behind |
-| BullMQ on PostgreSQL | 1,000/s      |     not run |           not run |     not run |         not run |
-| BullMQ on PostgreSQL | 10,000/s     |     not run |           not run |     not run |         not run |
-| River                | 1/s          |        0.23 |              0.15 |       0.066 |           0.002 |
-| River                | 10/s         |        0.28 |              0.20 |       0.069 |           0.009 |
-| River                | 100/s        |        0.60 |              0.46 |        0.10 |           0.041 |
-| River                | 1,000/s      |        2.76 |              2.19 |        0.46 |           0.097 |
-| River                | 10,000/s     | fell behind |       fell behind | fell behind |     fell behind |
-| pg-boss              | 1/s          |       0.038 |             0.019 |       0.016 |           0.002 |
-| pg-boss              | 10/s         |        0.21 |              0.16 |       0.037 |           0.006 |
-| pg-boss              | 100/s        |        1.85 |              1.62 |        0.18 |           0.040 |
-| pg-boss              | 1,000/s      |        2.41 |              2.12 |        0.24 |           0.047 |
-| pg-boss              | 10,000/s     | fell behind |       fell behind | fell behind |     fell behind |
-| Graphile Worker      | 1/s          |        0.17 |              0.11 |       0.057 |           0.002 |
-| Graphile Worker      | 10/s         |        1.01 |              0.70 |        0.30 |           0.006 |
-| Graphile Worker      | 100/s        |    too slow |          too slow |    too slow |        too slow |
-| Graphile Worker      | 1,000/s      |        4.38 |              3.68 |        0.66 |           0.045 |
-| Graphile Worker      | 10,000/s     | fell behind |       fell behind | fell behind |     fell behind |
-| Sidequest            | 1/s          |        0.36 |              0.13 |        0.23 |           0.003 |
-| Sidequest            | 10/s         |        0.53 |              0.22 |        0.30 |           0.011 |
-| Sidequest            | 100/s        |        0.94 |              0.49 |        0.37 |           0.076 |
-| Sidequest            | 1,000/s      |        3.58 |              1.77 |        1.43 |            0.38 |
-| Sidequest            | 10,000/s     | fell behind |       fell behind | fell behind |     fell behind |
-| Boring Node Queue    | 1/s          |       0.031 |             0.005 |       0.021 |           0.004 |
-| Boring Node Queue    | 10/s         |       0.069 |             0.023 |       0.038 |           0.008 |
-| Boring Node Queue    | 100/s        |        0.43 |              0.23 |        0.16 |           0.044 |
-| Boring Node Queue    | 1,000/s      | fell behind |       fell behind | fell behind |     fell behind |
-| Boring Node Queue    | 10,000/s     |     not run |           not run |     not run |         not run |
+<div class="sqlane-chart-table">
+
+| Queue                | Rate         |            Total | Database or Redis |   Workers | App adding jobs |
+| :------------------- | :----------- | ---------------: | ----------------: | --------: | --------------: |
+| **sqlane**           | **1/s**      |        **0.028** |         **0.004** | **0.018** |       **0.004** |
+| **sqlane**           | **10/s**     |        **0.049** |         **0.021** | **0.020** |       **0.005** |
+| **sqlane**           | **100/s**    |         **0.34** |          **0.22** | **0.092** |       **0.028** |
+| **sqlane**           | **1,000/s**  |         **0.59** |          **0.40** |  **0.16** |       **0.035** |
+| **sqlane**           | **10,000/s** |         **3.83** |          **3.07** |  **0.41** |        **0.28** |
+| BullMQ on Redis      | 1/s          |            0.035 |             0.007 |     0.022 |           0.004 |
+| BullMQ on Redis      | 10/s         |            0.042 |             0.010 |     0.026 |           0.007 |
+| BullMQ on Redis      | 100/s        |             0.16 |             0.060 |     0.065 |           0.034 |
+| BullMQ on Redis      | 1,000/s      |             0.82 |              0.29 |      0.40 |            0.12 |
+| BullMQ on Redis      | 10,000/s     |             3.70 |              1.54 |      0.91 |            1.27 |
+| BullMQ on PostgreSQL | 1/s          |             0.16 |              0.12 |     0.029 |           0.003 |
+| BullMQ on PostgreSQL | 10/s         |             0.80 |              0.71 |     0.075 |           0.008 |
+| BullMQ on PostgreSQL | 100/s        | fell&nbsp;behind |                   |           |                 |
+| BullMQ on PostgreSQL | 1,000/s      |     not&nbsp;run |                   |           |                 |
+| BullMQ on PostgreSQL | 10,000/s     |     not&nbsp;run |                   |           |                 |
+| River                | 1/s          |             0.23 |              0.15 |     0.066 |           0.002 |
+| River                | 10/s         |             0.28 |              0.20 |     0.069 |           0.009 |
+| River                | 100/s        |             0.60 |              0.46 |      0.10 |           0.041 |
+| River                | 1,000/s      |             2.76 |              2.19 |      0.46 |           0.097 |
+| River                | 10,000/s     | fell&nbsp;behind |                   |           |                 |
+| pg-boss              | 1/s          |            0.038 |             0.019 |     0.016 |           0.002 |
+| pg-boss              | 10/s         |             0.21 |              0.16 |     0.037 |           0.006 |
+| pg-boss              | 100/s        |             1.85 |              1.62 |      0.18 |           0.040 |
+| pg-boss              | 1,000/s      |             2.41 |              2.12 |      0.24 |           0.047 |
+| pg-boss              | 10,000/s     | fell&nbsp;behind |                   |           |                 |
+| Graphile Worker      | 1/s          |             0.17 |              0.11 |     0.057 |           0.002 |
+| Graphile Worker      | 10/s         |             1.01 |              0.70 |      0.30 |           0.006 |
+| Graphile Worker      | 100/s        |    too&nbsp;slow |                   |           |                 |
+| Graphile Worker      | 1,000/s      |             4.38 |              3.68 |      0.66 |           0.045 |
+| Graphile Worker      | 10,000/s     | fell&nbsp;behind |                   |           |                 |
+| Sidequest            | 1/s          |             0.36 |              0.13 |      0.23 |           0.003 |
+| Sidequest            | 10/s         |             0.53 |              0.22 |      0.30 |           0.011 |
+| Sidequest            | 100/s        |             0.94 |              0.49 |      0.37 |           0.076 |
+| Sidequest            | 1,000/s      |             3.58 |              1.77 |      1.43 |            0.38 |
+| Sidequest            | 10,000/s     | fell&nbsp;behind |                   |           |                 |
+| Boring Node Queue    | 1/s          |            0.031 |             0.005 |     0.021 |           0.004 |
+| Boring Node Queue    | 10/s         |            0.069 |             0.023 |     0.038 |           0.008 |
+| Boring Node Queue    | 100/s        |             0.43 |              0.23 |      0.16 |           0.044 |
+| Boring Node Queue    | 1,000/s      | fell&nbsp;behind |                   |           |                 |
+| Boring Node Queue    | 10,000/s     |     not&nbsp;run |                   |           |                 |
+
+</div>
 
 </details>
 
@@ -578,16 +728,20 @@ The same, at each rate up to 10,000 jobs/s, with 100 lanes and 4 worker processe
 <details>
 <summary>The numbers</summary>
 
-| kB/s                 |      1/s |     10/s |       100/s |     1,000/s |    10,000/s |
-| :------------------- | -------: | -------: | ----------: | ----------: | ----------: |
-| **sqlane**           | **10.1** | **79.3** |     **686** |   **3,673** |  **31,060** |
-| BullMQ on Redis      |      152 |      181 |         715 |       6,661 |      37,571 |
-| BullMQ on PostgreSQL |      343 |    1,019 | fell behind |     not run |     not run |
-| River                |      997 |    1,171 |       2,268 |      12,345 | fell behind |
-| pg-boss              |     55.4 |      532 |       4,894 |       7,338 | fell behind |
-| Graphile Worker      |      904 |    4,636 |    too slow |      10,499 | fell behind |
-| Sidequest            |    1,106 |    1,743 |       3,402 |      18,671 | fell behind |
-| Boring Node Queue    |     17.7 |      140 |         978 | fell behind |     not run |
+<div class="sqlane-chart-table">
+
+| kB/s                 |      1/s |     10/s |            100/s |          1,000/s |         10,000/s |
+| :------------------- | -------: | -------: | ---------------: | ---------------: | ---------------: |
+| **sqlane**           | **10.1** | **79.3** |          **686** |        **3,673** |       **31,060** |
+| BullMQ on Redis      |      152 |      181 |              715 |            6,661 |           37,571 |
+| BullMQ on PostgreSQL |      343 |    1,019 | fell&nbsp;behind |     not&nbsp;run |     not&nbsp;run |
+| River                |      997 |    1,171 |            2,268 |           12,345 | fell&nbsp;behind |
+| pg-boss              |     55.4 |      532 |            4,894 |            7,338 | fell&nbsp;behind |
+| Graphile Worker      |      904 |    4,636 |    too&nbsp;slow |           10,499 | fell&nbsp;behind |
+| Sidequest            |    1,106 |    1,743 |            3,402 |           18,671 | fell&nbsp;behind |
+| Boring Node Queue    |     17.7 |      140 |              978 | fell&nbsp;behind |     not&nbsp;run |
+
+</div>
 
 </details>
 
@@ -605,69 +759,77 @@ What a queue spends with nothing to do: no job is added for 60 s, and the worker
 <details>
 <summary>The numbers</summary>
 
-| Queue                | Lanes      |                Total |    Database or Redis |              Workers |      App adding jobs |
-| :------------------- | :--------- | -------------------: | -------------------: | -------------------: | -------------------: |
-| **sqlane**           | **10**     |            **0.44%** |            **0.07%** |            **0.31%** |            **0.06%** |
-| **sqlane**           | **100**    |            **0.45%** |            **0.06%** |            **0.31%** |            **0.06%** |
-| **sqlane**           | **500**    |            **0.45%** |            **0.06%** |            **0.32%** |            **0.06%** |
-| **sqlane**           | **1,000**  |            **0.52%** |            **0.06%** |            **0.40%** |            **0.06%** |
-| **sqlane**           | **10,000** |            **0.78%** |            **0.07%** |            **0.66%** |            **0.06%** |
-| BullMQ on Redis      | 10         |                0.72% |                0.20% |                0.45% |                0.06% |
-| BullMQ on Redis      | 100        |                1.55% |                0.49% |                1.00% |                0.06% |
-| BullMQ on Redis      | 500        |                6.03% |                1.86% |                4.14% |                0.05% |
-| BullMQ on Redis      | 1,000      |                11.7% |                3.49% |                8.11% |                0.06% |
-| BullMQ on Redis      | 10,000     | ✕ Redis client limit | ✕ Redis client limit | ✕ Redis client limit | ✕ Redis client limit |
-| BullMQ on PostgreSQL | 10         |                1.22% |                0.62% |                0.56% |                0.04% |
-| BullMQ on PostgreSQL | 100        |                6.20% |                4.29% |                1.76% |                0.04% |
-| BullMQ on PostgreSQL | 500        |      ✕ out of memory |      ✕ out of memory |      ✕ out of memory |      ✕ out of memory |
-| BullMQ on PostgreSQL | 1,000      |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |
-| BullMQ on PostgreSQL | 10,000     |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |
-| River                | 10         |                5.68% |                2.50% |                3.10% |                0.06% |
-| River                | 100        |                21.4% |                14.5% |                6.69% |                0.03% |
-| River                | 500        |                97.9% |                75.1% |                23.0% |                0.04% |
-| River                | 1,000      |                 210% |                 167% |                42.3% |                0.05% |
-| River                | 10,000     |      ✕ did not start |      ✕ did not start |      ✕ did not start |      ✕ did not start |
-| pg-boss              | 10         |                0.82% |                0.11% |                0.49% |                0.06% |
-| pg-boss              | 100        |                0.56% |                0.10% |                0.41% |                0.04% |
-| pg-boss              | 500        |                0.76% |                0.12% |                0.58% |                0.06% |
-| pg-boss              | 1,000      |                0.58% |                0.10% |                0.42% |                0.03% |
-| pg-boss              | 10,000     |                0.66% |                0.11% |                0.46% |                0.04% |
-| Graphile Worker      | 10         |                1.88% |                0.79% |                0.72% |                0.04% |
-| Graphile Worker      | 100        |                10.2% |                5.59% |                4.30% |                0.04% |
-| Graphile Worker      | 500        |      ✕ out of memory |      ✕ out of memory |      ✕ out of memory |      ✕ out of memory |
-| Graphile Worker      | 1,000      |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |
-| Graphile Worker      | 10,000     |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |   ✕ connection limit |
-| Sidequest            | 10         |                3.28% |                0.87% |                2.35% |                0.06% |
-| Sidequest            | 100        |                3.28% |                0.82% |                2.37% |                0.06% |
-| Sidequest            | 500        |                2.90% |                0.84% |                1.97% |                0.06% |
-| Sidequest            | 1,000      |                2.83% |                0.84% |                1.90% |                0.06% |
-| Sidequest            | 10,000     |                3.17% |                0.90% |                2.02% |                0.06% |
-| Boring Node Queue    | 10         |                0.43% |                0.04% |                0.32% |                0.06% |
-| Boring Node Queue    | 100        |                0.40% |                0.03% |                0.30% |                0.06% |
-| Boring Node Queue    | 500        |                0.43% |                0.03% |                0.34% |                0.06% |
-| Boring Node Queue    | 1,000      |                0.41% |                0.04% |                0.30% |                0.06% |
-| Boring Node Queue    | 10,000     |                0.44% |                0.04% |                0.33% |                0.06% |
+<div class="sqlane-chart-table">
+
+| Queue                | Lanes      |                               Total | Database or Redis |   Workers | App adding jobs |
+| :------------------- | :--------- | ----------------------------------: | ----------------: | --------: | --------------: |
+| **sqlane**           | **10**     |                           **0.44%** |         **0.07%** | **0.31%** |       **0.06%** |
+| **sqlane**           | **100**    |                           **0.45%** |         **0.06%** | **0.31%** |       **0.06%** |
+| **sqlane**           | **500**    |                           **0.45%** |         **0.06%** | **0.32%** |       **0.06%** |
+| **sqlane**           | **1,000**  |                           **0.52%** |         **0.06%** | **0.40%** |       **0.06%** |
+| **sqlane**           | **10,000** |                           **0.78%** |         **0.07%** | **0.66%** |       **0.06%** |
+| BullMQ on Redis      | 10         |                               0.72% |             0.20% |     0.45% |           0.06% |
+| BullMQ on Redis      | 100        |                               1.55% |             0.49% |     1.00% |           0.06% |
+| BullMQ on Redis      | 500        |                               6.03% |             1.86% |     4.14% |           0.05% |
+| BullMQ on Redis      | 1,000      |                               11.7% |             3.49% |     8.11% |           0.06% |
+| BullMQ on Redis      | 10,000     | ✕&nbsp;Redis&nbsp;client&nbsp;limit |                   |           |                 |
+| BullMQ on PostgreSQL | 10         |                               1.22% |             0.62% |     0.56% |           0.04% |
+| BullMQ on PostgreSQL | 100        |                               6.20% |             4.29% |     1.76% |           0.04% |
+| BullMQ on PostgreSQL | 500        |      ✕&nbsp;out&nbsp;of&nbsp;memory |                   |           |                 |
+| BullMQ on PostgreSQL | 1,000      |        ✕&nbsp;connection&nbsp;limit |                   |           |                 |
+| BullMQ on PostgreSQL | 10,000     |        ✕&nbsp;connection&nbsp;limit |                   |           |                 |
+| River                | 10         |                               5.68% |             2.50% |     3.10% |           0.06% |
+| River                | 100        |                               21.4% |             14.5% |     6.69% |           0.03% |
+| River                | 500        |                               97.9% |             75.1% |     23.0% |           0.04% |
+| River                | 1,000      |                                210% |              167% |     42.3% |           0.05% |
+| River                | 10,000     |      ✕&nbsp;did&nbsp;not&nbsp;start |                   |           |                 |
+| pg-boss              | 10         |                               0.82% |             0.11% |     0.49% |           0.06% |
+| pg-boss              | 100        |                               0.56% |             0.10% |     0.41% |           0.04% |
+| pg-boss              | 500        |                               0.76% |             0.12% |     0.58% |           0.06% |
+| pg-boss              | 1,000      |                               0.58% |             0.10% |     0.42% |           0.03% |
+| pg-boss              | 10,000     |                               0.66% |             0.11% |     0.46% |           0.04% |
+| Graphile Worker      | 10         |                               1.88% |             0.79% |     0.72% |           0.04% |
+| Graphile Worker      | 100        |                               10.2% |             5.59% |     4.30% |           0.04% |
+| Graphile Worker      | 500        |      ✕&nbsp;out&nbsp;of&nbsp;memory |                   |           |                 |
+| Graphile Worker      | 1,000      |        ✕&nbsp;connection&nbsp;limit |                   |           |                 |
+| Graphile Worker      | 10,000     |        ✕&nbsp;connection&nbsp;limit |                   |           |                 |
+| Sidequest            | 10         |                               3.28% |             0.87% |     2.35% |           0.06% |
+| Sidequest            | 100        |                               3.28% |             0.82% |     2.37% |           0.06% |
+| Sidequest            | 500        |                               2.90% |             0.84% |     1.97% |           0.06% |
+| Sidequest            | 1,000      |                               2.83% |             0.84% |     1.90% |           0.06% |
+| Sidequest            | 10,000     |                               3.17% |             0.90% |     2.02% |           0.06% |
+| Boring Node Queue    | 10         |                               0.43% |             0.04% |     0.32% |           0.06% |
+| Boring Node Queue    | 100        |                               0.40% |             0.03% |     0.30% |           0.06% |
+| Boring Node Queue    | 500        |                               0.43% |             0.03% |     0.34% |           0.06% |
+| Boring Node Queue    | 1,000      |                               0.41% |             0.04% |     0.30% |           0.06% |
+| Boring Node Queue    | 10,000     |                               0.44% |             0.04% |     0.33% |           0.06% |
+
+</div>
 
 </details>
 
 <div class="sqlane-chart">
-<picture class="light-only"><source media="(max-width: 640px)" srcset="./public/bench/full/idle_network_4_workers_narrow_light.svg" width="360" height="1223"><img src="./public/bench/full/idle_network_4_workers_light.svg#gh-light-mode-only" width="680" height="395" loading="lazy" decoding="async" alt="kB per second of network when idle, 4 worker processes, lower is better. sqlane: 10 lanes 0.85, 100 lanes 0.77, 500 lanes 0.73, 1,000 lanes 0.73, 10,000 lanes 0.88. BullMQ on Redis: 10 lanes 7.98, 100 lanes 79.7, 500 lanes 400, 1,000 lanes 805, 10,000 lanes failed, Redis client limit. BullMQ on PostgreSQL: 10 lanes 27.5, 100 lanes 266, 500 lanes failed, out of memory, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. River: 10 lanes 103, 100 lanes 981, 500 lanes 4,754, 1,000 lanes 9,427, 10,000 lanes failed, did not start. pg-boss: 10 lanes 2.85, 100 lanes 2.86, 500 lanes 2.86, 1,000 lanes 2.87, 10,000 lanes 2.86. Graphile Worker: 10 lanes 56.2, 100 lanes 551, 500 lanes failed, out of memory, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. Sidequest: 10 lanes 11.7, 100 lanes 11.8, 500 lanes 11.8, 1,000 lanes 11.8, 10,000 lanes 11.8. Boring Node Queue: 10 lanes 0.22, 100 lanes 0.22, 500 lanes 0.22, 1,000 lanes 0.22, 10,000 lanes 0.22."></picture>
-<picture class="dark-only"><source media="(max-width: 640px)" srcset="./public/bench/full/idle_network_4_workers_narrow_dark.svg" width="360" height="1223"><img src="./public/bench/full/idle_network_4_workers_dark.svg#gh-dark-mode-only" width="680" height="395" loading="lazy" decoding="async" alt="kB per second of network when idle, 4 worker processes, lower is better. sqlane: 10 lanes 0.85, 100 lanes 0.77, 500 lanes 0.73, 1,000 lanes 0.73, 10,000 lanes 0.88. BullMQ on Redis: 10 lanes 7.98, 100 lanes 79.7, 500 lanes 400, 1,000 lanes 805, 10,000 lanes failed, Redis client limit. BullMQ on PostgreSQL: 10 lanes 27.5, 100 lanes 266, 500 lanes failed, out of memory, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. River: 10 lanes 103, 100 lanes 981, 500 lanes 4,754, 1,000 lanes 9,427, 10,000 lanes failed, did not start. pg-boss: 10 lanes 2.85, 100 lanes 2.86, 500 lanes 2.86, 1,000 lanes 2.87, 10,000 lanes 2.86. Graphile Worker: 10 lanes 56.2, 100 lanes 551, 500 lanes failed, out of memory, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. Sidequest: 10 lanes 11.7, 100 lanes 11.8, 500 lanes 11.8, 1,000 lanes 11.8, 10,000 lanes 11.8. Boring Node Queue: 10 lanes 0.22, 100 lanes 0.22, 500 lanes 0.22, 1,000 lanes 0.22, 10,000 lanes 0.22."></picture>
+<picture class="light-only"><source media="(max-width: 640px)" srcset="./public/bench/full/idle_network_4_workers_narrow_light.svg" width="360" height="1241"><img src="./public/bench/full/idle_network_4_workers_light.svg#gh-light-mode-only" width="680" height="413" loading="lazy" decoding="async" alt="kB per second of network when idle, 4 worker processes, lower is better. sqlane: 10 lanes 0.85, 100 lanes 0.77, 500 lanes 0.73, 1,000 lanes 0.73, 10,000 lanes 0.88. BullMQ on Redis: 10 lanes 7.98, 100 lanes 79.7, 500 lanes 400, 1,000 lanes 805, 10,000 lanes failed, Redis client limit. BullMQ on PostgreSQL: 10 lanes 27.5, 100 lanes 266, 500 lanes failed, out of memory, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. River: 10 lanes 103, 100 lanes 981, 500 lanes 4,754, 1,000 lanes 9,427, 10,000 lanes failed, did not start. pg-boss: 10 lanes 2.85, 100 lanes 2.86, 500 lanes 2.86, 1,000 lanes 2.87, 10,000 lanes 2.86. Graphile Worker: 10 lanes 56.2, 100 lanes 551, 500 lanes failed, out of memory, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. Sidequest: 10 lanes 11.7, 100 lanes 11.8, 500 lanes 11.8, 1,000 lanes 11.8, 10,000 lanes 11.8. Boring Node Queue: 10 lanes 0.22, 100 lanes 0.22, 500 lanes 0.22, 1,000 lanes 0.22, 10,000 lanes 0.22."></picture>
+<picture class="dark-only"><source media="(max-width: 640px)" srcset="./public/bench/full/idle_network_4_workers_narrow_dark.svg" width="360" height="1241"><img src="./public/bench/full/idle_network_4_workers_dark.svg#gh-dark-mode-only" width="680" height="413" loading="lazy" decoding="async" alt="kB per second of network when idle, 4 worker processes, lower is better. sqlane: 10 lanes 0.85, 100 lanes 0.77, 500 lanes 0.73, 1,000 lanes 0.73, 10,000 lanes 0.88. BullMQ on Redis: 10 lanes 7.98, 100 lanes 79.7, 500 lanes 400, 1,000 lanes 805, 10,000 lanes failed, Redis client limit. BullMQ on PostgreSQL: 10 lanes 27.5, 100 lanes 266, 500 lanes failed, out of memory, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. River: 10 lanes 103, 100 lanes 981, 500 lanes 4,754, 1,000 lanes 9,427, 10,000 lanes failed, did not start. pg-boss: 10 lanes 2.85, 100 lanes 2.86, 500 lanes 2.86, 1,000 lanes 2.87, 10,000 lanes 2.86. Graphile Worker: 10 lanes 56.2, 100 lanes 551, 500 lanes failed, out of memory, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. Sidequest: 10 lanes 11.7, 100 lanes 11.8, 500 lanes 11.8, 1,000 lanes 11.8, 10,000 lanes 11.8. Boring Node Queue: 10 lanes 0.22, 100 lanes 0.22, 500 lanes 0.22, 1,000 lanes 0.22, 10,000 lanes 0.22."></picture>
 </div>
 
 <details>
 <summary>The numbers</summary>
 
-| kB/s                 | 10 lanes | 100 lanes |       500 lanes |        1,000 lanes |         10,000 lanes |
-| :------------------- | -------: | --------: | --------------: | -----------------: | -------------------: |
-| **sqlane**           | **0.85** |  **0.77** |        **0.73** |           **0.73** |             **0.88** |
-| BullMQ on Redis      |     7.98 |      79.7 |             400 |                805 | ✕ Redis client limit |
-| BullMQ on PostgreSQL |     27.5 |       266 | ✕ out of memory | ✕ connection limit |   ✕ connection limit |
-| River                |      103 |       981 |           4,754 |              9,427 |      ✕ did not start |
-| pg-boss              |     2.85 |      2.86 |            2.86 |               2.87 |                 2.86 |
-| Graphile Worker      |     56.2 |       551 | ✕ out of memory | ✕ connection limit |   ✕ connection limit |
-| Sidequest            |     11.7 |      11.8 |            11.8 |               11.8 |                 11.8 |
-| Boring Node Queue    |     0.22 |      0.22 |            0.22 |               0.22 |                 0.22 |
+<div class="sqlane-chart-table">
+
+| kB/s                 | 10&nbsp;lanes | 100&nbsp;lanes |       500&nbsp;lanes |        1,000&nbsp;lanes |         10,000&nbsp;lanes |
+| :------------------- | ------------: | -------------: | -------------------: | ----------------------: | ------------------------: |
+| **sqlane**           |      **0.85** |       **0.77** |             **0.73** |                **0.73** |                  **0.88** |
+| BullMQ on Redis      |          7.98 |           79.7 |                  400 |                     805 | ✕&nbsp;Redis client limit |
+| BullMQ on PostgreSQL |          27.5 |            266 | ✕&nbsp;out of memory | ✕&nbsp;connection limit |   ✕&nbsp;connection limit |
+| River                |           103 |            981 |                4,754 |                   9,427 |      ✕&nbsp;did not start |
+| pg-boss              |          2.85 |           2.86 |                 2.86 |                    2.87 |                      2.86 |
+| Graphile Worker      |          56.2 |            551 | ✕&nbsp;out of memory | ✕&nbsp;connection limit |   ✕&nbsp;connection limit |
+| Sidequest            |          11.7 |           11.8 |                 11.8 |                    11.8 |                      11.8 |
+| Boring Node Queue    |          0.22 |           0.22 |                 0.22 |                    0.22 |                      0.22 |
+
+</div>
 
 </details>
 
@@ -682,48 +844,52 @@ What a queue spends with nothing to do: no job is added for 60 s, and the worker
 <details>
 <summary>The numbers</summary>
 
-| Queue                | Lanes      |              Total |  Database or Redis |            Workers |    App adding jobs |
-| :------------------- | :--------- | -----------------: | -----------------: | -----------------: | -----------------: |
-| **sqlane**           | **10**     |          **0.17%** |          **0.03%** |          **0.08%** |          **0.06%** |
-| **sqlane**           | **100**    |          **0.17%** |          **0.03%** |          **0.08%** |          **0.06%** |
-| **sqlane**           | **500**    |          **0.19%** |          **0.03%** |          **0.09%** |          **0.06%** |
-| **sqlane**           | **1,000**  |          **0.18%** |          **0.03%** |          **0.09%** |          **0.06%** |
-| **sqlane**           | **10,000** |          **0.25%** |          **0.03%** |          **0.16%** |          **0.06%** |
-| BullMQ on Redis      | 10         |              0.33% |              0.16% |              0.11% |              0.07% |
-| BullMQ on Redis      | 100        |              0.56% |              0.24% |              0.26% |              0.06% |
-| BullMQ on Redis      | 500        |              1.69% |              0.56% |              1.08% |              0.06% |
-| BullMQ on Redis      | 1,000      |              3.17% |              1.01% |              2.10% |              0.06% |
-| BullMQ on Redis      | 10,000     |              31.5% |              8.83% |              22.6% |              0.05% |
-| BullMQ on PostgreSQL | 10         |              0.44% |              0.19% |              0.18% |              0.07% |
-| BullMQ on PostgreSQL | 100        |              1.52% |              1.02% |              0.45% |              0.03% |
-| BullMQ on PostgreSQL | 500        |              7.15% |              5.51% |              1.50% |              0.03% |
-| BullMQ on PostgreSQL | 1,000      |              13.2% |              9.82% |              3.74% |              0.04% |
-| BullMQ on PostgreSQL | 10,000     | ✕ connection limit | ✕ connection limit | ✕ connection limit | ✕ connection limit |
-| River                | 10         |              1.61% |              0.72% |              0.84% |              0.06% |
-| River                | 100        |              7.76% |              4.96% |              2.79% |              0.05% |
-| River                | 500        |              23.3% |              18.4% |              4.74% |              0.03% |
-| River                | 1,000      |              44.7% |              36.8% |              7.86% |              0.02% |
-| River                | 10,000     |    ✕ did not start |    ✕ did not start |    ✕ did not start |    ✕ did not start |
-| pg-boss              | 10         |              0.31% |              0.07% |              0.14% |              0.04% |
-| pg-boss              | 100        |              0.42% |              0.08% |              0.20% |              0.06% |
-| pg-boss              | 500        |              0.34% |              0.07% |              0.21% |              0.06% |
-| pg-boss              | 1,000      |              0.27% |              0.07% |              0.16% |              0.05% |
-| pg-boss              | 10,000     |              0.33% |              0.07% |              0.17% |              0.05% |
-| Graphile Worker      | 10         |              0.63% |              0.34% |              0.20% |              0.05% |
-| Graphile Worker      | 100        |              2.77% |              1.85% |              1.26% |              0.04% |
-| Graphile Worker      | 500        |              11.7% |              7.55% |              3.93% |              0.05% |
-| Graphile Worker      | 1,000      |              23.7% |              15.8% |              7.44% |              0.02% |
-| Graphile Worker      | 10,000     | ✕ connection limit | ✕ connection limit | ✕ connection limit | ✕ connection limit |
-| Sidequest            | 10         |              0.95% |              0.25% |              0.60% |              0.06% |
-| Sidequest            | 100        |              0.91% |              0.24% |              0.53% |              0.06% |
-| Sidequest            | 500        |              0.82% |              0.25% |              0.51% |              0.06% |
-| Sidequest            | 1,000      |              0.83% |              0.25% |              0.50% |              0.06% |
-| Sidequest            | 10,000     |              0.83% |              0.25% |              0.50% |              0.06% |
-| Boring Node Queue    | 10         |              0.18% |              0.02% |              0.09% |              0.06% |
-| Boring Node Queue    | 100        |              0.17% |              0.02% |              0.08% |              0.06% |
-| Boring Node Queue    | 500        |              0.17% |              0.02% |              0.08% |              0.06% |
-| Boring Node Queue    | 1,000      |              0.17% |              0.03% |              0.08% |              0.06% |
-| Boring Node Queue    | 10,000     |              0.18% |              0.03% |              0.08% |              0.06% |
+<div class="sqlane-chart-table">
+
+| Queue                | Lanes      |                          Total | Database or Redis |   Workers | App adding jobs |
+| :------------------- | :--------- | -----------------------------: | ----------------: | --------: | --------------: |
+| **sqlane**           | **10**     |                      **0.17%** |         **0.03%** | **0.08%** |       **0.06%** |
+| **sqlane**           | **100**    |                      **0.17%** |         **0.03%** | **0.08%** |       **0.06%** |
+| **sqlane**           | **500**    |                      **0.19%** |         **0.03%** | **0.09%** |       **0.06%** |
+| **sqlane**           | **1,000**  |                      **0.18%** |         **0.03%** | **0.09%** |       **0.06%** |
+| **sqlane**           | **10,000** |                      **0.25%** |         **0.03%** | **0.16%** |       **0.06%** |
+| BullMQ on Redis      | 10         |                          0.33% |             0.16% |     0.11% |           0.07% |
+| BullMQ on Redis      | 100        |                          0.56% |             0.24% |     0.26% |           0.06% |
+| BullMQ on Redis      | 500        |                          1.69% |             0.56% |     1.08% |           0.06% |
+| BullMQ on Redis      | 1,000      |                          3.17% |             1.01% |     2.10% |           0.06% |
+| BullMQ on Redis      | 10,000     |                          31.5% |             8.83% |     22.6% |           0.05% |
+| BullMQ on PostgreSQL | 10         |                          0.44% |             0.19% |     0.18% |           0.07% |
+| BullMQ on PostgreSQL | 100        |                          1.52% |             1.02% |     0.45% |           0.03% |
+| BullMQ on PostgreSQL | 500        |                          7.15% |             5.51% |     1.50% |           0.03% |
+| BullMQ on PostgreSQL | 1,000      |                          13.2% |             9.82% |     3.74% |           0.04% |
+| BullMQ on PostgreSQL | 10,000     |   ✕&nbsp;connection&nbsp;limit |                   |           |                 |
+| River                | 10         |                          1.61% |             0.72% |     0.84% |           0.06% |
+| River                | 100        |                          7.76% |             4.96% |     2.79% |           0.05% |
+| River                | 500        |                          23.3% |             18.4% |     4.74% |           0.03% |
+| River                | 1,000      |                          44.7% |             36.8% |     7.86% |           0.02% |
+| River                | 10,000     | ✕&nbsp;did&nbsp;not&nbsp;start |                   |           |                 |
+| pg-boss              | 10         |                          0.31% |             0.07% |     0.14% |           0.04% |
+| pg-boss              | 100        |                          0.42% |             0.08% |     0.20% |           0.06% |
+| pg-boss              | 500        |                          0.34% |             0.07% |     0.21% |           0.06% |
+| pg-boss              | 1,000      |                          0.27% |             0.07% |     0.16% |           0.05% |
+| pg-boss              | 10,000     |                          0.33% |             0.07% |     0.17% |           0.05% |
+| Graphile Worker      | 10         |                          0.63% |             0.34% |     0.20% |           0.05% |
+| Graphile Worker      | 100        |                          2.77% |             1.85% |     1.26% |           0.04% |
+| Graphile Worker      | 500        |                          11.7% |             7.55% |     3.93% |           0.05% |
+| Graphile Worker      | 1,000      |                          23.7% |             15.8% |     7.44% |           0.02% |
+| Graphile Worker      | 10,000     |   ✕&nbsp;connection&nbsp;limit |                   |           |                 |
+| Sidequest            | 10         |                          0.95% |             0.25% |     0.60% |           0.06% |
+| Sidequest            | 100        |                          0.91% |             0.24% |     0.53% |           0.06% |
+| Sidequest            | 500        |                          0.82% |             0.25% |     0.51% |           0.06% |
+| Sidequest            | 1,000      |                          0.83% |             0.25% |     0.50% |           0.06% |
+| Sidequest            | 10,000     |                          0.83% |             0.25% |     0.50% |           0.06% |
+| Boring Node Queue    | 10         |                          0.18% |             0.02% |     0.09% |           0.06% |
+| Boring Node Queue    | 100        |                          0.17% |             0.02% |     0.08% |           0.06% |
+| Boring Node Queue    | 500        |                          0.17% |             0.02% |     0.08% |           0.06% |
+| Boring Node Queue    | 1,000      |                          0.17% |             0.03% |     0.08% |           0.06% |
+| Boring Node Queue    | 10,000     |                          0.18% |             0.03% |     0.08% |           0.06% |
+
+</div>
 
 </details>
 
@@ -735,16 +901,20 @@ What a queue spends with nothing to do: no job is added for 60 s, and the worker
 <details>
 <summary>The numbers</summary>
 
-| kB/s                 | 10 lanes | 100 lanes | 500 lanes | 1,000 lanes |       10,000 lanes |
-| :------------------- | -------: | --------: | --------: | ----------: | -----------------: |
-| **sqlane**           | **0.19** |  **0.17** |  **0.16** |    **0.17** |           **0.16** |
-| BullMQ on Redis      |     1.99 |      19.9 |      99.5 |         209 |              2,076 |
-| BullMQ on PostgreSQL |     6.88 |      66.4 |       331 |         661 | ✕ connection limit |
-| River                |     26.7 |       248 |     1,196 |       2,338 |    ✕ did not start |
-| pg-boss              |     1.43 |      1.43 |      1.43 |        1.43 |               1.43 |
-| Graphile Worker      |     14.0 |       134 |       749 |       1,621 | ✕ connection limit |
-| Sidequest            |     2.94 |      2.94 |      2.95 |        2.94 |               2.94 |
-| Boring Node Queue    |     0.06 |      0.06 |      0.06 |        0.06 |               0.06 |
+<div class="sqlane-chart-table">
+
+| kB/s                 | 10&nbsp;lanes | 100&nbsp;lanes | 500&nbsp;lanes | 1,000&nbsp;lanes |       10,000&nbsp;lanes |
+| :------------------- | ------------: | -------------: | -------------: | ---------------: | ----------------------: |
+| **sqlane**           |      **0.19** |       **0.17** |       **0.16** |         **0.17** |                **0.16** |
+| BullMQ on Redis      |          1.99 |           19.9 |           99.5 |              209 |                   2,076 |
+| BullMQ on PostgreSQL |          6.88 |           66.4 |            331 |              661 | ✕&nbsp;connection limit |
+| River                |          26.7 |            248 |          1,196 |            2,338 |    ✕&nbsp;did not start |
+| pg-boss              |          1.43 |           1.43 |           1.43 |             1.43 |                    1.43 |
+| Graphile Worker      |          14.0 |            134 |            749 |            1,621 | ✕&nbsp;connection limit |
+| Sidequest            |          2.94 |           2.94 |           2.95 |             2.94 |                    2.94 |
+| Boring Node Queue    |          0.06 |           0.06 |           0.06 |             0.06 |                    0.06 |
+
+</div>
 
 </details>
 
@@ -756,7 +926,7 @@ Most of River's idle CPU is PostgreSQL's (80% at 1,000 lanes × 4), and it grows
 
 **At 1,000 jobs/s a typical sqlane job started 15 ms after it was added, the slowest 1 in 100 within 20 ms, from 10 to 10,000 lanes.**
 
-The time from when a job was due to be added to the start of its handler: the median over the windows of each window's typical (p50) and slowest 1 in 100 (p99), all workers merged. The app holds the jobs that became due for up to 10 ms to add them in batches, so every number includes up to 10 ms of that, the same for every queue. Where a queue did not keep up, the chart shows its status instead of a bar ([what each means](#statuses)); ✕: it could not run that shape.
+The time from when a job was due to be added to the start of its handler: the median over the windows of each window's typical (p50) and slowest 1 in 100 (p99), all workers merged. The app holds the jobs that became due for up to 10 ms to add them in batches, so every number includes up to 10 ms of that, the same for every queue. Where a queue did not keep up, the chart shows its status instead of a bar ([what each means](#statuses)); ✕: it could not run that shape, and the numbers under the chart say why.
 
 <div class="sqlane-chart">
 <picture class="light-only"><source media="(max-width: 640px)" srcset="./public/bench/full/wait_typical_1000_narrow_light.svg" width="360" height="1243"><img src="./public/bench/full/wait_typical_1000_light.svg#gh-light-mode-only" width="680" height="395" loading="lazy" decoding="async" alt="How long a typical job waits in ms at 1,000 jobs per second, 4 worker processes, lower is better. sqlane: 10 lanes 15, 100 lanes 15, 500 lanes 15, 1,000 lanes 15, 10,000 lanes 15. BullMQ on Redis: 10 lanes 13, 100 lanes 13, 500 lanes 13, 1,000 lanes 13, 10,000 lanes failed, Redis client limit. BullMQ on PostgreSQL: 10 lanes could not add, 100 lanes not run, 500 lanes failed, out of memory, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. River: 10 lanes 32, 100 lanes 31, 500 lanes 31, 1,000 lanes 35, 10,000 lanes failed, did not start. pg-boss: 10 lanes 20, 100 lanes 20, 500 lanes 20, 1,000 lanes 20, 10,000 lanes 20. Graphile Worker: 10 lanes 876, 100 lanes 503, 500 lanes failed, out of memory, 1,000 lanes failed, connection limit, 10,000 lanes failed, connection limit. Sidequest: 10 lanes fell behind, 100 lanes 626, 500 lanes too slow, 1,000 lanes fell behind, 10,000 lanes not run. Boring Node Queue: 10 lanes fell behind, 100 lanes fell behind, 500 lanes fell behind, 1,000 lanes fell behind, 10,000 lanes fell behind."></picture>
@@ -766,16 +936,20 @@ The time from when a job was due to be added to the start of its handler: the me
 <details>
 <summary>The numbers</summary>
 
-| Typical job, ms      |      10 lanes |   100 lanes |       500 lanes |        1,000 lanes |         10,000 lanes |
-| :------------------- | ------------: | ----------: | --------------: | -----------------: | -------------------: |
-| **sqlane**           |        **15** |      **15** |          **15** |             **15** |               **15** |
-| BullMQ on Redis      |            13 |          13 |              13 |                 13 | ✕ Redis client limit |
-| BullMQ on PostgreSQL | could not add |     not run | ✕ out of memory | ✕ connection limit |   ✕ connection limit |
-| River                |            32 |          31 |              31 |                 35 |      ✕ did not start |
-| pg-boss              |            20 |          20 |              20 |                 20 |                   20 |
-| Graphile Worker      |           876 |         503 | ✕ out of memory | ✕ connection limit |   ✕ connection limit |
-| Sidequest            |   fell behind |         626 |        too slow |        fell behind |              not run |
-| Boring Node Queue    |   fell behind | fell behind |     fell behind |        fell behind |          fell behind |
+<div class="sqlane-chart-table">
+
+| Typical job, ms      |           10&nbsp;lanes |   100&nbsp;lanes |       500&nbsp;lanes |        1,000&nbsp;lanes |         10,000&nbsp;lanes |
+| :------------------- | ----------------------: | ---------------: | -------------------: | ----------------------: | ------------------------: |
+| **sqlane**           |                  **15** |           **15** |               **15** |                  **15** |                    **15** |
+| BullMQ on Redis      |                      13 |               13 |                   13 |                      13 | ✕&nbsp;Redis client limit |
+| BullMQ on PostgreSQL | could&nbsp;not&nbsp;add |     not&nbsp;run | ✕&nbsp;out of memory | ✕&nbsp;connection limit |   ✕&nbsp;connection limit |
+| River                |                      32 |               31 |                   31 |                      35 |      ✕&nbsp;did not start |
+| pg-boss              |                      20 |               20 |                   20 |                      20 |                        20 |
+| Graphile Worker      |                     876 |              503 | ✕&nbsp;out of memory | ✕&nbsp;connection limit |   ✕&nbsp;connection limit |
+| Sidequest            |        fell&nbsp;behind |              626 |        too&nbsp;slow |        fell&nbsp;behind |              not&nbsp;run |
+| Boring Node Queue    |        fell&nbsp;behind | fell&nbsp;behind |     fell&nbsp;behind |        fell&nbsp;behind |          fell&nbsp;behind |
+
+</div>
 
 </details>
 
@@ -787,16 +961,20 @@ The time from when a job was due to be added to the start of its handler: the me
 <details>
 <summary>The numbers</summary>
 
-| Slowest 1 in 100, ms |      10 lanes |   100 lanes |       500 lanes |        1,000 lanes |         10,000 lanes |
-| :------------------- | ------------: | ----------: | --------------: | -----------------: | -------------------: |
-| **sqlane**           |        **20** |      **20** |          **20** |             **20** |               **20** |
-| BullMQ on Redis      |            18 |          18 |              20 |                 21 | ✕ Redis client limit |
-| BullMQ on PostgreSQL | could not add |     not run | ✕ out of memory | ✕ connection limit |   ✕ connection limit |
-| River                |            64 |         139 |              56 |                339 |      ✕ did not start |
-| pg-boss              |            29 |          27 |              27 |                 27 |                   27 |
-| Graphile Worker      |         1,277 |         949 | ✕ out of memory | ✕ connection limit |   ✕ connection limit |
-| Sidequest            |   fell behind |       1,203 |        too slow |        fell behind |              not run |
-| Boring Node Queue    |   fell behind | fell behind |     fell behind |        fell behind |          fell behind |
+<div class="sqlane-chart-table">
+
+| Slowest 1 in 100, ms |           10&nbsp;lanes |   100&nbsp;lanes |       500&nbsp;lanes |        1,000&nbsp;lanes |         10,000&nbsp;lanes |
+| :------------------- | ----------------------: | ---------------: | -------------------: | ----------------------: | ------------------------: |
+| **sqlane**           |                  **20** |           **20** |               **20** |                  **20** |                    **20** |
+| BullMQ on Redis      |                      18 |               18 |                   20 |                      21 | ✕&nbsp;Redis client limit |
+| BullMQ on PostgreSQL | could&nbsp;not&nbsp;add |     not&nbsp;run | ✕&nbsp;out of memory | ✕&nbsp;connection limit |   ✕&nbsp;connection limit |
+| River                |                      64 |              139 |                   56 |                     339 |      ✕&nbsp;did not start |
+| pg-boss              |                      29 |               27 |                   27 |                      27 |                        27 |
+| Graphile Worker      |                   1,277 |              949 | ✕&nbsp;out of memory | ✕&nbsp;connection limit |   ✕&nbsp;connection limit |
+| Sidequest            |        fell&nbsp;behind |            1,203 |        too&nbsp;slow |        fell&nbsp;behind |              not&nbsp;run |
+| Boring Node Queue    |        fell&nbsp;behind | fell&nbsp;behind |     fell&nbsp;behind |        fell&nbsp;behind |          fell&nbsp;behind |
+
+</div>
 
 </details>
 
@@ -837,37 +1015,53 @@ Graphile Worker slows down as its backlog grows. Its periodic reset of stale loc
 
 **No job was lost or ran twice, except in BullMQ on PostgreSQL at 100 lanes × 4, 100 jobs/s (steady rate): 3 lost, 3 ran twice; the cause was not investigated.**
 
-Every job carries an id, and every run of a handler records it. **Lost** counts the jobs that were added but never ran, only where every job had time to run (a step whose jobs all ran within 60 s, or a backlog that emptied); **ran twice** counts runs beyond one per job. A **late step** still had jobs left that long after its end: they are not lost, only late, and the table counts them as jobs left. A backlog run is checked for lost jobs only when its backlog emptied before the end; the others stop with most of the backlog left, by design.
+Every job carries an id, and every run of a handler records it. **Lost** counts the jobs that were added but never ran, only where every job had time to run (a step whose jobs all ran within 60 s, or a backlog that emptied); **ran twice** counts runs beyond one per job. A **late step** still had jobs left that long after its end: they are not lost, only late, and the steady-rate table counts them as jobs left. A backlog run is checked for lost jobs only when its backlog emptied before the end; the others stop with most of the backlog left, by design.
 
 <details>
 <summary>Every queue and test</summary>
 
-| Test                   | Queue                | Steps or runs | Checked for lost |  Lost | Ran twice | Late steps |   Jobs left |
-| :--------------------- | :------------------- | ------------: | ---------------: | ----: | --------: | ---------: | ----------: |
-| **Clearing a backlog** | **sqlane**           |        **19** |            **5** | **0** |     **0** |    **n/a** |     **n/a** |
-| Clearing a backlog     | BullMQ on Redis      |             6 |                6 |     0 |         0 |        n/a |         n/a |
-| Clearing a backlog     | BullMQ on PostgreSQL |             6 |                0 |     0 |         0 |        n/a |         n/a |
-| Clearing a backlog     | River                |            13 |                0 |     0 |         0 |        n/a |         n/a |
-| Clearing a backlog     | pg-boss              |            19 |                1 |     0 |         0 |        n/a |         n/a |
-| Clearing a backlog     | Graphile Worker      |            11 |                0 |     0 |         0 |        n/a |         n/a |
-| Clearing a backlog     | Sidequest            |             6 |                0 |     0 |         0 |        n/a |         n/a |
-| Clearing a backlog     | Boring Node Queue    |             8 |                0 |     0 |         0 |        n/a |         n/a |
-| **Steady rate**        | **sqlane**           |        **64** |           **61** | **0** |     **0** |      **3** | **301,252** |
-| Steady rate            | BullMQ on Redis      |            59 |               59 |     0 |         0 |          0 |           0 |
-| Steady rate            | BullMQ on PostgreSQL |            29 |               28 |     3 |         3 |          1 |      13,473 |
-| Steady rate            | River                |            47 |               41 |     0 |         0 |          6 |   1,510,281 |
-| Steady rate            | pg-boss              |            63 |               61 |     0 |         0 |          2 |     466,763 |
-| Steady rate            | Graphile Worker      |            34 |               30 |     0 |         0 |          4 |   1,164,727 |
-| Steady rate            | Sidequest            |            50 |               44 |     0 |         0 |          6 |     205,806 |
-| Steady rate            | Boring Node Queue    |            45 |               40 |     0 |         0 |          5 |     120,371 |
-| **Best case**          | **sqlane**           |         **3** |            **0** | **0** |     **0** |    **n/a** |     **n/a** |
-| Best case              | BullMQ on Redis      |             3 |                0 |     0 |         0 |        n/a |         n/a |
-| Best case              | BullMQ on PostgreSQL |             3 |                0 |     0 |         0 |        n/a |         n/a |
-| Best case              | River                |             3 |                0 |     0 |         0 |        n/a |         n/a |
-| Best case              | pg-boss              |             3 |                0 |     0 |         0 |        n/a |         n/a |
-| Best case              | Graphile Worker      |             3 |                0 |     0 |         0 |        n/a |         n/a |
-| Best case              | Sidequest            |             3 |                0 |     0 |         0 |        n/a |         n/a |
-| Best case              | Boring Node Queue    |             3 |                0 |     0 |         0 |        n/a |         n/a |
+<div class="sqlane-chart-table">
+
+**Clearing a backlog**
+
+| Queue                |   Runs | Checked for lost |  Lost | Ran twice |
+| :------------------- | -----: | ---------------: | ----: | --------: |
+| **sqlane**           | **19** |            **5** | **0** |     **0** |
+| BullMQ on Redis      |      6 |                6 |     0 |         0 |
+| BullMQ on PostgreSQL |      6 |                0 |     0 |         0 |
+| River                |     13 |                0 |     0 |         0 |
+| pg-boss              |     19 |                1 |     0 |         0 |
+| Graphile Worker      |     11 |                0 |     0 |         0 |
+| Sidequest            |      6 |                0 |     0 |         0 |
+| Boring Node Queue    |      8 |                0 |     0 |         0 |
+
+**Steady rate**
+
+| Queue                |  Steps | Checked for lost |  Lost | Ran twice | Late steps |   Jobs left |
+| :------------------- | -----: | ---------------: | ----: | --------: | ---------: | ----------: |
+| **sqlane**           | **64** |           **61** | **0** |     **0** |      **3** | **301,252** |
+| BullMQ on Redis      |     59 |               59 |     0 |         0 |          0 |           0 |
+| BullMQ on PostgreSQL |     29 |               28 |     3 |         3 |          1 |      13,473 |
+| River                |     47 |               41 |     0 |         0 |          6 |   1,510,281 |
+| pg-boss              |     63 |               61 |     0 |         0 |          2 |     466,763 |
+| Graphile Worker      |     34 |               30 |     0 |         0 |          4 |   1,164,727 |
+| Sidequest            |     50 |               44 |     0 |         0 |          6 |     205,806 |
+| Boring Node Queue    |     45 |               40 |     0 |         0 |          5 |     120,371 |
+
+**Best case**
+
+| Queue                |  Runs | Checked for lost |  Lost | Ran twice |
+| :------------------- | ----: | ---------------: | ----: | --------: |
+| **sqlane**           | **3** |            **0** | **0** |     **0** |
+| BullMQ on Redis      |     3 |                0 |     0 |         0 |
+| BullMQ on PostgreSQL |     3 |                0 |     0 |         0 |
+| River                |     3 |                0 |     0 |         0 |
+| pg-boss              |     3 |                0 |     0 |         0 |
+| Graphile Worker      |     3 |                0 |     0 |         0 |
+| Sidequest            |     3 |                0 |     0 |         0 |
+| Boring Node Queue    |     3 |                0 |     0 |         0 |
+
+</div>
 
 </details>
 
@@ -875,24 +1069,24 @@ Every job carries an id, and every run of a handler records it. **Lost** counts 
 
 **Each library is set up as its docs advise, else with its defaults; where a choice favours or hurts one, the table says so.**
 
-| Choice                                                                                                                                     | Helps                                                                                                                                 | Hurts                                                                                                                                                  |
-| :----------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1 ms of delay added to every network round trip                                                                                            | Queues with few round trips per job                                                                                                   | Queues with many; [the best case](#best-case-not-realistic) drops the delay                                                                            |
-| The host's kernel work for the network counts for no queue                                                                                 | Queues with more round trips and bytes                                                                                                | none                                                                                                                                                   |
-| A worker process runs at most 200 jobs at once, where the library has such a limit                                                         | BullMQ on Redis, BullMQ on PostgreSQL, River and Graphile Worker: no such limit, so lanes × 4 jobs at once                            | sqlane, pg-boss, Sidequest and Boring Node Queue, above 50 lanes                                                                                       |
-| A lane is a job name with at most 4 jobs at once: a queue, runner or group in the libraries without lanes                                  | sqlane, which has lanes; Boring Node Queue, which has no limit per lane                                                               | Queues whose every queue or runner polls, listens or holds a connection                                                                                |
-| Each library's pool at the size its docs advise, else its default                                                                          | Graphile Worker: both sizes were measured, each shape takes the faster                                                                | sqlane, with the smallest pool (3)                                                                                                                     |
-| pg-boss tuned per its docs (useListenNotify, batchSize and localConcurrency)                                                               | pg-boss                                                                                                                               | none                                                                                                                                                   |
-| River's fetchCooldown at its default, 100 ms                                                                                               | none                                                                                                                                  | River's waits, and its rate at few lanes                                                                                                               |
-| Jobs are added in the app's transaction, where the library can                                                                             | BullMQ on Redis, BullMQ on PostgreSQL and Sidequest, which add after the commit (no work in the transaction, and no guarantee either) | none                                                                                                                                                   |
-| Sidequest adds one job per call: it has no bulk API                                                                                        | none                                                                                                                                  | Sidequest                                                                                                                                              |
-| Redis writes its append-only file every second (everysec); PostgreSQL syncs every commit                                                   | BullMQ on Redis: a crash can lose up to a second of jobs                                                                              | none                                                                                                                                                   |
-| 4 GB per container, 4,000 PostgreSQL connections, 50,000 Redis clients                                                                     | none                                                                                                                                  | Libraries with a connection per queue or worker: they fail first                                                                                       |
-| Completed jobs kept as long as each library's default                                                                                      | Graphile Worker and Boring Node Queue, which delete them                                                                              | The others, though steps of a minute hardly grow a table                                                                                               |
-| Steps of 60 s and backlog runs of 120 s                                                                                                    | none                                                                                                                                  | Effects that take hours, such as table bloat, show for no queue                                                                                        |
-| The steady-rate test ran first, with an earlier sqlane release and the older disk settings                                                 | none                                                                                                                                  | Every queue alike                                                                                                                                      |
-| Steady-rate test: the harness was pinned to its own CPUs (5,11) only from the re-run of BullMQ on PostgreSQL, River and Graphile Worker on | none                                                                                                                                  | sqlane, BullMQ on Redis, pg-boss, Sidequest and Boring Node Queue: their steps ran with the harness unpinned, so it could use their CPUs; not measured |
-| Written and run by the sqlane authors                                                                                                      | sqlane, if anything                                                                                                                   | none                                                                                                                                                   |
+| Choice                                                                                                                                  | Helps                                                                                                                                 | Hurts                                                                                                                                                  |
+| :-------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1 ms of delay added to every network round trip                                                                                         | Queues with few round trips per job                                                                                                   | Queues with many; [the best case](#best-case-not-realistic) drops the delay                                                                            |
+| The host's kernel work for the network counts for no queue                                                                              | Queues with more round trips and bytes                                                                                                | none                                                                                                                                                   |
+| A worker process runs at most 200 jobs at once, where the library has such a limit                                                      | BullMQ on Redis, BullMQ on PostgreSQL, River and Graphile Worker: no such limit, so lanes × 4 jobs at once                            | sqlane, pg-boss, Sidequest and Boring Node Queue, above 50 lanes                                                                                       |
+| A lane is a job name with at most 4 jobs at once: a queue, runner or group in the libraries without lanes                               | sqlane, which has lanes; Boring Node Queue, which has no limit per lane                                                               | Queues whose every queue or runner polls, listens or holds a connection                                                                                |
+| Each library's pool at the size its docs advise, else its default                                                                       | Graphile Worker: both sizes were measured, each shape takes the faster                                                                | sqlane, with the smallest pool (3)                                                                                                                     |
+| pg-boss tuned per its docs (useListenNotify, batchSize and localConcurrency)                                                            | pg-boss                                                                                                                               | none                                                                                                                                                   |
+| River's fetchCooldown at its default, 100 ms                                                                                            | none                                                                                                                                  | River's waits, and its rate at few lanes                                                                                                               |
+| Jobs are added in the app's transaction, where the library can                                                                          | BullMQ on Redis, BullMQ on PostgreSQL and Sidequest, which add after the commit (no work in the transaction, and no guarantee either) | none                                                                                                                                                   |
+| Sidequest adds one job per call: it has no bulk API                                                                                     | none                                                                                                                                  | Sidequest                                                                                                                                              |
+| Redis writes its append-only file every second (everysec); PostgreSQL syncs every commit                                                | BullMQ on Redis: a crash can lose up to a second of jobs                                                                              | none                                                                                                                                                   |
+| 4 GB per container, 4,000 PostgreSQL connections, 50,000 Redis clients                                                                  | none                                                                                                                                  | Libraries with a connection per queue or worker: they fail first                                                                                       |
+| Completed jobs kept as long as each library's default                                                                                   | Graphile Worker and Boring Node Queue, which delete them                                                                              | The others, though steps of a minute hardly grow a table                                                                                               |
+| Steps of 60 s and backlog runs of 120 s                                                                                                 | none                                                                                                                                  | Effects that take hours, such as table bloat, show for no queue                                                                                        |
+| The steady-rate test ran first, with an earlier sqlane release and the older disk settings                                              | none                                                                                                                                  | Every queue alike                                                                                                                                      |
+| Steady-rate test: the harness was pinned to its own CPUs (5,11) only for the re-runs of BullMQ on PostgreSQL, River and Graphile Worker | none                                                                                                                                  | sqlane, BullMQ on Redis, pg-boss, Sidequest and Boring Node Queue: their steps ran with the harness unpinned, so it could use their CPUs; not measured |
+| Written and run by the sqlane authors                                                                                                   | sqlane, if anything                                                                                                                   | none                                                                                                                                                   |
 
 The harness, the data and this page's generator are in the repository: check or rerun any of it, and [open an issue](https://github.com/sqlane/sqlane-node/issues) where a library is set up unfairly.
 
@@ -911,39 +1105,39 @@ Boring Node Queue did not fail, but ran about 79 to 82 jobs/s per worker process
 <details>
 <summary>Every failure</summary>
 
-| Queue                | Shape            | Test                       | Why                 | What happened                                                                         |
-| :------------------- | :--------------- | :------------------------- | :------------------ | :------------------------------------------------------------------------------------ |
-| BullMQ on Redis      | 10,000 lanes × 4 | Clearing a backlog         | Redis client limit  | needed 90,000 of Redis's 50,000 clients; it did not run                               |
-| BullMQ on Redis      | 10,000 lanes × 4 | Steady rate (all rates)    | Redis client limit  | needed 90,000 of Redis's 50,000 clients; it did not run                               |
-| BullMQ on Redis      | 10,000 lanes × 1 | Clearing a backlog         | Redis out of memory | Redis ran out of its 4 GB at 2,057,000 jobs added                                     |
-| BullMQ on Redis      | 10,000 lanes × 1 | Steady rate, 10,000 jobs/s | Redis client limit  | needed 60,000 of Redis's 50,000 clients, with 4 processes adding jobs; it did not run |
-| BullMQ on Redis      | 10,000 lanes × 1 | Steady rate, 50,000 jobs/s | Redis client limit  | needed 60,000 of Redis's 50,000 clients, with 4 processes adding jobs; it did not run |
-| BullMQ on PostgreSQL | 100 lanes × 4    | Clearing a backlog         | out of memory       | PostgreSQL ran out of its 4 GB at 142,000 jobs added                                  |
-| BullMQ on PostgreSQL | 100 lanes × 1    | Clearing a backlog         | out of memory       | PostgreSQL ran out of its 4 GB at 213,000 jobs added                                  |
-| BullMQ on PostgreSQL | 500 lanes × 4    | Steady rate (all rates)    | out of memory       | PostgreSQL ran out of its 4 GB with 2,020 connections open                            |
-| BullMQ on PostgreSQL | 1,000 lanes × 4  | Clearing a backlog         | connection limit    | needed 4,562 of PostgreSQL's 4,000 connections; it did not run                        |
-| BullMQ on PostgreSQL | 1,000 lanes × 4  | Steady rate (all rates)    | connection limit    | needed 4,626 of PostgreSQL's 4,000 connections; it did not run                        |
-| BullMQ on PostgreSQL | 1,000 lanes × 1  | Clearing a backlog         | out of memory       | PostgreSQL ran out of its 4 GB with 1,619 connections open                            |
-| BullMQ on PostgreSQL | 1,000 lanes × 1  | Steady rate, 100 jobs/s    | out of memory       | PostgreSQL ran out of its 4 GB with 2,012 connections open                            |
-| BullMQ on PostgreSQL | 10,000 lanes × 4 | Clearing a backlog         | connection limit    | needed 40,562 of PostgreSQL's 4,000 connections; it did not run                       |
-| BullMQ on PostgreSQL | 10,000 lanes × 4 | Steady rate (all rates)    | connection limit    | needed 40,626 of PostgreSQL's 4,000 connections; it did not run                       |
-| BullMQ on PostgreSQL | 10,000 lanes × 1 | Clearing a backlog         | connection limit    | needed 10,532 of PostgreSQL's 4,000 connections; it did not run                       |
-| BullMQ on PostgreSQL | 10,000 lanes × 1 | Steady rate (all rates)    | connection limit    | needed 10,596 of PostgreSQL's 4,000 connections; it did not run                       |
-| River                | 1,000 lanes × 4  | Clearing a backlog         | did not start       | its workers had not started after 150 s                                               |
-| River                | 10,000 lanes × 4 | Clearing a backlog         | did not start       | its workers had not started after 150 s                                               |
-| River                | 10,000 lanes × 4 | Steady rate (all rates)    | did not start       | it took over 5 minutes to start                                                       |
-| River                | 10,000 lanes × 1 | Clearing a backlog         | did not start       | its workers had not started after 150 s                                               |
-| River                | 10,000 lanes × 1 | Steady rate (all rates)    | did not start       | it took over 5 minutes to start                                                       |
-| Graphile Worker      | 500 lanes × 4    | Steady rate (all rates)    | out of memory       | PostgreSQL ran out of its 4 GB with 1,602 connections open                            |
-| Graphile Worker      | 1,000 lanes × 4  | Clearing a backlog         | connection limit    | needed 4,050 of PostgreSQL's 4,000 connections; it did not run                        |
-| Graphile Worker      | 1,000 lanes × 4  | Steady rate (all rates)    | connection limit    | needed 4,114 of PostgreSQL's 4,000 connections; it did not run                        |
-| Graphile Worker      | 1,000 lanes × 1  | Clearing a backlog         | out of memory       | PostgreSQL ran out of its 4 GB with 1,011 connections open                            |
-| Graphile Worker      | 10,000 lanes × 4 | Clearing a backlog         | connection limit    | needed 40,050 of PostgreSQL's 4,000 connections; it did not run                       |
-| Graphile Worker      | 10,000 lanes × 4 | Steady rate (all rates)    | connection limit    | needed 40,114 of PostgreSQL's 4,000 connections; it did not run                       |
-| Graphile Worker      | 10,000 lanes × 1 | Clearing a backlog         | connection limit    | needed 10,020 of PostgreSQL's 4,000 connections; it did not run                       |
-| Graphile Worker      | 10,000 lanes × 1 | Steady rate (all rates)    | connection limit    | needed 10,084 of PostgreSQL's 4,000 connections; it did not run                       |
-| Sidequest            | 10,000 lanes × 4 | Clearing a backlog         | slow to add jobs    | added 5,017,000 of 10,000,000 jobs in the 30 minutes allowed                          |
-| Sidequest            | 10,000 lanes × 1 | Clearing a backlog         | slow to add jobs    | added 4,977,000 of 10,000,000 jobs in the 30 minutes allowed                          |
+| Queue                | Shape                | Test                       | Why                 | What happened                                                                         |
+| :------------------- | :------------------- | :------------------------- | :------------------ | :------------------------------------------------------------------------------------ |
+| BullMQ on Redis      | 10,000&nbsp;×&nbsp;4 | Clearing a backlog         | Redis client limit  | needed 90,000 of Redis's 50,000 clients; it did not run                               |
+| BullMQ on Redis      | 10,000&nbsp;×&nbsp;4 | Steady rate (all rates)    | Redis client limit  | needed 90,000 of Redis's 50,000 clients; it did not run                               |
+| BullMQ on Redis      | 10,000&nbsp;×&nbsp;1 | Clearing a backlog         | Redis out of memory | Redis ran out of its 4 GB at 2,057,000 jobs added                                     |
+| BullMQ on Redis      | 10,000&nbsp;×&nbsp;1 | Steady rate, 10,000 jobs/s | Redis client limit  | needed 60,000 of Redis's 50,000 clients, with 4 processes adding jobs; it did not run |
+| BullMQ on Redis      | 10,000&nbsp;×&nbsp;1 | Steady rate, 50,000 jobs/s | Redis client limit  | needed 60,000 of Redis's 50,000 clients, with 4 processes adding jobs; it did not run |
+| BullMQ on PostgreSQL | 100&nbsp;×&nbsp;4    | Clearing a backlog         | out of memory       | PostgreSQL ran out of its 4 GB at 142,000 jobs added                                  |
+| BullMQ on PostgreSQL | 100&nbsp;×&nbsp;1    | Clearing a backlog         | out of memory       | PostgreSQL ran out of its 4 GB at 213,000 jobs added                                  |
+| BullMQ on PostgreSQL | 500&nbsp;×&nbsp;4    | Steady rate (all rates)    | out of memory       | PostgreSQL ran out of its 4 GB with 2,020 connections open                            |
+| BullMQ on PostgreSQL | 1,000&nbsp;×&nbsp;4  | Clearing a backlog         | connection limit    | needed 4,562 of PostgreSQL's 4,000 connections; it did not run                        |
+| BullMQ on PostgreSQL | 1,000&nbsp;×&nbsp;4  | Steady rate (all rates)    | connection limit    | needed 4,626 of PostgreSQL's 4,000 connections; it did not run                        |
+| BullMQ on PostgreSQL | 1,000&nbsp;×&nbsp;1  | Clearing a backlog         | out of memory       | PostgreSQL ran out of its 4 GB with 1,619 connections open                            |
+| BullMQ on PostgreSQL | 1,000&nbsp;×&nbsp;1  | Steady rate, 100 jobs/s    | out of memory       | PostgreSQL ran out of its 4 GB with 2,012 connections open                            |
+| BullMQ on PostgreSQL | 10,000&nbsp;×&nbsp;4 | Clearing a backlog         | connection limit    | needed 40,562 of PostgreSQL's 4,000 connections; it did not run                       |
+| BullMQ on PostgreSQL | 10,000&nbsp;×&nbsp;4 | Steady rate (all rates)    | connection limit    | needed 40,626 of PostgreSQL's 4,000 connections; it did not run                       |
+| BullMQ on PostgreSQL | 10,000&nbsp;×&nbsp;1 | Clearing a backlog         | connection limit    | needed 10,532 of PostgreSQL's 4,000 connections; it did not run                       |
+| BullMQ on PostgreSQL | 10,000&nbsp;×&nbsp;1 | Steady rate (all rates)    | connection limit    | needed 10,596 of PostgreSQL's 4,000 connections; it did not run                       |
+| River                | 1,000&nbsp;×&nbsp;4  | Clearing a backlog         | did not start       | its workers had not started after 150 s                                               |
+| River                | 10,000&nbsp;×&nbsp;4 | Clearing a backlog         | did not start       | its workers had not started after 150 s                                               |
+| River                | 10,000&nbsp;×&nbsp;4 | Steady rate (all rates)    | did not start       | it took over 5 minutes to start                                                       |
+| River                | 10,000&nbsp;×&nbsp;1 | Clearing a backlog         | did not start       | its workers had not started after 150 s                                               |
+| River                | 10,000&nbsp;×&nbsp;1 | Steady rate (all rates)    | did not start       | it took over 5 minutes to start                                                       |
+| Graphile Worker      | 500&nbsp;×&nbsp;4    | Steady rate (all rates)    | out of memory       | PostgreSQL ran out of its 4 GB with 1,602 connections open                            |
+| Graphile Worker      | 1,000&nbsp;×&nbsp;4  | Clearing a backlog         | connection limit    | needed 4,050 of PostgreSQL's 4,000 connections; it did not run                        |
+| Graphile Worker      | 1,000&nbsp;×&nbsp;4  | Steady rate (all rates)    | connection limit    | needed 4,114 of PostgreSQL's 4,000 connections; it did not run                        |
+| Graphile Worker      | 1,000&nbsp;×&nbsp;1  | Clearing a backlog         | out of memory       | PostgreSQL ran out of its 4 GB with 1,011 connections open                            |
+| Graphile Worker      | 10,000&nbsp;×&nbsp;4 | Clearing a backlog         | connection limit    | needed 40,050 of PostgreSQL's 4,000 connections; it did not run                       |
+| Graphile Worker      | 10,000&nbsp;×&nbsp;4 | Steady rate (all rates)    | connection limit    | needed 40,114 of PostgreSQL's 4,000 connections; it did not run                       |
+| Graphile Worker      | 10,000&nbsp;×&nbsp;1 | Clearing a backlog         | connection limit    | needed 10,020 of PostgreSQL's 4,000 connections; it did not run                       |
+| Graphile Worker      | 10,000&nbsp;×&nbsp;1 | Steady rate (all rates)    | connection limit    | needed 10,084 of PostgreSQL's 4,000 connections; it did not run                       |
+| Sidequest            | 10,000&nbsp;×&nbsp;4 | Clearing a backlog         | slow to add jobs    | added 5,017,000 of 10,000,000 jobs in the 30 minutes allowed                          |
+| Sidequest            | 10,000&nbsp;×&nbsp;1 | Clearing a backlog         | slow to add jobs    | added 4,977,000 of 10,000,000 jobs in the 30 minutes allowed                          |
 
 </details>
 
@@ -954,19 +1148,20 @@ Boring Node Queue did not fail, but ran about 79 to 82 jobs/s per worker process
 Each pass has steps.csv (a row per step or run), windows.csv (every 5 s window) and meta.json (versions, settings, notes, and every run with its reason): [drain_2](../bench/compare/v2/results/drain_2), [full_5](../bench/compare/v2/results/full_5), [idle_2](../bench/compare/v2/results/idle_2) and [drain_ceiling](../bench/compare/v2/results/drain_ceiling); [the history](#history) has the older ones. [The data dictionary](../bench/compare/v2/results/README.md#columns) says what each column holds. To check a number, read its row: sqlane's rate clearing a backlog at 100 × 4, 8,719 jobs/s, is
 
 ```sh
-grep '^sqlane,100,4,1,' bench/compare/v2/results/drain_2/steps.csv | cut -d, -f8
+grep '^sqlane,100,4,1,' bench/compare/v2/results/drain_2/steps.csv \
+    | cut -d, -f8
 ```
 
-To measure it all again, see [Benchmarks](contributing/benchmarks.md#publishing): a pass takes hours.
+To measure it all again, see [the benchmark contributing guide](contributing/benchmarks.md#publishing): a pass takes hours.
 
 ## History
 
-**The pages use [drain_2](../bench/compare/v2/results/drain_2), [full_5](../bench/compare/v2/results/full_5), [idle_2](../bench/compare/v2/results/idle_2) and [drain_ceiling](../bench/compare/v2/results/drain_ceiling); the short page's idle chart uses [idle_1](../bench/compare/v2/results/idle_1). The passes before them are kept.**
+**The pages use [drain_2](../bench/compare/v2/results/drain_2), [full_5](../bench/compare/v2/results/full_5), [idle_2](../bench/compare/v2/results/idle_2) and [drain_ceiling](../bench/compare/v2/results/drain_ceiling). The passes before them are kept.**
 
 - **[full_5](../bench/compare/v2/results/full_5)** (December 19 to 20, 2026): the steady-rate test. Some shapes ran again after a review of the pools and of River's settings; meta.json has each re-run and its reason. In use.
 - **[drain_1](../bench/compare/v2/results/drain_1)** (December 20 to 21, 2026): the first backlog test, 3 runs of every shape. Replaced: PostgreSQL's data lay on btrfs with copy-on-write, and max_wal_size was its default 1 GB, so the disk stalled and the runs differed widely.
 - **[drain_io_check](../bench/compare/v2/results/drain_io_check)** (December 21, 2026): 1,000 lanes × 4 only, the data on a directory without copy-on-write: sqlane's runs differed by 15%, against 460% before.
 - **[drain_2](../bench/compare/v2/results/drain_2)** (December 21, 2026): every shape again on that storage, with max_wal_size 8 GB; repeats only where runs varied. In use.
 - **[drain_ceiling](../bench/compare/v2/results/drain_ceiling)** (December 22, 2026): the best case. In use.
-- **[idle_1](../bench/compare/v2/results/idle_1)** (December 24, 2026): the idle cost at 100 lanes × 1, after the harness stopped checking its control file 10 times a second and rewriting its totals 4 times a second. That had cost every process about 0.27% of one core, the same for every queue: the idle CPU of the app adding jobs at 100 lanes × 1 fell by that much from full_5 to idle_1. In use on the short page.
+- **[idle_1](../bench/compare/v2/results/idle_1)** (December 24, 2026): the idle cost at 100 lanes × 1, after the harness stopped checking its control file 10 times a second and rewriting its totals 4 times a second. That had cost every process about 0.27% of one core, the same for every queue: the idle CPU of the app adding jobs at 100 lanes × 1 fell by that much from full_5 to idle_1. Replaced by idle_2.
 - **[idle_2](../bench/compare/v2/results/idle_2)** (December 24, 2026): the idle cost of every shape, with that harness. In use.

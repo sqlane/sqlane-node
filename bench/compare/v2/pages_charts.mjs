@@ -5,7 +5,7 @@
 // marks a library. Every scale is linear from 0. Each chart has the stamp of its pass at its foot.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { esc, LIBS } from './pages_data.mjs';
+import { esc, LIBS, SHORT_REASON } from './pages_data.mjs';
 
 const FONT = 'system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
 /** The two themes of the site: the dark one takes the colours of docs/.vitepress/theme/custom.css */
@@ -13,14 +13,19 @@ export const THEMES = {
     light: {
         surface: '#ffffff', border: '#e2e2e3', ink: '#1f1f1f', ink2: '#5c5f66', grid: '#ececec', axis: '#c4c4c4',
         other: '#a8a8a8', band: '#f4f4f5',
+        /** The levels of a level chart, lowest first, and the colour of the text on each (4.5:1 at least) */
         ramp: ['#f2f2f2', '#e4e4e4', '#d2d2d2', '#bcbcbc', '#a2a2a2', '#8c8c8c'],
+        rampInk: Array.from({ length: 6 }, () => '#1f1f1f'),
         /** The parts of a stacked bar: database or Redis, workers, app adding jobs */
         seg: ['#55585e', '#93969c', '#c9cbcf'],
     },
     dark: {
         surface: '#21252b', border: '#383e4a', ink: '#e2e2dc', ink2: '#9da5b4', grid: '#2e333c', axis: '#4a5160',
         other: '#6f7684', band: '#2b3039',
-        ramp: ['#2b3038', '#343a44', '#3f4652', '#4b5361', '#596272', '#677184'],
+        // Steps of about 10 L* from near the surface, lighter for a higher rate: dark text on the lighter half, where
+        // the light text would fall under 4.5:1; the jump from L* 42 to 60 skips the greys that neither text reads on
+        ramp: ['#31353b', '#474b51', '#5f6369', '#8d9197', '#aaaeb4', '#c8ccd2'],
+        rampInk: ['#e2e2dc', '#e2e2dc', '#e2e2dc', '#1a1c20', '#1a1c20', '#1a1c20'],
         seg: ['#c5c9d0', '#8a919c', '#59606c'],
     },
 };
@@ -251,6 +256,8 @@ export function rowLabels(box, t) {
  * @property {number[]} [levels] The tested rates of a level chart, lowest first: its grey ramp.
  * @property {string[]} [legend] The parts of a stacked chart.
  * @property {boolean} [perColumn] A scale of its own in each column, not one for the chart.
+ * @property {number} [clip] The end of the scale, where a few values are far over the others: their bars stop at it,
+ *     cut by a break, and their numbers are written as usual.
  * @property {number} [valueRoom] The room after the longest bar for its number.
  * @property {string} stamp Who, when, which version.
  * @property {string} alt
@@ -272,6 +279,10 @@ export function rowLabels(box, t) {
  * @returns {number} The largest value of the scale.
  */
 function maxOf(chart, c) {
+    if (chart.clip) {
+        return chart.clip;
+    }
+
     const cells = c === undefined || !chart.perColumn ? chart.cells.flat() : chart.cells.map(row => row[c]);
 
     return Math.max(...cells.filter(x => x.kind === 'value').map(x => x.value));
@@ -306,18 +317,17 @@ function drawCell(chart, cell, box, look) {
     const { t, z } = look;
     const weight = sq ? 700 : 400;
 
+    // On one line, in the size of the notes: a failure's reason in a word or two where the cell is too narrow for it
     if (cell.kind === 'failed' || cell.kind === 'behind') {
-        const words = cell.kind === 'failed' ? `✕ ${cell.text}` : cell.text;
-        const lines = wrap(words, w - 10, z.note);
-        const size = lines.length > 1 ? z.note - 1 : z.note;
-        const lineH = size + 1;
+        const fits = (/** @type {string} */ s) => textW(s, z.note) <= w - 8;
+        const full = cell.kind === 'failed' ? `✕ ${cell.text}` : cell.text;
+        const words = fits(full) || cell.kind !== 'failed' ? full : `✕ ${SHORT_REASON[cell.text] ?? cell.text}`;
 
-        if (lines.length > 2) {
+        if (!fits(words)) {
             throw new Error(`${chart.file}: "${words}" does not fit its cell`);
         }
 
-        return lines.map((line, i) => `<text x="${x0 + 5}" y="${yMid + 4.5 + (i - (lines.length - 1) / 2) * lineH}" `
-            + `font-size="${size}" fill="${t.ink2}">${esc(line)}</text>`).join('');
+        return `<text x="${x0 + 5}" y="${yMid + 4.5}" font-size="${z.note}" fill="${t.ink2}">${esc(words)}</text>`;
     }
 
     const label = chart.format(cell.value);
@@ -331,21 +341,38 @@ function drawCell(chart, cell, box, look) {
         }
 
         return `<rect x="${x0}" y="${yMid - z.cellH / 2}" width="${cw}" height="${z.cellH}" rx="4" fill="${t.ramp[level]}"/>`
-            + `<text x="${x0 + cw / 2}" y="${yMid + 5}" font-size="${z.text}" font-weight="${sq ? 700 : 500}" text-anchor="middle" fill="${t.ink}">${esc(label)}</text>`;
+            + `<text x="${x0 + cw / 2}" y="${yMid + 5}" font-size="${z.text}" font-weight="${sq ? 700 : 500}" text-anchor="middle" fill="${t.rampInk[level]}">${esc(label)}</text>`;
     }
 
-    const scale = (w - 8 - room) / max;
+    const end = w - 8 - room;
+    const scale = end / max;
+    const cut = chart.clip !== undefined && cell.value > chart.clip;
+    const y = yMid - z.barH / 2;
     let len = 0;
     let mark = '';
 
     if (chart.kind === 'stack') {
-        const drawn = stack((cell.parts ?? []).map(p => p * scale), { x: x0, y: yMid - z.barH / 2 }, t, z);
+        // A cut bar: its parts in order, up to the end of the scale
+        let before = 0;
+        const lens = (cell.parts ?? []).map((p) => {
+            const l = cut ? Math.max(0, Math.min(p * scale, end - before)) : p * scale;
+
+            before += l;
+            return l;
+        });
+        const drawn = stack(lens, { x: x0, y }, t, z);
 
         mark = drawn.s;
         len = drawn.len;
     } else {
-        len = Math.max(2, cell.value * scale);
-        mark = bar({ x: x0, y: yMid - z.barH / 2, len, h: z.barH, fill: t.other });
+        len = cut ? end : Math.max(2, cell.value * scale);
+        mark = bar({ x: x0, y, len, h: z.barH, fill: t.other });
+    }
+
+    if (cut) {
+        const h = z.barH + 4;
+
+        mark += `<path d="M${x0 + len - 14},${y + z.barH + 2}l5,-${h}m4,${h}l5,-${h}" stroke="${t.surface}" stroke-width="2.5" fill="none"/>`;
     }
 
     if (x0 + len + 5 + textW(label, z.text) > x0 + w + 2) {

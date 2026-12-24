@@ -234,7 +234,7 @@ Every column of every CSV, in the order of the files. The medians of a steady-ra
 
 ## Rerun
 
-On Linux with Podman, the passes of the pages, then the pages; a pass takes hours. [Benchmarks](../../../../docs/contributing/benchmarks.md#publishing) has the details.
+On Linux with Podman, the passes of the pages, then the pages; a pass takes hours. [The benchmark contributing guide](../../../../docs/contributing/benchmarks.md#publishing) has the details.
 
 ```sh
 podman build -f bench/compare/v2/image.dockerfile -t localhost/sqlane-bench:v3 bench/compare/v2
@@ -245,8 +245,6 @@ node bench/compare/v2/matrix.mjs run --pass full_5 \
     --lanes 10,100,500,1000,10000 --workers 1,4 \
     --rate 0,1,10,100,1000,10000,50000
 node bench/compare/v2/matrix.mjs merge --pass full_5
-node bench/compare/v2/matrix.mjs run --pass idle_1 --lanes 100 --workers 1 --rate 0
-node bench/compare/v2/matrix.mjs merge --pass idle_1
 node bench/compare/v2/matrix.mjs run --pass idle_2 \
     --lanes 10,100,500,1000,10000 --workers 1,4 --rate 0
 node bench/compare/v2/matrix.mjs merge --pass idle_2

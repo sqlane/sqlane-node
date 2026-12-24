@@ -76,18 +76,6 @@
             {
                 "@type": "DataDownload",
                 "encodingFormat": "text/csv",
-                "name": "idle_1/steps.csv",
-                "contentUrl": "bench/compare/v2/results/idle_1/steps.csv"
-            },
-            {
-                "@type": "DataDownload",
-                "encodingFormat": "text/csv",
-                "name": "idle_1/windows.csv",
-                "contentUrl": "bench/compare/v2/results/idle_1/windows.csv"
-            },
-            {
-                "@type": "DataDownload",
-                "encodingFormat": "text/csv",
                 "name": "drain_ceiling/steps.csv",
                 "contentUrl": "bench/compare/v2/results/drain_ceiling/steps.csv"
             },
