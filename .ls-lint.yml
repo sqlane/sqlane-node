@@ -27,3 +27,5 @@ ignore:
   - test/prisma/*/generated
   # Untracked: the built website (scripts/build_site.js), with its kebab-case URLs
   - site
+  # Untracked: the coverage report of the tests (vitest), with its own names
+  - coverage
