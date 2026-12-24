@@ -1,9 +1,8 @@
 # sqlane vs BullMQ, pg-boss, Graphile Worker and other queues: features
 
-sqlane and seven other job queues for Node.js, as a user of their public API sees them. Rows marked 🔬 were verified
-by running the same scenario against each library ([method](../bench/compare/README.md#checks)); the others come from
-each library's documentation and types. Versions are [at the bottom](#versions). For throughput, CPU per job and idle
-cost, see the [benchmark](benchmark.md).
+sqlane and seven other job queues for Node.js, as a user of their public API sees them, from each library's
+documentation and types. Versions are [at the bottom](#versions). For throughput, CPU per job and idle cost, see the
+[benchmark](benchmark.md).
 
 ✅ yes · 🟠 partly, see the note · ❌ no
 
@@ -38,32 +37,30 @@ A summary of the tables below, for sqlane and three other queues. How fast each 
 
 ## Capabilities
 
-| Capability                             | sqlane | BullMQ    | pg-boss | Graphile Worker | Boring Node Queue | River     | Sidequest | Izi Queue |
-| -------------------------------------- | ------ | --------- | ------- | --------------- | ----------------- | --------- | --------- | --------- |
-| 🔬 Enqueue in the caller's transaction | ✅     | ❌        | ✅      | ✅              | ✅                | ✅        | ❌        | ✅        |
-| 🔬 Delayed job                         | ✅     | ✅        | ✅      | ✅              | ✅                | ✅        | ✅        | ✅        |
-| 🔬 Retry after a configured backoff    | ✅     | ✅        | ✅      | 🟠[^4]          | ✅                | ✅        | ✅        | 🟠[^5]    |
-| 🔬 Timeout that aborts the handler     | ✅     | ❌        | ✅      | ❌              | ✅                | ✅        | ✅        | ✅        |
-| 🔬 Job of a killed worker runs again   | ✅     | ✅        | ✅      | ❌[^6]          | ✅                | ✅        | ✅        | ✅        |
-| 🔬 Mutex key across lanes              | ✅     | ❌[^7]    | 🟠[^8]  | 🟠[^9]          | ❌                | ❌[^7]    | ❌        | ❌        |
-| 🔬 Multiple mutex keys per job         | ✅     | ❌        | ❌      | ❌              | ❌                | ❌        | ❌        | ❌        |
-| 🔬 Priority                            | ❌     | ✅        | ✅      | ✅              | ✅                | ✅        | 🟠[^10]   | ✅        |
-| Configurable crash-recovery time       | ✅     | ✅        | ✅      | ❌[^7]          | ✅                | ✅        | ✅        | ✅[^11]   |
-| Unique / deduplicated jobs             | ✅     | ✅        | ✅      | ✅              | ✅                | ✅        | 🟠[^12]   | ✅        |
-| Parent/child workflows                 | ❌     | ✅        | ✅      | ❌              | ❌                | ❌[^7]    | ❌        | ❌        |
-| Rate limiting                          | ✅     | ✅        | 🟠[^13] | 🟠[^14]         | 🟠[^13]           | ❌        | 🟠[^13]   | 🟠[^13]   |
-| Cron                                   | ✅     | ✅        | ✅      | ✅              | ✅                | ✅        | ✅        | ✅        |
-| Dashboard                              | ❌     | ✅[^15]   | ✅[^15] | ❌              | ❌                | ✅[^15]   | ✅        | ❌        |
-| License                                | MIT    | MIT       | MIT     | MIT             | MIT               | MPL-2.0   | LGPL-3.0+ | MIT       |
-| First release                          | 2026   | 2019[^16] | 2016    | 2019            | 2025              | 2026[^16] | 2025[^16] | 2025      |
+| Capability                          | sqlane | BullMQ    | pg-boss | Graphile Worker | Boring Node Queue | River     | Sidequest | Izi Queue |
+| ----------------------------------- | ------ | --------- | ------- | --------------- | ----------------- | --------- | --------- | --------- |
+| Enqueue in the caller's transaction | ✅     | ❌        | ✅      | ✅              | ✅                | ✅        | ❌        | ✅        |
+| Delayed job                         | ✅     | ✅        | ✅      | ✅              | ✅                | ✅        | ✅        | ✅        |
+| Retry after a configured backoff    | ✅     | ✅        | ✅      | 🟠[^4]          | ✅                | ✅        | ✅        | 🟠[^5]    |
+| Timeout that aborts the handler     | ✅     | ❌        | ✅      | ❌              | ✅                | ✅        | ✅        | ✅        |
+| Job of a killed worker runs again   | ✅     | ✅        | ✅      | ❌[^6]          | ✅                | ✅        | ✅        | ✅        |
+| Mutex key across lanes              | ✅     | ❌[^7]    | 🟠[^8]  | 🟠[^9]          | ❌                | ❌[^7]    | ❌        | ❌        |
+| Multiple mutex keys per job         | ✅     | ❌        | ❌      | ❌              | ❌                | ❌        | ❌        | ❌        |
+| Priority                            | ❌     | ✅        | ✅      | ✅              | ✅                | ✅        | 🟠[^10]   | ✅        |
+| Configurable crash-recovery time    | ✅     | ✅        | ✅      | ❌[^7]          | ✅                | ✅        | ✅        | ✅[^11]   |
+| Unique / deduplicated jobs          | ✅     | ✅        | ✅      | ✅              | ✅                | ✅        | 🟠[^12]   | ✅        |
+| Parent/child workflows              | ❌     | ✅        | ✅      | ❌              | ❌                | ❌[^7]    | ❌        | ❌        |
+| Rate limiting                       | ✅     | ✅        | 🟠[^13] | 🟠[^14]         | 🟠[^13]           | ❌        | 🟠[^13]   | 🟠[^13]   |
+| Cron                                | ✅     | ✅        | ✅      | ✅              | ✅                | ✅        | ✅        | ✅        |
+| Dashboard                           | ❌     | ✅[^15]   | ✅[^15] | ❌              | ❌                | ✅[^15]   | ✅        | ❌        |
+| License                             | MIT    | MIT       | MIT     | MIT             | MIT               | MPL-2.0   | LGPL-3.0+ | MIT       |
+| First release                       | 2026   | 2019[^16] | 2016    | 2019            | 2025              | 2026[^16] | 2025[^16] | 2025      |
 
-[^4]: The backoff is fixed at e^min(attempt, 10) seconds, capped near 6 h: a configured 2 s backoff gave 3 s.
+[^4]: The backoff is fixed at e^min(attempt, 10) seconds, capped near 6 h.
 
-[^5]:
-    Its README documents a custom backoff in seconds, but 0.10.0 treats it as milliseconds: a 2 s backoff became 2 ms,
-    and the retry ran after about 1 s.
+[^5]: Its README documents a custom backoff in seconds, but 0.10.0 treats it as milliseconds.
 
-[^6]: Only after 4 hours: the job didn't run again within the check's 70 s.
+[^6]: Only after 4 hours, which is not configurable.
 
 [^7]:
     In the paid edition only: BullMQ Pro (groups), River Pro (concurrency limits by argument, workflows; Go, Ruby and Rust, not yet TypeScript),
@@ -112,26 +109,20 @@ A summary of the tables below, for sqlane and three other queues. How fast each 
 | Sidequest         | — no API takes your connection ([sidequest#149](https://github.com/sidequestjs/sidequest/issues/149)) | —                                                                                                              |
 | Izi Queue         | `queue.insert(name, { args, tx: client })`                                                            | node-postgres, mysql2, better-sqlite3                                                                          |
 
-🔬 An order is inserted and a job enqueued in each of two transactions, and the first one is rolled back. With
-sqlane, pg-boss, Graphile Worker, Boring Node Queue, River and Izi Queue, only the committed order's job ran. With
-BullMQ and Sidequest, the rolled-back order's job ran too.
-
 ## When a worker dies
 
 How long until another worker runs the job of a crashed worker.
 
-| Library           | Option                                                                                      | Default                                                  | 🔬 Shortest the check could set         |
-| ----------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------- |
-| sqlane            | `leaseDuration` (10 s or more), per instance                                                | 4 min lease: due again within 5 min                      | see the note[^17]                       |
-| BullMQ            | `lockDuration`, `stalledInterval`                                                           | 30 s, checked every 30 s                                 | 2 s                                     |
-| pg-boss           | `expireInSeconds`, or `heartbeatSeconds` (10 s or more), per queue or job                   | 15 min                                                   | 2.5 s, `expireInSeconds: 2`             |
-| Graphile Worker   | — not configurable (Graphile Worker Pro only)                                               | 4 h                                                      | not within 70 s                         |
-| Boring Node Queue | `stalledThreshold`, `stalledInterval`                                                       | 30 s, checked every 30 s                                 | 2 s                                     |
-| River             | `rescueAfter`                                                                               | 1 h, for jobs with a timeout; never for jobs without one | 18 s, `rescueAfter: 3 s`                |
-| Sidequest         | `releaseStaleJobsMaxStaleMs`, `releaseStaleJobsIntervalMin`                                 | stale after 10 min, checked every 60 min                 | within a minute (1 min minimum)         |
-| Izi Queue         | `LifelinePlugin` `rescueAfter`; a node is presumed dead after 4 missed `heartbeatInterval`s | 300 s; a node is dead after 60 s at least                | 60 s, `rescueAfter: 10 s` (its minimum) |
-
-[^17]: `leaseDuration: '10s'`: due again at most 15 s after the crash (`leaseDuration + 2.1 × C`, `C` = 2.5 s).
+| Library           | Option                                                                                      | Default                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| sqlane            | `leaseDuration` (10 s or more), per instance                                                | 4 min lease: due again within 5 min                      |
+| BullMQ            | `lockDuration`, `stalledInterval`                                                           | 30 s, checked every 30 s                                 |
+| pg-boss           | `expireInSeconds`, or `heartbeatSeconds` (10 s or more), per queue or job                   | 15 min                                                   |
+| Graphile Worker   | — not configurable (Graphile Worker Pro only)                                               | 4 h                                                      |
+| Boring Node Queue | `stalledThreshold`, `stalledInterval`                                                       | 30 s, checked every 30 s                                 |
+| River             | `rescueAfter`                                                                               | 1 h, for jobs with a timeout; never for jobs without one |
+| Sidequest         | `releaseStaleJobsMaxStaleMs`, `releaseStaleJobsIntervalMin`                                 | stale after 10 min, checked every 60 min                 |
+| Izi Queue         | `LifelinePlugin` `rescueAfter`; a node is presumed dead after 4 missed `heartbeatInterval`s | 300 s; a node is dead after 60 s at least                |
 
 ## Cron
 
@@ -178,7 +169,7 @@ was up, and whether several instances add one job per scheduled time.
 
 ## Rate limits
 
-How each library limits the starts of jobs per period, from its documentation and source; not checked by running it.
+How each library limits the starts of jobs per period, from its documentation and source.
 River has no rate limit; Boring Node Queue, Sidequest and Izi Queue only throttle at enqueue[^13].
 
 | Library         | Scope                                                                   | Per key                                     | Algorithm                                              | Over the limit                                                         | On a 429 from the handler                                                                    |
@@ -192,14 +183,12 @@ River has no rate limit; Boring Node Queue, Sidequest and Izi Queue only throttl
 
 ## Versions
 
-Checked on 8 December 2026 on PostgreSQL 17, on Linux in the container of
-[bench/compare](../bench/compare/README.md#linux-the-published-numbers): sqlane (measured on 8 December 2026), [BullMQ](https://github.com/taskforcesh/bullmq)
-6.7.4, [pg-boss](https://github.com/timgit/pg-boss) 12.38.2, [Graphile Worker](https://github.com/graphile/worker)
-0.18.0, [Boring Node Queue](https://github.com/boringnode/queue) 0.10.0, [River for
+Checked on 8 December 2026: sqlane of that date, [BullMQ](https://github.com/taskforcesh/bullmq) 6.7.4,
+[pg-boss](https://github.com/timgit/pg-boss) 12.38.2, [Graphile Worker](https://github.com/graphile/worker) 0.18.0,
+[Boring Node Queue](https://github.com/boringnode/queue) 0.10.0, [River for
 JavaScript](https://github.com/riverqueue/river) 0.3.2, [Sidequest](https://github.com/sidequestjs/sidequest) 1.17.0
 and [Izi Queue](https://github.com/IagoCavalcante/izi-queue) 0.10.0. River's Go library and the paid editions (BullMQ
-Pro, River Pro, Graphile Worker Pro) are not compared. To rerun the 🔬 checks: `pnpm bench:vs-other-libs --only checks`
-([bench/compare](../bench/compare/README.md)).
+Pro, River Pro, Graphile Worker Pro) are not compared.
 
 If you maintain one of these libraries and a row is wrong or out of date, please
 [open an issue](https://github.com/sqlane/sqlane-node/issues): we fix it.

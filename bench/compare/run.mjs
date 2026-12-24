@@ -1592,8 +1592,8 @@ try {
     await startCounters();
 
     if (countsKernel() === false) {
-        process.stderr.write('warning: the counters count user space only: the published numbers count the kernel '
-            + 'too (on the host: sysctl kernel.perf_event_paranoid=1)\n');
+        process.stderr.write('warning: the counters count user space only, not the kernel '
+            + '(on the host: sysctl kernel.perf_event_paranoid=1)\n');
     }
 
     // The checks have a server; the jobs and the schedules start servers of their own

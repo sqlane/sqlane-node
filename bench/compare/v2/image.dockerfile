@@ -2,7 +2,7 @@
 # the harness. The repository is mounted at /work at run time; nothing of it is copied here. matrix.mjs runs on the
 # host and starts the containers.
 #
-#   podman build -f bench/compare/v2/image.dockerfile -t localhost/sqlane-bench:v2 bench/compare/v2
+#   podman build -f bench/compare/v2/image.dockerfile -t localhost/sqlane-bench:v3 bench/compare/v2
 #
 # Redis's signing key: packages.redis.io/gpg answers 403 since the key changed, so it comes from the Ubuntu keyserver,
 # checked against its fingerprint.

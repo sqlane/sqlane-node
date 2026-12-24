@@ -248,7 +248,7 @@ transaction, so:
   [migrations by version](https://node.sqlane.com/api#sqlaneschemamigrate), with rollback
   and schema checks.
 
-How sqlane compares with BullMQ, pg-boss and 5 more:
+How sqlane compares with BullMQ, pg-boss and other queues:
 [features](https://node.sqlane.com/features-vs-other-libs) ·
 [performance](https://node.sqlane.com/benchmark).
 

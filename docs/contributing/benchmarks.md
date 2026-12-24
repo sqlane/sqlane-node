@@ -48,9 +48,8 @@ a start-up that differs between the versions. `--db`, `--scenario` and `--window
 
 ### Contention
 
-Four more scenarios of `pnpm bench:regression` run only when named with `--scenario`: they are not in the default run
-nor in the published numbers. They measure what concurrency and rate limits cost when jobs wait on them, against the
-same work without limits.
+Four more scenarios of `pnpm bench:regression` run only when named with `--scenario`: they are not in the default
+run. They measure what concurrency and rate limits cost when jobs wait on them, against the same work without limits.
 
 | Scenario                  | Workload                                                                 |
 | ------------------------- | ------------------------------------------------------------------------ |
@@ -137,10 +136,6 @@ node bench/compare/v2/matrix.mjs merge --pass <pass>
 # the pages, their charts and data, and the README's summary
 node bench/compare/v2/pages.mjs
 ```
-
-The regression numbers of sqlane on each backend come from `bench/run_linux.sh regression --ref . --save
-bench/regression/results.json`. It has no Linux numbers yet for `schedule_end` and `schedule_database`: the next run
-adds them.
 
 `kernel.perf_event_paranoid` must be 1 or less on the host, or the counters see user space only: the results say so
 (`kernelCounted`), and the runs warn.
