@@ -102,10 +102,40 @@ html:not(.dark) .vp-code span {
     padding: 6px 0;
 }
 
-/* The charts of the performance page: the one of the site's theme (config.js, themePictures) */
+/* The charts of the benchmark pages (bench/compare/v2/pages.mjs): the image of the site's theme */
 .dark .sqlane-chart .light-only,
 html:not(.dark) .sqlane-chart .dark-only {
     display: none;
+}
+
+/* The table of a chart's numbers, in small text */
+.vp-doc .sqlane-chart-table p {
+    margin: 0 0 4px;
+    color: var(--vp-c-text-2);
+}
+
+.vp-doc .sqlane-chart-table table {
+    margin: 0;
+}
+
+.vp-doc .sqlane-chart-table th,
+.vp-doc .sqlane-chart-table td {
+    padding: 4px 6px;
+    font-size: 13px;
+    line-height: 18px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* The library's name on one line */
+.vp-doc .sqlane-chart-table td:first-child {
+    white-space: nowrap;
+}
+
+/* The benchmark pages' <details>: a chart's numbers, or the charts of 1 worker process */
+.vp-doc details:not(.custom-block) > summary {
+    margin: 8px 0;
+    font-weight: 600;
+    cursor: pointer;
 }
 
 /* Footnotes (markdown-it-footnote), as on GitHub: a small number that is a link, and the notes in smaller text */
@@ -332,5 +362,18 @@ html:not(.dark) .sqlane-chart .dark-only {
 
     .VPHome .vp-doc .sqlane-feature-code div[class*='language-'] {
         margin: 0;
+    }
+}
+
+/* The idle cost table of the benchmark page: on phones only the queue, the total CPU and the network (the chart above
+   it splits the CPU) */
+.vp-doc .sqlane-idle-table {
+    margin-top: 16px;
+}
+
+@media (max-width: 640px) {
+    .vp-doc .sqlane-idle-table th:nth-child(n+2):nth-child(-n+4),
+    .vp-doc .sqlane-idle-table td:nth-child(n+2):nth-child(-n+4) {
+        display: none;
     }
 }
