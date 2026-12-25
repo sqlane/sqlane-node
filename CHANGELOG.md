@@ -1,5 +1,13 @@
 # @sqlane/core
 
+## 12.3.2
+
+### Patch Changes
+
+- [#226](https://github.com/sqlane/sqlane-node/pull/226) [`635d090`](https://github.com/sqlane/sqlane-node/commit/635d090b939191faf91e4ade74b24a0247a5a3a1) - The README links a new benchmark of 8 Node.js job queue setups from 10 to 10,000 lanes: a short page,
+  [node.sqlane.com/benchmark](https://node.sqlane.com/benchmark), and a full report. The old performance page sends there.
+  The code does not change.
+
 ## 12.3.1
 
 ### Patch Changes
