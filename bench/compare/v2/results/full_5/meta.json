@@ -1,0 +1,443 @@
+{
+    "pass": "full-5",
+    "created": "2026-12-19T08:47:47.036Z",
+    "sqlane": {
+        "commit": "e7bfc65bbd8e3c158c4a403998b585451e8130fb",
+        "srcSha256": "49d1b257d2a52e00e7e8fc6febeba0e1f7f0fb52b15f85fd0fc133b707193c47"
+    },
+    "harness": {
+        "sha256": "a47b0bae7581c734fc94696dc5591e6c7829130e68ecaa9e5915df9b627cd86d"
+    },
+    "versions": {
+        "sqlane": "12.3.0",
+        "bullmq-redis": "6.7.4",
+        "bullmq-pg": "6.7.4",
+        "pg-boss": "12.38.2",
+        "graphile-worker": "0.18.0",
+        "river": "0.3.2",
+        "sidequest": "1.17.0",
+        "boring-node-queue": "0.10.0"
+    },
+    "image": {
+        "id": "f70f322f37405572114c898dc467559537d6b5a4db1548cd744073688ba566fd",
+        "name": "localhost/sqlane-bench:v3",
+        "node": "v26.13.0",
+        "postgres": "postgres (PostgreSQL) 18.7 (Debian 18.7-1.pgdg13+5)",
+        "redis": "Redis server v=8.12.2 sha=00000000:1 malloc=jemalloc-5.3.0 bits=64 build=66950827263a2302"
+    },
+    "libs": {
+        "sqlane": {
+            "name": "sqlane",
+            "repo": "https://github.com/sqlane/sqlane-node",
+            "backend": "postgres",
+            "transactional": true,
+            "enqueue": "bulk in transaction: one multi-lane call",
+            "laneLimit": true,
+            "processCap": true,
+            "mapping": "a lane per job name with `localConcurrencyLimits` of 4; `localMaxConcurrency: 200` per process",
+            "retention": "completed jobs kept 1 hour (`retention.completed`)",
+            "settings": [
+                {
+                    "setting": "`localMaxConcurrency: 200`",
+                    "default": "10",
+                    "why": "the process cap of every library that has one: a process runs no more jobs at once than its database pool can serve"
+                },
+                {
+                    "setting": "`notify: true` on the pg adapter: NOTIFY wakes the other processes",
+                    "default": "off: a poll"
+                },
+                {
+                    "setting": "a pg `Pool` of 3 per process (the queue's own pool), no idle timeout",
+                    "default": "the application passes its pool",
+                    "why": "docs recommend 2 or 3: docs/quick_start.md, docs/learn/lanes_enqueue_and_runners.md#two-pools"
+                }
+            ]
+        },
+        "bullmq-redis": {
+            "name": "BullMQ on Redis",
+            "repo": "https://github.com/taskforcesh/bullmq",
+            "backend": "redis",
+            "transactional": false,
+            "enqueue": "bulk after commit",
+            "laneLimit": true,
+            "processCap": false,
+            "mapping": "a queue and a worker per job name, `concurrency: 4` each (group concurrency is BullMQ Pro); no process-wide limit: lanes × 4",
+            "retention": "completed jobs kept (`removeOnComplete` default)",
+            "settings": [
+                {
+                    "setting": "`maxRetriesPerRequest: null` on ioredis",
+                    "default": "20",
+                    "why": "required by a Worker"
+                }
+            ]
+        },
+        "bullmq-pg": {
+            "name": "BullMQ on PostgreSQL",
+            "repo": "https://github.com/taskforcesh/bullmq",
+            "backend": "postgres",
+            "transactional": false,
+            "enqueue": "bulk after commit",
+            "laneLimit": true,
+            "processCap": false,
+            "mapping": "a queue and a worker per job name, `concurrency: 4` each (no process-wide limit: lanes × 4); one pg `Pool` per process (lanes + 10) shared by its queues and workers, each worker holding one connection of it for its LISTEN",
+            "retention": "completed jobs kept (`removeOnComplete` default)",
+            "settings": [
+                {
+                    "setting": "one pg `Pool` per process passed as `connection` to every queue and worker, `max: lanes + 10`, `options: '-c search_path=bullmq'`, no idle timeout; each worker checks out and holds one of its connections for its LISTEN",
+                    "default": "a node-postgres `Pool` of `max: 10` per queue and worker, plus a LISTEN client per worker (bullmq/dist/esm/postgres/postgres-connection.js)",
+                    "why": "a shared pool is the documented setup (docs.bullmq.io/guide/postgresql); a pool passed in must set the schema's search_path itself"
+                }
+            ]
+        },
+        "pg-boss": {
+            "name": "pg-boss",
+            "repo": "https://github.com/timgit/pg-boss",
+            "backend": "postgres",
+            "transactional": true,
+            "enqueue": "bulk in transaction",
+            "laneLimit": true,
+            "processCap": true,
+            "mapping": "one queue, a group per job name: `localGroupConcurrency: 4`; `localConcurrency: 8` fetch loops × `batchSize` min(lanes × 4, 200) / 8: at most 200 jobs per process",
+            "retention": "completed jobs kept 7 days, then deleted (`deleteAfterSeconds` default)",
+            "settings": [
+                {
+                    "setting": "`useListenNotify: true`, `notify: true` on the queue",
+                    "default": "off: a poll every 2 s",
+                    "why": "tuned per pg-boss's docs, for latency"
+                },
+                {
+                    "setting": "`batchSize` min(lanes × 4, 200) / 8 (at most 25), `burstWhenBatchFull: true`",
+                    "default": "1, off",
+                    "why": "tuned per pg-boss's docs, for throughput, to the process cap of every library that has one, 200 = 8 × 25: a process runs no more jobs at once than its database pool can serve"
+                },
+                {
+                    "setting": "`localConcurrency: 8`",
+                    "default": "1",
+                    "why": "tuned per pg-boss's docs, for throughput"
+                },
+                {
+                    "setting": "its pg pool at the default `max: 10`, no idle timeout",
+                    "default": "default: `max: 10` (pg-boss/dist/db.js)"
+                }
+            ]
+        },
+        "graphile-worker": {
+            "name": "Graphile Worker",
+            "repo": "https://github.com/graphile/worker",
+            "backend": "postgres",
+            "transactional": true,
+            "enqueue": "bulk in transaction",
+            "laneLimit": true,
+            "processCap": false,
+            "mapping": "a runner per job name with only its task, `concurrency: 4` each; one pg `Pool` per process (lanes × 6 up to 10 lanes, lanes + 10 above) shared by its runners, each holding one connection of it for its LISTEN; no process-wide limit: lanes × 4",
+            "retention": "completed jobs are deleted",
+            "settings": [
+                {
+                    "setting": "one pg `Pool` per worker process passed as `pgPool` to every runner, `max: lanes × (concurrency + 2)` = lanes × 6 up to 10 lanes (within 1000 / workers), lanes + 10 above; no idle timeout; each runner holds one of its connections for its LISTEN",
+                    "default": "a pool of `maxPoolSize: 10` per runner (graphile-worker/dist/config.js); it warns below `concurrency`; the docs advise \"10 or concurrentJobs + 2, whichever is larger\" per instance",
+                    "why": "a shared `pgPool` is documented; the runners of a process need not each open their own. Both sizes were measured and each shape takes the better: at 10 lanes the docs' `concurrentJobs + 2` per runner, so the pool does not bound the runners; from 100 lanes lanes + 10, as the docs' pool (about 1000 connections) saturated PostgreSQL there: in full-5 its 100 × 4 and 500 × 1 enqueued under 95% from 100 jobs/s and 100 × 1 from 1000, rates that lanes + 10 kept"
+                }
+            ]
+        },
+        "river": {
+            "name": "River",
+            "repo": "https://github.com/riverqueue/river",
+            "backend": "postgres",
+            "transactional": true,
+            "enqueue": "bulk in transaction",
+            "laneLimit": true,
+            "processCap": false,
+            "mapping": "a queue per job name, `maxWorkers: 4` each, one client per process; no process-wide limit: lanes × 4",
+            "retention": "completed jobs kept 24 hours (`completedJobRetentionPeriod` default)",
+            "settings": [
+                {
+                    "setting": "`fetchCooldown` at its default",
+                    "default": "100 ms: at most one fetch per queue every 100 ms, so at most `maxWorkers` (4) jobs per lane per worker every 100 ms",
+                    "why": "the library's default; a shorter cooldown would favour River"
+                },
+                {
+                    "setting": "a pg `Pool` at node-postgres's default `max: 10`, no idle timeout",
+                    "default": "default: the README passes `new Pool({ connectionString })`"
+                }
+            ]
+        },
+        "sidequest": {
+            "name": "Sidequest",
+            "repo": "https://github.com/sidequestjs/sidequest",
+            "backend": "postgres",
+            "transactional": false,
+            "enqueue": "single after commit",
+            "laneLimit": true,
+            "processCap": true,
+            "mapping": "a queue per job name, `concurrency: 4` each; `maxConcurrentJobs: 200` per process",
+            "retention": "completed jobs kept 30 days (`cleanupFinishedJobsOlderThan` default)",
+            "settings": [
+                {
+                    "setting": "`maxConcurrentJobs: 200`",
+                    "default": "10",
+                    "why": "the process cap of every library that has one: a process runs no more jobs at once than its database pool can serve"
+                },
+                {
+                    "setting": "its Knex pool at the default size (2 to 10), no idle timeout",
+                    "default": "default: Knex `{ min: 2, max: 10 }` (knex/lib/client.js), idle 30 s"
+                }
+            ]
+        },
+        "boring-node-queue": {
+            "name": "Boring Node Queue",
+            "repo": "https://github.com/boringnode/queue",
+            "backend": "postgres",
+            "transactional": true,
+            "enqueue": "bulk in transaction",
+            "laneLimit": false,
+            "processCap": true,
+            "mapping": "one job class, one worker per process with a global `concurrency` of min(lanes × 4, 200): no limit per job name",
+            "retention": "completed jobs are deleted",
+            "settings": [
+                {
+                    "setting": "`notifications: true` on its Knex adapter: LISTEN/NOTIFY wakes the workers",
+                    "default": "off: a poll every 2 s when idle"
+                },
+                {
+                    "setting": "a Knex pool at its default size (2 to 10) per worker, no idle timeout; of 64 in a producer, where it holds the business transactions",
+                    "default": "default: Knex `{ min: 2, max: 10 }` (knex/lib/client.js)",
+                    "why": "producer: the harness's business pool of 64, as the other libraries' producers"
+                }
+            ]
+        }
+    },
+    "host": {
+        "cpu": "AMD Ryzen 5 3600 6-Core Processor",
+        "logicalCpus": 12,
+        "memoryBytes": 67333480448,
+        "kernel": "7.3.6-17-omarchy",
+        "engine": "podman version 6.2.1",
+        "node": "v26.13.1",
+        "perfEventParanoid": "1",
+        "governor": "performance"
+    },
+    "settings": {
+        "windowMs": 5000,
+        "stepMs": 60000,
+        "warmupMs": 15000,
+        "drainMs": 60000,
+        "setupMs": 300000,
+        "backlogCap": 1000000,
+        "perLane": 4,
+        "processCap": 200,
+        "endBacklogS": 5,
+        "saturatedP50Ms": 1000,
+        "saturatedGrowthS": 1
+    },
+    "notes": [
+        "Each library's pool is the size its docs recommend, else its default (meta.libs.*.settings): sqlane 3 (docs), pg-boss, River, Sidequest and Boring Node Queue's workers 10 (defaults); BullMQ on PostgreSQL and Graphile Worker one pool per process shared by its queues and workers or runners, as both document, of lanes + 10, but Graphile Worker's lanes × 6 up to 10 lanes (each worker or runner holds one of its connections for its LISTEN). Pools never close idle connections (the counters of a closed backend are lost). A stage whose estimated connections exceed PostgreSQL's max_connections fails without running.",
+        "PostgreSQL has 4 GB, as every container (shared_buffers 1 GB): a step in which the kernel kills one of its processes for that limit fails as `postgres out of memory (N connections)`, N the most client connections seen, and skips the higher rates.",
+        "The producer model: open loop, batched. Every 10 ms each producer process takes the jobs that became due and commits them as one business transaction: a multi-row INSERT into orders and the library's bulk enqueue in it (meta.libs.*.enqueue: \"bulk in transaction\"); a library whose enqueue cannot join the transaction enqueues after the COMMIT, in bulk (\"bulk after commit\", BullMQ's addBulk per lane queue) or one call per job, all at once (\"single after commit\", Sidequest: no bulk API). A job's latency counts from its own due time, not the tick's.",
+        "Each producer process holds its business transactions on a pool of 64 (Boring Node Queue: its Knex pool of 64) and keeps at most 512 jobs in open transactions (later jobs wait); one producer up to 1000 jobs/s, four above.",
+        "A step is overloaded when it is not drained 60 s after its end, or when its backlog at its end (t = 60 s) exceeds 5 s of its target rate (stage.mjs stepStatus(); merge recomputes the statuses with it). It records `undrained`, the jobs no worker ran 60 s after its end (or at the halt), and a null `lost`: `lost` counts only the committed jobs no worker ran after a full drain. Overloaded and failed steps skip the higher rates.",
+        "A step that keeps its rate by that rule is saturated, not ok, when the median p50 latency of its windows after the warm-up exceeds 1000 ms, their median p99 exceeds 2000 ms, or when its backlog grows over them (the last window's over the first's by more than 1 s of the target rate). A saturated step does not skip the higher rates.",
+        "A step whose producers committed under 95% of its target is enqueue-bound (formerly producer-bound) and does not skip the higher rates. Its note says what bounds the enqueue, by the median CPU over the windows after the warm-up (the first that applies): \"database saturated\" when PostgreSQL's container exceeds 60% of its 4 CPUs (its backends contend on locks and WAL well before every CPU is busy); \"Redis saturated\" when Redis's exceeds 85% of one CPU (it shares PostgreSQL's CPUs, but runs its commands on one thread); \"producer saturated\" when the producers' containers exceed 85% of their 2 CPUs; else \"neither saturated\" (the library's enqueue path waits on something else: locks, round trips, its pool).",
+        "host_other_cpu_ms is the host's busy CPU time outside the stage's containers' cgroups: mostly the stage's own kernel work there (the bridge, netem and rootless network softirqs, PostgreSQL's writeback), which grows with the containers' CPU and network bytes, plus the host runner (matrix.mjs and the engine CLI calls it spawns, pinned to the counters' CPUs 5,11) and any foreign work.",
+        "The handler waits 1 ms; it does no CPU work, so a worker's CPU is the library's own. The payload is 1 kB of JSON.",
+        "The first step of each stage runs at 0 jobs/s: 60 s with the producers sending nothing, for the libraries' idle CPU, instructions, network and memory; its latency columns are empty, its status ok unless a process fails, and it never skips the higher rates.",
+        "ANALYZE runs 10 s into each step's warm-up (every step but the 0 jobs/s one), which the medians exclude (the first 15 s): each step's plans use statistics of its own load. Best-effort: the step's analyzedAtMs (ms after its start) is null when it failed.",
+        "A worker process runs at most 200 jobs at once (lanes × 4 below that) in every library with a process-wide limit: sqlane `localMaxConcurrency`, pg-boss `localConcurrency` × `batchSize`, Sidequest `maxConcurrentJobs`, Boring Node Queue `concurrency` (its only limit: none per lane). In a real app a process runs no more jobs at once than its database pool can serve. BullMQ, River and Graphile Worker have no process-wide limit: lanes × 4 (meta.libs.*.processCap).",
+        "Graphile Worker's shared pool is, per shape, the better of the two sizes measured: its docs' \"10 or concurrentJobs + 2, whichever is larger\" per runner (lanes × 6) at 10 lanes, where it left fewer jobs undrained at 10000 jobs/s; lanes + 10 from 100 lanes, where the docs' pool (about 1000 connections over the worker processes) saturated PostgreSQL's CPUs and turned enqueue-bound at rates that lanes + 10 kept (100 × 4 and 500 × 1 from 100 jobs/s, 100 × 1 from 1000). Those steps of the docs' pool are kept aside (results/full-5-graphile-docs-pool-trial on the bench host, meta.runs)."
+    ],
+    "runs": [
+        {
+            "at": "2026-12-19T08:47:47.057Z",
+            "args": [
+                "run",
+                "--pass",
+                "full-5",
+                "--lanes",
+                "10,100,500,1000,10000",
+                "--workers",
+                "1,4",
+                "--rate",
+                "0,1,10,100,1000,10000,50000",
+                "--image",
+                "localhost/sqlane-bench:v3"
+            ]
+        },
+        {
+            "at": "2026-12-19T16:42:04.259Z",
+            "args": [
+                "run",
+                "--pass",
+                "full-5",
+                "--image",
+                "localhost/sqlane-bench:v3",
+                "--redo",
+                "--force",
+                "--lib",
+                "bullmq-pg",
+                "--lanes",
+                "100",
+                "--workers",
+                "1,4"
+            ],
+            "reason": "re-measured with the harness of commit 9d03255 (its sha256 in forced.harness): a step in which PostgreSQL runs out of its 4 GB fails as `postgres out of memory (N connections)`, not as a worker error",
+            "forced": {
+                "harness": {
+                    "sha256": "2a6b96aa0acc319756fce516734662c3e702c0f85fd422710813358629a3a7a2"
+                }
+            }
+        },
+        {
+            "at": "2026-12-19T16:48:17.327Z",
+            "args": [
+                "run",
+                "--pass",
+                "full-5",
+                "--image",
+                "localhost/sqlane-bench:v3",
+                "--redo",
+                "--force",
+                "--lib",
+                "bullmq-pg",
+                "--lanes",
+                "500",
+                "--workers",
+                "1"
+            ],
+            "reason": "re-measured with the harness of commit 9d03255 (its sha256 in forced.harness): a step in which PostgreSQL runs out of its 4 GB fails as `postgres out of memory (N connections)`, not as a worker error",
+            "forced": {
+                "harness": {
+                    "sha256": "2a6b96aa0acc319756fce516734662c3e702c0f85fd422710813358629a3a7a2"
+                }
+            }
+        },
+        {
+            "at": "2026-12-19T16:48:34.983Z",
+            "args": [
+                "run",
+                "--pass",
+                "full-5",
+                "--image",
+                "localhost/sqlane-bench:v3",
+                "--redo",
+                "--force",
+                "--lib",
+                "graphile-worker",
+                "--lanes",
+                "100",
+                "--workers",
+                "4"
+            ],
+            "reason": "re-measured with the harness of commit 9d03255 (its sha256 in forced.harness): a step in which PostgreSQL runs out of its 4 GB fails as `postgres out of memory (N connections)`, not as a worker error",
+            "forced": {
+                "harness": {
+                    "sha256": "2a6b96aa0acc319756fce516734662c3e702c0f85fd422710813358629a3a7a2"
+                }
+            }
+        },
+        {
+            "at": "2026-12-19T16:48:45.160Z",
+            "args": [
+                "run",
+                "--pass",
+                "full-5",
+                "--image",
+                "localhost/sqlane-bench:v3",
+                "--redo",
+                "--force",
+                "--lib",
+                "graphile-worker",
+                "--lanes",
+                "500",
+                "--workers",
+                "1"
+            ],
+            "reason": "re-measured with the harness of commit 9d03255 (its sha256 in forced.harness): a step in which PostgreSQL runs out of its 4 GB fails as `postgres out of memory (N connections)`, not as a worker error",
+            "forced": {
+                "harness": {
+                    "sha256": "2a6b96aa0acc319756fce516734662c3e702c0f85fd422710813358629a3a7a2"
+                }
+            }
+        },
+        {
+            "at": "2026-12-19T20:13:38.941Z",
+            "args": [
+                "run",
+                "--pass",
+                "full-5",
+                "--lib",
+                "bullmq-pg,graphile-worker,river",
+                "--redo",
+                "--force",
+                "--image",
+                "localhost/sqlane-bench:v3",
+                "--reason",
+                "fairness review: BullMQ on PostgreSQL and Graphile Worker share one pg Pool per process (lanes + 10), as both document, instead of a pool of 10 per queue, worker or runner; River at its default fetchCooldown (100 ms) instead of 1 ms. From this run the runner is pinned to the counters CPUs (5,11); the other libraries steps ran unpinned."
+            ],
+            "reason": "fairness review: BullMQ on PostgreSQL and Graphile Worker share one pg Pool per process (lanes + 10), as both document, instead of a pool of 10 per queue, worker or runner; River at its default fetchCooldown (100 ms) instead of 1 ms. From this run the runner is pinned to the counters CPUs (5,11); the other libraries steps ran unpinned.",
+            "forced": {
+                "harness": {
+                    "sha256": "bbf718b150331ac639158edb1ebca1e1dc4550531f86bdedb9c371b0d1993279"
+                }
+            }
+        },
+        {
+            "at": "2026-12-20T15:37:39.714Z",
+            "args": [
+                "run",
+                "--pass",
+                "full-5",
+                "--lib",
+                "graphile-worker,bullmq-pg",
+                "--redo",
+                "--force",
+                "--image",
+                "localhost/sqlane-bench:v3",
+                "--lanes",
+                "10,100",
+                "--reason",
+                "pool sizing: Graphile Worker and BullMQ on PostgreSQL size the shared pg Pool of a worker process by their docs, lanes x (concurrency + 2) (Graphile maxPoolSize advice) and lanes x (concurrency + 1) (BullMQ: concurrency plus its LISTEN), within 1000 connections over the worker processes but at least lanes + 10; re-measures the stages whose pool changed (10 and 100 lanes, 500 x 1)."
+            ],
+            "reason": "pool sizing: Graphile Worker and BullMQ on PostgreSQL size the shared pg Pool of a worker process by their docs, lanes x (concurrency + 2) (Graphile maxPoolSize advice) and lanes x (concurrency + 1) (BullMQ: concurrency plus its LISTEN), within 1000 connections over the worker processes but at least lanes + 10; re-measures the stages whose pool changed (10 and 100 lanes, 500 x 1).",
+            "forced": {
+                "harness": {
+                    "sha256": "cd36859b89bc205ee04fcfb42fa4edcce28b575b3c46d27df44ec6bd2e35e45b"
+                }
+            }
+        },
+        {
+            "at": "2026-12-20T16:37:39.507Z",
+            "args": [
+                "run",
+                "--pass",
+                "full-5",
+                "--lib",
+                "graphile-worker,bullmq-pg",
+                "--redo",
+                "--force",
+                "--image",
+                "localhost/sqlane-bench:v3",
+                "--lanes",
+                "500",
+                "--workers",
+                "1",
+                "--reason",
+                "pool sizing: Graphile Worker and BullMQ on PostgreSQL size the shared pg Pool of a worker process by their docs, lanes x (concurrency + 2) (Graphile maxPoolSize advice) and lanes x (concurrency + 1) (BullMQ: concurrency plus its LISTEN), within 1000 connections over the worker processes but at least lanes + 10; re-measures the stages whose pool changed (10 and 100 lanes, 500 x 1)."
+            ],
+            "reason": "pool sizing: Graphile Worker and BullMQ on PostgreSQL size the shared pg Pool of a worker process by their docs, lanes x (concurrency + 2) (Graphile maxPoolSize advice) and lanes x (concurrency + 1) (BullMQ: concurrency plus its LISTEN), within 1000 connections over the worker processes but at least lanes + 10; re-measures the stages whose pool changed (10 and 100 lanes, 500 x 1).",
+            "forced": {
+                "harness": {
+                    "sha256": "cd36859b89bc205ee04fcfb42fa4edcce28b575b3c46d27df44ec6bd2e35e45b"
+                }
+            }
+        },
+        {
+            "at": "2026-12-20T17:45:00.000Z",
+            "args": [],
+            "reason": "BullMQ on PostgreSQL keeps its shared pool of lanes + 10: the pool-sizing run's larger pool (lanes x 5 per worker process) ran PostgreSQL out of memory (100 lanes x 1 at 10000 jobs/s, 1010 connections; 500 x 1 at 100 jobs/s, 1501) and enqueued no more at 10 lanes, so its steps of that run were set aside (results/full-5-bullmq-pg-pool-trial) and those of the previous run restored, with its description."
+        },
+        {
+            "at": "2026-12-20T16:59:36.782Z",
+            "args": [],
+            "reason": "Graphile Worker's shared pool is, per shape, the better of the two sizes measured: its docs' lanes x 6 at 10 lanes, lanes + 10 from 100 lanes. Its 10 x 1 and 10 x 4 stages are the pool-sizing run's (docs pool, 2026-12-20); its 100 x 1, 100 x 4 and 500 x 1 stages are the fairness-review run's (lanes + 10, 2026-12-19), restored, as the docs pool (about 1000 connections) saturated PostgreSQL there and turned enqueue-bound at rates lanes + 10 kept; the pool-sizing run's steps of those three stages are set aside (results/full-5-graphile-docs-pool-trial). Its 500 x 4, 1000 and 10000 lanes stages are unchanged (lanes + 10 in both). Description and notes updated to that rule."
+        }
+    ]
+}

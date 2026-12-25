@@ -1,8 +1,9 @@
 # Queue comparison
 
-The harness behind [docs/features_vs_other_libs.md](../../docs/features_vs_other_libs.md) (features) and
-[docs/performance_vs_other_libs.md](../../docs/performance_vs_other_libs.md) (performance). It runs the libraries; the
-documents report what they did.
+Feature checks and performance workloads that run sqlane and other queues side by side, for local development: no
+document publishes their results. The published comparison is the benchmark,
+[docs/benchmark.md](../../docs/benchmark.md) and its [full report](../../docs/benchmark_full.md), from
+[v2](v2/matrix.mjs) and `node bench/compare/v2/pages.mjs`.
 
 ```sh
 pnpm bench:vs-other-libs                                # checks, performance of jobs, and throughput
@@ -27,13 +28,11 @@ in a temporary directory, and stops them at the end. It writes `results.json` he
 (`machines`: also the loopback's delay, `latency`, whether the counters count the kernel, `kernelCounted`, the
 part's `seconds`, and the runs: `repeats` and `timingRepeats` for the jobs, `repeats` for the schedules and the
 throughput, with its `backlog`, `windowSeconds` and `concurrency`), and prints
-Markdown tables. `pnpm bench:generate-docs` ([generate_docs.mjs](../generate_docs.mjs)) then
-draws the documents' charts from it into `docs/images` and rewrites the generated blocks of the documents (between
-`<!-- generated:NAME -->` markers); the prose around them is written by hand.
+Markdown tables.
 
-### Linux: the published numbers
+### Linux
 
-The documents' numbers come from Linux, in the container of `linux.dockerfile`: Node.js, pnpm, PostgreSQL and Redis at
+On Linux, the comparison runs in the container of `linux.dockerfile`: Node.js, pnpm, PostgreSQL and Redis at
 pinned versions (MySQL and MariaDB too, which the comparison doesn't use), every download checked against its SHA-256.
 `bench/run_linux.sh vs-other-libs` runs the whole comparison there (`bench/run_linux.sh regression …`: the A/B regression run of
 `bench/regression/ab.mjs` in the same container, without the delay):
@@ -63,8 +62,7 @@ On a Ryzen 5 3600 (6 cores, 12 threads), the whole run took 19 minutes on 26 Nov
 
 Node.js 24 or later and the servers from Homebrew: `postgresql@17` and `redis` (`--pg-bin`, `--redis-bin` for
 others). The counters come from `bench/lib/proc_usage.py` (`proc_pid_rusage`). No netem: `latency` is null, and the
-latencies are those of a bare loopback. Good for comparing two versions of sqlane on one machine; the documents don't
-use these numbers.
+latencies are those of a bare loopback. Good for comparing two versions of sqlane on one machine.
 
 The libraries are installed apart from sqlane, from this directory's `package.json` and lockfile: the script installs
 them. sqlane runs from this checkout. The root type check skips this directory, which has its own dependencies:
@@ -100,7 +98,7 @@ hand. Record the output of each check with the change.
 | `check_child.mjs`    | The worker that the stall check kills.                                                                                                               |
 | `perf.mjs`           | One process of a performance workload: setup, worker or producer. With schedules, one of several workers. With a backlog, the throughput.            |
 | `run.mjs`            | Starts the servers, runs the checks and the workloads, reads the counters, prints the tables.                                                        |
-| `../run_linux.sh`    | The published run (`vs-other-libs`): the whole comparison in the container of `linux.dockerfile`, with 0.5 ms each way on its loopback.              |
+| `../run_linux.sh`    | The Linux run (`vs-other-libs`): the whole comparison in the container of `linux.dockerfile`, with 0.5 ms each way on its loopback.                  |
 
 ## Checks
 
@@ -179,8 +177,8 @@ Oxen Queue: not compared (it pins mysql2 3.16.3, which has a known high-severity
 - **Enqueue time.** `enqueueP50Ms`, `enqueueP99Ms`: the producer times each enqueue call (`performance.now()`) after
   its warm-up: inside the business transaction for a transactional library, the time that it adds to the caller's
   transaction; after the `COMMIT`, on the library's own connection, for the others. With a 1 ms round trip, about
-  the enqueue's round trips. The documents take phase B's rows (one library at a time): the time depends on the load
-  of the machine.
+  the enqueue's round trips. Read phase B's rows (one library at a time): the time depends on the load of the
+  machine.
 
 ### Throughput
 
@@ -238,11 +236,10 @@ its library keeps a slot to one job.
 
 ## Limits
 
-What the documents leave out: how far the numbers can be trusted.
+How far the numbers can be trusted.
 
 - **One machine, a few runs.** 60 s windows for the instructions, a multiple of the 30 s period of sqlane's stall
-  recovery, and 3 runs of each: the documents give the medians and the largest difference between the runs of a
-  library, from `samples`. The latencies and the schedules come from one run (differences of about 10% are noise). The setups don't have the same capacity: pg-boss has its slots per queue, the others 8 in all.
+  recovery, and 3 runs of each: a row has the medians, and `samples` the runs. The latencies and the schedules come from one run (differences of about 10% are noise). The setups don't have the same capacity: pg-boss has its slots per queue, the others 8 in all.
 - **The two phases agree.** On the PC run of 18 November 2026 (`--parallel 8`, 3 runs of each phase), the medians of
   phase B's instructions per job were within 4% of phase A's at steady load on all 9 tracks, and the outliers showed
   up in both: running the tracks together does not change the instructions.
@@ -260,8 +257,7 @@ What the documents leave out: how far the numbers can be trusted.
   library more per claim) and on the slots: one size and 8 slots for every library. 50,000 jobs last 20 s at 2,500
   jobs/s: a faster track empties the backlog sooner, and its row says so (`drained`). The handlers do nothing, so the rate
   is the queue's own ceiling, not an application's, and no producer runs during the window.
-- **Schedule lags aren't in the documents.** They depend on how many runs fire in the same second on the machine;
-  `results.json` keeps them.
+- **Schedule lags.** They depend on how many runs fire in the same second on the machine.
 - **The slot of a scheduled job.** sqlane and River give the handler the slot (`scheduledAt`), Graphile Worker the
   payload's `_cron.ts`, BullMQ `prevMillis`, Izi Queue `meta.cronMinute`. Sidequest's slot is the minute of the job's
   insert, Boring Node Queue's the minute a worker took it: right while the lag stays under a minute.

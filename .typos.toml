@@ -8,3 +8,5 @@ extend-ignore-re = ["\\b[0-9a-f]{7,40}\\b"]
 [default.extend-words]
 # setpriv --inh-caps (bench/run_linux.sh)
 inh = "inh"
+# The fingerprint record of gpg --with-colons (bench/compare/v2/image.dockerfile)
+fpr = "fpr"

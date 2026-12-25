@@ -45,23 +45,23 @@ hk install --global --mise   # Git hooks, also for GUI Git clients: lint, format
 
 ## Commands
 
-| Command                    | Does                                                                                                                    |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `pnpm test`                | Run the tests (Vitest)                                                                                                  |
-| `pnpm lint`                | Lint, including formatting (oxlint, @stylistic)                                                                         |
-| `pnpm lint:fix`            | Fix lint and formatting                                                                                                 |
-| `pnpm format`              | Format the other files: JSON, YAML, Markdown, TOML (oxfmt)                                                              |
-| `pnpm lint:package`        | Check the package that npm would publish (publint)                                                                      |
-| `pnpm typecheck`           | Type-check the JSDoc (`tsc`, no emit)                                                                                   |
-| `pnpm build:types`         | Generate `types/` from the JSDoc of `src/`, and from `src/sqlane.ts`                                                    |
-| `pnpm check`               | Run all hook checks on all files (`hk check --all`)                                                                     |
-| `pnpm docs:dev`            | Serve the website of this checkout's docs, with live reload                                                             |
-| `pnpm docs:logo <font>`    | Regenerate the logo, favicon and og.png from a font file: Manrope Bold (`docs/scripts/generate_logo.js`)                |
-| `pnpm site:build`          | Build the website of every major in `docs/versions.json` from its tag into `site/`, and check its links                 |
-| `pnpm bench:statements`    | Check the statements of the hot paths on each database ([benchmarks](docs/contributing/benchmarks.md))                  |
-| `pnpm bench:regression`    | Compare the CPU cost and statements of the working tree with `main`                                                     |
-| `pnpm bench:vs-other-libs` | Compare with other queues: [features](docs/features_vs_other_libs.md), [performance](docs/performance_vs_other_libs.md) |
-| `pnpm bench:generate-docs` | Generate the performance page's charts and tables from the results                                                      |
+| Command                           | Does                                                                                                            |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `pnpm test`                       | Run the tests (Vitest)                                                                                          |
+| `pnpm lint`                       | Lint, including formatting (oxlint, @stylistic)                                                                 |
+| `pnpm lint:fix`                   | Fix lint and formatting                                                                                         |
+| `pnpm format`                     | Format the other files: JSON, YAML, Markdown, TOML (oxfmt)                                                      |
+| `pnpm lint:package`               | Check the package that npm would publish (publint)                                                              |
+| `pnpm typecheck`                  | Type-check the JSDoc (`tsc`, no emit)                                                                           |
+| `pnpm build:types`                | Generate `types/` from the JSDoc of `src/`, and from `src/sqlane.ts`                                            |
+| `pnpm check`                      | Run all hook checks on all files (`hk check --all`)                                                             |
+| `pnpm docs:dev`                   | Serve the website of this checkout's docs, with live reload                                                     |
+| `pnpm docs:logo <font>`           | Regenerate the logo, favicon and og.png from a font file: Manrope Bold (`docs/scripts/generate_logo.js`)        |
+| `pnpm site:build`                 | Build the website of every major in `docs/versions.json` from its tag into `site/`, and check its links         |
+| `pnpm bench:statements`           | Check the statements of the hot paths on each database ([benchmarks](docs/contributing/benchmarks.md))          |
+| `pnpm bench:regression`           | Compare the CPU cost and statements of the working tree with `main`                                             |
+| `pnpm bench:vs-other-libs`        | Check the features of other queues: [features](docs/features_vs_other_libs.md)                                  |
+| `node bench/compare/v2/pages.mjs` | Generate the [benchmark](docs/benchmark.md) pages, their charts and data from the results of `bench/compare/v2` |
 
 ## Commits and changesets
 

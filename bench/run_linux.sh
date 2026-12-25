@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The published runs on Linux, in the container of bench/compare/linux.dockerfile (the repository mounted at /work):
+# The runs on Linux, in the container of bench/compare/linux.dockerfile (the repository mounted at /work):
 #
 #   vs-other-libs
 #       The comparison (bench/compare): the checks, the jobs, the throughput and the schedules, with a delay of 0.5 ms
@@ -7,8 +7,8 @@
 #       as over a network.
 #   regression [<args>…]
 #       The A/B regression run (`pnpm bench:regression <args>`, bench/regression/ab.mjs), without a delay: it measures
-#       instructions and statements, not latencies. The published numbers:
-#       `bench/run_linux.sh regression --ref . --save bench/regression/results.json`.
+#       instructions and statements, not latencies. The numbers of the tree
+#       (bench/regression/results.json): `bench/run_linux.sh regression --ref . --save bench/regression/results.json`.
 #
 # tc needs root in the container and PostgreSQL refuses root, so the container starts as root, adds the delay (if
 # any), and runs the command as the image's `bench` user (uid 1000), with CAP_PERFMON for the counters

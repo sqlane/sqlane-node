@@ -494,9 +494,18 @@ function writeRedirects(latest, pages) {
 }
 
 /**
+ * @param {string} html A page.
+ * @returns {boolean} Whether it sends its visitor on to another page: a meta refresh.
+ */
+export function isForward(html) {
+    return /<meta http-equiv="refresh"/u.test(html);
+}
+
+/**
  * Gives each page of each built major its canonical URL: the same page in the newest major, or itself when the newest
- * major has no such page. An older major is built from its tag, whose config cannot know a newer major, so the
- * canonical is set here, after all the builds and before the newest moves to the root.
+ * major has no such page. Not a page that sends on, whose canonical is the page it sends to. An older major is built
+ * from its tag, whose config cannot know a newer major, so the canonical is set here, after all the builds and before
+ * the newest moves to the root.
  *
  * @param {number[]} majors The listed majors, the newest first.
  */
@@ -512,7 +521,8 @@ function writeCanonicals(majors) {
         }
 
         for (const [page, html] of readPages(dir)) {
-            if (page === '404.html') {
+            // A page that sends on (FORWARDS of docs/.vitepress/config.js) keeps its canonical: the page it sends to
+            if (page === '404.html' || isForward(html)) {
                 continue;
             }
 

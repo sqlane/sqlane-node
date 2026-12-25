@@ -7,11 +7,11 @@
 // (the server's statistics, db_stats.mjs). The ref is v12.0.0 or later. A scenario that needs an export the baseline
 // lacks (its `requires`: a feature newer than the ref) is skipped: n/a, not a failure.
 //
-// `--ref .`: the baseline is the working tree itself, without git (a copy with no .git, as on the Linux machine of the
-// published numbers: `bench/run_linux.sh regression --ref . --save bench/regression/results.json`). Every verdict
-// should then be "same"; the run gives the numbers of the tree. `--save <file>`: after the run, writes the numbers of
-// the working tree per scenario and database (with the baseline's and the verdict), the machine, whether the counters
-// count the kernel, and the servers' versions, as JSON. The raw runs go to `results.json` of `--out` either way.
+// `--ref .`: the baseline is the working tree itself, without git (a copy with no .git, as in
+// `bench/run_linux.sh regression --ref . --save bench/regression/results.json`). Every verdict should then be "same";
+// the run gives the numbers of the tree. `--save <file>`: after the run, writes the numbers of the working tree per
+// scenario and database (with the baseline's and the verdict), the machine, whether the counters count the kernel,
+// and the servers' versions, as JSON. The raw runs go to `results.json` of `--out` either way.
 //
 // A difference beyond ±5% in instructions, or ±3% in statements, reruns the pair in the other order; only a difference
 // of both runs, in the same direction, counts. Exit code 1: a confirmed regression (more instructions or statements);

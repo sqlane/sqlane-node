@@ -25,7 +25,7 @@ Node.js 22.12+ · ESM · TypeScript types · zero dependencies · npm provenance
 [Adapters](https://node.sqlane.com/adapters) ·
 [API](https://node.sqlane.com/api) ·
 [Features vs other libs](https://node.sqlane.com/features-vs-other-libs) ·
-[Performance vs other libs](https://node.sqlane.com/performance-vs-other-libs) ·
+[Benchmark](https://node.sqlane.com/benchmark) ·
 [Design](https://github.com/sqlane/sqlane-node/blob/main/docs/design.md)
 
 <!-- embed: examples/hello_world.ts#readme -->
@@ -248,32 +248,32 @@ transaction, so:
   [migrations by version](https://node.sqlane.com/api#sqlaneschemamigrate), with rollback
   and schema checks.
 
-How sqlane compares with BullMQ, pg-boss and 5 more:
+How sqlane compares with BullMQ, pg-boss and other queues:
 [features](https://node.sqlane.com/features-vs-other-libs) ·
-[performance](https://node.sqlane.com/performance-vs-other-libs).
+[performance](https://node.sqlane.com/benchmark).
 
 ## Performance
 
 <!-- generated:readme -->
 
-|                                            | sqlane       | 7 other queues  |
-| ------------------------------------------ | ------------ | --------------- |
-| CPU instructions per job                   | **3.5 M**    | 3.9–29.7 M      |
-| SQL statements per job ¹                   | **3.0**      | 3.7–25.8        |
-| Idle database CPU, 1000 names              | **0.3 M/s**  | 0.07–346 M/s    |
-| Enqueue to handler start, p50 / p99        | **4 / 5 ms** | 3–59 / 3–196 ms |
-| Jobs per second, one worker with 8 slots ² | **2,720**    | 69–6,830        |
+With 100 lanes and 4 worker processes:
 
-PostgreSQL 17, 1 ms round trip, empty handlers. Lower is better, except jobs per second.
+- **Clears a backlog at 8,719 jobs/s**, 1.9 times as fast as pg-boss, the
+  next fastest on PostgreSQL. [Chart](https://node.sqlane.com/benchmark#clearing-a-backlog)
+- **Keeps up with 10,000 new jobs/s.** None of the other PostgreSQL queues kept up with
+  10,000. [Chart](https://node.sqlane.com/benchmark#keeping-up-with-new-jobs)
+- **Uses 0.59 CPU cores** for 1,000 jobs/s, about a quarter of pg-boss's
+  2.41. [Chart](https://node.sqlane.com/benchmark#cpu-under-load)
+- **Idle, it costs almost nothing:** 0.17% of one CPU core with 1 worker process, on par with
+  Boring Node Queue; the other queues use more. [Chart](https://node.sqlane.com/benchmark#cpu-when-idle)
+- **A typical job starts 15 ms after it is added**, the slowest 1 in 100 within
+  20 ms. [Table](https://node.sqlane.com/benchmark#how-long-a-job-waits)
+- **BullMQ on Redis clears a backlog faster:** 16,841 jobs/s. [Where others win](https://node.sqlane.com/benchmark#where-others-win)
 
-¹ The queues on PostgreSQL. BullMQ on Redis runs Redis commands, not SQL.
-
-² The backlog of 50,000 jobs ran out before the end of the run for sqlane, BullMQ on Redis, BullMQ on PostgreSQL,
-pg-boss and River, so their rates are lower bounds.
+[The benchmark](https://node.sqlane.com/benchmark) has the charts, [the full report](https://node.sqlane.com/benchmark-full) every setup, the method
+and the data.
 
 <!-- /generated:readme -->
-
-[Charts, method and conditions →](https://node.sqlane.com/performance-vs-other-libs)
 
 ## Getting started
 
@@ -291,7 +291,7 @@ The docs are at [node.sqlane.com](https://node.sqlane.com), with a version switc
 - The [adapters page](https://node.sqlane.com/adapters) explains each driver and ORM.
 - The [feature comparison](https://node.sqlane.com/features-vs-other-libs) puts sqlane
   next to other queues, and the
-  [performance comparison](https://node.sqlane.com/performance-vs-other-libs) measures
+  [benchmark](https://node.sqlane.com/benchmark) measures
   their cost.
 - The [design](https://github.com/sqlane/sqlane-node/blob/main/docs/design.md) explains how sqlane works inside.
 - The [examples folder](https://github.com/sqlane/sqlane-node/tree/main/examples) has more examples.

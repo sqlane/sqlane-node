@@ -1,0 +1,90 @@
+{
+    "benchmark_full.md": {
+        "@context": "https://schema.org",
+        "@type": "Dataset",
+        "name": "Node.js job queue benchmark, full report: sqlane vs BullMQ, pg-boss, River and others",
+        "description": "7 Node.js job queues (8 setups), 10 to 10,000 lanes: sqlane cleared up to 10,186 jobs/s, the most on PostgreSQL, with the least CPU at 1,000 jobs/s.",
+        "creator": {
+            "@type": "Person",
+            "name": "Klim Pal"
+        },
+        "license": "https://opensource.org/licenses/MIT",
+        "isAccessibleForFree": true,
+        "dateModified": "2026-12-24",
+        "temporalCoverage": "2026-12-19/2026-12-24",
+        "keywords": [
+            "job queue",
+            "benchmark",
+            "Node.js",
+            "PostgreSQL",
+            "Redis",
+            "sqlane",
+            "BullMQ on Redis",
+            "BullMQ on PostgreSQL",
+            "River",
+            "pg-boss",
+            "Graphile Worker",
+            "Sidequest",
+            "Boring Node Queue"
+        ],
+        "variableMeasured": [
+            "Backlog rate (jobs/s)",
+            "Highest steady rate kept up (jobs/s)",
+            "CPU (cores)",
+            "Network (bytes/s)",
+            "Peak memory without PostgreSQL (MB)",
+            "Idle CPU (% of one core)",
+            "Wait p50 and p99 (ms)"
+        ],
+        "distribution": [
+            {
+                "@type": "DataDownload",
+                "encodingFormat": "text/csv",
+                "name": "drain_2/steps.csv",
+                "contentUrl": "bench/compare/v2/results/drain_2/steps.csv"
+            },
+            {
+                "@type": "DataDownload",
+                "encodingFormat": "text/csv",
+                "name": "drain_2/windows.csv",
+                "contentUrl": "bench/compare/v2/results/drain_2/windows.csv"
+            },
+            {
+                "@type": "DataDownload",
+                "encodingFormat": "text/csv",
+                "name": "full_5/steps.csv",
+                "contentUrl": "bench/compare/v2/results/full_5/steps.csv"
+            },
+            {
+                "@type": "DataDownload",
+                "encodingFormat": "text/csv",
+                "name": "full_5/windows.csv",
+                "contentUrl": "bench/compare/v2/results/full_5/windows.csv"
+            },
+            {
+                "@type": "DataDownload",
+                "encodingFormat": "text/csv",
+                "name": "idle_2/steps.csv",
+                "contentUrl": "bench/compare/v2/results/idle_2/steps.csv"
+            },
+            {
+                "@type": "DataDownload",
+                "encodingFormat": "text/csv",
+                "name": "idle_2/windows.csv",
+                "contentUrl": "bench/compare/v2/results/idle_2/windows.csv"
+            },
+            {
+                "@type": "DataDownload",
+                "encodingFormat": "text/csv",
+                "name": "drain_ceiling/steps.csv",
+                "contentUrl": "bench/compare/v2/results/drain_ceiling/steps.csv"
+            },
+            {
+                "@type": "DataDownload",
+                "encodingFormat": "text/csv",
+                "name": "drain_ceiling/windows.csv",
+                "contentUrl": "bench/compare/v2/results/drain_ceiling/windows.csv"
+            }
+        ]
+    }
+}
