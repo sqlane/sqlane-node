@@ -1053,7 +1053,8 @@ them; see [Where job options come from](#where-job-options-come-from).
 | `timeout`     | [`Duration`](#durations) > 0 | none: an attempt may run without end                        |
 
 **`logger`.** Methods `debug`, `info`, `warn` and `error`, each `(object: object, message?: string)` (the type
-`LogFn`), so pino fits as it is. [`createRunner`](#createrunner) can give the runner its own.
+`LogFn`), so pino fits as it is. An entry about an error has it in the field `err`, whose type, message and stack pino
+logs by default. [`createRunner`](#createrunner) can give the runner its own.
 
 | Level   | What sqlane logs                                                                                     |
 | ------- | ---------------------------------------------------------------------------------------------------- |

@@ -384,7 +384,7 @@ export function createScheduler({
         const error = new ConfigError(`the code-defined schedule "${entry.key}" of lane "${entry.lane}" is not fired: `
             + 'a database-defined schedule holds its lane and key');
 
-        logger?.error({ error, lane: entry.lane, scheduleKey: entry.key }, `sqlane: ${error.message}`);
+        logger?.error({ err: error, lane: entry.lane, scheduleKey: entry.key }, `sqlane: ${error.message}`);
         emit({ type: 'error', operation: 'schedule_defined_in_database', error });
     }
 
@@ -401,7 +401,7 @@ export function createScheduler({
      * @param {{ id: string }[]} candidates The schedules of the failure.
      */
     function logFailure(error, candidates) {
-        const details = { error, schedules: candidates.length, ids: candidates.slice(0, 10).map(({ id }) => id) };
+        const details = { err: error, schedules: candidates.length, ids: candidates.slice(0, 10).map(({ id }) => id) };
 
         if (failing) {
             logger?.debug(details, 'sqlane: schedules could not enqueue their slots');
@@ -475,10 +475,10 @@ export function createScheduler({
                 const [{ id }] = chunk;
 
                 if (failingIds.has(id)) {
-                    logger?.debug({ error, scheduleId: id }, 'sqlane: a schedule could not enqueue its slot');
+                    logger?.debug({ err: error, scheduleId: id }, 'sqlane: a schedule could not enqueue its slot');
                 } else {
                     failingIds.add(id);
-                    logger?.error({ error, scheduleId: id }, 'sqlane: a schedule could not enqueue its slot');
+                    logger?.error({ err: error, scheduleId: id }, 'sqlane: a schedule could not enqueue its slot');
                     emit({ type: 'error', operation: 'schedule_fire', error });
                 }
 
@@ -700,7 +700,7 @@ export function createScheduler({
 
             failingIds.add(notAdded.id);
             // One warning per schedule and process, until a time of it is decided: the event comes at each try
-            (known ? logger?.debug : logger?.warn)?.call(logger, { error: notAdded.error, lane: notAdded.lane,
+            (known ? logger?.debug : logger?.warn)?.call(logger, { err: notAdded.error, lane: notAdded.lane,
                 scheduleKey: notAdded.key, failedTriesInARow: notAdded.failedTriesInARow },
             'sqlane: sqlane refused the job of a schedule');
             emit({
@@ -899,7 +899,7 @@ export function createScheduler({
                     await step();
                 }
             } catch (error) {
-                logger?.error({ error }, 'sqlane: the scheduler failed');
+                logger?.error({ err: error }, 'sqlane: the scheduler failed');
             } finally {
                 queued--;
             }

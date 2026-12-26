@@ -2362,7 +2362,7 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * @typedef {(object: object, message?: string) => void} LogFn
  */
 /**
- * A pino-compatible logger.
+ * A pino-compatible logger. An entry about an error has it in the field `err`, which pino serializes by default.
  * @typedef {object} Logger
  * @property {LogFn} debug Transient errors that sqlane retried at once.
  * @property {LogFn} info Recoveries, such as schedules that add their jobs again after a database error.

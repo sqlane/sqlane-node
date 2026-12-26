@@ -1769,7 +1769,7 @@ test('dispatch: a transient error is retried at once, logged at debug, with no e
         expect(events.filter(event => event.type === 'error')).toStrictEqual([]);
         expect(logger.debug).toHaveBeenCalledTimes(3);
         expect(logger.debug).toHaveBeenLastCalledWith(
-            expect.objectContaining({ operation: 'dispatch', retry: 3 }),
+            expect.objectContaining({ err: expect.any(Error), operation: 'dispatch', retry: 3 }),
             expect.any(String),
         );
         expect(logger.error).not.toHaveBeenCalled();

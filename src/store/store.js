@@ -599,7 +599,7 @@ export function createStore(adapter, tablePrefix, logger, {
             }
 
             snapshotIsolationOff = false;
-            logger?.debug({ error }, 'sqlane: the server has no innodb_snapshot_isolation, claims without it');
+            logger?.debug({ err: error }, 'sqlane: the server has no innodb_snapshot_isolation, claims without it');
 
             return claimOnce();
         }
@@ -627,7 +627,7 @@ export function createStore(adapter, tablePrefix, logger, {
                     throw error;
                 }
 
-                logger?.debug({ error, operation: 'sweep_slots', retry },
+                logger?.debug({ err: error, operation: 'sweep_slots', retry },
                     'sqlane: the sweep of the slots failed with a transient error, retried at once');
                 // oxlint-disable-next-line no-await-in-loop -- one try after the other
                 await sleep(SWEEP_RETRY_MIN_MS + (Math.random() * SWEEP_RETRY_JITTER_MS));

@@ -1956,7 +1956,9 @@ describe('the replies of cancel and remove', () => {
         // After the commit: another connection reads the job failed
         await expect(Promise.all(reads)).resolves.toStrictEqual(['failed']);
         expect(warnings).toStrictEqual([[
-            expect.objectContaining({ operation: 'reply_job', jobId: refused, lane: 'ping', replyLane: 'refused_done' }),
+            expect.objectContaining({
+                err: expect.any(Error), operation: 'reply_job', jobId: refused, lane: 'ping', replyLane: 'refused_done',
+            }),
             'sqlane: the reply job was not added',
         ]]);
     });

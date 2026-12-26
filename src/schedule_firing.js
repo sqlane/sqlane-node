@@ -139,13 +139,14 @@ export function createScheduleFiring({
      */
     function logFailure(error, where) {
         if (failing) {
-            logger?.debug({ error, lanes: where }, 'sqlane: database-defined schedules could not enqueue their slots');
+            logger?.debug({ err: error, lanes: where },
+                'sqlane: database-defined schedules could not enqueue their slots');
 
             return;
         }
 
         failing = true;
-        logger?.error({ error, lanes: where }, 'sqlane: database-defined schedules could not enqueue their slots');
+        logger?.error({ err: error, lanes: where }, 'sqlane: database-defined schedules could not enqueue their slots');
         emit({ type: 'error', operation: 'schedule_fire', error });
     }
 
@@ -276,7 +277,7 @@ export function createScheduleFiring({
 
             notAdded.set(failed.id, { lane, at: now() + delayMs, delayMs });
             // One warning per row and process, until a time of it is handled: the event comes at each try
-            (known ? logger?.debug : logger?.warn)?.call(logger, { error: failed.error, lane, scheduleKey: failed.key,
+            (known ? logger?.debug : logger?.warn)?.call(logger, { err: failed.error, lane, scheduleKey: failed.key,
                 failedTriesInARow: failed.failedTriesInARow }, 'sqlane: sqlane refused the job of a schedule');
             emit({
                 type: 'schedule_job_not_added',
@@ -487,7 +488,7 @@ export function createScheduleFiring({
                     await tick();
                 }
             } catch (error) {
-                logger?.error({ error }, 'sqlane: the fire of the database-defined schedules failed');
+                logger?.error({ err: error }, 'sqlane: the fire of the database-defined schedules failed');
             } finally {
                 queued--;
             }

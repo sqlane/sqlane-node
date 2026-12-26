@@ -993,7 +993,7 @@ describe('errors', () => {
         expect(logger.error).toHaveBeenCalledTimes(1);
         expect(database.jobs).toHaveLength(99);
         expect(logger.error).toHaveBeenCalledWith(
-            expect.objectContaining({ scheduleId: 'job_042:k' }),
+            expect.objectContaining({ err: expect.any(Error), scheduleId: 'job_042:k' }),
             'sqlane: a schedule could not enqueue its slot',
         );
     });

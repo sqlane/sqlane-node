@@ -471,7 +471,7 @@ export function createBulk({
                 added.push(reply.replyLane);
             } else if (reply) {
                 logger?.warn({
-                    error: reply.error, operation: 'reply_job', jobId: job.id, lane: job.lane, replyLane: reply.replyLane,
+                    err: reply.error, operation: 'reply_job', jobId: job.id, lane: job.lane, replyLane: reply.replyLane,
                 }, 'sqlane: the reply job was not added');
                 refused.push({
                     jobId: job.id,

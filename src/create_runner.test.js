@@ -128,7 +128,7 @@ describe('createRunner', () => {
         await Promise.all([first.start(), second.start()]);
         await vi.waitFor(() => {
             expect(runnerLogger.error).toHaveBeenCalledWith(
-                expect.objectContaining({ operation: 'server_check' }),
+                expect.objectContaining({ err: expect.any(Error), operation: 'server_check' }),
                 'sqlane: server_check failed',
             );
         });

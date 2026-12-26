@@ -154,7 +154,7 @@ export function createRunner({
         try {
             onEvent?.(withJobSchedule(event));
         } catch (error) {
-            logger?.error({ error }, 'sqlane: onEvent threw');
+            logger?.error({ err: error }, 'sqlane: onEvent threw');
         }
     }
 
@@ -163,7 +163,7 @@ export function createRunner({
      * @param {unknown} error
      */
     function reportError(operation, error) {
-        logger?.error({ error, operation }, `sqlane: ${operation} failed`);
+        logger?.error({ err: error, operation }, `sqlane: ${operation} failed`);
         emit({ type: 'error', operation, error });
     }
 
