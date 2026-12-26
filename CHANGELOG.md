@@ -1,5 +1,14 @@
 # @sqlane/core
 
+## 12.4.0
+
+### Minor Changes
+
+- [#230](https://github.com/sqlane/sqlane-node/pull/230) [`ea54292`](https://github.com/sqlane/sqlane-node/commit/ea542929d0258b80bf1cb109992936079077bfd1) - sqlane logs errors under the field `err`, not `error`. pino serializes an `Error` only under `err` by default, so with
+  `logger: pino()` each entry about an error had `"error":{}`: it now has the type, the message and the stack. If you read
+  `error` from the log entries of sqlane, read `err`; a pino serializer for `error` that you set for sqlane can go. The
+  `error` field of the events that `onEvent` gets does not change.
+
 ## 12.3.3
 
 ### Patch Changes

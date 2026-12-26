@@ -1,6 +1,6 @@
 {
     "name": "@sqlane/core",
-    "version": "12.3.3",
+    "version": "12.4.0",
     "description": "Background jobs that commit with your data: a job queue for Node.js in PostgreSQL, MySQL or MariaDB",
     "keywords": [
         "background-jobs",
