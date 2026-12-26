@@ -1,14 +1,14 @@
 // The README on npm links to the docs of its own version. The README on main links to `main`, and npm shows the README
 // of the published tarball: without this, the README of 7.0.0 on npm would send its readers to the docs of main.
 // `prepack` points the links at the tag of the version (`v7.0.1`), or at the commit for a prerelease (a preview), and
-// the links to the website at the docs of its major (`https://node.sqlane.com/v7/`); `postpack` puts the README back.
+// the links to the website at the docs of its major (`https://sqlane.com/v7/`); `postpack` puts the README back.
 // Usage: node scripts/pin_readme_links.js prepack | postpack
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 const REPOSITORY = 'sqlane/sqlane-node';
 const README = 'README.md';
-const SITE = 'https://node.sqlane.com';
+const SITE = 'https://sqlane.com';
 /** The README as it is in git, during a pack. In `node_modules`: npm never packs it (it packs any `README*` file) */
 const BACKUP_DIR = 'node_modules/.cache/sqlane';
 const BACKUP = `${BACKUP_DIR}/README.md`;
@@ -44,9 +44,9 @@ export function pinLinks(text, ref, siteVersion = null) {
         .replaceAll(`github.com/${REPOSITORY}/tree/main/`, `github.com/${REPOSITORY}/tree/${ref}/`)
         .replaceAll(`raw.githubusercontent.com/${REPOSITORY}/main/`, `raw.githubusercontent.com/${REPOSITORY}/${ref}/`);
 
-    // `https://node.sqlane.com/api` and `https://node.sqlane.com`, not a link that names its major already
+    // `https://sqlane.com/api` and `https://sqlane.com`, not a link that names its major already
     return siteVersion
-        ? pinned.replaceAll(/https:\/\/node\.sqlane\.com(?!\/v\d+\/)(?:\/|(?=[)\s"]|$))/gu, `${SITE}/${siteVersion}/`)
+        ? pinned.replaceAll(/https:\/\/sqlane\.com(?!\/v\d+\/)(?:\/|(?=[)\s"]|$))/gu, `${SITE}/${siteVersion}/`)
         : pinned;
 }
 

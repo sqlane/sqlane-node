@@ -46,7 +46,7 @@ pages of the website: they read on GitHub, from the Upgrading page.
 
 ## The website
 
-The release workflow deploys [node.sqlane.com](https://node.sqlane.com) after each publish
+The release workflow deploys [sqlane.com](https://sqlane.com) after each publish
 (`.github/workflows/docs.yml`; "Run workflow" there deploys again). Each major in `docs/versions.json` is built from its
 newest release tag, and the version switcher lists those majors. The newest is at the root (`/api`), at URLs that stay
 when the next major comes out; an older one is at `/v<major>/`. A path of the newest or an unlisted major
@@ -55,6 +55,9 @@ the website with the next release, or before it, without a changeset: "Run workf
 builds the newest major from `main` (`node scripts/build_site.js --newest-from-head`). The site then describes `main`,
 which may hold changes that are not on npm yet.
 
-GitHub Pages: Settings → Pages, source "GitHub Actions" and custom domain `node.sqlane.com`, with HTTPS enforced. The
-organization verified `sqlane.com`, which covers its subdomains. DNS: `node.sqlane.com` is a `CNAME` to
-`sqlane.github.io`.
+GitHub Pages: Settings → Pages, source "GitHub Actions" and custom domain `sqlane.com`, with HTTPS enforced. The
+organization verified `sqlane.com`. DNS, in Route 53: `sqlane.com` has the `A` and `AAAA` records of GitHub Pages, and
+`www.sqlane.com` is a `CNAME` to `sqlane.github.io`, which Pages sends to `sqlane.com`.
+
+The website was at `node.sqlane.com` until 12.3.2. Nothing serves that domain now, so the links in the READMEs on npm
+and the `docsUrl` of the errors of those versions no longer work.

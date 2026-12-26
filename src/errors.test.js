@@ -249,13 +249,13 @@ test.each(EACH_ERROR.map(error => [error.name, error]))(
         const anchor = error.code.toLowerCase();
 
         expect({ docsUrl: error.docsUrl, message: error.message })
-            .toStrictEqual({ docsUrl: `https://node.sqlane.com/api#${anchor}`, message: 'message' });
+            .toStrictEqual({ docsUrl: `https://sqlane.com/api#${anchor}`, message: 'message' });
         expect(API_ANCHORS).toContain(anchor);
     },
 );
 
 test('a SqlaneError links the anchor of the code it is given', () => {
-    expect(new SqlaneError('LEASE_LOST', 'message').docsUrl).toBe('https://node.sqlane.com/api#lease_lost');
+    expect(new SqlaneError('LEASE_LOST', 'message').docsUrl).toBe('https://sqlane.com/api#lease_lost');
 });
 
 test.each([

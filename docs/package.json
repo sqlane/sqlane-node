@@ -2,7 +2,7 @@
     "name": "@sqlane/docs",
     "version": "0.0.0",
     "private": true,
-    "description": "The website node.sqlane.com: VitePress over the Markdown of docs/, installed apart (see scripts/build_site.js)",
+    "description": "The website sqlane.com: VitePress over the Markdown of docs/, installed apart (see scripts/build_site.js)",
     "type": "module",
     "scripts": {
         "dev": "vitepress dev",

@@ -10,7 +10,7 @@ const route = useRoute();
 
 const href = computed(() => {
     const title = `Docs: ${page.value.title}`;
-    const body = `Page: https://node.sqlane.com${route.path}\n\nWhat is wrong or missing:\n`;
+    const body = `Page: https://sqlane.com${route.path}\n\nWhat is wrong or missing:\n`;
 
     return `${theme.value.sqlane.repository}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
 });

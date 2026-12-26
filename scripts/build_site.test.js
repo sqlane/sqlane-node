@@ -117,7 +117,7 @@ test('a redirect page keeps the query and the anchor of its URL, with a meta ref
 
     expect(html).toContain('window.location.replace("/api" + window.location.search + window.location.hash);');
     expect(html).toContain('<meta http-equiv="refresh" content="0; url=/api">');
-    expect(html).toContain('<link rel="canonical" href="https://node.sqlane.com/api">');
+    expect(html).toContain('<link rel="canonical" href="https://sqlane.com/api">');
 });
 
 test('a redirect page to another site takes that URL as its canonical', () => {
@@ -132,12 +132,12 @@ test('the upgrade guides that were pages send to their files on GitHub', () => {
 });
 
 test('a page gets its canonical at the end of its head, or in place of its own', () => {
-    const url = 'https://node.sqlane.com/v12/api';
+    const url = 'https://sqlane.com/v12/api';
 
     expect(withCanonical('<head><title>API</title></head>', url))
-        .toBe('<head><title>API</title><link rel="canonical" href="https://node.sqlane.com/v12/api"></head>');
-    expect(withCanonical('<head><link rel="canonical" href="https://node.sqlane.com/v11/api"></head>', url))
-        .toBe('<head><link rel="canonical" href="https://node.sqlane.com/v12/api"></head>');
+        .toBe('<head><title>API</title><link rel="canonical" href="https://sqlane.com/v12/api"></head>');
+    expect(withCanonical('<head><link rel="canonical" href="https://sqlane.com/v11/api"></head>', url))
+        .toBe('<head><link rel="canonical" href="https://sqlane.com/v12/api"></head>');
 });
 
 test('a page that sends on is one with a meta refresh', () => {

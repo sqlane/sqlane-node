@@ -1,6 +1,6 @@
 # sqlane docs
 
-The user docs of `@sqlane/core`. The website [node.sqlane.com](https://node.sqlane.com) renders these files, with a
+The user docs of `@sqlane/core`. The website [sqlane.com](https://sqlane.com) renders these files, with a
 version switcher and search; they also read as they are, here on GitHub.
 
 - [Home](index.md): what sqlane is, and its main features
