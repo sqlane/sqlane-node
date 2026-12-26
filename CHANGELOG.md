@@ -1,5 +1,13 @@
 # @sqlane/core
 
+## 12.3.3
+
+### Patch Changes
+
+- [#228](https://github.com/sqlane/sqlane-node/pull/228) [`4dfff3d`](https://github.com/sqlane/sqlane-node/commit/4dfff3d3a0ed85676aa59734134a914eb7fefe11) - The docs moved from node.sqlane.com to [sqlane.com](https://sqlane.com). The links of the README, the `homepage` of the
+  package and the `docsUrl` of errors name the new address: `https://sqlane.com/api#lease_lost`. Links to
+  node.sqlane.com, such as the `docsUrl` of older versions, no longer work: use the same path on sqlane.com.
+
 ## 12.3.2
 
 ### Patch Changes
