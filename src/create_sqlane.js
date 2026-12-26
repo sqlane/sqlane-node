@@ -124,7 +124,7 @@ export function createSqlane(options) {
      * @param {unknown} error
      */
     const reportError = (operation, error) => {
-        logger?.warn({ error, operation }, `sqlane: ${operation} failed`);
+        logger?.warn({ err: error, operation }, `sqlane: ${operation} failed`);
         onEvent?.({ type: 'error', operation, error });
     };
     /**
@@ -135,7 +135,7 @@ export function createSqlane(options) {
         try {
             onEvent?.(withJobSchedule(event));
         } catch (error) {
-            logger?.error({ error }, 'sqlane: onEvent threw');
+            logger?.error({ err: error }, 'sqlane: onEvent threw');
         }
     };
     const hintChannel = createHintChannel({ hint, channel: `${tablePrefix}ready`, reportError });
@@ -218,7 +218,7 @@ export function createSqlane(options) {
                 }
             }
         } catch (error) {
-            logger?.error({ error, operation: 'unblock' }, 'sqlane: unblock failed');
+            logger?.error({ err: error, operation: 'unblock' }, 'sqlane: unblock failed');
             emit({ type: 'error', operation: 'unblock', error });
         }
     }

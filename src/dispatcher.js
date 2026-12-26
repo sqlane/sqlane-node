@@ -1154,7 +1154,7 @@ export function createDispatcher({
                 // back-off. Not a lock wait timeout: the lock is likely still held, and each retry would wait as long
                 if (isQuickRetryError(error) && transientRetries < MAX_TRANSIENT_DISPATCH_RETRIES) {
                     transientRetries++;
-                    logger?.debug({ error, operation: 'dispatch', retry: transientRetries },
+                    logger?.debug({ err: error, operation: 'dispatch', retry: transientRetries },
                         'sqlane: dispatch failed with a transient error, retried at once');
                     // oxlint-disable-next-line no-await-in-loop -- one turn after the other
                     await sleep(TRANSIENT_RETRY_MIN_MS + (Math.random() * TRANSIENT_RETRY_JITTER_MS));

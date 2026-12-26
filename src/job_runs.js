@@ -286,7 +286,7 @@ export function createJobRuns({
      * @param {Record<string, unknown>} fields
      */
     function warn(operation, error, message, fields) {
-        logger?.warn({ error, operation, ...fields }, `sqlane: ${message}`);
+        logger?.warn({ err: error, operation, ...fields }, `sqlane: ${message}`);
         emit({ type: 'error', operation, error });
     }
 
@@ -454,7 +454,7 @@ export function createJobRuns({
                 // The database locked the address: the job completed with the InvalidResultError as its lastError
                 if (replyResult !== null && reply?.outcome.outcome === 'error') {
                     logger?.warn(
-                        { error: invalid, jobId: claimed.id, lane: claimed.lane, replyLane: replyResult.replyLane },
+                        { err: invalid, jobId: claimed.id, lane: claimed.lane, replyLane: replyResult.replyLane },
                         'sqlane: the handler returned an invalid result; the job completes, its reply is an '
                         + 'InvalidResultError',
                     );
@@ -502,7 +502,7 @@ export function createJobRuns({
             jobId: claimed.id, lane: claimed.lane, attempt: claimed.attempts + 1, fairGroup: claimed.fairGroup,
         };
 
-        logger?.error({ error, jobId: claimed.id, lane: claimed.lane }, 'sqlane: job failed');
+        logger?.error({ err: error, jobId: claimed.id, lane: claimed.lane }, 'sqlane: job failed');
 
         /** @type {number | null} The streak of its schedule, from the write that committed */
         let failedJobsInARow = null;

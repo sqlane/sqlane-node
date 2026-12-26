@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import pino from 'pino';
 import { expect, test } from 'vitest';
 import { resolveDefaults } from './defaults.js';
 import { defineLane } from './define_lane.js';
@@ -285,14 +286,14 @@ const waitsForAbort = ({ signal }) => new Promise((resolve) => {
  * Runs one job of the lane `ping` whose handler throws, and records how its end was written.
  * @param {{
  *     backoff?: import('./types.js').Backoff, defaults?: import('./types.js').JobDefaults,
- *     error?: unknown, attempts?: number, timeoutMs?: number,
+ *     error?: unknown, attempts?: number, timeoutMs?: number, logger?: import('./types.js').Logger,
  * }} params
  * @returns {Promise<{
  *     retries: number[], events: { type: string, operation?: string, error?: unknown, delayMs?: number }[],
  *     warnings: { fields: Record<string, unknown>, message: string }[], fails: number,
  * }>} The delay of each retry write, the events, the warnings, the fail writes.
  */
-async function failOnce({ backoff, defaults, error = new Error('503'), attempts = 0, timeoutMs }) {
+async function failOnce({ backoff, defaults, error = new Error('503'), attempts = 0, timeoutMs, logger }) {
     /** @type {number[]} */
     const retries = [];
     /** @type {{ type: string, operation?: string, error?: unknown, delayMs?: number }[]} */
@@ -314,7 +315,7 @@ async function failOnce({ backoff, defaults, error = new Error('503'), attempts 
     const runs = createJobRuns({
         store,
         defaults: resolveDefaults(defaults),
-        logger: {
+        logger: logger ?? {
             debug: noLog,
             info: noLog,
             error: noLog,
@@ -367,6 +368,23 @@ function recording(wait) {
         return wait(context);
     }, { calls });
 }
+
+test('a default pino logs the type, the message and the stack of the error of a failed job', async () => {
+    /** @type {any[]} */
+    const entries = [];
+    const logger = pino({}, { write: line => entries.push(JSON.parse(line)) });
+    const error = new TypeError('mail API said no');
+    const { fails } = await failOnce({ error, attempts: 2, logger });
+
+    expect(fails).toBe(1);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+        err: { type: 'TypeError', message: 'mail API said no', stack: error.stack },
+        jobId: 'a',
+        lane: 'ping',
+        msg: 'sqlane: job failed',
+    });
+});
 
 /** @type {Record<string, string>} */
 const waitsByProvider = { stripe: '2m', other: '1m' };
@@ -474,7 +492,7 @@ test.each(/** @type {[string, any, Function][]} */ ([
         .toStrictEqual([['error', 'backoff'], ['retried', undefined]]);
     expect(events[0].error).toBeInstanceOf(ErrorClass);
     expect(warnings).toStrictEqual([{
-        fields: { error: events[0].error, operation: 'backoff', jobId: 'a', lane: 'ping' },
+        fields: { err: events[0].error, operation: 'backoff', jobId: 'a', lane: 'ping' },
         message: 'sqlane: the backoff function failed; the job retries after the default backoff',
     }]);
 });

@@ -502,7 +502,7 @@ describe('a job that completes replies with its result, in the transaction of th
         await expect(readLane(p, 'build_failed')).resolves.toStrictEqual([]);
         expect(events.map(event => event.type)).toStrictEqual(['claimed', 'completed']);
         expect(warnings).toMatchObject([[
-            { jobId: id, lane: 'build', replyLane: 'build_done' },
+            { err: expect.any(Error), jobId: id, lane: 'build', replyLane: 'build_done' },
             expect.stringContaining('invalid result'),
         ]]);
     });
