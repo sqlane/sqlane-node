@@ -37,17 +37,17 @@ test.each([
 
 test('the links to the website point at the major', () => {
     const text = [
-        '[API](https://node.sqlane.com/api#sqlaneenqueue)',
-        '[docs](https://node.sqlane.com)',
-        'at https://node.sqlane.com',
-        '[v6 docs](https://node.sqlane.com/v6/api)',
+        '[API](https://sqlane.com/api#sqlaneenqueue)',
+        '[docs](https://sqlane.com)',
+        'at https://sqlane.com',
+        '[v6 docs](https://sqlane.com/v6/api)',
     ].join('\n');
 
     expect(pinLinks(text, 'v7.0.1', 'v7').split('\n')).toStrictEqual([
-        '[API](https://node.sqlane.com/v7/api#sqlaneenqueue)',
-        '[docs](https://node.sqlane.com/v7/)',
-        'at https://node.sqlane.com/v7/',
-        '[v6 docs](https://node.sqlane.com/v6/api)',
+        '[API](https://sqlane.com/v7/api#sqlaneenqueue)',
+        '[docs](https://sqlane.com/v7/)',
+        'at https://sqlane.com/v7/',
+        '[v6 docs](https://sqlane.com/v6/api)',
     ]);
     expect(pinLinks(text, 'abc123', null)).toBe(text);
 });
@@ -62,8 +62,8 @@ test('the README keeps no link to main, but the CI badge', () => {
 
 test('the README links to the docs of its major on the website', () => {
     const pinned = pinLinks(readFileSync('README.md', 'utf8'), 'v7.0.1', 'v7');
-    const site = Array.from(pinned.matchAll(/https:\/\/node\.sqlane\.com[^\s"()]*/gu), ([url]) => url);
+    const site = Array.from(pinned.matchAll(/https:\/\/sqlane\.com[^\s"()]*/gu), ([url]) => url);
 
     expect(site.length).toBeGreaterThan(0);
-    expect(site.filter(url => !url.startsWith('https://node.sqlane.com/v7/'))).toStrictEqual([]);
+    expect(site.filter(url => !url.startsWith('https://sqlane.com/v7/'))).toStrictEqual([]);
 });

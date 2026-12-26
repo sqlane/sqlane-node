@@ -1,4 +1,4 @@
-// Builds the website node.sqlane.com into site/, which GitHub Pages serves (.github/workflows/docs.yml):
+// Builds the website sqlane.com into site/, which GitHub Pages serves (.github/workflows/docs.yml):
 // - Each major of docs/versions.json is built from its newest release tag with the VitePress of that tag
 //   (docs/.vitepress), so a page shows what that major does. A major is published as long as it is listed.
 // - /: the newest major, at URLs that stay when the next major comes out (`/api`), so search engines keep their
@@ -32,13 +32,13 @@ import { dirname, join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const OUT = join(ROOT, 'site');
-const DOMAIN = 'node.sqlane.com';
+const DOMAIN = 'sqlane.com';
 /** The anchors that must not disappear, in docs/ */
 const ANCHORS = 'check/anchors.txt';
 const DOCS_ON_GITHUB = 'https://github.com/sqlane/sqlane-node/blob/main/docs';
 /**
  * The pages that left the site, and where their URLs now send, with their `#anchor`: GitHub makes the same anchors. The
- * design is for contributors, so it reads on GitHub; a link to node.sqlane.com/design#leases-and-stalls keeps working.
+ * design is for contributors, so it reads on GitHub; a link to sqlane.com/design#leases-and-stalls keeps working.
  * The upgrade guides read there too, from the Upgrading page: the READMEs of older versions on npm link their pages.
  *
  * @type {Record<string, string>}

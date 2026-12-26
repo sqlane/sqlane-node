@@ -1,5 +1,5 @@
-# The website node.sqlane.com on GitHub Pages (scripts/build_site.js; Settings → Pages: source "GitHub Actions",
-# custom domain node.sqlane.com).
+# The website sqlane.com on GitHub Pages (scripts/build_site.js; Settings → Pages: source "GitHub Actions",
+# custom domain sqlane.com).
 # - A pull request that changes the docs: builds its docs and checks their links. Deploys nothing.
 # - After each release (release.yml calls this workflow), or "Run workflow": builds each major of docs/versions.json
 #   from its newest release tag, and deploys the site.

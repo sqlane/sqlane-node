@@ -1,4 +1,4 @@
-// The website node.sqlane.com: the docs of the package of this checkout. scripts/build_site.js builds each major of
+// The website sqlane.com: the docs of the package of this checkout. scripts/build_site.js builds each major of
 // docs/versions.json, from its newest tag, the newest into / and the others into /v<major>/, and passes these
 // variables. They are a contract that every tagged version of this file keeps, because the build of main builds the
 // tags with their own config:
@@ -14,7 +14,7 @@ import { describePage } from './describe_page.js';
 import monokaiAlt from './monokai_alt.js';
 
 const REPOSITORY = 'https://github.com/sqlane/sqlane-node';
-const SITE = 'https://node.sqlane.com';
+const SITE = 'https://sqlane.com';
 const SRC_DIR = fileURLToPath(new URL('..', import.meta.url));
 /**
  * Markdown of docs/ that is not a page of the site: links to it go to GitHub. design.md is for contributors: it reads

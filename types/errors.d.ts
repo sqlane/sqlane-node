@@ -96,7 +96,7 @@ export declare class SqlaneError extends Error {
     readonly code: SqlaneErrorCode;
     /**
      * The docs of the error on the website: its cause and what to do, such as
-     * `https://node.sqlane.com/api#lease_lost`. Not part of the message.
+     * `https://sqlane.com/api#lease_lost`. Not part of the message.
      * @readonly
      * @type {string}
      */
@@ -207,7 +207,7 @@ export declare class ClosedError extends InvalidStateError {
      */
     readonly code: 'CLOSED';
     /**
-     * The docs of the error on the website: `https://node.sqlane.com/api#closed`, not those of an `InvalidStateError`.
+     * The docs of the error on the website: `https://sqlane.com/api#closed`, not those of an `InvalidStateError`.
      * @readonly
      * @type {string}
      */

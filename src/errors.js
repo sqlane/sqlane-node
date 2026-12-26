@@ -9,7 +9,7 @@ import { checkObject } from './validate.js';
  * @returns {string}
  */
 function docsUrlOf(code) {
-    return `https://node.sqlane.com/api#${code.toLowerCase()}`;
+    return `https://sqlane.com/api#${code.toLowerCase()}`;
 }
 
 /**
@@ -68,7 +68,7 @@ export class SqlaneError extends Error {
 
     /**
      * The docs of the error on the website: its cause and what to do, such as
-     * `https://node.sqlane.com/api#lease_lost`. Not part of the message.
+     * `https://sqlane.com/api#lease_lost`. Not part of the message.
      * @readonly
      * @type {string}
      */
@@ -217,7 +217,7 @@ export class ClosedError extends InvalidStateError {
     code = 'CLOSED';
 
     /**
-     * The docs of the error on the website: `https://node.sqlane.com/api#closed`, not those of an `InvalidStateError`.
+     * The docs of the error on the website: `https://sqlane.com/api#closed`, not those of an `InvalidStateError`.
      * @readonly
      * @type {string}
      */

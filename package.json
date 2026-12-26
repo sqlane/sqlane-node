@@ -13,7 +13,7 @@
         "queue",
         "transactional"
     ],
-    "homepage": "https://node.sqlane.com",
+    "homepage": "https://sqlane.com",
     "bugs": "https://github.com/sqlane/sqlane-node/issues",
     "license": "MIT",
     "author": "Klim Pal",
