@@ -8,6 +8,14 @@ export type Executor = import('../types.js').Executor;
  * @returns {string}
  */
 export declare const notPaused: (p: string, lane: string) => string;
+/**
+ * PostgreSQL: `notPaused` for the rows of an ordered read. The planner turns a bare NOT EXISTS into an anti join, which
+ * may read all the rows and sort them; under IS TRUE it stays a subquery, run for each row that the index gives.
+ * @param {string} p
+ * @param {string} lane The column of the lane, qualified.
+ * @returns {string}
+ */
+export declare const rowNotPaused: (p: string, lane: string) => string;
 /** Above it, the paused lanes of a probe are checked with the subquery, not as parameters */
 export declare const MAX_PAUSED_PARAMS = 50;
 /**

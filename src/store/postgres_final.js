@@ -1,17 +1,18 @@
 // The final writes on PostgreSQL: lease renewal, complete, retry, fail, release, stall recovery, sweeps. Each write of
 // a job checks its lock token: a process that lost the lease changes nothing. Completion is one atomic statement;
 // multi-statement writes run in a queue transaction.
+import { MAX_LIMIT } from '../define_concurrency_limit.js';
 import { nextUnblockMs, RATE_UNBLOCK_BATCH, toleranceUs, waitMsOf, waitUs as keyWaitUs } from '../gcra.js';
 import { isRateKey } from '../rate_keys.js';
 import { STALLED_ERROR } from '../error_json.js';
 import { stallDelay } from '../lease_timings.js';
 import { createMonotonicUlid } from '../ulid.js';
-import { notPaused } from './pauses.js';
+import { notPaused, rowNotPaused } from './pauses.js';
 import { insertJobsPostgres } from './postgres_enqueue.js';
 import { insertReplyJobs, lockAddresses, moveAddress } from './postgres_replies.js';
 import { addReplies, completeWithReplies, forwardWithAddress, jobEndsOf } from '../reply_payload.js';
 import { isTransientDbError } from '../transient_error.js';
-import { arrayParam, rateLimitsOf } from './postgres_worker.js';
+import { arrayParam, oldestFirst, rateLimitsOf } from './postgres_worker.js';
 import { underSavepoint } from './savepoint.js';
 import { deleteEndedUnfinished } from './schedule_unfinished.js';
 import { scheduleJobsOf } from '../schedule_ids.js';
@@ -651,22 +652,22 @@ export async function unblock(executor, p, keys) {
               FROM k
              CROSS JOIN LATERAL (
                  SELECT j.limit_maxes[array_position(j.limit_keys, k.limit_key)] AS max FROM ${p}jobs j
-                  WHERE j.status = 'blocked' AND j.blocked_on = k.limit_key AND ${notPaused(p, 'j.lane')}
+                  WHERE j.status = 'blocked' AND j.blocked_on = k.limit_key AND ${rowNotPaused(p, 'j.lane')}
                   ORDER BY j.run_at, j.id LIMIT 1
              ) AS head
         ),
         picked AS (
             SELECT b.id FROM room
-             CROSS JOIN LATERAL (
+             CROSS JOIN LATERAL ${oldestFirst(`
                  SELECT j.id FROM ${p}jobs j
-                  WHERE j.status = 'blocked' AND j.blocked_on = room.limit_key AND ${notPaused(p, 'j.lane')}
-                  ORDER BY j.run_at, j.id LIMIT GREATEST(room.room, 0)
+                  WHERE j.status = 'blocked' AND j.blocked_on = room.limit_key AND ${rowNotPaused(p, 'j.lane')}
+                  ORDER BY j.run_at, j.id LIMIT ${MAX_LIMIT}
                     FOR UPDATE SKIP LOCKED
-             ) AS b
+             `, 'GREATEST(room.room, 0)')} AS b
         ),
         unblocked AS (
             UPDATE ${p}jobs j SET status = 'pending', blocked_on = NULL, updated_at = ${NOW}
-              FROM picked WHERE j.id = picked.id
+             WHERE j.id = ANY(ARRAY(SELECT id FROM picked))
             RETURNING j.lane
         )
         SELECT DISTINCT lane FROM unblocked
@@ -728,7 +729,7 @@ export async function unblockRates(executor, p, keys, { floors = new Map() } = {
                  SELECT e.inc, e.allow FROM ${p}jobs j
                   CROSS JOIN LATERAL ${rateLimitsOf('j.rate_limits')}
                   WHERE j.status = 'blocked' AND j.blocked_on = debt.limit_key AND e.key = debt.limit_key
-                    AND ${notPaused(p, 'j.lane')}
+                    AND ${rowNotPaused(p, 'j.lane')}
                   ORDER BY j.run_at, j.id LIMIT 1
              ) AS head
         ),
@@ -736,13 +737,13 @@ export async function unblockRates(executor, p, keys, { floors = new Map() } = {
         -- prefix, not as the queue: a key that admits one job reads two, not a batch; one that admits none, none
         queue AS (
             SELECT heads.limit_key, heads.debt, heads.lim, b.id, b.run_at, b.rate_limits FROM heads
-             CROSS JOIN LATERAL (
+             CROSS JOIN LATERAL ${oldestFirst(`
                  SELECT j.id, j.run_at, j.rate_limits FROM ${p}jobs j
                   WHERE heads.lim > 0 AND j.status = 'blocked' AND j.blocked_on = heads.limit_key
-                    AND ${notPaused(p, 'j.lane')}
-                  ORDER BY j.run_at, j.id LIMIT heads.lim + 1
+                    AND ${rowNotPaused(p, 'j.lane')}
+                  ORDER BY j.run_at, j.id LIMIT ${RATE_UNBLOCK_BATCH + 1}
                     FOR UPDATE SKIP LOCKED
-             ) AS b
+             `, 'heads.lim + 1')} AS b
         ),
         need AS (
             SELECT queue.limit_key, queue.id, queue.run_at, queue.lim, e.inc, e.allow,
@@ -762,16 +763,18 @@ export async function unblockRates(executor, p, keys, { floors = new Map() } = {
         ),
         unblocked AS (
             UPDATE ${p}jobs j SET status = 'pending', blocked_on = NULL, updated_at = ${NOW}
-              FROM marked WHERE j.id = marked.id AND NOT marked.held_back
-            RETURNING j.lane, marked.limit_key
+             WHERE j.id = ANY(ARRAY(SELECT id FROM marked WHERE NOT held_back))
+            RETURNING j.lane
         ),
         -- Of each key, the first job held back: its wait after the prefix; else the last one of the prefix: the wait of a
-        -- job like it after the prefix (admitQueue). The debt after the prefix: the need of its last job (null: none)
+        -- job like it after the prefix (admitQueue). The debt after the prefix: the need of its last job (null: none).
+        -- The jobs of the prefix: those before that first job, or all of them
         waits AS (
             (
                 SELECT DISTINCT ON (limit_key) limit_key, held_back AS left_over,
                        GREATEST(CASE WHEN held_back THEN need - allow ELSE need + inc - allow END, 0) AS wait_us,
-                       CASE WHEN NOT held_back THEN need WHEN n > 1 THEN need - inc END AS debt_us
+                       CASE WHEN NOT held_back THEN need WHEN n > 1 THEN need - inc END AS debt_us,
+                       CASE WHEN held_back THEN n - 1 ELSE n END AS unblocked
                   FROM marked
                  ORDER BY limit_key, held_back DESC, CASE WHEN held_back THEN n ELSE -n END
             )
@@ -779,21 +782,17 @@ export async function unblockRates(executor, p, keys, { floors = new Map() } = {
             -- A key whose oldest job does not fit: its wait, though a job after it, past a lock, would fit (a key that
             -- admits none reads none). Else every blocked job locked by another unblock, or no longer blocked: a check
             -- in a second (left: false)
-            SELECT heads.limit_key, heads.lim = 0, GREATEST(heads.debt + heads.inc - heads.allow, 0), NULL::bigint
+            SELECT heads.limit_key, heads.lim = 0, GREATEST(heads.debt + heads.inc - heads.allow, 0), NULL::bigint, 0
               FROM heads
              WHERE NOT EXISTS (SELECT FROM queue WHERE queue.limit_key = heads.limit_key)
-        ),
-        counts AS (
-            SELECT limit_key, count(*) AS unblocked FROM unblocked GROUP BY limit_key
         )
         SELECT (SELECT json_agg(DISTINCT lane) FROM unblocked)::text AS lanes,
                (
                    SELECT json_agg(json_build_object(
                        'key', w.limit_key, 'waitUs', w.wait_us, 'left', w.left_over,
-                       'unblocked', COALESCE(c.unblocked, 0), 'debtUs', w.debt_us
+                       'unblocked', w.unblocked, 'debtUs', w.debt_us
                    ))
                      FROM waits w
-                     LEFT JOIN counts c ON c.limit_key = w.limit_key
                )::text AS waits
     `, [keys, [...floors.keys()], [...floors.values()].map(Math.round)]);
     /** @type {{ key: string, waitUs: number, left: boolean, unblocked: number, debtUs: number | null }[]} */

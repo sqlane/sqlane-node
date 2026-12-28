@@ -13,6 +13,15 @@
  */
 export const notPaused = (p, lane) => `NOT EXISTS (SELECT 1 FROM ${p}paused_lanes pl WHERE pl.lane = ${lane})`;
 
+/**
+ * PostgreSQL: `notPaused` for the rows of an ordered read. The planner turns a bare NOT EXISTS into an anti join, which
+ * may read all the rows and sort them; under IS TRUE it stays a subquery, run for each row that the index gives.
+ * @param {string} p
+ * @param {string} lane The column of the lane, qualified.
+ * @returns {string}
+ */
+export const rowNotPaused = (p, lane) => `(${notPaused(p, lane)}) IS TRUE`;
+
 /** Above it, the paused lanes of a probe are checked with the subquery, not as parameters */
 export const MAX_PAUSED_PARAMS = 50;
 
