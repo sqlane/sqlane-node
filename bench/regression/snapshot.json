@@ -108,16 +108,16 @@
         "paused_lane_blocked": {
             "operations": 100,
             "statements": {
-                "min": 1001,
-                "max": 1001
+                "min": 1002,
+                "max": 1002
             },
             "rows": {
-                "min": 812,
-                "max": 812
+                "min": 813,
+                "max": 813
             },
             "blocks": {
-                "min": 215099,
-                "max": 215201
+                "min": 12001,
+                "max": 12401
             }
         },
         "fair_groups_run": {
@@ -896,16 +896,16 @@
         "paused_lane_blocked": {
             "operations": 100,
             "statements": {
-                "min": 1001,
-                "max": 1001
+                "min": 1002,
+                "max": 1002
             },
             "rows": {
-                "min": 812,
-                "max": 812
+                "min": 813,
+                "max": 813
             },
             "blocks": {
-                "min": 214843,
-                "max": 214851
+                "min": 11950,
+                "max": 11952
             }
         },
         "fair_groups_run": {
