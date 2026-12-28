@@ -5,6 +5,11 @@ export type StartJob = (claimed: ClaimedJob, payload: {
     found: boolean;
     payload: unknown;
 }, entry: HandlerEntry) => void;
+export type ClaimCounts = {
+    candidates: number;
+    claimed: number;
+    blocked: boolean;
+};
 export type Dispatcher = {
     /**
      * Ends the sleep of the
@@ -40,14 +45,10 @@ export type Dispatcher = {
      */
     run: (serverCheck?: (() => Promise<void>) | null) => Promise<void>;
     /**
-     * Claims the due
-     * jobs of the lanes, by share within the free slots, and starts them. For drain(). The lanes not handled here, or
-     * paused, are left out.
+     * Claims the due jobs of the lanes, by share
+     * within the free slots, and starts them. For drain(). The lanes not handled here, or paused, are left out.
      */
-    claimAndStart: (dueLanes: string[]) => Promise<{
-        candidates: number;
-        claimed: number;
-    }>;
+    claimAndStart: (dueLanes: string[]) => Promise<ClaimCounts>;
     /**
      * The jobs of the lane that can start now (or at
      * `now`, in µs, for its local rate limits): under its local limits and the runner's cap.

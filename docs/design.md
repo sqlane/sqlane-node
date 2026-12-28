@@ -595,10 +595,10 @@ loop while started
     its groups instead, in the order of its groups
   lanes with global limits: claim their candidates whose keys have room, by share; block those
     with a full key
-  claimed: start the handlers, loop at once
+  claimed or blocked some: start the handlers, loop at once
   none (other processes took them): back off 10–200 ms, with ±50 % jitter
-  none (all due jobs blocked): wait for the end of a job of a key, the timer of a rate limit
-    key, or the poll interval
+  nothing due any more (all jobs blocked): wait for the end of a job of a key, the timer of a
+    rate limit key, or the poll interval
   a deadlock, a serialization failure, ER_CHECKREAD: the turn again at once, after 5–30 ms, up
     to 3 times
   another error (a lock wait timeout too), or a 4th such error in a row: an `error` event, then
@@ -977,8 +977,9 @@ limit without keys. A key of a limit of 1 is a mutex.
   checks its own: after a lowering, new jobs wait until the held slots drop below the new max. Two claims that race
   during the change can overshoot the lower max for a moment; with one max, the slots are exact.
 - **Blocked jobs.** A claim blocks a due job whose key is full: `status = 'blocked'`, `blocked_on` = the key. It leaves
-  the due jobs, so the 500 candidates of a lane are never all jobs of one full key, and a flood of one client does not
-  hold back the others. Jobs of a key start in FIFO order among those that can start; a job with several keys waits
+  the due jobs, and the next turn comes at once: a turn sees 500 due jobs of a lane, so a flood of one client holds the
+  others back for a turn per 500 jobs, not for a poll. It ends when a turn blocks none: a blocked job is due again only
+  once its key has room. Jobs of a key start in FIFO order among those that can start; a job with several keys waits
   only for its full keys, so under contention it can wait longer than a newer job with fewer keys.
 - **Unblock.** After the end of a job with keys, and after a claim that blocked jobs, the process unblocks the keys: the
   oldest jobs blocked on each key, as many as its free slots by the max of its oldest blocked job, go back to

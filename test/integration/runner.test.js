@@ -598,6 +598,104 @@ describe('concurrency', () => {
     });
 });
 
+/** No poll and no sweep comes to help within a test: a job starts by the wakes alone */
+const WAKES_ONLY = { pollInterval: '1m', timings: { ...TIMINGS, recoveryIntervalMs: 600_000 } };
+
+/**
+ * A lane whose payloads give the keys of its jobs: `keys` of the concurrency limit `k` (max 1), `rates` of the given
+ * rate limits. A job runs until `release(n)`, one with `hold: false` ends at once.
+ * @param {string} name
+ * @param {Record<string, any>} [rates]
+ * @returns {{ lane: any, handler: import('../../src/types.js').LaneHandler, started: string[],
+ *     release: (n: string) => void,
+ *     add: (sqlane: Sqlane, payload: Record<string, unknown>) => Promise<{ id: string }> }}
+ */
+function keyedLane(name, rates = {}) {
+    const k = defineConcurrencyLimit({ name: 'k', max: 1 });
+    /** @type {string[]} */
+    const started = [];
+    /** @type {Map<string, PromiseWithResolvers<void>>} */
+    const gates = new Map();
+    const gateOf = (/** @type {string} */ n) => {
+        const gate = gates.get(n) ?? Promise.withResolvers();
+
+        gates.set(n, gate);
+
+        return gate;
+    };
+    const lane = defineLane({
+        name,
+        globalConcurrencyLimits: ({ payload }) => (payload.keys ?? []).map((/** @type {string} */ key) => k.key(key)),
+        globalRateLimits: ({ payload }) => (payload.rates ?? []).map((/** @type {string} */ rate) => rates[rate]),
+        timeout: '1m',
+    });
+
+    return {
+        lane,
+        started,
+        release: (/** @type {string} */ n) => gateOf(n).resolve(),
+        handler: handle(lane, async ({ payload }) => {
+            started.push(payload.n);
+
+            if (payload.hold !== false) {
+                await gateOf(payload.n).promise;
+            }
+        }),
+        add: (/** @type {Sqlane} */ sqlane, /** @type {Record<string, unknown>} */ payload) => sqlane.enqueue({
+            connection: testAdapter.pool, lane, payload: /** @type {any} */ (payload),
+        }),
+    };
+}
+
+describe('jobs with global limits: no wait for the poll or the sweep', () => {
+    test('a flood on a full key, over many searches: the next one comes at once, not at the poll', async () => {
+        const { sqlane } = await freshSqlane(/** @type {any} */ (WAKES_ONLY));
+        const { lane, handler, started, add, release } = keyedLane('l');
+
+        runnerOf(sqlane).mount([handler]);
+        // Three searches of 500 find jobs of the full key only
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane,
+            jobs: Array.from({ length: 1700 }, () => ({ payload: { n: 'flood', keys: ['a'] } })),
+        });
+        await sleep(5);
+        await add(sqlane, { n: 'other', keys: ['b'], hold: false });
+        await runnerOf(sqlane).start();
+        await waitFor(() => started.includes('other'), 8000);
+
+        expect(started).toStrictEqual(['flood', 'other']);
+        release('flood');
+    }, 30_000);
+
+    test('drain(): rounds that only block jobs are not quiet', async () => {
+        const { sqlane, p } = await freshSqlane(/** @type {any} */ (WAKES_ONLY));
+        const holder = createSqlane(/** @type {any} */ ({
+            adapter: testAdapter.adapter, tablePrefix: p, ...WAKES_ONLY,
+        }));
+        const { lane, handler, started, add, release } = keyedLane('l');
+
+        instances.push(holder);
+        runnerOf(sqlane).mount([handler]);
+        // One slot: once it holds the key, it claims no other job
+        runnerOf(holder, { localMaxConcurrency: 1 }).mount([handler]);
+        await add(sqlane, { n: 'holder', keys: ['a'] });
+        await runnerOf(holder).start();
+        await waitFor(() => started.includes('holder'));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane,
+            jobs: Array.from({ length: 1700 }, () => ({ payload: { n: 'flood', keys: ['a'] } })),
+        });
+        await sleep(5);
+        await add(sqlane, { n: 'other', keys: ['b'], hold: false });
+
+        await expect(runnerOf(sqlane).drain()).resolves.toStrictEqual({ completed: 1, retried: 0, failed: 0 });
+        expect(started).toStrictEqual(['holder', 'other']);
+        release('holder');
+    }, 30_000);
+});
+
 /**
  * @param {string} p
  * @returns {Promise<Record<string, number>>} The jobs by status.

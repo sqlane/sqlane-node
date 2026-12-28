@@ -544,6 +544,7 @@ export function createRunner({
                 const finishedBefore = finishedCount;
 
                 let claimed = 0;
+                let blocked = false;
                 let lostRace = false;
                 /** @type {string[]} */
                 let due = [];
@@ -562,8 +563,10 @@ export function createRunner({
                         ? (await store.probe(lanes)).filter(row => row.delayMs <= 0).map(row => row.name)
                         : [];
 
-                    // oxlint-disable-next-line no-await-in-loop -- one round after the other
-                    ({ claimed } = due.length ? await dispatcher.claimAndStart(due) : { claimed: 0 });
+                    ({ claimed, blocked } = due.length
+                        // oxlint-disable-next-line no-await-in-loop -- one round after the other
+                        ? await dispatcher.claimAndStart(due)
+                        : { claimed: 0, blocked: false });
                 } catch (error) {
                     if (!isTransientDbError(error)) {
                         throw error;
@@ -575,8 +578,8 @@ export function createRunner({
                 }
 
                 // A rate key that this process unblocks, now or before the deadline, or a local rate limit that admits
-                // a due job before it: its jobs are still to run
-                const quiet = !claimed && !lostRace && !running.size && finishedCount === finishedBefore
+                // a due job before it: its jobs are still to run. After blocked jobs, the due ones behind them are
+                const quiet = !claimed && !blocked && !lostRace && !running.size && finishedCount === finishedBefore
                     && !unblocks.busy() && !unblocks.dueBefore(deadline) && !ratesAdmitBefore(registry, due, deadline);
 
                 quietRounds = quiet ? quietRounds + 1 : 0;
