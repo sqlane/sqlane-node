@@ -1,6 +1,7 @@
 // The worker side of the store on PostgreSQL: probe, candidates, claim. Times are computed in SQL.
+import { MAX_GLOBAL_LIMITS } from '../concurrency_keys.js';
 import { incrementsOf, splitByRate } from '../gcra.js';
-import { notPaused } from './pauses.js';
+import { notPaused, rowNotPaused } from './pauses.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('./store.js').ProbeRow} ProbeRow */
@@ -44,8 +45,22 @@ const debtUs = tat => `GREATEST((EXTRACT(EPOCH FROM ${tat} - clock_timestamp()) 
  */
 export const arrayParam = (position, type) => `(SELECT $${position}::${type}[])::${type}[]`;
 /**
+ * The oldest jobs of a lane or of a key, read in the order of their index until the limit. The planner takes the lane
+ * or the key for an average one, so one LIMIT is not enough. A number: where an average one has fewer jobs, the plan
+ * reads and sorts them all, also those of a deep one. An expression: the plan is made for a tenth of the jobs, and with
+ * many jobs, that is a read of the whole table. With both, it is made for a tenth of the number at most, and only the
+ * index gives a few rows without reading the others.
+ * @param {string} read The read of the jobs: ordered, its LIMIT a number that `limit` never passes.
+ * @param {string} limit The SQL of the limit, with a column: the planner must not know its value.
+ * @returns {string} A FROM item.
+ */
+export const oldestFirst = (read, limit) => `(
+                 SELECT * FROM (${read}) AS oldest LIMIT ${limit}
+             )`;
+/**
  * The settings of the rate keys of a JSON array (`rate_limits`), with the increment of a start and the allowance of
- * the key in µs, as gcra.js computes them. Bigints: cost × per_us is at most 6 × 10^17.
+ * the key in µs, as gcra.js computes them. Bigints: cost × per_us is at most 6 × 10^17. The LIMIT, the most keys of a
+ * job, is for the planner: it assumes 100 rows of the function.
  * @param {string} json
  * @returns {string} A FROM item `e`, with `key`, `inc` and `allow`.
  */
@@ -53,6 +68,7 @@ export const rateLimitsOf = json => `(
     SELECT r.key, (r.cost * r.per_us + r.max - 1) / r.max AS inc,
            (r.cost * r.per_us + r.max - 1) / r.max + (r.burst - r.cost) * r.per_us / r.max AS allow
       FROM jsonb_to_recordset(${json}) AS r(key text, max bigint, per_us bigint, burst bigint, cost bigint)
+     LIMIT ${MAX_GLOBAL_LIMITS}
 ) AS e`;
 
 /**
@@ -145,6 +161,9 @@ export async function findCandidates(executor, p, limitsByLane, { withRates }) {
 }
 
 /**
+ * What the search knows of the keys (`held`, `rate`, `rate_full`) is one JSON object each, looked up per job. A join of
+ * the jobs with their keys depends on the planner's guess of their number: it compared each job with each key, or its
+ * cost had it JIT compiled at each claim. Here there is no such join.
  * @param {string} p
  * @param {boolean} withRates With the rate keys of the jobs. Without: a column `rated`, the job has rate keys, and
  *     the jobs with rate keys are returned too, past the max of their lane: they only tell their lanes.
@@ -152,28 +171,30 @@ export async function findCandidates(executor, p, limitsByLane, { withRates }) {
  */
 function candidatesSql(p, withRates) {
     const rates = `
-        wr AS (
-            SELECT w.id, w.run_at, e.key AS limit_key, e.inc, e.allow FROM w
-             CROSS JOIN LATERAL ${rateLimitsOf('w.rate_limits')}
-        ),
         -- The debt of each rate key, and its oldest blocked job: the jobs after it wait behind it
-        rate AS MATERIALIZED (
-            SELECT k.limit_key, COALESCE(${debtUs('r.tat')}, 0) AS debt, head.run_at AS head_run_at, head.id AS head_id
-              FROM (SELECT DISTINCT limit_key FROM wr) AS k
-              LEFT JOIN ${p}rate_limits r ON r.limit_key = k.limit_key
+        rate AS (
+            SELECT jsonb_object_agg(k.key, jsonb_build_object(
+                       'debt', COALESCE((SELECT ${debtUs('r.tat')} FROM ${p}rate_limits r WHERE r.limit_key = k.key), 0),
+                       'head_run_at', head.run_at, 'head_id', head.id
+                   )) AS states
+              FROM (SELECT DISTINCT e.key FROM w CROSS JOIN LATERAL ${rateLimitsOf('w.rate_limits')}) AS k
               LEFT JOIN LATERAL (
                   SELECT b.run_at, b.id FROM ${p}jobs b
-                   WHERE b.status = 'blocked' AND b.blocked_on = k.limit_key AND ${notPaused(p, 'b.lane')}
+                   WHERE b.status = 'blocked' AND b.blocked_on = k.key AND ${rowNotPaused(p, 'b.lane')}
                    ORDER BY b.run_at, b.id LIMIT 1
               ) AS head ON true
         ),
         -- The jobs over the quota of a rate key, after the older jobs of the search
         rate_full AS (
-            SELECT DISTINCT used.id FROM (
-                SELECT wr.*, SUM(wr.inc) OVER (PARTITION BY wr.limit_key ORDER BY wr.run_at, wr.id) AS used FROM wr
-            ) AS used
-              JOIN rate ON rate.limit_key = used.limit_key
-             WHERE rate.debt + used.used > used.allow OR (rate.head_run_at, rate.head_id) < (used.run_at, used.id)
+            SELECT jsonb_object_agg(used.id, true) AS ids
+              FROM (
+                  SELECT w.id, w.run_at, e.key, e.allow,
+                         SUM(e.inc) OVER (PARTITION BY e.key ORDER BY w.run_at, w.id) AS used
+                    FROM w CROSS JOIN LATERAL ${rateLimitsOf('w.rate_limits')}
+              ) AS used
+             CROSS JOIN LATERAL jsonb_to_record((SELECT states FROM rate) -> used.key)
+                     AS state(debt bigint, head_run_at timestamptz, head_id text COLLATE "C")
+             WHERE state.debt + used.used > used.allow OR (state.head_run_at, state.head_id) < (used.run_at, used.id)
         ),`;
 
     return `
@@ -181,32 +202,34 @@ function candidatesSql(p, withRates) {
             SELECT * FROM unnest(${arrayParam(1, 'text')}, ${arrayParam(2, 'integer')}) AS request(name, max_jobs)
              WHERE ${notPaused(p, 'request.name')}
         ),
+        -- The outer LIMIT cuts nothing: it is for the plan
         w AS (
             SELECT due.*, request.max_jobs FROM request
-             CROSS JOIN LATERAL (
+             CROSS JOIN LATERAL ${oldestFirst(`
                  SELECT id, lane, run_at, ${unlessStalledOut('limit_keys')} AS limit_keys,
                         ${unlessStalledOut('limit_maxes')} AS limit_maxes,
                         ${unlessStalledOut('rate_limits')}${withRates ? ' AS rate_limits' : ' IS NOT NULL AS rated'}
                    FROM ${p}jobs
                   WHERE status = 'pending' AND lane = request.name AND run_at <= clock_timestamp()
                   ORDER BY run_at, id LIMIT ${LIMIT_WINDOW_SIZE}
-             ) AS due
+             `, `GREATEST(request.max_jobs, ${LIMIT_WINDOW_SIZE})`)} AS due
         ),
-        wk AS (
-            SELECT w.id, k.limit_key, k.max FROM w
-             CROSS JOIN LATERAL unnest(w.limit_keys, w.limit_maxes) AS k(limit_key, max)
-        ),
-        held AS MATERIALIZED (
-            SELECT k.limit_key, count(s.slot) AS held
-              FROM (SELECT DISTINCT limit_key FROM wk) AS k
-              LEFT JOIN ${p}concurrency_slots s ON s.limit_key = k.limit_key AND ${HELD}
-             GROUP BY k.limit_key
+        -- The held slots of the keys that have some
+        held AS (
+            SELECT jsonb_object_agg(h.limit_key, h.held) AS slots
+              FROM (
+                  SELECT s.limit_key, count(*) AS held
+                    FROM (SELECT DISTINCT unnest(limit_keys) AS limit_key FROM w) AS k
+                    JOIN ${p}concurrency_slots s ON s.limit_key = k.limit_key AND ${HELD}
+                   GROUP BY s.limit_key
+              ) AS h
         ),${withRates ? rates : ''}
         marked AS (
             SELECT w.id, w.lane, w.run_at, w.max_jobs, ${withRates ? '' : 'w.rated,'}
                    EXISTS (
-                       SELECT 1 FROM wk JOIN held h ON h.limit_key = wk.limit_key WHERE wk.id = w.id AND h.held >= wk.max
-                   ) ${withRates ? 'OR w.id IN (SELECT id FROM rate_full)' : ''} AS is_full
+                       SELECT 1 FROM unnest(w.limit_keys, w.limit_maxes) AS k(limit_key, max)
+                        WHERE ((SELECT slots FROM held) ->> k.limit_key)::bigint >= k.max
+                   ) ${withRates ? 'OR (SELECT ids FROM rate_full) -> w.id IS NOT NULL' : ''} AS is_full
               FROM w
         ),
         ranked AS (
@@ -305,7 +328,7 @@ async function readRateKeys(executor, p, keys) {
           FROM ${p}rate_limits r
           LEFT JOIN LATERAL (
               SELECT b.id, b.run_at FROM ${p}jobs b
-               WHERE b.status = 'blocked' AND b.blocked_on = r.limit_key AND ${notPaused(p, 'b.lane')}
+               WHERE b.status = 'blocked' AND b.blocked_on = r.limit_key AND ${rowNotPaused(p, 'b.lane')}
                ORDER BY b.run_at, b.id LIMIT 1
           ) AS head ON true
          WHERE r.limit_key = ANY(${arrayParam(1, 'text')})

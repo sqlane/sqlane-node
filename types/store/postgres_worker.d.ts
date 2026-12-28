@@ -23,8 +23,20 @@ export declare const LIMIT_WINDOW_SIZE = 500;
  */
 export declare const arrayParam: (position: number, type: 'text' | 'integer' | 'bigint' | 'timestamptz') => string;
 /**
+ * The oldest jobs of a lane or of a key, read in the order of their index until the limit. The planner takes the lane
+ * or the key for an average one, so one LIMIT is not enough. A number: where an average one has fewer jobs, the plan
+ * reads and sorts them all, also those of a deep one. An expression: the plan is made for a tenth of the jobs, and with
+ * many jobs, that is a read of the whole table. With both, it is made for a tenth of the number at most, and only the
+ * index gives a few rows without reading the others.
+ * @param {string} read The read of the jobs: ordered, its LIMIT a number that `limit` never passes.
+ * @param {string} limit The SQL of the limit, with a column: the planner must not know its value.
+ * @returns {string} A FROM item.
+ */
+export declare const oldestFirst: (read: string, limit: string) => string;
+/**
  * The settings of the rate keys of a JSON array (`rate_limits`), with the increment of a start and the allowance of
- * the key in µs, as gcra.js computes them. Bigints: cost × per_us is at most 6 × 10^17.
+ * the key in µs, as gcra.js computes them. Bigints: cost × per_us is at most 6 × 10^17. The LIMIT, the most keys of a
+ * job, is for the planner: it assumes 100 rows of the function.
  * @param {string} json
  * @returns {string} A FROM item `e`, with `key`, `inc` and `allow`.
  */

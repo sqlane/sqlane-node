@@ -78,3 +78,57 @@ export async function rowsReadBy(database, { sql, params }) {
 
     return read;
 }
+
+/**
+ * @param {unknown} value A text, a number, or an array of them.
+ * @returns {string} The PostgreSQL literal of a parameter.
+ */
+function literalOf(value) {
+    const text = Array.isArray(value) ? `{${value.map(item => JSON.stringify(item)).join(',')}}` : String(value);
+
+    return `'${text.replaceAll('\'', '\'\'')}'`;
+}
+
+/**
+ * @param {any} node A node of EXPLAIN (ANALYZE, FORMAT JSON).
+ * @returns {number} The rows that it and the nodes under it gave or dropped, over all their loops.
+ */
+function rowsOfPlan(node) {
+    let rows = 0;
+
+    for (const name of ['Actual Rows', 'Rows Removed by Filter', 'Rows Removed by Join Filter']) {
+        rows += (node[name] ?? 0) * node['Actual Loops'];
+    }
+
+    for (const child of node.Plans ?? []) {
+        rows += rowsOfPlan(child);
+    }
+
+    return rows;
+}
+
+/**
+ * PostgreSQL: the work of the plan of a prepared statement, run in a transaction rolled back.
+ * @param {import('../../support/test_database.js').TestDatabaseConnection} database
+ * @param {Statement} statement
+ * @param {'force_custom_plan' | 'force_generic_plan'} mode Planned with the values of the parameters, or without.
+ * @returns {Promise<{ rows: number, cost: number }>} The rows of all its nodes; its planned cost.
+ */
+export async function planWorkOf(database, { sql, params }, mode) {
+    await database.query('BEGIN');
+
+    try {
+        await database.query(`SET LOCAL plan_cache_mode = ${mode}`);
+        await database.query(`PREPARE plan_work AS ${sql}`);
+
+        const [row] = await database.query(`
+            EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE plan_work(${params.map(literalOf).join(', ')})
+        `);
+        const [{ Plan: plan }] = /** @type {any} */ (row)['QUERY PLAN'];
+
+        return { rows: rowsOfPlan(plan), cost: plan['Total Cost'] };
+    } finally {
+        await database.query('ROLLBACK');
+        await database.query('DEALLOCATE ALL');
+    }
+}
