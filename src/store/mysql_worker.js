@@ -1,4 +1,5 @@
 // The worker side of the store on MySQL: probe, candidates, claim. Times are computed in SQL, in UTC.
+import { roomKeysOf } from '../concurrency_keys.js';
 import { incrementsOf, splitByRate } from '../gcra.js';
 import { notPaused, pausedFilter } from './pauses.js';
 
@@ -474,7 +475,7 @@ export async function claim(executor, p, {
     const ids = [...candidateIds, ...fullIds];
 
     if (!ids.length) {
-        return { jobs: [], blockedKeys: [], blockedLanes: [], rateWaits: [] };
+        return { jobs: [], blockedKeys: [], roomKeys: [], blockedLanes: [], rateWaits: [] };
     }
 
     const lockedRows = await executor.query(`
@@ -607,6 +608,7 @@ export async function claim(executor, p, {
     return {
         jobs: claimed,
         blockedKeys: [...new Set(blocked.map(job => job.key))],
+        roomKeys: roomKeysOf(locked.map(({ job }) => job), blocked, held),
         blockedLanes: [...new Set(blocked.map(job => job.lane))],
         rateWaits: waits,
     };

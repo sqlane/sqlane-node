@@ -84,3 +84,18 @@ export function splitConcurrencyKey(stored) {
         ? { limit: stored, key: null }
         : { limit: stored.slice(0, colon), key: stored.slice(colon + 1) };
 }
+
+/**
+ * The keys with room of jobs that a claim blocked on another key. An unblock may have given such a job the room of one
+ * of them: the next job of that key can have it, and no release comes to unblock it.
+ * @param {readonly { id: string, limits: readonly GlobalLimit[] }[]} locked The jobs of the claim.
+ * @param {readonly { id: string }[]} blocked Those that it blocked.
+ * @param {ReadonlyMap<string, number>} held The held slots of their keys.
+ * @returns {string[]}
+ */
+export function roomKeysOf(locked, blocked, held) {
+    const blockedIds = new Set(blocked.map(job => job.id));
+
+    return [...new Set(locked.filter(job => blockedIds.has(job.id)).flatMap(job => job.limits)
+        .filter(({ key, max }) => (held.get(key) ?? 0) < max).map(limit => limit.key))];
+}

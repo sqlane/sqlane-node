@@ -5,6 +5,11 @@ export type StartJob = (claimed: ClaimedJob, payload: {
     found: boolean;
     payload: unknown;
 }, entry: HandlerEntry) => void;
+export type ClaimCounts = {
+    candidates: number;
+    claimed: number;
+    blocked: boolean;
+};
 export type Dispatcher = {
     /**
      * Ends the sleep of the
@@ -40,14 +45,10 @@ export type Dispatcher = {
      */
     run: (serverCheck?: (() => Promise<void>) | null) => Promise<void>;
     /**
-     * Claims the due
-     * jobs of the lanes, by share within the free slots, and starts them. For drain(). The lanes not handled here, or
-     * paused, are left out.
+     * Claims the due jobs of the lanes, by share
+     * within the free slots, and starts them. For drain(). The lanes not handled here, or paused, are left out.
      */
-    claimAndStart: (dueLanes: string[]) => Promise<{
-        candidates: number;
-        claimed: number;
-    }>;
+    claimAndStart: (dueLanes: string[]) => Promise<ClaimCounts>;
     /**
      * The jobs of the lane that can start now (or at
      * `now`, in µs, for its local rate limits): under its local limits and the runner's cap.
@@ -78,6 +79,8 @@ export type Dispatcher = {
  *     with the handler of the claim: an unmount during the claim does not change it.
  * @param {(keys: readonly string[]) => Promise<void>} params.unblockKeys The unblock of the concurrency keys: never
  *     rejects.
+ * @param {(keys: readonly string[]) => void} params.unblockPassed The unblock of the keys with room of the jobs that a
+ *     claim blocked on another key.
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
  * @param {(entry: HandlerEntry, now?: number) => void} params.wakeAfterRates Its local rate limits that admit no start
  *     at `now` (µs): a wake of their lanes when one may start.
@@ -85,7 +88,7 @@ export type Dispatcher = {
  *     each group of the lane that run in this process.
  * @returns {Dispatcher}
  */
-export declare function createDispatcher({ store, registry, localMaxConcurrency, running, timings: t, random, state, logger, reportError, startJob, unblockKeys, armRateWake, wakeAfterRates, groupRunningOf, }: {
+export declare function createDispatcher({ store, registry, localMaxConcurrency, running, timings: t, random, state, logger, reportError, startJob, unblockKeys, unblockPassed, armRateWake, wakeAfterRates, groupRunningOf, }: {
     store: import('./store/store.js').Store;
     registry: import('./registry.js').Registry;
     localMaxConcurrency: number;
@@ -100,6 +103,7 @@ export declare function createDispatcher({ store, registry, localMaxConcurrency,
     reportError: (operation: import('./types.js').ErrorOperation, error: unknown) => void;
     startJob: StartJob;
     unblockKeys: (keys: readonly string[]) => Promise<void>;
+    unblockPassed: (keys: readonly string[]) => void;
     armRateWake: (key: string, delayMs: number) => void;
     wakeAfterRates: (entry: HandlerEntry, now?: number) => void;
     groupRunningOf: (lane: string) => (group: import('./fair_groups.js').FairGroup) => number;

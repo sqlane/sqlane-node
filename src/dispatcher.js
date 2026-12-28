@@ -41,6 +41,11 @@ const CLAIM_ROUNDS = 4;
 const CLAIM_LANES_PER_SLOT = 4;
 
 /**
+ * @typedef {{ candidates: number, claimed: number, blocked: boolean }} ClaimCounts `candidates`: the due jobs that
+ *     could start. `blocked`: the claim blocked jobs, which are not due any more: the due jobs after them come next.
+ */
+
+/**
  * @typedef {object} Dispatcher
  * @property {(lanes?: readonly string[], options?: { speculative?: boolean }) => void} wake Ends the sleep of the
  *     loop. The next turn looks at the given lanes, or at all lanes.
@@ -55,9 +60,8 @@ const CLAIM_LANES_PER_SLOT = 4;
  *     while the runner is started. An error of a turn is retried, or reported and backed off. `serverCheck`: the check
  *     of the server that start() could not run (the database was down): no turn before it passes; a `ConfigError` or a
  *     `SchemaNotReadyError` of it ends the loop.
- * @property {(dueLanes: string[]) => Promise<{ candidates: number, claimed: number }>} claimAndStart Claims the due
- *     jobs of the lanes, by share within the free slots, and starts them. For drain(). The lanes not handled here, or
- *     paused, are left out.
+ * @property {(dueLanes: string[]) => Promise<ClaimCounts>} claimAndStart Claims the due jobs of the lanes, by share
+ *     within the free slots, and starts them. For drain(). The lanes not handled here, or paused, are left out.
  * @property {(entry: HandlerEntry, now?: number) => number} freeSlots The jobs of the lane that can start now (or at
  *     `now`, in µs, for its local rate limits): under its local limits and the runner's cap.
  * @property {() => boolean} claiming A claim runs: it may have counted the free slots before a job ended.
@@ -100,6 +104,8 @@ function groupsLeft(rows, claimed) {
  *     with the handler of the claim: an unmount during the claim does not change it.
  * @param {(keys: readonly string[]) => Promise<void>} params.unblockKeys The unblock of the concurrency keys: never
  *     rejects.
+ * @param {(keys: readonly string[]) => void} params.unblockPassed The unblock of the keys with room of the jobs that a
+ *     claim blocked on another key.
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
  * @param {(entry: HandlerEntry, now?: number) => void} params.wakeAfterRates Its local rate limits that admit no start
  *     at `now` (µs): a wake of their lanes when one may start.
@@ -119,6 +125,7 @@ export function createDispatcher({
     reportError,
     startJob,
     unblockKeys,
+    unblockPassed,
     armRateWake,
     wakeAfterRates,
     groupRunningOf,
@@ -485,7 +492,7 @@ export function createDispatcher({
      * lanes with global limits come first: a plan reserves their share of the free slots, of the instance and of their
      * local limits, the plain claim takes the rest, then the claim of the candidates.
      * @param {string[]} dueLanes
-     * @returns {Promise<{ candidates: number, claimed: number }>}
+     * @returns {Promise<ClaimCounts>}
      */
     async function claimAndStart(dueLanes) {
         claimsInFlight++;
@@ -520,7 +527,11 @@ export function createDispatcher({
                 ? reserved.lastTieWinner
                 : plain.lastTieWinner ?? withKeys.lastTieWinner);
 
-            return { candidates: plain.candidates + withKeys.candidates, claimed: plain.claimed + withKeys.claimed };
+            return {
+                candidates: plain.candidates + withKeys.candidates,
+                claimed: plain.claimed + withKeys.claimed,
+                blocked: withKeys.blocked,
+            };
         } finally {
             claimsInFlight--;
         }
@@ -901,17 +912,17 @@ export function createDispatcher({
      * @param {import('./store/store.js').FoundCandidates} found
      * @param {ReadonlyMap<string, HandlerEntry>} captured The entries of the claim, by lane.
      * @param {number} base The tie pointer of the turn.
-     * @returns {Promise<{ candidates: number, claimed: number, lastTieWinner: number | null }>}
+     * @returns {Promise<ClaimCounts & { lastTieWinner: number | null }>}
      */
     async function claimAndStartWithKeys({ startable, full }, captured, base) {
         /** @type {number | null} */
         let lastTieWinner = null;
 
         if (!startable.length && !full.length) {
-            return { candidates: 0, claimed: 0, lastTieWinner };
+            return { candidates: 0, claimed: 0, blocked: false, lastTieWinner };
         }
 
-        const { jobs: claimed, blockedKeys, blockedLanes, rateWaits } = await store.claim({
+        const { jobs: claimed, blockedKeys, roomKeys, blockedLanes, rateWaits } = await store.claim({
             candidateIds: startable.map(candidate => candidate.id),
             fullIds: full.map(candidate => candidate.id),
             lockToken: lockToken(),
@@ -944,10 +955,14 @@ export function createDispatcher({
                 // A release that committed during the claim did not see the blocked jobs
                 await unblockKeys(slotKeys);
             }
+
+            unblockPassed(roomKeys);
         }
 
+        const result = { candidates: startable.length, claimed: 0, blocked: blockedKeys.length > 0, lastTieWinner };
+
         if (!claimed.length) {
-            return { candidates: startable.length, claimed: 0, lastTieWinner };
+            return result;
         }
 
         let payloads;
@@ -961,7 +976,7 @@ export function createDispatcher({
             )));
             await unblockKeys(claimed.flatMap(job => job.limits.map(limit => limit.key)));
 
-            return { candidates: startable.length, claimed: 0, lastTieWinner };
+            return result;
         }
 
         for (const job of claimed) {
@@ -969,7 +984,7 @@ export function createDispatcher({
                 /** @type {HandlerEntry} */ (captured.get(job.lane)));
         }
 
-        return { candidates: startable.length, claimed: claimed.length, lastTieWinner };
+        return { ...result, claimed: claimed.length };
     }
 
     /**
@@ -1089,9 +1104,11 @@ export function createDispatcher({
 
         lanesLeftOut = false;
 
-        const { candidates, claimed } = await claimAndStart([...due]);
+        const { candidates, claimed, blocked } = await claimAndStart([...due]);
 
-        if (claimed) {
+        if (claimed || blocked) {
+            // Blocked jobs are not due any more: the search finds those after them now. It ends: a blocked job is due
+            // again only once its key has room
             contentionDelayMs = 0;
 
             return 0;

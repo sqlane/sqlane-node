@@ -375,7 +375,7 @@ describe('a paused lane: the claims skip it wherever a lane is chosen', () => {
         const { p, store, paused } = await pausedAndOther();
 
         await expect(claim(store, [paused.id], [paused.id])).resolves.toStrictEqual({
-            jobs: [], blockedKeys: [], blockedLanes: [], rateWaits: [],
+            jobs: [], blockedKeys: [], roomKeys: [], blockedLanes: [], rateWaits: [],
         });
         await expect(statuses(p)).resolves.toMatchObject({ [paused.id]: 'pending' });
     });

@@ -1,5 +1,5 @@
 // The worker side of the store on PostgreSQL: probe, candidates, claim. Times are computed in SQL.
-import { MAX_GLOBAL_LIMITS } from '../concurrency_keys.js';
+import { MAX_GLOBAL_LIMITS, roomKeysOf } from '../concurrency_keys.js';
 import { incrementsOf, splitByRate } from '../gcra.js';
 import { notPaused, rowNotPaused } from './pauses.js';
 
@@ -374,7 +374,7 @@ export async function claim(executor, p, {
     const ids = [...candidateIds, ...fullIds];
 
     if (!ids.length) {
-        return { jobs: [], blockedKeys: [], blockedLanes: [], rateWaits: [] };
+        return { jobs: [], blockedKeys: [], roomKeys: [], blockedLanes: [], rateWaits: [] };
     }
 
     const columns = `id, lane, array_to_json(${unlessStalledOut('limit_keys')})::text AS limit_keys,
@@ -535,6 +535,7 @@ export async function claim(executor, p, {
     return {
         jobs: claimed,
         blockedKeys: [...new Set(blocked.map(job => job.key))],
+        roomKeys: roomKeysOf(locked.map(({ job }) => job), blocked, held),
         blockedLanes: [...new Set(blocked.map(job => job.lane))],
         rateWaits: waits,
     };

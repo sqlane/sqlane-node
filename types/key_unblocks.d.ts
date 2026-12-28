@@ -7,18 +7,26 @@ export type KeyUnblocks = {
      */
     unblockKeys: (keys: readonly string[]) => Promise<void>;
     /**
+     * The same for the keys that still have room after a claim
+     * blocked jobs of them on another key: at once, then every 100 ms at most, with the keys that came meanwhile. So
+     * a long line of jobs that all wait for another key costs little: it moves on by a job per free slot each time.
+     * While draining, without the pause, but 50 times at most until `resume()`: such a line may never let a job start.
+     */
+    unblockPassed: (keys: readonly string[]) => void;
+    /**
      * Arms the timer of a rate key on which this process
      * blocked jobs: an unblock when their next start is due. Not while the process closes: its timers are cleared, and
      * fire no unblock.
      */
     armRateWake: (key: string, delayMs: number) => void;
     /**
-     * Arms the rate keys whose timer fired while idle (after a drain()): at once. For start()
-     * and drain().
+     * The keys that wait since the runner was idle, or since the drain gave them up: at once.
+     * For start() and drain(), and when a drain started jobs.
      */
     resume: () => void;
     /**
-     * An unblock of rate keys runs: its keys left the timer, its jobs are not pending yet.
+     * An unblock of rate keys or of passed keys runs, or one of passed keys is to come:
+     * its jobs are not pending yet.
      */
     busy: () => boolean;
     /**
@@ -27,7 +35,8 @@ export type KeyUnblocks = {
      */
     dueBefore: (at: number) => boolean;
     /**
-     * Settles when the unblocks of rate keys that run now have settled.
+     * Settles when the unblocks of rate keys and of passed keys that run now
+     * have settled.
      */
     settled: () => Promise<unknown>;
     /**
@@ -41,15 +50,21 @@ export type KeyUnblocks = {
  *     pending again, as far as the keys have room, and wakes their lanes here and in the other processes. It runs after
  *     the commit of a release, and after the commit of a claim that blocked jobs: the later of the two sees both, so a
  *     job is not left blocked on a key with room. Never rejects: an error is reported.
+ * @property {(keys: readonly string[]) => void} unblockPassed The same for the keys that still have room after a claim
+ *     blocked jobs of them on another key: at once, then every 100 ms at most, with the keys that came meanwhile. So
+ *     a long line of jobs that all wait for another key costs little: it moves on by a job per free slot each time.
+ *     While draining, without the pause, but 50 times at most until `resume()`: such a line may never let a job start.
  * @property {(key: string, delayMs: number) => void} armRateWake Arms the timer of a rate key on which this process
  *     blocked jobs: an unblock when their next start is due. Not while the process closes: its timers are cleared, and
  *     fire no unblock.
- * @property {() => void} resume Arms the rate keys whose timer fired while idle (after a drain()): at once. For start()
- *     and drain().
- * @property {() => boolean} busy An unblock of rate keys runs: its keys left the timer, its jobs are not pending yet.
+ * @property {() => void} resume The keys that wait since the runner was idle, or since the drain gave them up: at once.
+ *     For start() and drain(), and when a drain started jobs.
+ * @property {() => boolean} busy An unblock of rate keys or of passed keys runs, or one of passed keys is to come:
+ *     its jobs are not pending yet.
  * @property {(at: number) => boolean} dueBefore The timer of a rate key is due before the time. Not the checks after
  *     the last unblock of a key: drain() does not wait for them.
- * @property {() => Promise<unknown>} settled Settles when the unblocks of rate keys that run now have settled.
+ * @property {() => Promise<unknown>} settled Settles when the unblocks of rate keys and of passed keys that run now
+ *     have settled.
  * @property {() => void} clear Forgets the keys, and stops the timers. For close(), after `settled()`.
  */
 /**

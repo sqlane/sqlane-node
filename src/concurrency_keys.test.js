@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { normalizeGlobalLimits, splitConcurrencyKey } from './concurrency_keys.js';
+import { normalizeGlobalLimits, roomKeysOf, splitConcurrencyKey } from './concurrency_keys.js';
 import { defineConcurrencyLimit } from './define_concurrency_limit.js';
 import { InvalidConcurrencyLimitError } from './errors.js';
 
@@ -67,4 +67,16 @@ test('a key value with ":" is stored as the limit name, ":" and the value: the s
 
     expect(key).toBe('tenant:a:b');
     expect(splitConcurrencyKey(key)).toStrictEqual({ limit: 'tenant', key: 'a:b' });
+});
+
+test('roomKeysOf: the keys with room of the blocked jobs only, once each', () => {
+    const locked = [
+        { id: 'a', limits: [{ key: 'full', max: 1 }, { key: 'free', max: 1 }, { key: 'half', max: 2 }] },
+        { id: 'b', limits: [{ key: 'free', max: 1 }, { key: 'full', max: 1 }] },
+        { id: 'open', limits: [{ key: 'other', max: 1 }] },
+    ];
+
+    expect(roomKeysOf(locked, [{ id: 'a' }, { id: 'b' }], new Map([['full', 1], ['half', 1]])))
+        .toStrictEqual(['free', 'half']);
+    expect(roomKeysOf(locked, [], new Map())).toStrictEqual([]);
 });

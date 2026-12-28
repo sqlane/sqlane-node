@@ -26,3 +26,17 @@ export declare function splitConcurrencyKey(stored: string): {
     limit: string;
     key: string | null;
 };
+/**
+ * The keys with room of jobs that a claim blocked on another key. An unblock may have given such a job the room of one
+ * of them: the next job of that key can have it, and no release comes to unblock it.
+ * @param {readonly { id: string, limits: readonly GlobalLimit[] }[]} locked The jobs of the claim.
+ * @param {readonly { id: string }[]} blocked Those that it blocked.
+ * @param {ReadonlyMap<string, number>} held The held slots of their keys.
+ * @returns {string[]}
+ */
+export declare function roomKeysOf(locked: readonly {
+    id: string;
+    limits: readonly GlobalLimit[];
+}[], blocked: readonly {
+    id: string;
+}[], held: ReadonlyMap<string, number>): string[];
