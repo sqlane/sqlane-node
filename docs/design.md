@@ -861,7 +861,8 @@ statistics may be old or missing, so the shape of the statements leaves it no pl
   table to update one job.
 - The search keeps the held slots and the quota of the keys in one JSON object each, and looks each job up in them. As
   a join of the jobs with their keys, it compared each job with each key when the statistics were missing. With fresh
-  ones, its estimated cost had PostgreSQL compile the statement (JIT) at each claim, for 250 to 500 ms.
+  ones, its estimated cost had PostgreSQL compile the statement (JIT) at each claim: about 20 ms, and 450 ms with a
+  rate limit.
 - An unblock updates the jobs by `id = ANY(ARRAY(…))`, as a claim does.
 
 `test/integration/limit_queries.test.js` bounds the rows and the cost of the plans, with fresh, old and no statistics.
