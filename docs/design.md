@@ -851,6 +851,23 @@ keys have room, at most twice the free slots of the lane, and those with a full 
 7. `UPDATE` to `running` with a new `lock_token`, `locked_by`, `locked_until = now + lease` (4 minutes).
 8. Read the payloads.
 
+**The plans of the search and of the unblocks on PostgreSQL.** A claim and a release with global limits read as many
+rows as they need, not as many as wait. The planner does not know the lane or the key that they ask for, and its
+statistics may be old or missing, so the shape of the statements leaves it no plan that depends on them:
+
+- The oldest jobs of a lane or of a key are read under two limits, a number and an expression (`oldestFirst()`). With
+  the number alone, the search read and sorted the whole backlog of a deep lane next to many small ones. With the
+  expression alone (the room of the key), the unblock was planned for a tenth of the blocked jobs, and read the whole
+  table to update one job.
+- The search keeps the held slots and the quota of the keys in one JSON object each, and looks each job up in them. As
+  a join of the jobs with their keys, it compared each job with each key when the statistics were missing. With fresh
+  ones, its estimated cost had PostgreSQL compile the statement (JIT) at each claim, for 250 to 500 ms.
+- An unblock updates the jobs by `id = ANY(ARRAY(…))`, as a claim does.
+
+`test/integration/limit_queries.test.js` bounds the rows and the cost of the plans, with fresh, old and no statistics.
+MySQL and MariaDB need none of it: their statements name the index of each read of the jobs (`FORCE INDEX`), and look
+the keys up by an index that the database builds on the CTE.
+
 **The start time.** Each claim writes one time to `started_at` of its jobs and to `created_at` of their new slots: the
 start of the run, which `JobInfo.startedAt`, the `claimed` event and `JobRecord.startedAt` show. On PostgreSQL, the
 insert of the slots takes `clock_timestamp()` once, in a materialized CTE, and returns it (`RETURNING`) as epoch µs; the
@@ -1495,6 +1512,8 @@ So a paused lane's jobs stay where they are: pending, blocked, or running to the
 of a shared key, and never hold the jobs of other lanes behind them as the head of a key.
 
 **A subquery, never a join.** The filter reads the primary key of a table of a few rows, at most one row per check.
+PostgreSQL turns a bare `NOT EXISTS` into an anti join, which can end the ordered read of the blocked jobs of a key:
+there the filter is `(NOT EXISTS (…)) IS TRUE` (`rowNotPaused`), which it leaves as a subquery.
 Where the lane is a parameter, the subquery is uncorrelated: the database runs it once per statement on PostgreSQL (the
 claim of one lane), once per `UNION ALL` branch on MySQL and MariaDB (one branch per lane). Where several lanes' rows
 are read (the heads of the keys, the claim by ids), it is correlated on the row's lane. A join would change the plans
