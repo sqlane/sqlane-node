@@ -104,6 +104,8 @@ function groupsLeft(rows, claimed) {
  *     with the handler of the claim: an unmount during the claim does not change it.
  * @param {(keys: readonly string[]) => Promise<void>} params.unblockKeys The unblock of the concurrency keys: never
  *     rejects.
+ * @param {(keys: readonly string[]) => void} params.unblockPassed The unblock of the keys with room of the jobs that a
+ *     claim blocked on another key.
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
  * @param {(entry: HandlerEntry, now?: number) => void} params.wakeAfterRates Its local rate limits that admit no start
  *     at `now` (µs): a wake of their lanes when one may start.
@@ -123,6 +125,7 @@ export function createDispatcher({
     reportError,
     startJob,
     unblockKeys,
+    unblockPassed,
     armRateWake,
     wakeAfterRates,
     groupRunningOf,
@@ -919,7 +922,7 @@ export function createDispatcher({
             return { candidates: 0, claimed: 0, blocked: false, lastTieWinner };
         }
 
-        const { jobs: claimed, blockedKeys, blockedLanes, rateWaits } = await store.claim({
+        const { jobs: claimed, blockedKeys, roomKeys, blockedLanes, rateWaits } = await store.claim({
             candidateIds: startable.map(candidate => candidate.id),
             fullIds: full.map(candidate => candidate.id),
             lockToken: lockToken(),
@@ -952,6 +955,8 @@ export function createDispatcher({
                 // A release that committed during the claim did not see the blocked jobs
                 await unblockKeys(slotKeys);
             }
+
+            unblockPassed(roomKeys);
         }
 
         const result = { candidates: startable.length, claimed: 0, blocked: blockedKeys.length > 0, lastTieWinner };

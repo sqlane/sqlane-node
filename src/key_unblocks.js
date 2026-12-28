@@ -4,6 +4,10 @@ import { createRateWakes } from './rate_wakes.js';
 
 /** A failed unblock of rate keys: again after this */
 const RATE_UNBLOCK_RETRY_MS = 1000;
+/** From one unblock of passed keys to the next (`unblockPassed`) */
+const PASSED_GAP_MS = 100;
+/** drain(): this many of them in a row, without a pause. Then the keys wait for a start of a job, or the next run */
+const DRAIN_PASSES = 50;
 
 /**
  * @typedef {object} KeyUnblocks
@@ -11,15 +15,21 @@ const RATE_UNBLOCK_RETRY_MS = 1000;
  *     pending again, as far as the keys have room, and wakes their lanes here and in the other processes. It runs after
  *     the commit of a release, and after the commit of a claim that blocked jobs: the later of the two sees both, so a
  *     job is not left blocked on a key with room. Never rejects: an error is reported.
+ * @property {(keys: readonly string[]) => void} unblockPassed The same for the keys that still have room after a claim
+ *     blocked jobs of them on another key: at once, then every 100 ms at most, with the keys that came meanwhile. So
+ *     a long line of jobs that all wait for another key costs little: it moves on by a job per free slot each time.
+ *     While draining, without the pause, but 50 times at most until `resume()`: such a line may never let a job start.
  * @property {(key: string, delayMs: number) => void} armRateWake Arms the timer of a rate key on which this process
  *     blocked jobs: an unblock when their next start is due. Not while the process closes: its timers are cleared, and
  *     fire no unblock.
- * @property {() => void} resume Arms the rate keys whose timer fired while idle (after a drain()): at once. For start()
- *     and drain().
- * @property {() => boolean} busy An unblock of rate keys runs: its keys left the timer, its jobs are not pending yet.
+ * @property {() => void} resume The keys that wait since the runner was idle, or since the drain gave them up: at once.
+ *     For start() and drain(), and when a drain started jobs.
+ * @property {() => boolean} busy An unblock of rate keys or of passed keys runs, or one of passed keys is to come:
+ *     its jobs are not pending yet.
  * @property {(at: number) => boolean} dueBefore The timer of a rate key is due before the time. Not the checks after
  *     the last unblock of a key: drain() does not wait for them.
- * @property {() => Promise<unknown>} settled Settles when the unblocks of rate keys that run now have settled.
+ * @property {() => Promise<unknown>} settled Settles when the unblocks of rate keys and of passed keys that run now
+ *     have settled.
  * @property {() => void} clear Forgets the keys, and stops the timers. For close(), after `settled()`.
  */
 
@@ -62,6 +72,16 @@ export function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hi
             void runRateUnblock(keys);
         },
     });
+
+    /** @type {Set<string>} The keys of the next unblock of passed keys */
+    const passedKeys = new Set();
+    let passedAt = 0;
+    /** The unblocks of passed keys that a drain still does */
+    let drainPasses = DRAIN_PASSES;
+    /** An unblock of passed keys runs, or its timer */
+    let passing = false;
+    /** @type {Promise<void> | null} The last one: close() waits for it */
+    let passedUnblock = null;
 
     /**
      * Arms the timer of a rate key, unless the process closes: its timers are cleared, and fire no unblock.
@@ -106,11 +126,54 @@ export function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hi
 
     /** @type {KeyUnblocks['unblockKeys']} */
     async function unblockKeys(keys) {
+        for (const key of keys) {
+            // This one does its work
+            passedKeys.delete(key);
+        }
+
         try {
             wakeUnblocked(await store.unblock([...new Set(keys)]));
         } catch (error) {
             reportError('unblock', error);
         }
+    }
+
+    /** @type {KeyUnblocks['unblockPassed']} */
+    function unblockPassed(keys) {
+        for (const key of keys) {
+            passedKeys.add(key);
+        }
+
+        if (!passedKeys.size || passing || !passesNow()) {
+            return;
+        }
+
+        passing = true;
+        setTimer(() => {
+            passedUnblock = runPassed();
+        }, state() === 'draining' ? 0 : Math.max(passedAt + PASSED_GAP_MS - Date.now(), 0));
+    }
+
+    /** @returns {boolean} Else the passed keys wait for `resume()`. */
+    function passesNow() {
+        return state() === 'started' || (state() === 'draining' && drainPasses > 0);
+    }
+
+    /** @returns {Promise<void>} Never rejects. */
+    async function runPassed() {
+        // The state may have changed since the timer was set, and another unblock may have taken the keys
+        if (passesNow() && passedKeys.size) {
+            const keys = [...passedKeys];
+
+            passedKeys.clear();
+            passedAt = Date.now();
+            drainPasses--;
+            await unblockKeys(keys);
+        }
+
+        passing = false;
+        // Those that came meanwhile
+        unblockPassed([]);
     }
 
     /**
@@ -196,6 +259,7 @@ export function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hi
 
     return {
         unblockKeys,
+        unblockPassed,
         armRateWake: (key, delayMs) => armRateWake(key, delayMs),
         resume: () => {
             for (const key of idleRateKeys) {
@@ -203,15 +267,18 @@ export function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hi
             }
 
             idleRateKeys.clear();
+            drainPasses = DRAIN_PASSES;
+            unblockPassed([]);
         },
-        busy: () => rateUnblocks > 0,
+        busy: () => rateUnblocks > 0 || passing,
         dueBefore: at => rateWakes.dueBefore(at),
-        settled: () => Promise.allSettled(rateUnblocksRunning),
+        settled: () => Promise.allSettled([...rateUnblocksRunning, passedUnblock]),
         clear: () => {
             rateWakes.clear();
             rateRechecks.clear();
             rateFloors.clear();
             idleRateKeys.clear();
+            passedKeys.clear();
         },
     };
 }

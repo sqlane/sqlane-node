@@ -1894,6 +1894,7 @@ function runnerWithRateKey({ waitMs, unblock = async () => ({ lanes: [], waits: 
             return {
                 jobs: [],
                 blockedKeys: ['@smooth'],
+                roomKeys: [],
                 blockedLanes: ['tick'],
                 rateWaits: [{ key: '@smooth', delayMs: waitMs }],
             };

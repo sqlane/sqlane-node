@@ -199,7 +199,7 @@ export function createRunner({
         hintChannel,
         reportError,
     });
-    const { unblockKeys, armRateWake } = unblocks;
+    const { unblockKeys, unblockPassed, armRateWake } = unblocks;
     const { wakeAfterRates, clear: clearLocalRateWakes } = createLocalRateWakes({
         setTimer,
         clearTimer,
@@ -288,6 +288,7 @@ export function createRunner({
         reportError,
         startJob,
         unblockKeys,
+        unblockPassed,
         armRateWake,
         wakeAfterRates,
         // Once per lane and claim: the running jobs of the lane, by group
@@ -575,6 +576,10 @@ export function createRunner({
                     // A deadlock with a write of a job: the next round does the work again
                     reportError('drain', error);
                     lostRace = true;
+                }
+
+                if (claimed) {
+                    unblocks.resume();
                 }
 
                 // A rate key that this process unblocks, now or before the deadline, or a local rate limit that admits

@@ -982,11 +982,16 @@ limit without keys. A key of a limit of 1 is a mutex.
   once its key has room. Jobs of a key start in FIFO order among those that can start; a job with several keys waits
   only for its full keys, so under contention it can wait longer than a newer job with fewer keys.
 - **Unblock.** After the end of a job with keys, and after a claim that blocked jobs, the process unblocks the keys: the
-  oldest jobs blocked on each key, as many as its free slots by the max of its oldest blocked job, go back to
-  `pending`, and their lanes are woken here and by a hint. The release and the claim each unblock after their own
-  commit, so the later of the two sees both: a job is not left blocked on a key with room. An unblocked job that is
-  still blocked by another key is blocked again on that key. The stall recovery sweeps the keys with blocked jobs about
-  every 30 s, for a process that stopped before its unblock and for the slots whose linger ended.
+  oldest jobs blocked on each key, as many as its free slots by the max of its oldest blocked job, go back to `pending`,
+  and their lanes are woken here and by a hint. The release and the claim each unblock after their own commit, so the
+  later of the two sees both: a job is not left blocked on a key with room. The stall recovery sweeps the keys with
+  blocked jobs about every 30 s, for a process that stopped before its unblock and for the slots whose linger ended.
+- **Jobs with several keys.** An unblocked job that is still blocked by another key is blocked again on that key. The
+  first key then has room, and no release comes to unblock its next job. So after a claim that blocked jobs, the process
+  also unblocks the other keys of these jobs that have room. The first such unblock comes at once, the next ones every
+  100 ms at most, for all these keys together: else a long line of jobs that all go on to wait for another key would
+  move on turn after turn, and back when that key frees. So a job behind such a line waits about 0.1 s for each job
+  before it, per free slot of the key.
 - **Which jobs count.** A claim reads the keys of the rows, not the definition: a job of any lane with keys from its
   enqueue options counts. A worker claims a lane through the global limits when its definition has
   `globalConcurrencyLimits` or `globalRateLimits`, or once a plain claim met a row of the lane with limits.
@@ -1243,6 +1248,9 @@ and the hint subscription. It never ends the app's pool.
   failure job runs".
 - Returns counts: `completed`, `retried` (failed attempts that were retried), `failed` (jobs that failed for good).
   On timeout it rejects with `DrainTimeoutError`.
+- A line of jobs that all go on to wait for another key ([Global limits](#global-limits)) moves on without the pause of
+  100 ms. After 50 such steps without a start, `drain()` leaves the line as it is: the next `start()` or `drain()` goes
+  on, or the sweep of a runner.
 - It waits for the timers of the rate limit keys on which it blocked jobs, when they are due before the timeout, but not
   for the check after a key's last unblock.
 
@@ -1649,7 +1657,7 @@ The table lists each guarantee, with its exact conditions, and the mechanism tha
 | Only the current owner saves the result of a job.                                                                                                                                                                                  | The claim uses SKIP LOCKED, and every write checks the `lock_token`.                                                                                                                                                     |
 | A job with a `dedupeKey` is added once while its row exists.                                                                                                                                                                       | The primary key is `<lane>:<dedupeKey>`.                                                                                                                                                                                 |
 | At most `max` jobs with a common key of a global limit run at the same time, unless a handler ignores its `signal` past the lease or `exitsBy`, or two claims race during a change of the max.                                     | The primary key `(key, slot)` of `sqlane_concurrency_slots`, the claim, and the linger of slots.                                                                                                                         |
-| A job blocked on a key is due again once the key has room.                                                                                                                                                                         | The unblock after each release and after each claim that blocks, and the sweep of the stall recovery.                                                                                                                    |
+| A job blocked on a key is due again once the key has room.                                                                                                                                                                         | The unblock after each release and after each claim that blocks, also of the other keys of its jobs, and the sweep of the stall recovery.                                                                                |
 | Any window of length `per` sees at most `max + burst − 1` starts of a key of a global rate limit, counted by cost, while its jobs carry one setting of the key.                                                                    | The row of the key in `sqlane_rate_limits`, locked by the claim, whose `tat` moves in the transaction of the claim.                                                                                                      |
 | A job blocked on a rate limit key is due again once the key allows its start.                                                                                                                                                      | The timer of the process that blocked it, and the sweep of the stall recovery (up to about 30 s later if that process stopped).                                                                                          |
 | A job that fails for good adds its failure job, if the database accepts it.                                                                                                                                                        | The INSERT of the failure job runs in the transaction of the fail.                                                                                                                                                       |

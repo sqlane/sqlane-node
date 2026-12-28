@@ -123,6 +123,10 @@ export type ClaimResult = {
      */
     blockedKeys: string[];
     /**
+     * The other concurrency keys of the blocked jobs that have room: for their next jobs.
+     */
+    roomKeys: string[];
+    /**
      * The lanes of the blocked jobs.
      */
     blockedLanes: string[];

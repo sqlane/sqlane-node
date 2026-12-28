@@ -647,6 +647,13 @@ function keyedLane(name, rates = {}) {
     };
 }
 
+/**
+ * @param {string} p
+ * @param {number} count
+ * @returns {Promise<void>} Once so many jobs are blocked.
+ */
+const untilBlocked = (p, count) => waitFor(async () => (await statusCounts(p)).blocked === count, 10_000);
+
 describe('jobs with global limits: no wait for the poll or the sweep', () => {
     test('a flood on a full key, over many searches: the next one comes at once, not at the poll', async () => {
         const { sqlane } = await freshSqlane(/** @type {any} */ (WAKES_ONLY));
@@ -694,6 +701,122 @@ describe('jobs with global limits: no wait for the poll or the sweep', () => {
         expect(started).toStrictEqual(['holder', 'other']);
         release('holder');
     }, 30_000);
+
+    test.each([
+        ['one process', []],
+        ['two processes', ['other']],
+    ])('a job goes on to wait for its other key: the next job of the first key starts, %s', async (_, others) => {
+        const { sqlane, p } = await freshSqlane(/** @type {any} */ (WAKES_ONLY));
+        const { handler, started, add, release } = keyedLane('l');
+        const all = [sqlane, ...others.map(() => createSqlane(/** @type {any} */ ({
+            adapter: testAdapter.adapter, tablePrefix: p, ...WAKES_ONLY,
+        })))];
+
+        instances.push(...all.slice(1));
+        await Promise.all(all.map((each) => {
+            runnerOf(each).mount([handler]);
+
+            return runnerOf(each).start();
+        }));
+
+        await add(sqlane, { n: 'holds 1', keys: ['1'] });
+        await add(sqlane, { n: 'holds 2', keys: ['2'] });
+        await waitFor(() => started.length === 2);
+        await add(sqlane, { n: 'both', keys: ['1', '2'], hold: false });
+        await untilBlocked(p, 1);
+        await add(sqlane, { n: 'first', keys: ['1'], hold: false });
+        await untilBlocked(p, 2);
+        release('holds 1');
+        await waitFor(() => started.includes('first'));
+        expect(started).not.toContain('both');
+        release('holds 2');
+        await waitFor(() => started.includes('both'));
+    });
+
+    test('a line of jobs that go on to wait for another key: the job behind them starts', async () => {
+        const { sqlane, p } = await freshSqlane(/** @type {any} */ (WAKES_ONLY));
+        const { lane, handler, started, add, release } = keyedLane('l');
+
+        runnerOf(sqlane).mount([handler]);
+        await runnerOf(sqlane).start();
+        await add(sqlane, { n: 'holds 1', keys: ['1'] });
+        await add(sqlane, { n: 'holds 2', keys: ['2'] });
+        await waitFor(() => started.length === 2);
+        // Blocked on the first of their full keys
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane,
+            jobs: Array.from({ length: 20 }, () => ({ payload: { n: 'both', keys: ['1', '2'], hold: false } })),
+        });
+        await untilBlocked(p, 20);
+        await add(sqlane, { n: 'behind', keys: ['1'], hold: false });
+        await untilBlocked(p, 21);
+        release('holds 1');
+        await waitFor(() => started.includes('behind'), 10_000);
+        expect(started).not.toContain('both');
+        release('holds 2');
+        await waitFor(async () => (await statusCounts(p)).completed === 23, 10_000);
+    }, 30_000);
+
+    test.each([
+        ['a few jobs with another full key: the job behind them runs', 5, 2],
+        ['a long line of them: left as it is, without a timeout', 150, 1],
+    ])('drain(), %s', async (_, length, completed) => {
+        const { sqlane, p } = await freshSqlane(/** @type {any} */ (WAKES_ONLY));
+        const holder = createSqlane(/** @type {any} */ ({
+            adapter: testAdapter.adapter, tablePrefix: p, ...WAKES_ONLY,
+        }));
+        const { lane, handler, started, add, release } = keyedLane('l');
+
+        instances.push(holder);
+        runnerOf(sqlane).mount([handler]);
+        // One slot: once it holds the key, it claims no other job
+        runnerOf(holder, { localMaxConcurrency: 1 }).mount([handler]);
+        await add(sqlane, { n: 'holds 2', keys: ['2'] });
+        await runnerOf(holder).start();
+        await waitFor(() => started.includes('holds 2'));
+        await add(sqlane, { n: 'holds 1', keys: ['1'] });
+
+        const drained = runnerOf(sqlane).drain();
+
+        // Both keys are full: the others are blocked on the first one
+        await waitFor(() => started.includes('holds 1'));
+        await sqlane.enqueueMany({
+            connection: testAdapter.pool,
+            lane,
+            jobs: Array.from({ length }, () => ({ payload: { n: 'both', keys: ['1', '2'], hold: false } })),
+        });
+        await sleep(5);
+        await add(sqlane, { n: 'behind', keys: ['1'], hold: false });
+        await untilBlocked(p, length + 1);
+        release('holds 1');
+        await expect(drained).resolves.toStrictEqual({ completed, retried: 0, failed: 0 });
+        expect(started).not.toContain('both');
+        release('holds 2');
+
+        // Nothing is lost: a start goes on where the drain stopped
+        await runnerOf(sqlane).start();
+        await waitFor(() => started.includes('both'), 20_000);
+        await waitFor(() => started.includes('behind'), 20_000);
+    }, 40_000);
+
+    test('a job goes on to wait for its rate key: the next job of its concurrency key starts', async () => {
+        const once = defineRateLimit({ name: 'once', max: 1, per: '1h' });
+        const { sqlane, p } = await freshSqlane(/** @type {any} */ (WAKES_ONLY));
+        const { handler, started, add, release } = keyedLane('l', { once });
+
+        runnerOf(sqlane).mount([handler]);
+        await runnerOf(sqlane).start();
+        await add(sqlane, { n: 'holds 1', keys: ['1'], rates: ['once'] });
+        await waitFor(() => started.length === 1);
+        await add(sqlane, { n: 'both', keys: ['1'], rates: ['once'] });
+        await untilBlocked(p, 1);
+        await add(sqlane, { n: 'first', keys: ['1'], hold: false });
+        await untilBlocked(p, 2);
+        release('holds 1');
+        await waitFor(() => started.includes('first'));
+        expect(started).toStrictEqual(['holds 1', 'first']);
+    });
 });
 
 /**

@@ -195,6 +195,7 @@ function sizeBandedPlans(p, checkMs) {
  * @typedef {object} ClaimResult
  * @property {ClaimedJob[]} jobs The claimed jobs, in the order of run_at.
  * @property {string[]} blockedKeys The keys on which the claim blocked jobs, of both kinds.
+ * @property {string[]} roomKeys The other concurrency keys of the blocked jobs that have room: for their next jobs.
  * @property {string[]} blockedLanes The lanes of the blocked jobs.
  * @property {RateWait[]} rateWaits The rate keys on which the claim blocked the first jobs: when the oldest may start.
  */
