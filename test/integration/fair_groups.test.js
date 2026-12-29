@@ -5,12 +5,14 @@ import {
     SchemaNotReadyError,
 } from '../../src/index.js';
 import { resolveDefaults } from '../../src/defaults.js';
-import { orderDueRows, requestGroups } from '../../src/fair_groups.js';
+import { groupsToRead, orderDueRows, requestGroups } from '../../src/fair_groups.js';
 import { chooseRows, shareLanesOfRequests } from '../../src/fair_share.js';
 import { buildNewJob } from '../../src/new_job.js';
 import { insertScheduledJobsPostgres } from '../../src/store/postgres_schedules.js';
 import { createStore } from '../../src/store/store.js';
 import { addScheduledJob } from './helpers/schedule_time.js';
+import { hookAdapter } from './helpers/hook_adapter.js';
+import { planWorkOf, recordingAdapter, rowsReadBy } from './helpers/statements.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
 import { handle, runnerOf } from '../support/runners.js';
@@ -274,7 +276,6 @@ function claimLanes(store, lanes, { free = 100, lockToken = 'TOKEN1' } = {}) {
             runningOf: group => groupRunning[String(group)] ?? 0,
             pointer: null,
             maxJobs,
-            random: () => 0,
         }) }),
     }));
 
@@ -311,7 +312,9 @@ describe('the store: the groups of a lane and their claim', () => {
         await enqueueGroup(on, null, 1, { secondsAgo: 10 });
         await enqueueGroup(on, 'later', 2, { delay: '1h' });
 
-        const rows = await store.probeGroups(['convert', 'other']);
+        const rows = await store.probeGroups([
+            { name: 'convert', after: null, most: null }, { name: 'other', after: 'b', most: 5 },
+        ]);
         const byGroup = Object.fromEntries(rows.map(row => [String(row.group), row.delayMs]));
 
         expect(rows.map(row => row.lane)).toStrictEqual(['convert', 'convert', 'convert', 'convert']);
@@ -556,7 +559,7 @@ async function compareGroupedChoice(on, store, random, round) {
         /** @type {Record<string, number>} */
         const groupRunning = Object.fromEntries(groupNames.map(group => [String(group), int(2)]));
         const groups = requestGroups({
-            dueGroups, runningOf: group => groupRunning[String(group)], pointer: null, maxJobs, random: () => 0,
+            dueGroups, runningOf: group => groupRunning[String(group)], pointer: null, maxJobs,
         });
 
         if (grouped && !groups.length) {
@@ -685,14 +688,6 @@ describe('the plans of the reads by group, behind a backlog of 2,000 older jobs 
         expect(String(plan.Extra)).not.toContain('filesort');
         expect(Number(plan.rows)).toBeLessThan(100);
     });
-
-    test.runIf(!isPostgres)('MySQL and MariaDB: probeGroups is a loose index scan', async () => {
-        const [plan] = await database.query(`EXPLAIN SELECT lane, fair_group, MIN(run_at) FROM ${p}jobs
-              FORCE INDEX (${p}jobs_status_lane_group)
-             WHERE status = 'pending' AND lane IN ('convert') GROUP BY status, lane, fair_group`);
-
-        expect(String(plan.Extra)).toContain('Using index for group-by');
-    });
 });
 
 /**
@@ -773,6 +768,221 @@ function positionsOf(list, matches) {
     return positions;
 }
 
+/** With four jobs each, PostgreSQL without statistics takes the wrong index for a read that leaves it the choice */
+const MANY_GROUPS = Array.from({ length: 5000 }, (_, at) => `g${String(at).padStart(4, '0')}`);
+
+/** The groups of the jobs of a lane, and their delay. One more group has 30 due jobs */
+const BIG_LANES = {
+    'due groups': { queues: [1, 2, 3, 4].flatMap(() => MANY_GROUPS), delay: 0 },
+    'delayed groups': { queues: MANY_GROUPS, delay: '1h' },
+    'jobs without a group': { queues: Array.from({ length: 20_000 }, () => null), delay: 0 },
+};
+const BIG_LANE_NAMES = /** @type {(keyof typeof BIG_LANES)[]} */ (Object.keys(BIG_LANES));
+
+/**
+ * The last read of the groups of a runner with 2 slots that ran 20 jobs of a big lane.
+ * @param {string} p
+ * @param {import('../../src/types.js').Sqlane<any>} on
+ * @param {keyof typeof BIG_LANES} lane
+ * @returns {Promise<import('./helpers/statements.js').Statement>}
+ */
+async function lastReadOfGroups(p, on, lane) {
+    const { queues, delay } = BIG_LANES[lane];
+
+    for (let at = 0; at < queues.length; at += 1000) {
+        // oxlint-disable-next-line no-await-in-loop -- one batch after the other
+        await on.enqueueMany({
+            connection: testAdapter.pool,
+            lane: convert,
+            jobs: queues.slice(at, at + 1000).map(queue => ({ payload: { queue }, delay })),
+        });
+    }
+
+    await enqueueGroup(on, 'g1000x', 30);
+
+    /** @type {import('./helpers/statements.js').Statement[]} */
+    const statements = [];
+    const recorded = createSqlane({ adapter: recordingAdapter(testAdapter.adapter, statements), tablePrefix: p });
+    const runner = createRunner({ sqlane: recorded, localMaxConcurrency: 2 });
+    let done = 0;
+
+    runner.mount([defineHandler({
+        lane: convert,
+        handler: () => {
+            done++;
+        },
+    })]);
+    await runner.start();
+    await waitFor(() => done >= 20);
+    await recorded.close({ deadline: '5s' });
+
+    const reads = statements.filter(({ sql }) => sql.includes('fair_group') && sql.includes('delay_ms')
+        && !sql.includes('SKIP LOCKED'));
+
+    expect(reads.length).toBeGreaterThan(5);
+
+    return /** @type {import('./helpers/statements.js').Statement} */ (reads.at(-1));
+}
+
+const analyze = (/** @type {string} */ p) => `ANALYZE ${p}jobs`;
+const nothing = () => 'SELECT 1';
+
+describe('what the read of the groups reads, in a lane with 5,000 groups, or a big backlog without groups', () => {
+    /** Tens per slot, counted at each node of a plan; a read of all the groups gives 5,000 at least */
+    const MOST_ROWS = 1000;
+    /** PostgreSQL: a plan does not count the index entries that it skips. 20,000 of them are 190 blocks */
+    const MOST_BLOCKS = 150;
+    /** PostgreSQL: `jit_above_cost`. Above it, each run of the statement compiles its expressions, for tens of ms */
+    const JIT_COST = 100_000;
+
+    test.runIf(isPostgres).each([
+        // As autovacuum leaves a queue that drained; the tables of a test have no statistics before it runs
+        { statistics: 'none', empty: nothing, full: nothing },
+        { statistics: 'of the empty table', empty: analyze, full: nothing },
+        { statistics: 'fresh', empty: nothing, full: analyze },
+    ].flatMap(each => BIG_LANE_NAMES.map(lane => ({ ...each, lane }))))('postgres, statistics: $statistics, $lane: each plan, custom and generic, reads a few', async ({
+        empty, full, lane,
+    }) => {
+        const { p, sqlane: on } = await freshTables();
+
+        await database.query(`ALTER TABLE ${p}jobs SET (autovacuum_enabled = false)`);
+        await database.query(empty(p));
+
+        const read = await lastReadOfGroups(p, on, lane);
+
+        await database.query(full(p));
+
+        for (const mode of /** @type {const} */ (['force_custom_plan', 'force_generic_plan'])) {
+            // oxlint-disable-next-line no-await-in-loop -- one plan after the other
+            const { rows, blocks, cost } = await planWorkOf(database, read, mode);
+
+            // Soft: a failure shows each plan that reads too much
+            expect.soft(rows, `${mode}, rows`).toBeLessThan(MOST_ROWS);
+            expect.soft(blocks, `${mode}, blocks`).toBeLessThan(MOST_BLOCKS);
+            expect.soft(cost, `${mode}, cost`).toBeLessThan(JIT_COST);
+        }
+    }, 60_000);
+
+    test.runIf(!isPostgres).each(BIG_LANE_NAMES)('mysql, mariadb, %s', async (lane) => {
+        const { p, sqlane: on } = await freshTables();
+
+        await expect(rowsReadBy(database, await lastReadOfGroups(p, on, lane))).resolves.toBeLessThan(MOST_ROWS);
+    }, 60_000);
+});
+
+/**
+ * A lane of random groups: how many, the share with delayed jobs only, the jobs of each, and jobs without a group.
+ * @param {import('../../src/types.js').Sqlane<any>} on
+ * @param {string} name
+ * @param {() => number} random
+ */
+async function seedRandomLane(on, name, random) {
+    const pick = (/** @type {any[]} */ list) => list[Math.floor(random() * list.length)];
+    const groups = pick([1, 5, 40, 200]);
+    const delayedShare = pick([0, 0.5, 0.9, 1]);
+    const most = pick([1, 3, 20]);
+    const jobs = [];
+
+    for (let at = 0; at < groups; at++) {
+        const queue = at || random() < 0.5 ? `g${String(Math.floor(random() * 1000)).padStart(3, '0')}` : null;
+        const dueCount = random() < delayedShare ? 0 : 1 + Math.floor(random() * most);
+        const delayedCount = dueCount ? Math.floor(random() * 3) : 1;
+
+        jobs.push(
+            ...Array.from({ length: dueCount }, () => ({ payload: { queue }, runAt: ago(10 + (random() * 100)) })),
+            ...Array.from({ length: delayedCount }, () => ({
+                payload: { queue }, runAt: ago(-600 - Math.floor(random() * 1000)),
+            })),
+        );
+    }
+
+    await on.enqueueMany({
+        connection: testAdapter.pool,
+        lane: defineLane({ name, fairGroup: ({ payload }) => payload.queue }),
+        jobs: jobs.slice(0, 1000),
+    });
+}
+
+/**
+ * @param {string} p
+ * @param {string} lane
+ * @returns {Promise<{ due: (string | null)[], nextMs: number }>} By a read of all the groups of the lane: the due ones,
+ *     and the delay of its next job.
+ */
+async function readAllGroups(p, lane) {
+    const rows = await database.query(`
+        SELECT fair_group, ${isPostgres
+            ? '(EXTRACT(EPOCH FROM MIN(run_at) - clock_timestamp()) * 1000)::bigint'
+            : 'TIMESTAMPDIFF(MICROSECOND, UTC_TIMESTAMP(3), MIN(run_at)) DIV 1000'} AS delay
+          FROM ${p}jobs WHERE status = 'pending' AND lane = ${PARAM_1} GROUP BY fair_group
+    `, [lane]);
+
+    return {
+        due: rows.filter(row => Number(row.delay) <= 0).map(row => /** @type {string | null} */ (row.fair_group)),
+        nextMs: Math.min(...rows.map(row => Number(row.delay))),
+    };
+}
+
+/**
+ * One claim of each lane, with a random pointer, slots and running groups: its requests from the next groups that the
+ * store reads, and from all the groups.
+ * @param {import('../../src/store/store.js').Store} store
+ * @param {Map<string, Awaited<ReturnType<typeof readAllGroups>>>} lanes
+ * @param {() => number} random
+ * @param {number} round The first one reads all the groups, as the first claim of a lane.
+ * @returns {Promise<object[]>} The cases that differ.
+ */
+async function compareNextGroups(store, lanes, random, round) {
+    const int = (/** @type {number} */ most) => Math.floor(random() * (most + 1));
+    const cases = [...lanes].map(([name, all]) => {
+        const maxJobs = 1 + int([0, 3, 30][round % 3]);
+        const running = new Map(all.due.filter(() => random() < 0.2).map(group => [group, 1 + int(2)]));
+        const pointers = [null, '!', '~', 'g500', ...all.due];
+
+        return { name, all, maxJobs, running, after: pointers[int(pointers.length - 1)] };
+    });
+    const rows = await store.probeGroups(cases.map(({ name, after, maxJobs, running }) => (
+        { name, after, most: round ? groupsToRead(maxJobs, running.size) : null })));
+
+    return cases.flatMap(({ name, all, maxJobs, running, after }) => {
+        const found = rows.filter(row => row.lane === name);
+        const due = found.filter(row => row.delayMs <= 0).map(row => row.group);
+        const [got, expected] = [due, all.due].map(dueGroups => JSON.stringify(requestGroups({
+            dueGroups, runningOf: group => running.get(group) ?? 0, pointer: after, maxJobs,
+        })));
+        const twice = new Set(found.map(row => row.group)).size < found.length;
+        // Without a due group, the lowest delay is the time of the next turn
+        const late = !due.length && Math.abs(Math.min(...found.map(row => row.delayMs)) - all.nextMs) > 5000;
+
+        return got === expected && !twice && !late
+            ? []
+            : [{ name, after, maxJobs, running, got, expected, twice, late }];
+    });
+}
+
+test.each(Array.from({ length: 10 }, (_, seed) => seed))('the next groups give the requests that all the groups give, '
+    + 'on 4 random lanes, 12 claims each: seed %i', async (seed) => {
+    const { p, sqlane: on, store } = await freshTables();
+    const random = seeded((seed * 7919) + 1);
+    /** @type {Map<string, Awaited<ReturnType<typeof readAllGroups>>>} */
+    const lanes = new Map();
+    const mismatches = [];
+
+    for (const lane of ['r0', 'r1', 'r2', 'r3']) {
+        // oxlint-disable-next-line no-await-in-loop -- one lane after the other
+        await seedRandomLane(on, lane, random);
+        // oxlint-disable-next-line no-await-in-loop -- one client
+        lanes.set(lane, await readAllGroups(p, lane));
+    }
+
+    for (let round = 0; round < 12; round++) {
+        // oxlint-disable-next-line no-await-in-loop -- one read after the other
+        mismatches.push(...await compareNextGroups(store, lanes, random, round));
+    }
+
+    expect(mismatches).toStrictEqual([]);
+});
+
 const noop = () => {};
 
 describe('the runner: a lane with fair groups', () => {
@@ -820,6 +1030,34 @@ describe('the runner: a lane with fair groups', () => {
         return { p, sqlane: instance, runner: createRunner({ sqlane: instance, localMaxConcurrency, logger }) };
     }
 
+    /**
+     * A runner, not started, of a lane with 150 groups with delayed jobs only.
+     * @param {number} localMaxConcurrency
+     * @returns {Promise<{ sqlane: import('../../src/types.js').Sqlane<any>, runner: ReturnType<typeof createRunner>,
+     *     started: string[] }>} `started`: the groups of the started jobs.
+     */
+    async function runnerBehindDelayed(localMaxConcurrency) {
+        const { sqlane: on, runner } = await freshRunner({ localMaxConcurrency, pollInterval: '1m' });
+        /** @type {string[]} */
+        const started = [];
+
+        await on.enqueueMany({
+            connection: testAdapter.pool,
+            lane: convert,
+            jobs: Array.from({ length: 150 }, (_, at) => ({
+                payload: { queue: `m${String(at).padStart(3, '0')}` }, delay: '1h',
+            })),
+        });
+        runner.mount([defineHandler({
+            lane: convert,
+            handler: ({ job }) => {
+                started.push(String(job.fairGroup));
+            },
+        })]);
+
+        return { sqlane: on, runner, started };
+    }
+
     test('one slot, a backlog of 200 in one group: the groups take turns (Behavior 5)', async () => {
         const { sqlane: on, runner } = await freshRunner({ localMaxConcurrency: 1 });
         /** @type {string[]} */
@@ -838,6 +1076,36 @@ describe('the runner: a lane with fair groups', () => {
         await waitFor(() => started.length >= 9);
 
         expect(started.slice(0, 9)).toStrictEqual(['a', 'b', 'c', 'a', 'b', 'c', 'a', 'b', 'c']);
+    });
+
+    test('a lane unmounted during its first read of the groups draws a new start at the next mount', async () => {
+        const { p, sqlane: on } = await freshRunner({ localMaxConcurrency: 1 });
+        const { adapter, afterStatement } = hookAdapter(testAdapter.adapter);
+        let drawn = 0;
+        const instance = createSqlane(/** @type {any} */ ({
+            adapter, tablePrefix: p, pollInterval: '100ms', timings: { random: () => drawn },
+        }));
+        const runner = createRunner({ sqlane: instance, localMaxConcurrency: 1 });
+        const jobs = holdingGroups();
+        const handler = defineHandler({ lane: convert, handler: jobs.handler });
+        const mount = runner.mount([handler]);
+
+        instances.push(instance);
+        await enqueueGroup(on, 'a', 3);
+        await enqueueGroup(on, 'b', 3);
+        await enqueueGroup(on, 'c', 3);
+        // The read of the groups, not the claim
+        afterStatement(/^(?![\s\S]*SKIP LOCKED)[\s\S]*fair_group[\s\S]*delay_ms/, () => mount.unmount());
+        await runner.start();
+        await waitFor(() => jobs.started.length === 1);
+        // Of three groups, the second
+        drawn = 0.5;
+        runner.mount([handler]);
+        jobs.releaseAll();
+        await waitFor(() => jobs.started.length === 2);
+        jobs.releaseAll();
+
+        expect(jobs.started).toStrictEqual(['a', 'b']);
     });
 
     test('two slots: the fewest running first; a group that was alone keeps its slots until its jobs end', async () => {
@@ -1053,6 +1321,44 @@ describe('the runner: a lane with fair groups', () => {
 
             expect(started).toStrictEqual(['now', 'soon']);
         });
+
+    describe('150 groups with delayed jobs only', () => {
+        test('one slot: the due groups before, between and after them take turns, few due jobs or many', async () => {
+            const { sqlane: on, runner, started } = await runnerBehindDelayed(1);
+
+            await enqueueGroup(on, 'a', 100, { secondsAgo: 1000 });
+            await enqueueGroup(on, 'm070x', 3);
+            await enqueueGroup(on, 'z', 3);
+            await enqueueGroup(on, null, 3);
+            await runner.start();
+            await waitFor(() => started.length === 109);
+
+            expect(started.slice(0, 13)).toStrictEqual([
+                'a', 'm070x', 'z', 'null', 'a', 'm070x', 'z', 'null', 'a', 'm070x', 'z', 'null', 'a',
+            ]);
+        });
+
+        test('the next due job starts at its time, not at the poll', async () => {
+            const { sqlane: on, runner, started } = await runnerBehindDelayed(1);
+
+            await enqueueGroup(on, 'now', 1);
+            await on.enqueue({ connection: testAdapter.pool, lane: convert, payload: { queue: 'z' }, delay: '700ms' });
+            await runner.start();
+            await waitFor(() => started.length === 2, 5000);
+
+            expect(started).toStrictEqual(['now', 'z']);
+        });
+
+        test('drain() runs every due job', async () => {
+            const { sqlane: on, runner, started } = await runnerBehindDelayed(3);
+
+            await enqueueGroup(on, 'a', 80);
+            await enqueueGroup(on, 'z', 20);
+
+            await expect(runner.drain()).resolves.toMatchObject({ completed: 100 });
+            expect(started).toHaveLength(100);
+        });
+    });
 
     test.each(['10.0.0', '10.1.0'])('a schema of %s: start() and drain() reject with a SchemaNotReadyError that names '
         + '0012_replies, and claim nothing; after schema.migrate(), by group', async (version) => {

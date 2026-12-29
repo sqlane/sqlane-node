@@ -11,6 +11,21 @@ import { notPaused, rowNotPaused } from './pauses.js';
 
 /** The due jobs of each lane with global limits that a search of candidates reads */
 export const LIMIT_WINDOW_SIZE = 500;
+/** A lane with fair groups and fewer due jobs than this: its oldest jobs show all its due groups */
+const FEW_DUE_JOBS = 50;
+/** The entries that a step over the groups reads, once many of them have delayed jobs only */
+const SPARSE_STEP = 32;
+/** Sorts after every group: printable ASCII */
+const LAST_GROUP = 'chr(127)';
+/** The groups per lane that the first read of several lanes reads at most */
+const GROUPS_PER_LANE = 16;
+/**
+ * `status = 'pending'`, for the read of the oldest jobs. Without statistics, the planner takes it for 1 row in 200, and
+ * expects one row in all: each index of the lane costs the same, and it may read and sort the whole lane. It counts a
+ * repeated value each time: it expects several rows, and takes the index with the order. The partial index implies the
+ * filter: it is not run.
+ */
+const ANY_PENDING = `j.status IN (${Array.from({ length: 10 }, () => '\'pending\'').join(', ')})`;
 
 /**
  * @param {string} column
@@ -1017,62 +1032,152 @@ async function claimDueGrouped(executor, p, { requests, limitRooms, free, lockTo
 }
 
 /**
- * The groups of each given lane with pending jobs, and the next due time of each (zero or less: due), not paused. A
- * recursive CTE skips from one group to the next on `<p>jobs_pending_group` (`min(fair_group) > the last one`), then
- * one
- * lookup of the first due time per group; and a lookup of the null group (`ORDER BY fair_group, run_at`: the same
- * index). Two index lookups per pending group.
+ * A walk over the groups of a lane with pending jobs, in a recursive CTE: each step reads the next entries of
+ * `<p>jobs_pending_group` after the last group. They start with the first job of a group, so each group that they show
+ * comes with its first due time. One entry per step while the groups are due. Past `lane.most` steps, many have delayed
+ * jobs only: more entries per step pass them faster. PostgreSQL runs a step when its reader asks for more rows: a LIMIT
+ * ends the walk.
+ * @param {string} p
+ * @param {string} name Of the CTE.
+ * @param {{ after: string, to: string }} range The SQL of its ends: after the first, up to the second.
+ * @returns {string}
+ */
+const groupWalk = (p, name, { after, to }) => `${name} AS (
+                 SELECT ${after} COLLATE "C" AS fair_group, NULL::timestamptz AS run_at, true AS is_last, 0 AS step
+                 UNION ALL
+                 SELECT read.fair_group::text, read.run_at, read.is_last, ${name}.step + 1
+                   FROM ${name}
+                  CROSS JOIN LATERAL (
+                      SELECT head.fair_group, head.run_at,
+                             lead(head.fair_group) OVER (ORDER BY head.fair_group) IS NULL AS is_last
+                        FROM (
+                            SELECT DISTINCT ON (entry.fair_group) entry.fair_group, entry.run_at FROM ${oldestFirst(`
+                                SELECT j.fair_group, j.run_at FROM ${p}jobs j
+                                 WHERE j.status = 'pending' AND j.lane = lane.name
+                                   AND j.fair_group > ${name}.fair_group AND j.fair_group <= ${to}
+                                 ORDER BY j.fair_group, j.run_at, j.id LIMIT ${SPARSE_STEP}
+                            `, `CASE WHEN ${name}.step < lane.most THEN 1 ELSE ${SPARSE_STEP} END`)} AS entry
+                             ORDER BY entry.fair_group, entry.run_at
+                        ) AS head
+                  ) AS read
+                  WHERE ${name}.is_last
+             )`;
+
+/**
+ * All the groups of several lanes with pending jobs, one index lookup each: about half the time of the bounded read for
+ * lanes with few groups.
  * @param {Executor} executor
  * @param {string} p
- * @param {string[]} lanes
- * @returns {Promise<import('./store.js').GroupProbeRow[]>}
+ * @param {import('./store.js').GroupProbe[]} lanes
+ * @returns {Promise<import('./store.js').GroupProbeRow[] | null>} Null: they have too many groups for it.
  */
-export async function probeGroups(executor, p, lanes) {
-    if (!lanes.length) {
-        return [];
-    }
-
+async function readFewGroups(executor, p, lanes) {
+    const limit = GROUPS_PER_LANE * lanes.length;
     const rows = await executor.query(`
         WITH RECURSIVE lane AS (
             SELECT r.name FROM unnest(${arrayParam(1, 'text')}) AS r(name) WHERE ${notPaused(p, 'r.name')}
         ),
-        named AS (
-            SELECT lane.name, (
-                       SELECT min(j.fair_group) FROM ${p}jobs j WHERE j.status = 'pending' AND j.lane = lane.name
-                   ) AS grp
-              FROM lane
+        walk AS (
+            SELECT lane.name, '' COLLATE "C" AS fair_group, NULL::timestamptz AS run_at FROM lane
             UNION ALL
-            SELECT named.name, (
-                       SELECT min(j.fair_group) FROM ${p}jobs j
-                        WHERE j.status = 'pending' AND j.lane = named.name AND j.fair_group > named.grp
-                   )
-              FROM named WHERE named.grp IS NOT NULL
-        ),
-        heads AS (
-            SELECT named.name, named.grp, (
-                       SELECT j.run_at FROM ${p}jobs j
-                        WHERE j.status = 'pending' AND j.lane = named.name AND j.fair_group = named.grp
-                        ORDER BY j.fair_group, j.run_at LIMIT 1
-                   ) AS run_at
-              FROM named WHERE named.grp IS NOT NULL
-            UNION ALL
-            SELECT lane.name, NULL, (
-                       SELECT j.run_at FROM ${p}jobs j
-                        WHERE j.status = 'pending' AND j.lane = lane.name AND j.fair_group IS NULL
-                        ORDER BY j.fair_group, j.run_at LIMIT 1
-                   )
-              FROM lane
+            SELECT walk.name, next.fair_group::text, next.run_at
+              FROM walk
+             CROSS JOIN LATERAL (
+                 SELECT j.fair_group, j.run_at FROM ${p}jobs j
+                  WHERE j.status = 'pending' AND j.lane = walk.name
+                    AND j.fair_group > walk.fair_group AND j.fair_group <= ${LAST_GROUP}
+                  ORDER BY j.fair_group, j.run_at, j.id LIMIT 1
+             ) AS next
         )
-        SELECT name AS lane, grp AS fair_group,
-               (EXTRACT(EPOCH FROM run_at - clock_timestamp()) * 1000)::bigint AS delay_ms
-          FROM heads WHERE run_at IS NOT NULL
-    `, [lanes]);
+        SELECT name AS lane, fair_group, (EXTRACT(EPOCH FROM run_at - clock_timestamp()) * 1000)::bigint AS delay_ms
+          FROM (
+              SELECT * FROM walk WHERE run_at IS NOT NULL
+              UNION ALL
+              SELECT lane.name, NULL, next.run_at
+                FROM lane
+               CROSS JOIN LATERAL (
+                   SELECT j.run_at FROM ${p}jobs j
+                    WHERE j.status = 'pending' AND j.lane = lane.name AND j.fair_group IS NULL
+                    ORDER BY j.fair_group, j.run_at LIMIT 1
+               ) AS next
+          ) AS head LIMIT $2::bigint
+    `, [lanes.map(lane => lane.name), limit]);
 
-    return rows.map(row => ({
+    return rows.length < limit ? rows.map(groupRowOf) : null;
+}
+
+/**
+ * @param {Record<string, unknown>} row
+ * @returns {import('./store.js').GroupProbeRow}
+ */
+function groupRowOf(row) {
+    return {
         lane: String(row.lane),
         group: (row.fair_group ?? null) === null ? null : String(row.fair_group),
         delayMs: Number(row.delay_ms),
-    }));
+    };
+}
+
+/**
+ * The next due groups of each given lane, not paused (store.js, `probeGroups`). Several lanes with few groups: all
+ * their groups. Else, of each lane, first its oldest pending jobs: fewer than `FEW_DUE_JOBS` due ones show all its due
+ * groups, however many groups have delayed jobs only. If more are due, the walk from the pointer: the groups after it,
+ * then those up to it, until enough are due; and the null group.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {import('./store.js').GroupProbe[]} lanes
+ * @returns {Promise<import('./store.js').GroupProbeRow[]>}
+ */
+export async function probeGroups(executor, p, lanes) {
+    const few = lanes.length > 1 ? await readFewGroups(executor, p, lanes) : null;
+
+    if (few) {
+        return few;
+    }
+
+    const rows = await executor.query(`
+        WITH lane AS (
+            SELECT r.name, r.after, r.most
+              FROM unnest(${arrayParam(1, 'text')}, ${arrayParam(2, 'text')}, ${arrayParam(3, 'bigint')})
+                AS r(name, after, most)
+             WHERE ${notPaused(p, 'r.name')}
+        )
+        SELECT lane.name AS lane, head.fair_group,
+               (EXTRACT(EPOCH FROM head.run_at - clock_timestamp()) * 1000)::bigint AS delay_ms
+          FROM lane
+         CROSS JOIN LATERAL (
+             WITH RECURSIVE oldest AS (
+                 SELECT * FROM ${oldestFirst(`
+                     SELECT j.lane, j.fair_group, j.run_at FROM ${p}jobs j
+                      WHERE ${ANY_PENDING} AND (j.lane, j.run_at) >= (lane.name, '-infinity'::timestamptz)
+                      ORDER BY j.lane, j.run_at, j.id LIMIT ${FEW_DUE_JOBS}
+                 `, `GREATEST(lane.most, ${FEW_DUE_JOBS})`)} AS o WHERE o.lane = lane.name
+             ),
+             due AS (
+                 SELECT count(*) = ${FEW_DUE_JOBS} AS many FROM oldest WHERE run_at <= clock_timestamp()
+             ),
+             ${groupWalk(p, 'next_groups', { after: 'lane.after', to: LAST_GROUP })},
+             ${groupWalk(p, 'first_groups', { after: '\'\'', to: 'lane.after' })}
+             SELECT fair_group, min(run_at) AS run_at FROM oldest WHERE NOT (SELECT many FROM due) GROUP BY fair_group
+             UNION ALL
+             (
+                 SELECT fair_group, run_at
+                   FROM (
+                       SELECT fair_group, run_at FROM next_groups UNION ALL SELECT fair_group, run_at FROM first_groups
+                   ) AS walk
+                  WHERE (SELECT many FROM due) AND run_at <= clock_timestamp() LIMIT lane.most
+             )
+             UNION ALL
+             (
+                 SELECT NULL, j.run_at FROM ${p}jobs j
+                  WHERE (SELECT many FROM due) AND j.status = 'pending' AND j.lane = lane.name
+                    AND j.fair_group IS NULL AND j.run_at <= clock_timestamp()
+                  ORDER BY j.fair_group, j.run_at LIMIT 1
+             )
+         ) AS head
+    `, [lanes.map(lane => lane.name), lanes.map(lane => lane.after ?? ''), lanes.map(lane => lane.most)]);
+
+    return rows.map(groupRowOf);
 }
 
 /**

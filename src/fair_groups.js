@@ -12,7 +12,7 @@ const NULL_GROUP_ORDER = '\u007F';
 
 /**
  * A fair group: a string, or null for the jobs without one (one group together). The pointer of a lane is the group
- * after which the rotation starts; undefined: none yet (the first claim draws one).
+ * after which the rotation starts; the first claim draws one (`firstPointer`).
  * @typedef {string | null} FairGroup
  */
 
@@ -43,17 +43,39 @@ function rotation(groups) {
 }
 
 /**
- * @param {FairGroup[]} rotated
- * @param {FairGroup | undefined} pointer
+ * The first pointer of a lane: the rotation starts at a random due group, so the processes of a fleet start apart.
+ * @param {readonly FairGroup[]} dueGroups All the due groups of the lane. Distinct, not empty.
  * @param {() => number} random
- * @returns {number} The position in the rotation where the ties start: the first group after the pointer; a random one
- *     without a pointer.
+ * @returns {FairGroup}
  */
-function baseOf(rotated, pointer, random) {
-    if (pointer === undefined) {
-        return Math.floor(random() * rotated.length);
-    }
+export function firstPointer(dueGroups, random) {
+    return /** @type {FairGroup} */ (rotation(dueGroups).at(Math.floor(random() * dueGroups.length) - 1));
+}
 
+/**
+ * @param {number} maxJobs
+ * @returns {number} The most groups that a claim of `maxJobs` slots requests.
+ */
+const mostRequests = maxJobs => Math.min(GROUPS_PER_SLOT * maxJobs, maxJobs + MAX_EXTRA_GROUPS);
+
+/**
+ * The due groups after the pointer that `requestGroups` needs, to choose as if it had all of them. It takes the groups
+ * without running jobs first, in the order of the rotation: `mostRequests` of them, or all. At most `runningGroups` of
+ * the groups read have running jobs, so the others are enough; a shorter read saw every due group.
+ * @param {number} maxJobs
+ * @param {number} runningGroups The groups of the lane with jobs running here.
+ * @returns {number}
+ */
+export function groupsToRead(maxJobs, runningGroups) {
+    return mostRequests(maxJobs) + runningGroups;
+}
+
+/**
+ * @param {FairGroup[]} rotated
+ * @param {FairGroup} pointer
+ * @returns {number} The position in the rotation where the ties start: the first group after the pointer.
+ */
+function baseOf(rotated, pointer) {
     const after = rotated.findIndex(group => orderKey(group) > orderKey(pointer));
 
     return after === -1 ? 0 : after;
@@ -62,24 +84,24 @@ function baseOf(rotated, pointer, random) {
 /**
  * The groups that a claim of the lane requests, and the rows of each to lock.
  * @param {object} params
- * @param {readonly FairGroup[]} params.dueGroups The groups of the lane with a due job. Distinct.
+ * @param {readonly FairGroup[]} params.dueGroups The groups of the lane with a due job: all, or at least the first
+ *     `groupsToRead` after the pointer. Distinct.
  * @param {(group: FairGroup) => number} params.runningOf The jobs of a group that run in this runner.
- * @param {FairGroup | undefined} params.pointer The pointer of the lane.
+ * @param {FairGroup} params.pointer The pointer of the lane.
  * @param {number} params.maxJobs The jobs of the lane that the claim can start: its slots.
- * @param {() => number} params.random For the first pointer of the lane.
  * @returns {GroupRequest[]} The fewest running first, then the rotation: the first ones get the slots.
  */
-export function requestGroups({ dueGroups, runningOf, pointer, maxJobs, random }) {
+export function requestGroups({ dueGroups, runningOf, pointer, maxJobs }) {
     if (!dueGroups.length || maxJobs <= 0) {
         return [];
     }
 
     const rotated = rotation(dueGroups);
-    const base = baseOf(rotated, pointer, random);
+    const base = baseOf(rotated, pointer);
     const ranked = rotated
         .map((group, at) => ({ group, running: runningOf(group), tie: (at - base + rotated.length) % rotated.length }))
         .toSorted((a, b) => (a.running - b.running) || (a.tie - b.tie))
-        .slice(0, Math.min(GROUPS_PER_SLOT * maxJobs, maxJobs + MAX_EXTRA_GROUPS));
+        .slice(0, mostRequests(maxJobs));
     /** @type {Map<FairGroup, number>} */
     const shares = new Map();
 

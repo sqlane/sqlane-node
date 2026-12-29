@@ -3,7 +3,7 @@
 import { hostname } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ConfigError, SchemaNotReadyError } from './errors.js';
-import { movedPointer, orderDueRows, requestGroups } from './fair_groups.js';
+import { firstPointer, groupsToRead, movedPointer, orderDueRows, requestGroups } from './fair_groups.js';
 import {
     bindingLimits, capToShares, chooseRows, fill, rankLanes, replayTie, shareLanesOfRequests,
 } from './fair_share.js';
@@ -109,8 +109,8 @@ function groupsLeft(rows, claimed) {
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
  * @param {(entry: HandlerEntry, now?: number) => void} params.wakeAfterRates Its local rate limits that admit no start
  *     at `now` (µs): a wake of their lanes when one may start.
- * @param {(lane: string) => (group: import('./fair_groups.js').FairGroup) => number} params.groupRunningOf The jobs of
- *     each group of the lane that run in this process.
+ * @param {(lane: string) => ReadonlyMap<import('./fair_groups.js').FairGroup, number>} params.runningGroupsOf The
+ *     groups of the lane with jobs that run in this process, and how many.
  * @returns {Dispatcher}
  */
 export function createDispatcher({
@@ -128,7 +128,7 @@ export function createDispatcher({
     unblockPassed,
     armRateWake,
     wakeAfterRates,
-    groupRunningOf,
+    runningGroupsOf,
 }) {
     const lockedBy = `${hostname()}:${process.pid}:${createMonotonicUlid()()}`;
     const lockToken = createMonotonicUlid();
@@ -152,7 +152,7 @@ export function createDispatcher({
     const learnedLimits = new Set();
     /**
      * @type {Map<string, import('./fair_groups.js').FairGroup>} Of each grouped lane: the group after which the
-     *     rotation of its ties starts. None yet: a random group
+     *     rotation of its ties starts. None yet: its next claim draws one
      */
     const groupPointers = new Map();
     /** @type {Set<string>} The grouped lanes claimed with limits since their rows brought some: warned once */
@@ -340,14 +340,19 @@ export function createDispatcher({
     }
 
     /**
-     * The fair groups of the grouped lanes of a claim, by lane.
-     * @param {HandlerEntry[]} turn
+     * The due groups that the claim of each grouped lane needs, by lane.
+     * @param {ReadonlyMap<HandlerEntry, number>} maxJobsOf The slots of each lane of the claim.
      * @returns {Promise<Map<string, import('./store/store.js').GroupProbeRow[]>>}
      */
-    async function probeGroupsOf(turn) {
-        const lanes = turn.filter(entry => claimsByGroup(entry.name)).map(entry => entry.name);
+    async function probeGroupsOf(maxJobsOf) {
+        const lanes = [...maxJobsOf].filter(([{ name }]) => claimsByGroup(name)).map(([{ name }, maxJobs]) => ({
+            name,
+            after: groupPointers.get(name) ?? null,
+            // The first pointer is drawn among all the due groups: one full read
+            most: groupPointers.has(name) ? groupsToRead(maxJobs, runningGroupsOf(name).size) : null,
+        }));
         /** @type {Map<string, import('./store/store.js').GroupProbeRow[]>} */
-        const byLane = new Map(lanes.map(lane => [lane, []]));
+        const byLane = new Map(lanes.map(({ name }) => [name, []]));
 
         for (const row of lanes.length ? await store.probeGroups(lanes) : []) {
             byLane.get(row.lane)?.push(row);
@@ -679,9 +684,10 @@ export function createDispatcher({
         const limits = [];
         /** @type {import('./store/store.js').DueRequest[]} */
         const requests = [];
-        /** @type {Awaited<ReturnType<typeof probeGroupsOf>>} */
-        const groupsByLane = first ? await probeGroupsOf(turn) : new Map();
+        /** @type {Map<HandlerEntry, number>} */
+        const maxJobsOf = new Map();
 
+        // Before the read of the groups, which depends on the slots: one that frees during it waits for the next turn
         for (const entry of turn) {
             const maxJobs = Math.min(
                 freeSlots(entry),
@@ -692,9 +698,15 @@ export function createDispatcher({
             if (maxJobs <= 0) {
                 // The lanes with global limits took its free slots: the next turn
                 backlog.add(entry.name);
-                continue;
+            } else {
+                maxJobsOf.set(entry, maxJobs);
             }
+        }
 
+        /** @type {Awaited<ReturnType<typeof probeGroupsOf>>} */
+        const groupsByLane = first ? await probeGroupsOf(maxJobsOf) : new Map();
+
+        for (const [entry, maxJobs] of maxJobsOf) {
             const groupRows = groupsByLane.get(entry.name);
             /** @type {import('./fair_groups.js').GroupRequest[] | undefined} */
             let groups;
@@ -714,12 +726,22 @@ export function createDispatcher({
                     continue;
                 }
 
+                const pointer = groupPointers.has(entry.name)
+                    ? groupPointers.get(entry.name) ?? null
+                    : firstPointer(dueGroups, random);
+
+                // An unmount during the read dropped its pointer: none again
+                if (registry.getEntry(entry.name)) {
+                    groupPointers.set(entry.name, pointer);
+                }
+
+                const runningGroups = runningGroupsOf(entry.name);
+
                 groups = requestGroups({
                     dueGroups,
-                    runningOf: groupRunningOf(entry.name),
-                    pointer: groupPointers.get(entry.name),
+                    runningOf: group => runningGroups.get(group) ?? 0,
+                    pointer,
                     maxJobs,
-                    random,
                 });
             }
 

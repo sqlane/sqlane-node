@@ -1,3 +1,4 @@
+export { probeGroups } from './mysql_worker.js';
 export type Executor = import('../types.js').Executor;
 export type ProbeRow = import('./store.js').ProbeRow;
 export type Candidate = import('./store.js').Candidate;
@@ -31,16 +32,6 @@ export declare const rateLimitsTable: (json: string) => string;
  * @returns {string}
  */
 export declare function probeSql(p: string, laneCount?: number): string;
-/**
- * The groups of each given lane with pending jobs, and the next due time of each (zero or less: due). One index dive
- * per group: a loose index scan of `<p>jobs_status_lane_group`, as the probe of the lanes (the null group is one
- * group). The paused lanes are not filtered: the claim skips them.
- * @param {Executor} executor
- * @param {string} p
- * @param {string[]} lanes
- * @returns {Promise<import('./store.js').GroupProbeRow[]>}
- */
-export declare function probeGroups(executor: Executor, p: string, lanes: string[]): Promise<import('./store.js').GroupProbeRow[]>;
 /**
  * The next due time of each given lane with pending jobs, not paused; null, or many lanes: of each lane. One index dive
  * per lane (loose index scan).

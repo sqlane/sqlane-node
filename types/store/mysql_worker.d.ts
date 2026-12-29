@@ -32,15 +32,16 @@ export declare const rateLimitsTable: (json: string) => string;
  */
 export declare function probeSql(p: string, laneCount?: number): string;
 /**
- * The groups of each given lane with pending jobs, and the next due time of each (zero or less: due). One index dive
- * per group: a loose index scan of `<p>jobs_status_lane_group`, as the probe of the lanes (the null group is one
- * group). The paused lanes are not filtered: the claim skips them.
+ * The next due groups of each given lane (store.js, `probeGroups`). Several lanes with few groups: all their groups, in
+ * one statement. Else, of each lane, its next groups: one statement if enough of them are due, or it has few. Else many
+ * groups have delayed jobs only: the oldest jobs of the lane, then, if they are all due, as many groups as it takes.
+ * The paused lanes are not filtered: the claim skips them. MariaDB too.
  * @param {Executor} executor
  * @param {string} p
- * @param {string[]} lanes
+ * @param {import('./store.js').GroupProbe[]} lanes
  * @returns {Promise<import('./store.js').GroupProbeRow[]>}
  */
-export declare function probeGroups(executor: Executor, p: string, lanes: string[]): Promise<import('./store.js').GroupProbeRow[]>;
+export declare function probeGroups(executor: Executor, p: string, lanes: import('./store.js').GroupProbe[]): Promise<import('./store.js').GroupProbeRow[]>;
 /**
  * The next due time of each given lane with pending jobs, not paused; null, or many lanes: of each lane. One index dive
  * per lane (loose index scan).

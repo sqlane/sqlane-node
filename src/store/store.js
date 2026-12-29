@@ -119,6 +119,16 @@ function sizeBandedPlans(p, checkMs) {
  */
 
 /**
+ * A lane with fair groups whose due groups a claim needs.
+ * @typedef {object} GroupProbe
+ * @property {string} name
+ * @property {string | null} after The pointer of the lane (fair_groups.js): the read starts after it. Null: at the
+ *     first group.
+ * @property {number | null} most At least this many due groups, the next ones after the pointer, or all if there are
+ *     fewer. Null: all.
+ */
+
+/**
  * A fair group of a lane with pending jobs, by `probeGroups`.
  * @typedef {object} GroupProbeRow
  * @property {string} lane
@@ -341,8 +351,9 @@ function sizeBandedPlans(p, checkMs) {
  * @typedef {object} StoreMethods
  * @property {(lanes: string[] | null) => Promise<ProbeRow[]>} probe The next due time of each given lane with
  *     pending jobs, not paused; null: of each lane. It may give other lanes too.
- * @property {(lanes: string[]) => Promise<GroupProbeRow[]>} probeGroups The groups of each given lane with pending
- *     jobs, and the next due time of each. Needs `0011_fair_groups`.
+ * @property {(lanes: GroupProbe[]) => Promise<GroupProbeRow[]>} probeGroups The next due groups of each given lane. Of
+ *     a lane with few due jobs, all of them, and the groups of its next jobs: without a due group, the lowest delay is
+ *     the next due time of the lane. No group twice. Needs `0011_fair_groups`.
  * @property {(limitsByLane: Map<string, number>, ratedLanes?: Set<string>) => Promise<FoundCandidates>} findCandidates
  *     Of lanes with global limits: their oldest due jobs, at most 500 per lane. `ratedLanes`: the lanes that may have
  *     jobs with rate keys (`findCandidates` below); none: each search has the rate keys.
