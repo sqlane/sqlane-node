@@ -1,5 +1,59 @@
 # @sqlane/core
 
+## 12.4.1
+
+### Patch Changes
+
+- [#232](https://github.com/sqlane/sqlane-node/pull/232) [`bf17159`](https://github.com/sqlane/sqlane-node/commit/bf17159163adfe3f8199720ae91fea25ebb3c8d1) - PostgreSQL: lanes with global limits stay fast behind a deep backlog. With 100,000 waiting jobs, 4 workers with 10 slots
+  each now run about 4 times as many jobs per second with a concurrency limit, and about 45 times as many with a shared
+  rate limit. With 100,000 jobs blocked on one key, the end of a job read the whole jobs table (about 300 ms); it now reads
+  the jobs that it unblocks (1 ms). Which jobs start, and in which order, does not change. MySQL and MariaDB did not have
+  the problem.
+
+- [#235](https://github.com/sqlane/sqlane-node/pull/235) [`20e60a9`](https://github.com/sqlane/sqlane-node/commit/20e60a938c5026e09e0ccf0e13001e5a585b8ef8) - Lanes with `fairGroup` stay fast with many groups. A claim read every group with pending jobs; it now reads only the next
+  ones that it needs. Jobs per second of a lane with 100,000 waiting jobs, with 4 workers of 10 slots each and empty
+  handlers:
+
+    | Groups | PostgreSQL 18 | MySQL 8.4     | MariaDB 11.8  |
+    | ------ | ------------- | ------------- | ------------- |
+    | 10     | 4,750 → 4,850 | 2,110 → 2,210 | 2,740 → 3,070 |
+    | 1,000  | 1,350 → 4,250 | 1,680 → 1,790 | 2,840 → 3,560 |
+    | 10,000 | 270 → 4,950   | 660 → 1,740   | 1,160 → 3,700 |
+
+    On PostgreSQL, a job added to a lane where 10,000 groups wait for later jobs starts after about 4 ms instead of 180 ms.
+
+    One case hardly gains on MySQL and MariaDB: a backlog of due jobs in a few groups, next to thousands of groups with only
+    delayed jobs. With 5 and 10,000 such groups, MySQL runs 830 jobs per second instead of 780, MariaDB 1,250 instead of
+    1,180, and PostgreSQL 1,900 instead of 280.
+
+    The order in which the groups take turns does not change. No migration.
+
+- [#236](https://github.com/sqlane/sqlane-node/pull/236) [`100849f`](https://github.com/sqlane/sqlane-node/commit/100849fbdb8c284a3b2cefd8eb7ce027a2626546) - Due jobs of a lane with global limits no longer wait for the next poll (5 seconds by default) after a job that shares
+  their key. A claim that found several due jobs of one key started one, and forgot the others when no blocked job was
+  left on the key. They now start as soon as the key has room.
+
+- [#237](https://github.com/sqlane/sqlane-node/pull/237) [`1c9ea00`](https://github.com/sqlane/sqlane-node/commit/1c9ea00576f08ee932b5ef2b16951d46ac4ee024) - MySQL and MariaDB: far fewer lock conflicts between workers that run jobs with global limits. Rate limits gain the most:
+  with 12 worker processes, MySQL had 127 to 237 deadlocks per test run, and now has 0 or 1; MariaDB 11.8 had 58 to 182,
+  and had none in the same test. With 3 concurrency keys per job, MySQL had about 100 deadlocks in 12 seconds, and now has
+  fewer than 10. "Record has changed since last read" on MariaDB is much rarer too. No job was lost by these errors: you
+  saw most of them in the debug log and in the metrics of the database, and some as `error` events. A few can still come.
+  Which jobs start, and in which order, does not change. PostgreSQL did not have the problem.
+
+    During a rolling deploy on MySQL, while old and new workers run together, jobs with both rate limits and concurrency
+    limits can cause more deadlocks than before: sqlane tries them again, and it ends when the last old worker stops.
+
+- [#233](https://github.com/sqlane/sqlane-node/pull/233) [`c0a8514`](https://github.com/sqlane/sqlane-node/commit/c0a851496687eec83a47a740c2f79f9b418b5088) - Two long waits of jobs with global limits are gone:
+
+    - A flood of due jobs on one full key no longer holds up the other jobs of its lane. A runner went through 500 of these
+      jobs per poll interval: with 3,000 of them, a job of another key waited 25 seconds. It now goes on at once.
+    - A job with several keys can get its turn on one key, and then still have to wait for another. The next job of the first
+      key started up to 30 seconds later: it now starts at once. Behind many such jobs, it waits about 0.1 seconds for each
+      of them.
+
+- [#235](https://github.com/sqlane/sqlane-node/pull/235) [`20e60a9`](https://github.com/sqlane/sqlane-node/commit/20e60a938c5026e09e0ccf0e13001e5a585b8ef8) - In a lane with `fairGroup`, the jobs without a group now get as many slots as a named group. A claim started at most 2 of
+  them, however many slots were free: with 10 free slots, jobs of a group `a` and jobs without a group got 8 and 2 slots,
+  now 5 and 5. A lane with only jobs without a group fills its free slots in one claim, not in several.
+
 ## 12.4.0
 
 ### Minor Changes
