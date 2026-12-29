@@ -981,6 +981,15 @@ export function createDispatcher({
             unblockPassed(roomKeys);
         }
 
+        const claimedIds = new Set(claimed.map(job => job.id));
+
+        // Neither started nor blocked, such as the second job of a key with one slot: due jobs that no release wakes
+        for (const candidate of startable) {
+            if (!claimedIds.has(candidate.id)) {
+                backlog.add(candidate.lane);
+            }
+        }
+
         const result = { candidates: startable.length, claimed: 0, blocked: blockedKeys.length > 0, lastTieWinner };
 
         if (!claimed.length) {
