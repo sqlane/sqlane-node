@@ -91,17 +91,16 @@ export declare function claim(executor: Executor, p: string, { candidateIds, ful
  */
 export declare function claimDue(executor: Executor, p: string, { requests, limitRooms, free, lockToken, lockedBy, leaseMs, }: import('./store.js').ClaimDueParams): Promise<import('./store.js').ClaimDueResult>;
 /**
- * The groups of each given lane with pending jobs, and the next due time of each (zero or less: due), not paused. A
- * recursive CTE skips from one group to the next on `<p>jobs_pending_group` (`min(fair_group) > the last one`), then
- * one
- * lookup of the first due time per group; and a lookup of the null group (`ORDER BY fair_group, run_at`: the same
- * index). Two index lookups per pending group.
+ * The next due groups of each given lane, not paused (store.js, `probeGroups`). Several lanes with few groups: all
+ * their groups. Else, of each lane, first its oldest pending jobs: fewer than `FEW_DUE_JOBS` due ones show all its due
+ * groups, however many groups have delayed jobs only. If more are due, the walk from the pointer: the groups after it,
+ * then those up to it, until enough are due; and the null group.
  * @param {Executor} executor
  * @param {string} p
- * @param {string[]} lanes
+ * @param {import('./store.js').GroupProbe[]} lanes
  * @returns {Promise<import('./store.js').GroupProbeRow[]>}
  */
-export declare function probeGroups(executor: Executor, p: string, lanes: string[]): Promise<import('./store.js').GroupProbeRow[]>;
+export declare function probeGroups(executor: Executor, p: string, lanes: import('./store.js').GroupProbe[]): Promise<import('./store.js').GroupProbeRow[]>;
 /**
  * @param {Executor} executor
  * @param {string} p

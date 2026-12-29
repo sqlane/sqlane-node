@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { movedPointer, orderGroupRows, requestGroups } from './fair_groups.js';
+import { firstPointer, groupsToRead, movedPointer, orderGroupRows, requestGroups } from './fair_groups.js';
 
 /** @typedef {import('./fair_groups.js').FairGroup} FairGroup */
 
@@ -19,7 +19,6 @@ function seeded(seed) {
 }
 
 const noRunning = () => 0;
-const first = () => 0;
 
 /**
  * @param {Record<string, number>} counts
@@ -30,7 +29,7 @@ const runningFrom = counts => group => counts[String(group)] ?? 0;
 describe('requestGroups', () => {
     test('the rotation: byte order, the null group last, from the group after the pointer', () => {
         const requests = requestGroups({
-            dueGroups: [null, 'b', 'a', 'c'], runningOf: noRunning, pointer: 'a', maxJobs: 1, random: first,
+            dueGroups: [null, 'b', 'a', 'c'], runningOf: noRunning, pointer: 'a', maxJobs: 1,
         });
 
         expect(requests.map(({ group, tie }) => [group, tie])).toStrictEqual([['b', 0], ['c', 1], [null, 2], ['a', 3]]);
@@ -38,7 +37,7 @@ describe('requestGroups', () => {
 
     test('the pointer wraps around: after the last group, the first', () => {
         const requests = requestGroups({
-            dueGroups: ['a', 'b', null], runningOf: noRunning, pointer: null, maxJobs: 1, random: first,
+            dueGroups: ['a', 'b', null], runningOf: noRunning, pointer: null, maxJobs: 1,
         });
 
         expect(requests.map(({ group }) => group)).toStrictEqual(['a', 'b', null]);
@@ -46,18 +45,19 @@ describe('requestGroups', () => {
 
     test('the group of the pointer gone: the next group after it', () => {
         const requests = requestGroups({
-            dueGroups: ['a', 'c'], runningOf: noRunning, pointer: 'b', maxJobs: 1, random: first,
+            dueGroups: ['a', 'c'], runningOf: noRunning, pointer: 'b', maxJobs: 1,
         });
 
         expect(requests.map(({ group }) => group)).toStrictEqual(['c', 'a']);
     });
 
     test('no pointer yet: the rotation starts at a group drawn by the random', () => {
-        const requests = requestGroups({
-            dueGroups: ['a', 'b', 'c', 'd'], runningOf: noRunning, pointer: undefined, maxJobs: 1, random: () => 0.6,
-        });
+        const dueGroups = [null, 'c', 'a', 'b'];
+        const startOf = (/** @type {number} */ drawn) => requestGroups({
+            dueGroups, runningOf: noRunning, pointer: firstPointer(dueGroups, () => drawn), maxJobs: 1,
+        })[0].group;
 
-        expect(requests.map(({ group }) => group)).toStrictEqual(['c', 'd', 'a', 'b']);
+        expect([0, 0.3, 0.6, 0.9].map(startOf)).toStrictEqual(['a', 'b', 'c', null]);
     });
 
     test('the fewest running first, then the rotation', () => {
@@ -66,7 +66,6 @@ describe('requestGroups', () => {
             runningOf: runningFrom({ a: 2, c: 1 }),
             pointer: 'b',
             maxJobs: 2,
-            random: first,
         });
 
         expect(requests.map(({ group, running: count }) => [group, count]))
@@ -79,26 +78,34 @@ describe('requestGroups', () => {
             runningOf: runningFrom({ a: 3 }),
             pointer: null,
             maxJobs: 5,
-            random: first,
         });
 
         // b and c fill up to a's 3, then the 5th slot goes by the rotation (b first)
         expect(requests.map(({ group, maxJobs }) => [group, maxJobs])).toStrictEqual([['b', 4], ['c', 3], ['a', 1]]);
     });
 
+    test('the null group gets its share of the slots, as a named group', () => {
+        const [alone, withA] = [[null], ['a', null]].map(dueGroups => requestGroups({
+            dueGroups, runningOf: noRunning, pointer: null, maxJobs: 10,
+        }).map(({ group, maxJobs }) => [group, maxJobs]));
+
+        expect(alone).toStrictEqual([[null, 11]]);
+        expect(withA).toStrictEqual([['a', 6], [null, 6]]);
+    });
+
     test('at most 4 groups per slot, and at most 8 more than the slots', () => {
         const dueGroups = Array.from({ length: 100 }, (_, at) => `g${String(at).padStart(3, '0')}`);
         const of = (/** @type {number} */ maxJobs) => requestGroups({
-            dueGroups, runningOf: noRunning, pointer: undefined, maxJobs, random: first,
+            dueGroups, runningOf: noRunning, pointer: null, maxJobs,
         }).length;
 
         expect([of(1), of(2), of(3), of(10)]).toStrictEqual([4, 8, 11, 18]);
     });
 
     test('no due group, or no slot: nothing', () => {
-        expect(requestGroups({ dueGroups: [], runningOf: noRunning, pointer: null, maxJobs: 1, random: first }))
+        expect(requestGroups({ dueGroups: [], runningOf: noRunning, pointer: null, maxJobs: 1 }))
             .toStrictEqual([]);
-        expect(requestGroups({ dueGroups: ['a'], runningOf: noRunning, pointer: null, maxJobs: 0, random: first }))
+        expect(requestGroups({ dueGroups: ['a'], runningOf: noRunning, pointer: null, maxJobs: 0 }))
             .toStrictEqual([]);
     });
 });
@@ -106,7 +113,7 @@ describe('requestGroups', () => {
 describe('orderGroupRows', () => {
     test('the heads of the groups in turn, FIFO within a group', () => {
         const requests = requestGroups({
-            dueGroups: ['a', 'b', null], runningOf: noRunning, pointer: null, maxJobs: 6, random: first,
+            dueGroups: ['a', 'b', null], runningOf: noRunning, pointer: null, maxJobs: 6,
         });
         const rows = [
             { id: 'a1', fairGroup: 'a' }, { id: 'a2', fairGroup: 'a' }, { id: 'a3', fairGroup: 'a' },
@@ -118,7 +125,7 @@ describe('orderGroupRows', () => {
 
     test('a group with jobs running here comes after the others', () => {
         const requests = requestGroups({
-            dueGroups: ['a', 'b'], runningOf: runningFrom({ a: 2 }), pointer: null, maxJobs: 3, random: first,
+            dueGroups: ['a', 'b'], runningOf: runningFrom({ a: 2 }), pointer: null, maxJobs: 3,
         });
         const rows = [{ id: 'a1', fairGroup: 'a' }, { id: 'b1', fairGroup: 'b' }, { id: 'b2', fairGroup: 'b' },
             { id: 'b3', fairGroup: 'b' }];
@@ -129,7 +136,7 @@ describe('orderGroupRows', () => {
 
 describe('movedPointer', () => {
     const requests = requestGroups({
-        dueGroups: ['a', 'b', 'c'], runningOf: noRunning, pointer: null, maxJobs: 1, random: first,
+        dueGroups: ['a', 'b', 'c'], runningOf: noRunning, pointer: null, maxJobs: 1,
     });
 
     test('past the group that won the tie', () => {
@@ -143,6 +150,20 @@ describe('movedPointer', () => {
 });
 
 /**
+ * The groups that the bounded read of the store gives.
+ * @param {readonly FairGroup[]} dueGroups
+ * @param {FairGroup} after The pointer.
+ * @param {number} most
+ * @returns {FairGroup[]}
+ */
+function readNext(dueGroups, after, most) {
+    const named = /** @type {string[]} */ (dueGroups.filter(group => group !== null)).toSorted();
+    const behind = after === null ? [] : named.filter(group => group <= after);
+
+    return [...named.slice(behind.length), ...dueGroups.includes(null) ? [null] : [], ...behind].slice(0, most);
+}
+
+/**
  * A runner with one slot of one lane, as the claims see it: each turn, the due groups, the requests, the heads of the
  * requested groups locked, ordered, the first taken; the pointer moved.
  * @param {Map<FairGroup, number>} backlog The jobs of each group; mutated.
@@ -151,14 +172,16 @@ describe('movedPointer', () => {
  * @returns {FairGroup[]} The group of each start.
  */
 function simulateOneSlot(backlog, random, starts) {
-    /** @type {FairGroup | undefined} */
-    let pointer;
+    /** @type {FairGroup} */
+    let pointer = firstPointer([...backlog.keys()], random);
     /** @type {FairGroup[]} */
     const started = [];
 
     for (let turn = 0; turn < starts; turn++) {
         const dueGroups = [...backlog].filter(([, count]) => count > 0).map(([group]) => group);
-        const requests = requestGroups({ dueGroups, runningOf: noRunning, pointer, maxJobs: 1, random });
+        const requests = requestGroups({
+            dueGroups: readNext(dueGroups, pointer, groupsToRead(1, 0)), runningOf: noRunning, pointer, maxJobs: 1,
+        });
 
         if (!requests.length) {
             break;
@@ -170,12 +193,12 @@ function simulateOneSlot(backlog, random, starts) {
         ));
         const [taken, ...rest] = orderGroupRows(locked, requests);
 
-        pointer = movedPointer({
+        pointer = /** @type {FairGroup} */ (movedPointer({
             requests,
             claimed: [taken],
             left: [...new Set(rest.map(row => row.fairGroup))],
             pointer,
-        });
+        }));
         backlog.set(taken.fairGroup, /** @type {number} */ (backlog.get(taken.fairGroup)) - 1);
         started.push(taken.fairGroup);
     }
@@ -248,4 +271,97 @@ test.each(Array.from({ length: 50 }, (_, seed) => seed))('Behavior 5, seed %i: o
 
     expect(brokenRotations(started, totals)).toStrictEqual([]);
     expect(started).toHaveLength(Math.min(400, jobs));
+});
+
+/**
+ * @param {readonly FairGroup[]} running The group of each running job.
+ * @returns {(group: FairGroup) => number}
+ */
+const countsOf = running => group => running.filter(each => each === group).length;
+
+/**
+ * A runner of one lane over many turns: jobs come, some delayed; jobs end; other processes hold some rows. Each turn
+ * makes its requests from all the due groups, and from the bounded read.
+ * @param {() => number} random
+ * @param {{ slots: number, groups: number, turns: number }} size
+ * @returns {{ all: object[][], bounded: object[][], waiting: number }} The requests of each turn; the due jobs left.
+ */
+function simulateTurns(random, { slots, groups, turns }) {
+    const int = (/** @type {number} */ most) => Math.floor(random() * (most + 1));
+    /** @type {Map<FairGroup, number[]>} The due turns of the pending jobs of each group */
+    const pending = new Map();
+    /** @type {FairGroup[]} The group of each running job */
+    let running = [];
+    /** @type {FairGroup | undefined} */
+    let pointer;
+    /** @type {object[][]} */
+    const all = [];
+    /** @type {object[][]} */
+    const bounded = [];
+    const dueOf = (/** @type {FairGroup} */ group, /** @type {number} */ turn) => (
+        (pending.get(group) ?? []).filter(at => at <= turn).length);
+    const dueGroupsAt = (/** @type {number} */ turn) => [...pending.keys()].filter(group => dueOf(group, turn));
+
+    for (let turn = 0; turn < turns; turn++) {
+        // Then no job is added: the backlog must drain
+        for (let added = turn < turns / 4 ? int(slots * 0.9) : 0; added > 0; added--) {
+            const at = int(groups);
+            const group = at ? `g${String(at).padStart(3, '0')}` : null;
+
+            pending.set(group, [...pending.get(group) ?? [], turn + (random() < 0.4 ? int(30) : 0)]);
+        }
+
+        running = running.filter(() => random() < 0.5);
+
+        const dueGroups = dueGroupsAt(turn);
+        const maxJobs = slots - running.length;
+
+        if (!dueGroups.length || !maxJobs) {
+            continue;
+        }
+
+        pointer ??= pointer === null ? null : firstPointer(dueGroups, random);
+
+        const params = {
+            runningOf: countsOf(running),
+            pointer,
+            maxJobs,
+        };
+        const requests = requestGroups({ ...params, dueGroups });
+
+        all.push(requests);
+        bounded.push(requestGroups({
+            ...params, dueGroups: readNext(dueGroups, pointer, groupsToRead(maxJobs, new Set(running).size)),
+        }));
+
+        // Another process holds the due rows of some groups
+        const locked = requests.filter(() => random() < 0.9).flatMap(({ group, maxJobs: most }) => Array.from(
+            { length: Math.min(most, dueOf(group, turn)) }, () => ({ fairGroup: group })));
+        const ordered = orderGroupRows(locked, requests);
+        const claimed = ordered.slice(0, maxJobs);
+
+        pointer = movedPointer({
+            requests, claimed, left: [...new Set(ordered.slice(maxJobs).map(row => row.fairGroup))], pointer,
+        });
+
+        for (const { fairGroup } of claimed) {
+            const jobs = /** @type {number[]} */ (pending.get(fairGroup));
+
+            jobs.splice(jobs.findIndex(at => at <= turn), 1);
+            running.push(fairGroup);
+        }
+    }
+
+    return { all, bounded, waiting: dueGroupsAt(turns).length };
+}
+
+test.each(Array.from({ length: 60 }, (_, seed) => ({
+    seed, slots: [1, 2, 3, 10, 40][seed % 5], groups: [3, 30, 300][seed % 3],
+})))('the bounded read gives the requests of the read of all groups, turn by turn: seed $seed, $slots slots, '
+    + '$groups groups', ({ seed, slots, groups }) => {
+    const { all, bounded, waiting } = simulateTurns(seeded(seed), { slots, groups, turns: 1000 });
+
+    expect(all.length).toBeGreaterThan(20);
+    expect(bounded).toStrictEqual(all);
+    expect(waiting).toBe(0);
 });

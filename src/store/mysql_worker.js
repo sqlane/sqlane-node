@@ -92,32 +92,144 @@ export function probeSql(p, laneCount = 0) {
     `;
 }
 
+/** A lane with fair groups and fewer due jobs than this: its oldest jobs show all its due groups */
+const FEW_DUE_JOBS = 50;
+/** The groups per lane that the first read of several lanes reads at most */
+const GROUPS_PER_LANE = 64;
+/** `GroupProbe.most` of all the due groups: a LIMIT that no lane reaches */
+const ALL_GROUPS = 1_000_000_000;
+
 /**
- * The groups of each given lane with pending jobs, and the next due time of each (zero or less: due). One index dive
- * per group: a loose index scan of `<p>jobs_status_lane_group`, as the probe of the lanes (the null group is one
- * group). The paused lanes are not filtered: the claim skips them.
+ * The next groups of a lane in the rotation: after the pointer, the null group, then up to the pointer. Loose index
+ * scans of `<p>jobs_status_lane_group`, one index dive per group, that end at the limit; as in the probe, `GROUP BY`
+ * names the whole index prefix.
+ * @param {string} p
+ * @param {import('./store.js').GroupProbe} lane
+ * @param {{ limit: number, dueOnly?: boolean }} options
+ * @returns {{ sql: string, params: unknown[] }}
+ */
+function nextGroups(p, { name, after }, { limit, dueOnly = false }) {
+    const branch = (/** @type {string} */ range) => `(
+            SELECT lane, fair_group, TIMESTAMPDIFF(MICROSECOND, ${NOW}, MIN(run_at)) DIV 1000 AS delay_ms
+              FROM ${p}jobs FORCE INDEX (${p}jobs_status_lane_group)
+             WHERE status = 'pending' AND lane = ? AND fair_group ${range}
+             GROUP BY status, lane, fair_group${dueOnly ? ` HAVING MIN(run_at) <= ${NOW}` : ''} LIMIT ?
+        )`;
+
+    return {
+        sql: `(${branch('> ?')} UNION ALL ${branch('IS NULL')} UNION ALL ${branch('<= ?')} LIMIT ?)`,
+        params: [name, after ?? '', limit, name, limit, name, after ?? '', limit, limit],
+    };
+}
+
+/**
+ * @param {string} p
+ * @param {import('./store.js').GroupProbe} lane
+ * @returns {{ sql: string, params: unknown[] }} The oldest pending jobs of the lane.
+ */
+function oldestJobs(p, { name }) {
+    return {
+        sql: `(
+            SELECT lane, fair_group, TIMESTAMPDIFF(MICROSECOND, ${NOW}, run_at) DIV 1000 AS delay_ms
+              FROM ${p}jobs FORCE INDEX (${p}jobs_status_lane_run_at)
+             WHERE status = 'pending' AND lane = ? ORDER BY run_at, id LIMIT ${FEW_DUE_JOBS}
+        )`,
+        params: [name],
+    };
+}
+
+/**
+ * @param {import('./store.js').GroupProbeRow} row
+ * @returns {boolean}
+ */
+const isDue = row => row.delayMs <= 0;
+
+/**
+ * @param {Executor} executor
+ * @param {{ sql: string, params: unknown[] }[]} branches Reads of groups, one per lane.
+ * @returns {Promise<Map<string, import('./store.js').GroupProbeRow[]>>} Their rows, by lane.
+ */
+async function readGroups(executor, branches) {
+    /** @type {Map<string, import('./store.js').GroupProbeRow[]>} */
+    const byLane = new Map();
+
+    if (!branches.length) {
+        return byLane;
+    }
+
+    for (const row of await executor.query(branches.map(branch => branch.sql).join(' UNION ALL '),
+        branches.flatMap(branch => branch.params))) {
+        const lane = String(row.lane);
+        const rows = byLane.get(lane) ?? [];
+
+        rows.push({
+            lane,
+            group: (row.fair_group ?? null) === null ? null : String(row.fair_group),
+            delayMs: Number(row.delay_ms),
+        });
+        byLane.set(lane, rows);
+    }
+
+    return byLane;
+}
+
+/**
+ * The next due groups of each given lane (store.js, `probeGroups`). Several lanes with few groups: all their groups, in
+ * one statement. Else, of each lane, its next groups: one statement if enough of them are due, or it has few. Else many
+ * groups have delayed jobs only: the oldest jobs of the lane, then, if they are all due, as many groups as it takes.
+ * The paused lanes are not filtered: the claim skips them. MariaDB too.
  * @param {Executor} executor
  * @param {string} p
- * @param {string[]} lanes
+ * @param {import('./store.js').GroupProbe[]} lanes
  * @returns {Promise<import('./store.js').GroupProbeRow[]>}
  */
 export async function probeGroups(executor, p, lanes) {
-    if (!lanes.length) {
-        return [];
+    if (lanes.length > 1) {
+        // One scan of all their groups: for lanes with few groups, it costs much less than three branches each
+        const limit = GROUPS_PER_LANE * lanes.length;
+        const all = await readGroups(executor, [{
+            sql: `(
+                SELECT lane, fair_group, TIMESTAMPDIFF(MICROSECOND, ${NOW}, MIN(run_at)) DIV 1000 AS delay_ms
+                  FROM ${p}jobs FORCE INDEX (${p}jobs_status_lane_group)
+                 WHERE status = 'pending' AND lane IN (${placeholders(lanes.length)})
+                 GROUP BY status, lane, fair_group LIMIT ?
+            )`,
+            params: [...lanes.map(lane => lane.name), limit],
+        }]);
+        const rows = [...all.values()].flat();
+
+        if (rows.length < limit) {
+            return rows;
+        }
     }
 
-    const rows = await executor.query(`
-        SELECT lane, fair_group, TIMESTAMPDIFF(MICROSECOND, ${NOW}, MIN(run_at)) DIV 1000 AS delay_ms
-          FROM ${p}jobs FORCE INDEX (${p}jobs_status_lane_group)
-         WHERE status = 'pending' AND lane IN (${placeholders(lanes.length)})
-         GROUP BY status, lane, fair_group
-    `, lanes);
+    // Twice as many: enough when half of the groups have delayed jobs only
+    const next = await readGroups(executor, lanes.map(lane => nextGroups(p, lane, {
+        limit: 2 * (lane.most ?? ALL_GROUPS),
+    })));
+    const sparse = lanes.filter(({ name, most }) => {
+        const rows = next.get(name) ?? [];
 
-    return rows.map(row => ({
-        lane: String(row.lane),
-        group: (row.fair_group ?? null) === null ? null : String(row.fair_group),
-        delayMs: Number(row.delay_ms),
-    }));
+        return most !== null && rows.length >= 2 * most && rows.filter(isDue).length < most;
+    });
+    const oldest = await readGroups(executor, sparse.map(lane => oldestJobs(p, lane)));
+    const deep = sparse.filter(({ name }) => (oldest.get(name) ?? []).filter(isDue).length >= FEW_DUE_JOBS);
+    const more = await readGroups(executor, deep.map(lane => nextGroups(p, lane, {
+        limit: lane.most ?? ALL_GROUPS,
+        dueOnly: true,
+    })));
+    /** @type {Map<string, import('./store.js').GroupProbeRow>} By lane and group, the lowest delay */
+    const found = new Map();
+
+    for (const row of [next, oldest, more].flatMap(byLane => [...byLane.values()].flat())) {
+        const key = JSON.stringify([row.lane, row.group]);
+
+        if (row.delayMs < (found.get(key)?.delayMs ?? Infinity)) {
+            found.set(key, row);
+        }
+    }
+
+    return [...found.values()];
 }
 
 /** Above it, the probe reads all lanes: a long list of lanes makes a slow range plan */

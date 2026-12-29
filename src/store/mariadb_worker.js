@@ -4,6 +4,8 @@ import { roomKeysOf } from '../concurrency_keys.js';
 import { incrementsOf, splitByRate } from '../gcra.js';
 import { notPaused, pausedFilter } from './pauses.js';
 
+export { probeGroups } from './mysql_worker.js';
+
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('./store.js').ProbeRow} ProbeRow */
 /** @typedef {import('./store.js').Candidate} Candidate */
@@ -94,34 +96,6 @@ export function probeSql(p, laneCount = 0) {
         UNION ALL
         (SELECT lane, NULL FROM ${p}paused_lanes)
     `;
-}
-
-/**
- * The groups of each given lane with pending jobs, and the next due time of each (zero or less: due). One index dive
- * per group: a loose index scan of `<p>jobs_status_lane_group`, as the probe of the lanes (the null group is one
- * group). The paused lanes are not filtered: the claim skips them.
- * @param {Executor} executor
- * @param {string} p
- * @param {string[]} lanes
- * @returns {Promise<import('./store.js').GroupProbeRow[]>}
- */
-export async function probeGroups(executor, p, lanes) {
-    if (!lanes.length) {
-        return [];
-    }
-
-    const rows = await executor.query(`
-        SELECT lane, fair_group, TIMESTAMPDIFF(MICROSECOND, ${NOW}, MIN(run_at)) DIV 1000 AS delay_ms
-          FROM ${p}jobs FORCE INDEX (${p}jobs_status_lane_group)
-         WHERE status = 'pending' AND lane IN (${placeholders(lanes.length)})
-         GROUP BY status, lane, fair_group
-    `, lanes);
-
-    return rows.map(row => ({
-        lane: String(row.lane),
-        group: (row.fair_group ?? null) === null ? null : String(row.fair_group),
-        delayMs: Number(row.delay_ms),
-    }));
 }
 
 /** Above it, the probe reads all lanes: a long list of lanes makes a slow range plan */

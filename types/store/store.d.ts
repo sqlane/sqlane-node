@@ -8,6 +8,19 @@ export type ProbeRow = {
      */
     delayMs: number;
 };
+export type GroupProbe = {
+    name: string;
+    /**
+     * The pointer of the lane (fair_groups.js): the read starts after it. Null: at the
+     * first group.
+     */
+    after: string | null;
+    /**
+     * At least this many due groups, the next ones after the pointer, or all if there are
+     * fewer. Null: all.
+     */
+    most: number | null;
+};
 export type GroupProbeRow = {
     lane: string;
     /**
@@ -327,10 +340,11 @@ export type StoreMethods = {
      */
     probe: (lanes: string[] | null) => Promise<ProbeRow[]>;
     /**
-     * The groups of each given lane with pending
-     * jobs, and the next due time of each. Needs `0011_fair_groups`.
+     * The next due groups of each given lane. Of
+     * a lane with few due jobs, all of them, and the groups of its next jobs: without a due group, the lowest delay is
+     * the next due time of the lane. No group twice. Needs `0011_fair_groups`.
      */
-    probeGroups: (lanes: string[]) => Promise<GroupProbeRow[]>;
+    probeGroups: (lanes: GroupProbe[]) => Promise<GroupProbeRow[]>;
     /**
      *     Of lanes with global limits: their oldest due jobs, at most 500 per lane. `ratedLanes`: the lanes that may have
      *     jobs with rate keys (`findCandidates` below); none: each search has the rate keys.

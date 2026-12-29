@@ -292,7 +292,7 @@ export function createRunner({
         armRateWake,
         wakeAfterRates,
         // Once per lane and claim: the running jobs of the lane, by group
-        groupRunningOf: (lane) => {
+        runningGroupsOf: (lane) => {
             /** @type {Map<string | null, number>} */
             const byGroup = new Map();
 
@@ -302,7 +302,7 @@ export function createRunner({
                 }
             }
 
-            return group => byGroup.get(group) ?? 0;
+            return byGroup;
         },
     });
 

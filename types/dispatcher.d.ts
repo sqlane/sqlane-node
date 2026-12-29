@@ -84,11 +84,11 @@ export type Dispatcher = {
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
  * @param {(entry: HandlerEntry, now?: number) => void} params.wakeAfterRates Its local rate limits that admit no start
  *     at `now` (µs): a wake of their lanes when one may start.
- * @param {(lane: string) => (group: import('./fair_groups.js').FairGroup) => number} params.groupRunningOf The jobs of
- *     each group of the lane that run in this process.
+ * @param {(lane: string) => ReadonlyMap<import('./fair_groups.js').FairGroup, number>} params.runningGroupsOf The
+ *     groups of the lane with jobs that run in this process, and how many.
  * @returns {Dispatcher}
  */
-export declare function createDispatcher({ store, registry, localMaxConcurrency, running, timings: t, random, state, logger, reportError, startJob, unblockKeys, unblockPassed, armRateWake, wakeAfterRates, groupRunningOf, }: {
+export declare function createDispatcher({ store, registry, localMaxConcurrency, running, timings: t, random, state, logger, reportError, startJob, unblockKeys, unblockPassed, armRateWake, wakeAfterRates, runningGroupsOf, }: {
     store: import('./store/store.js').Store;
     registry: import('./registry.js').Registry;
     localMaxConcurrency: number;
@@ -106,5 +106,5 @@ export declare function createDispatcher({ store, registry, localMaxConcurrency,
     unblockPassed: (keys: readonly string[]) => void;
     armRateWake: (key: string, delayMs: number) => void;
     wakeAfterRates: (entry: HandlerEntry, now?: number) => void;
-    groupRunningOf: (lane: string) => (group: import('./fair_groups.js').FairGroup) => number;
+    runningGroupsOf: (lane: string) => ReadonlyMap<import('./fair_groups.js').FairGroup, number>;
 }): Dispatcher;

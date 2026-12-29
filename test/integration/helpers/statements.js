@@ -112,7 +112,8 @@ function rowsOfPlan(node) {
  * @param {import('../../support/test_database.js').TestDatabaseConnection} database
  * @param {Statement} statement
  * @param {'force_custom_plan' | 'force_generic_plan'} mode Planned with the values of the parameters, or without.
- * @returns {Promise<{ rows: number, cost: number }>} The rows of all its nodes; its planned cost.
+ * @returns {Promise<{ rows: number, blocks: number, cost: number }>} The rows of all its nodes; the blocks that it
+ *     read; its planned cost.
  */
 export async function planWorkOf(database, { sql, params }, mode) {
     await database.query('BEGIN');
@@ -122,11 +123,15 @@ export async function planWorkOf(database, { sql, params }, mode) {
         await database.query(`PREPARE plan_work AS ${sql}`);
 
         const [row] = await database.query(`
-            EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE plan_work(${params.map(literalOf).join(', ')})
+            EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE plan_work(${params.map(literalOf).join(', ')})
         `);
         const [{ Plan: plan }] = /** @type {any} */ (row)['QUERY PLAN'];
 
-        return { rows: rowsOfPlan(plan), cost: plan['Total Cost'] };
+        return {
+            rows: rowsOfPlan(plan),
+            blocks: plan['Shared Hit Blocks'] + plan['Shared Read Blocks'],
+            cost: plan['Total Cost'],
+        };
     } finally {
         await database.query('ROLLBACK');
         await database.query('DEALLOCATE ALL');

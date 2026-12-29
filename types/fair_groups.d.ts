@@ -16,21 +16,36 @@ export type GroupRequest = {
     maxJobs: number;
 };
 /**
+ * The first pointer of a lane: the rotation starts at a random due group, so the processes of a fleet start apart.
+ * @param {readonly FairGroup[]} dueGroups All the due groups of the lane. Distinct, not empty.
+ * @param {() => number} random
+ * @returns {FairGroup}
+ */
+export declare function firstPointer(dueGroups: readonly FairGroup[], random: () => number): FairGroup;
+/**
+ * The due groups after the pointer that `requestGroups` needs, to choose as if it had all of them. It takes the groups
+ * without running jobs first, in the order of the rotation: `mostRequests` of them, or all. At most `runningGroups` of
+ * the groups read have running jobs, so the others are enough; a shorter read saw every due group.
+ * @param {number} maxJobs
+ * @param {number} runningGroups The groups of the lane with jobs running here.
+ * @returns {number}
+ */
+export declare function groupsToRead(maxJobs: number, runningGroups: number): number;
+/**
  * The groups that a claim of the lane requests, and the rows of each to lock.
  * @param {object} params
- * @param {readonly FairGroup[]} params.dueGroups The groups of the lane with a due job. Distinct.
+ * @param {readonly FairGroup[]} params.dueGroups The groups of the lane with a due job: all, or at least the first
+ *     `groupsToRead` after the pointer. Distinct.
  * @param {(group: FairGroup) => number} params.runningOf The jobs of a group that run in this runner.
- * @param {FairGroup | undefined} params.pointer The pointer of the lane.
+ * @param {FairGroup} params.pointer The pointer of the lane.
  * @param {number} params.maxJobs The jobs of the lane that the claim can start: its slots.
- * @param {() => number} params.random For the first pointer of the lane.
  * @returns {GroupRequest[]} The fewest running first, then the rotation: the first ones get the slots.
  */
-export declare function requestGroups({ dueGroups, runningOf, pointer, maxJobs, random }: {
+export declare function requestGroups({ dueGroups, runningOf, pointer, maxJobs }: {
     dueGroups: readonly FairGroup[];
     runningOf: (group: FairGroup) => number;
-    pointer: FairGroup | undefined;
+    pointer: FairGroup;
     maxJobs: number;
-    random: () => number;
 }): GroupRequest[];
 /**
  * The locked rows of a grouped lane in the order of its share: the k-th unit of fill() over its groups is its k-th row.

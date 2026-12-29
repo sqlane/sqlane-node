@@ -182,9 +182,9 @@ Indexes:
   'running'`, partial `(blocked_on, run_at, id) WHERE status = 'blocked'`, `(expires_at)`, `(lane, created_at, id)`,
   partial `(lane, fair_group, run_at, id) WHERE status = 'pending'`.
 
-The index of the fair groups (`0011_fair_groups`) serves the claim of a lane with fair groups: the skip from one group
-to the next with pending jobs, and the oldest due jobs of a group. It covers the pending rows of every lane (MySQL and
-MariaDB have no partial index: their status changes too), so it costs every enqueue a few blocks: the statement
+The index of the fair groups (`0011_fair_groups`) serves the claim of a lane with fair groups: the steps from one
+group to the next with pending jobs, and the oldest due jobs of a group. It covers the pending rows of every lane (MySQL
+and MariaDB have no partial index: their status changes too), so it costs every enqueue a few blocks: the statement
 snapshot records it.
 
 `(lane, created_at, id)` serves `sqlane.jobs.list()`: the jobs of a lane, newest first, of any status. Its columns
@@ -587,8 +587,9 @@ loop while started
   lanes with global limits in the turn: their candidates (due jobs whose keys have room), and
     their due jobs with a full key, once per turn; a plan with fill() leaves them their share
     of the free slots, of the instance and of their local limits
-  plain lanes with fair groups (a runner definition with fairGroup): their groups with pending
-    jobs (one statement)
+  plain lanes with fair groups (a runner definition with fairGroup): the next groups with
+    due jobs after the pointer of each (one statement, or two for several lanes; up to three
+    and four on MySQL and MariaDB)
   plain lanes: lock the oldest due jobs of each, up to min(the rooms of its local limits, the
     free slots, twice its share of them), and take them by share (fill(): the lowest running
     / weight first, ties round-robin); a lane with fair groups locks the oldest due jobs of
@@ -801,19 +802,53 @@ read, the `UPDATE` and `COMMIT`).
 
 **Lanes with fair groups.** A lane whose runner definition has `fairGroup` (and no job of it with global limits) is a
 plain lane whose rows come in the order of its groups: the share between lanes, the caps and the tie pointer of the
-lanes are those of the plain claim. Before the claim, one statement reads its groups with pending jobs and the first due
-time of each: on PostgreSQL a recursive CTE skips from one group to the next on the index of the
-groups (`min(fair_group) > the last one`), plus the null group; on MySQL and MariaDB a loose index scan, `GROUP BY
-status, lane, fair_group`. A lane with no due group leaves the claim (with only delayed groups, its next due time is
-scheduled). `fair_groups.js` ranks the due groups: the fewest jobs running in this runner first, then the rotation of
-the groups (byte order, the null group last) from a pointer after the last group that won a tie, random at first. The
-claim requests at most `min(4 × maxJobs, maxJobs + 8)` of them: the extra groups cover rows that other claims hold.
-Each group locks its water-fill share of the lane's `maxJobs`, plus one for a group with fewer due rows than its share.
-The probe does not count the due rows of a group: with many slots, one big group and many groups of one job, the slots
-that the small groups cannot fill stay free for one turn, which comes at once. The walk over the groups costs each turn: with empty
-handlers and 10 slots, a lane with 10, 100 and 1000 groups with pending jobs (half of them delayed) ran at about 80 %,
-50–70 % and 30–50 % of the same lane without groups (PostgreSQL 18 and MySQL 8.4, 2000 jobs). Jobs that take seconds
-hide it.
+lanes are those of the plain claim. Before the claim, the runner reads the next due groups of the lane (below). A lane
+with no due group leaves the claim (with only delayed groups, its next due time is scheduled). `fair_groups.js` ranks
+the due groups: the fewest jobs running in this runner first, then the rotation of the groups (byte order, the null
+group last) from a pointer after the last group that won a tie, random at first. The claim requests at most
+`min(4 × maxJobs, maxJobs + 8)` of them: the extra groups cover rows that other claims hold. Each group, the null group
+too, locks its water-fill share of the lane's `maxJobs`, plus one for a group with fewer due rows than its share. The
+probe does not count the due rows of a group: with many slots, one big group and many groups of one job, the slots
+that the small groups cannot fill stay free for one turn, which comes at once.
+
+The read of the groups stops once it has enough: the most groups that the claim requests, plus the number of groups with
+jobs running in this runner (`groupsToRead`). The ranking takes the due groups without running jobs first, in the order
+of the rotation. Of the groups read, at most the running ones have running jobs, so the others are enough to fill the
+request; a read that finds fewer went all the way round and saw every due group. So the requests are those of a read of
+all the groups: a property test compares them over many turns, an integration test on random lanes. Only the first claim
+of a lane in a process reads all the due groups, to draw the random pointer among them.
+
+Groups with delayed jobs only are in the index too, and the read has to pass them. The oldest 50 pending jobs of the
+lane (`(lane, run_at, id)`) avoid that: if they are not all due, they show every due group, and the next due time. Only
+a lane with 50 due jobs or more, in fewer groups than the claim asks for, still costs a step for each delayed group.
+
+- PostgreSQL, one statement: the oldest jobs, then, if they are all due, a recursive CTE that steps from group to group
+  on the index of the groups. A `LIMIT` over it ends it: PostgreSQL runs a step only when the next row is asked for.
+  After as many steps as groups are needed, a step reads 32 entries, not one: they pass up to 32 delayed groups at once.
+- MySQL and MariaDB: loose index scans (`GROUP BY status, lane, fair_group` with a `LIMIT`) of twice the groups needed,
+  due or not. If too few are due, a second statement reads the oldest jobs, and if they are all due, a third one scans
+  on for due groups only (`HAVING`).
+- A claim with several grouped lanes first reads all their groups, one lookup each, up to 16 per lane on PostgreSQL and
+  64 on MySQL and MariaDB. For lanes with few groups, that is much cheaper than the reads above for each lane. Lanes with
+  more groups than that pay for both: 10 lanes of 100 groups ran 4 % fewer jobs/s on MySQL and 7 % fewer on MariaDB than
+  with one read of all their groups (3 pairs of runs).
+
+On PostgreSQL, the two ordered indexes of the pending jobs look alike to a planner without statistics (a new table, or
+one last analyzed while empty): it expects one row, and may read and sort the whole lane by the wrong one. The read of the
+oldest jobs avoids it with a lower bound over `(lane, run_at)`, without an upper one, and a filter on the status that
+the planner takes for more rows (`ANY_PENDING`). One case is left: if the last `ANALYZE` saw finished jobs only, the
+planner expects no pending job, and may still read the whole lane (up to 18 ms with 20,000 jobs). The steps over the
+groups cannot use such a bound: a comparison of `(lane, fair_group)` does not end the scan at the jobs without a group,
+and would read them all. They may take the wrong index for long group names, such as UUIDs. Both end at the next
+`ANALYZE`.
+
+With empty handlers, 4 processes with 10 slots and 100,000 jobs (medians of 5 runs), a lane with 10, 1,000 and 10,000
+groups ran 4,800, 4,200 and 5,000 jobs/s on PostgreSQL 18, where the same lane without groups ran 6,100; on MySQL 8.4
+2,200, 1,800 and 1,700, against 1,900; on MariaDB 11.8 3,100, 3,600 and 3,700, against 4,100. The runs differ by up to
+20 % and more, so these numbers show no trend by the number of groups. (With a read of all the groups, 10,000 groups ran
+270, 650 and 1,150 jobs/s.) The weak case, 5 groups with all the due jobs among 10,000 delayed ones, ran 1,900, 830 and
+1,250 (before: 280, 780 and 1,200). 10 and 40 lanes with 5 groups each run as fast as with one read of all their groups,
+within 2 % on MySQL. Jobs that take seconds hide it.
 
 - PostgreSQL: the claim statement of grouped lanes (the plain one is unchanged) locks the groups in two CTEs, one for a
   group (`fair_group = $grp`), one for the null group (`fair_group IS NULL`), each a LATERAL with `ORDER BY fair_group,
