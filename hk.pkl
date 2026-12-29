@@ -34,8 +34,9 @@ steps {
     ["publint"] {
         glob = List("package.json", "types/**")
         check = "pnpm lint:package && pnpm lint:types"
-        // It packs types/: not while the types step rebuilds it
-        depends = List("types")
+        // It packs types/: not while the types step rebuilds it. A pack keeps the README in node_modules meanwhile
+        // (scripts/pin_readme_links.js): not while ls-lint walks it
+        depends = List("types", "ls_lint")
     }
     // The declarations (types/): generated from the JSDoc of src/ and committed. A commit regenerates and stages them;
     // the check fails if they differ from a fresh build.
