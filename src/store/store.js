@@ -595,25 +595,28 @@ export function createStore(adapter, tablePrefix, logger, {
     }
 
     /**
-     * @param {ClaimDueParams} params
-     * @returns {Promise<ClaimDueResult>}
+     * MariaDB: a queue transaction that locks jobs (a claim, an unblock, a sweep), with `innodb_snapshot_isolation` off
+     * for the statements that lock them (SNAPSHOT_ISOLATION_OFF). A server that does not know it rejects the statement:
+     * the transaction rolls back, and runs again without it.
+     * @template T
+     * @param {(executor: import('../types.js').Executor, options: { snapshotIsolationOff: boolean }) => Promise<T>} run
+     * @returns {Promise<T>}
      */
-    async function claimDueMariadb(params) {
-        const claimOnce = () => inQueue(executor => mariadbWorker.claimDue(executor, p, params, {
-            snapshotIsolationOff,
-        }));
+    async function lockingMariadb(run) {
+        // Read once: another transaction that runs at the same time can turn it off before this one fails
+        const off = snapshotIsolationOff;
 
         try {
-            return await claimOnce();
+            return await inQueue(executor => run(executor, { snapshotIsolationOff: off }));
         } catch (error) {
-            if (!snapshotIsolationOff || !isUnknownSystemVariableError(error)) {
+            if (!off || !isUnknownSystemVariableError(error)) {
                 throw error;
             }
 
             snapshotIsolationOff = false;
-            logger?.debug({ err: error }, 'sqlane: the server has no innodb_snapshot_isolation, claims without it');
+            logger?.debug({ err: error }, 'sqlane: the server has no innodb_snapshot_isolation, locks jobs without it');
 
-            return claimOnce();
+            return inQueue(executor => run(executor, { snapshotIsolationOff: false }));
         }
     }
 
@@ -633,7 +636,12 @@ export function createStore(adapter, tablePrefix, logger, {
         for (let retry = 1; ; retry++) {
             try {
                 // oxlint-disable-next-line no-await-in-loop -- one try after the other
-                return await inJobsQueue(executor => final.sweepSlots(executor, p, limit, parts));
+                return await (adapter.dialect === 'mariadb'
+                    ? lockingMariadb((executor, options) => mariadbFinal.sweepSlots(executor, p, limit, {
+                            ...parts,
+                            ...options,
+                        }))
+                    : inJobsQueue(executor => final.sweepSlots(executor, p, limit, parts)));
             } catch (error) {
                 if (!isQuickRetryError(error) || retry > MAX_SWEEP_RETRIES) {
                     throw error;
@@ -647,9 +655,11 @@ export function createStore(adapter, tablePrefix, logger, {
         }
     }
 
+    /** MySQL and MariaDB: the transaction of an unblock */
+    const inLockingQueue = adapter.dialect === 'mariadb' ? lockingMariadb : inQueue;
     /** @type {(params: ClaimDueParams) => Promise<ClaimDueResult>} */
     const claimDueInQueue = adapter.dialect === 'mariadb'
-        ? claimDueMariadb
+        ? params => lockingMariadb((executor, options) => mariadbWorker.claimDue(executor, p, params, options))
         : params => inJobsQueue(executor => sql.claimDue(executor, p, params));
 
     return {
@@ -670,10 +680,13 @@ export function createStore(adapter, tablePrefix, logger, {
         },
         probeGroups: lanes => sql.probeGroups(jobsQueue, p, lanes),
         findCandidates: (limitsByLane, ratedLanes) => findCandidates(sql, limitsByLane, ratedLanes),
-        claim: params => inJobsQueue(executor => sql.claim(executor, tablePrefix, {
-            ...params,
-            pausedLanes: pausedRecently(),
-        })),
+        claim: (params) => {
+            const withPauses = { ...params, pausedLanes: pausedRecently() };
+
+            return adapter.dialect === 'mariadb'
+                ? lockingMariadb((executor, options) => mariadbWorker.claim(executor, p, withPauses, options))
+                : inJobsQueue(executor => sql.claim(executor, p, withPauses));
+        },
         claimDue: (params) => {
             // Each lane once: MySQL and MariaDB lock the rows of each request, so a lane requested twice would claim
             // its jobs twice. The first request of a lane counts
@@ -763,7 +776,10 @@ export function createStore(adapter, tablePrefix, logger, {
             // One statement on PostgreSQL; on MySQL and MariaDB, a read, then a transaction only when a key has room
             return adapter.dialect === 'postgres'
                 ? postgresFinal.unblock(jobsQueue, p, slotKeys)
-                : final.unblock(adapter.queue, p, slotKeys, { inTransaction: inQueue, paused: pausedRecently() });
+                : final.unblock(adapter.queue, p, slotKeys, {
+                        inTransaction: inLockingQueue,
+                        paused: pausedRecently(),
+                    });
         },
         unblockRates: async (keys, floors) => {
             if (!keys.length) {
@@ -774,7 +790,7 @@ export function createStore(adapter, tablePrefix, logger, {
             const { lanes, waits } = adapter.dialect === 'postgres'
                 ? await postgresFinal.unblockRates(jobsQueue, p, keys, { floors })
                 : await final.unblockRates(adapter.queue, p, keys, {
-                        inTransaction: inQueue,
+                        inTransaction: inLockingQueue,
                         floors,
                         paused: pausedRecently(),
                     });
