@@ -1108,6 +1108,20 @@ describe('the runner: a lane with fair groups', () => {
         expect(jobs.started).toStrictEqual(['a', 'b']);
     });
 
+    test('ten slots: the jobs without a group get as many slots as a named group', async () => {
+        const { sqlane: on, runner } = await freshRunner({ localMaxConcurrency: 10 });
+        const jobs = holdingGroups();
+
+        await enqueueGroup(on, 'a', 20);
+        await enqueueGroup(on, null, 20);
+        runner.mount([defineHandler({ lane: convert, handler: jobs.handler })]);
+        await runner.start();
+        await waitFor(() => jobs.started.length === 10);
+
+        expect(jobs.running).toStrictEqual({ a: 5, null: 5 });
+        jobs.releaseAll();
+    });
+
     test('two slots: the fewest running first; a group that was alone keeps its slots until its jobs end', async () => {
         const { sqlane: on, runner } = await freshRunner({ localMaxConcurrency: 2 });
         const jobs = holdingGroups();

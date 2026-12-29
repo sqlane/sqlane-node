@@ -84,6 +84,15 @@ describe('requestGroups', () => {
         expect(requests.map(({ group, maxJobs }) => [group, maxJobs])).toStrictEqual([['b', 4], ['c', 3], ['a', 1]]);
     });
 
+    test('the null group gets its share of the slots, as a named group', () => {
+        const [alone, withA] = [[null], ['a', null]].map(dueGroups => requestGroups({
+            dueGroups, runningOf: noRunning, pointer: null, maxJobs: 10,
+        }).map(({ group, maxJobs }) => [group, maxJobs]));
+
+        expect(alone).toStrictEqual([[null, 11]]);
+        expect(withA).toStrictEqual([['a', 6], [null, 6]]);
+    });
+
     test('at most 4 groups per slot, and at most 8 more than the slots', () => {
         const dueGroups = Array.from({ length: 100 }, (_, at) => `g${String(at).padStart(3, '0')}`);
         const of = (/** @type {number} */ maxJobs) => requestGroups({

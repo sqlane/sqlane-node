@@ -115,7 +115,8 @@ export function requestGroups({ dueGroups, runningOf, pointer, maxJobs }) {
 
             shares.set(group, (shares.get(group) ?? 0) + 1);
 
-            return group;
+            // Not the group: the null group would end its lane in fill()
+            return lane.name;
         },
     });
 
