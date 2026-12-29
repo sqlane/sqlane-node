@@ -437,30 +437,45 @@ async function startJobs(executor, p, { ids, holds, nowMs, lockToken, lockedBy, 
 }
 
 /**
+ * The prefix of the claim statements (`claim`, `claimDue`). With `innodb_snapshot_isolation` (MariaDB 10.11.8, 11.0.6,
+ * 11.1.5, 11.2.4, 11.4.2 and later; ON by default since 11.6.2), a locking read of a row that the statement's read view
+ * does not see fails with ER_CHECKREAD (1020). A subquery opens that view (the paused lanes, the payloads), so a job
+ * that another transaction commits during the statement (its enqueue, its unblock) fails the whole claim. OFF: the
+ * newest version of the row is locked, checked and returned, as on 10.11 and MySQL; a payload that is not seen is read
+ * again. A versioned comment: older versions skip it; the ones in between (11.0.0 to 11.4.1) know no such variable
+ * (ER_UNKNOWN_SYSTEM_VARIABLE), and the store claims without it from then on.
+ */
+export const SNAPSHOT_ISOLATION_OFF = '/*M!101108 SET STATEMENT innodb_snapshot_isolation = OFF FOR */ ';
+
+/**
  * Claims due jobs among the candidates, and blocks those with a full key. Call it in a queue transaction. The order of
  * the locks: the jobs, the rows of their rate keys, then their slots; the tat of a rate key moves only for the jobs
  * that got all their slots, so nothing is given back.
  * @param {Executor} executor
  * @param {string} p
  * @param {ClaimParams} params
+ * @param {{ snapshotIsolationOff?: boolean }} [options] As in `claimDue`, for the statement that locks the jobs.
  * @returns {Promise<import('./store.js').ClaimResult>}
  */
 export async function claim(executor, p, {
     candidateIds, fullIds, lockToken, lockedBy, leaseMs, pick, pausedLanes = null,
-}) {
+}, { snapshotIsolationOff = true } = {}) {
     const ids = [...candidateIds, ...fullIds];
 
     if (!ids.length) {
         return { jobs: [], blockedKeys: [], roomKeys: [], blockedLanes: [], rateWaits: [] };
     }
 
-    const lockedRows = await executor.query(`
+    const prefix = snapshotIsolationOff ? SNAPSHOT_ISOLATION_OFF : '';
+    // By primary key: through an index of the lane, SKIP LOCKED keeps its locks on the index entries of the rows that
+    // it skips. Their owner needs them to write its jobs, and this claim then waits for a slot of the owner: a deadlock
+    const lockedRows = await executor.query(`${prefix}
         SELECT id, lane, CAST(${unlessStalledOut('limit_keys')} AS CHAR) AS limit_keys,
                CAST(${unlessStalledOut('limit_maxes')} AS CHAR) AS limit_maxes,
                CAST(${unlessStalledOut('rate_limits')} AS CHAR) AS rate_limits, attempts, max_attempts, stalls, max_stalls,
                ${epochMs('created_at')} AS created_at_ms, ${epochMs('run_at')} AS run_at_ms,
                TIMESTAMPDIFF(MICROSECOND, run_at, ${NOW}) DIV 1000 AS waited_ms, ${epochMs(NOW)} AS nowms, reply_lane, fair_group
-          FROM ${p}jobs j
+          FROM ${p}jobs j FORCE INDEX (PRIMARY)
          WHERE j.id IN (${placeholders(ids.length)}) AND j.status = 'pending' AND j.run_at <= ${NOW}
            AND ${notPaused(p, 'j.lane')}
          ORDER BY j.run_at, j.id
@@ -589,16 +604,6 @@ export async function claim(executor, p, {
         rateWaits: waits,
     };
 }
-
-/**
- * The prefix of the claim statement of claimDue. With `innodb_snapshot_isolation` (MariaDB 10.11.8, 11.0.6, 11.1.5,
- * 11.2.4, 11.4.2 and later; ON by default since 11.6.2), a locking read of a row that the statement's read view does
- * not see fails with ER_CHECKREAD (1020): the payload subquery opens that view, so a job whose enqueue commits during
- * the statement fails the whole claim. OFF: the row is locked, its payload is not seen and is read again, as on 10.11
- * and MySQL. A versioned comment: older versions skip it; the ones in between (11.0.0 to 11.4.1) know no such variable
- * (ER_UNKNOWN_SYSTEM_VARIABLE), and the store claims without it from then on.
- */
-export const SNAPSHOT_ISOLATION_OFF = '/*M!101108 SET STATEMENT innodb_snapshot_isolation = OFF FOR */ ';
 
 /**
  * The branches of the locking read of `claimDue`: one per plain lane (its oldest due jobs), one per group of a lane

@@ -460,9 +460,10 @@ async function takeSlots(executor, p, jobs, { heldSlots, lockToken }) {
     const partial = holds.filter(hold => !withAll.has(hold.id) && acquired.has(`${hold.id}\n${hold.key}`));
 
     if (partial.length) {
+        // By primary key: when it deletes most of a small table, MySQL scans it, and waits for the slots of others
         await executor.query(`
-            DELETE FROM ${p}concurrency_slots
-             WHERE (limit_key, slot) IN (${partial.map(() => '(?, ?)').join(', ')}) AND lock_token = ?
+            DELETE s FROM ${p}concurrency_slots s FORCE INDEX (PRIMARY)
+             WHERE (s.limit_key, s.slot) IN (${partial.map(() => '(?, ?)').join(', ')}) AND s.lock_token = ?
         `, [...partial.flatMap(hold => [hold.key, hold.slot]), lockToken]);
     }
 
@@ -590,13 +591,15 @@ export async function claim(executor, p, {
         return { jobs: [], blockedKeys: [], roomKeys: [], blockedLanes: [], rateWaits: [] };
     }
 
+    // By primary key: through an index of the lane, SKIP LOCKED keeps its locks on the index entries of the rows that
+    // it skips. Their owner needs them to write its jobs, and this claim then waits for a slot of the owner: a deadlock
     const lockedRows = await executor.query(`
         SELECT id, lane, CAST(${unlessStalledOut('limit_keys')} AS CHAR) AS limit_keys,
                CAST(${unlessStalledOut('limit_maxes')} AS CHAR) AS limit_maxes,
                CAST(${unlessStalledOut('rate_limits')} AS CHAR) AS rate_limits, attempts, max_attempts, stalls, max_stalls,
                ${epochMs('created_at')} AS created_at_ms, ${epochMs('run_at')} AS run_at_ms,
                TIMESTAMPDIFF(MICROSECOND, run_at, ${NOW}) DIV 1000 AS waited_ms, ${epochMs(NOW)} AS nowms, reply_lane, fair_group
-          FROM ${p}jobs j
+          FROM ${p}jobs j FORCE INDEX (PRIMARY)
          WHERE j.id IN (${placeholders(ids.length)}) AND j.status = 'pending' AND j.run_at <= ${NOW}
            AND ${notPaused(p, 'j.lane')}
          ORDER BY j.run_at, j.id

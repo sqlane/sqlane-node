@@ -172,10 +172,11 @@ async function completeOwned(executor, p, jobs, ends) {
     const withKeys = jobs.filter(job => job.limits?.length);
 
     if (withKeys.length) {
+        // The index: to delete many of the slots, MySQL scans the table, and waits for the slots that others hold
         await executor.run(`
-            DELETE FROM ${p}concurrency_slots
-             WHERE job_id IN (${placeholders(withKeys.length)})
-               AND (job_id, lock_token) IN (${withKeys.map(() => '(?, ?)').join(', ')})
+            DELETE s FROM ${p}concurrency_slots s FORCE INDEX (${p}concurrency_slots_job_id)
+             WHERE s.job_id IN (${placeholders(withKeys.length)})
+               AND (s.job_id, s.lock_token) IN (${withKeys.map(() => '(?, ?)').join(', ')})
         `, [...withKeys.map(job => job.id), ...withKeys.flatMap(job => [job.id, job.lockToken])]);
     }
 

@@ -70,24 +70,28 @@ export declare function findCandidates(executor: Executor, p: string, limitsByLa
     paused?: readonly string[] | null;
 }): Promise<import('./store.js').FoundCandidatesOf>;
 /**
+ * The prefix of the claim statements (`claim`, `claimDue`). With `innodb_snapshot_isolation` (MariaDB 10.11.8, 11.0.6,
+ * 11.1.5, 11.2.4, 11.4.2 and later; ON by default since 11.6.2), a locking read of a row that the statement's read view
+ * does not see fails with ER_CHECKREAD (1020). A subquery opens that view (the paused lanes, the payloads), so a job
+ * that another transaction commits during the statement (its enqueue, its unblock) fails the whole claim. OFF: the
+ * newest version of the row is locked, checked and returned, as on 10.11 and MySQL; a payload that is not seen is read
+ * again. A versioned comment: older versions skip it; the ones in between (11.0.0 to 11.4.1) know no such variable
+ * (ER_UNKNOWN_SYSTEM_VARIABLE), and the store claims without it from then on.
+ */
+export declare const SNAPSHOT_ISOLATION_OFF = "/*M!101108 SET STATEMENT innodb_snapshot_isolation = OFF FOR */ ";
+/**
  * Claims due jobs among the candidates, and blocks those with a full key. Call it in a queue transaction. The order of
  * the locks: the jobs, the rows of their rate keys, then their slots; the tat of a rate key moves only for the jobs
  * that got all their slots, so nothing is given back.
  * @param {Executor} executor
  * @param {string} p
  * @param {ClaimParams} params
+ * @param {{ snapshotIsolationOff?: boolean }} [options] As in `claimDue`, for the statement that locks the jobs.
  * @returns {Promise<import('./store.js').ClaimResult>}
  */
-export declare function claim(executor: Executor, p: string, { candidateIds, fullIds, lockToken, lockedBy, leaseMs, pick, pausedLanes, }: ClaimParams): Promise<import('./store.js').ClaimResult>;
-/**
- * The prefix of the claim statement of claimDue. With `innodb_snapshot_isolation` (MariaDB 10.11.8, 11.0.6, 11.1.5,
- * 11.2.4, 11.4.2 and later; ON by default since 11.6.2), a locking read of a row that the statement's read view does
- * not see fails with ER_CHECKREAD (1020): the payload subquery opens that view, so a job whose enqueue commits during
- * the statement fails the whole claim. OFF: the row is locked, its payload is not seen and is read again, as on 10.11
- * and MySQL. A versioned comment: older versions skip it; the ones in between (11.0.0 to 11.4.1) know no such variable
- * (ER_UNKNOWN_SYSTEM_VARIABLE), and the store claims without it from then on.
- */
-export declare const SNAPSHOT_ISOLATION_OFF = "/*M!101108 SET STATEMENT innodb_snapshot_isolation = OFF FOR */ ";
+export declare function claim(executor: Executor, p: string, { candidateIds, fullIds, lockToken, lockedBy, leaseMs, pick, pausedLanes, }: ClaimParams, { snapshotIsolationOff }?: {
+    snapshotIsolationOff?: boolean;
+}): Promise<import('./store.js').ClaimResult>;
 /**
  * Finds, claims and reads the due jobs of lanes without global limits. Call it in a queue transaction. One statement
  * locks the oldest due jobs of each lane that no other claim holds (SKIP LOCKED), with their payloads; the ones that

@@ -595,13 +595,14 @@ export function createStore(adapter, tablePrefix, logger, {
     }
 
     /**
-     * @param {ClaimDueParams} params
-     * @returns {Promise<ClaimDueResult>}
+     * A claim on MariaDB, with `innodb_snapshot_isolation` off for the statement that locks the jobs
+     * (SNAPSHOT_ISOLATION_OFF); again without it on a server that does not know it, which rejects that first statement.
+     * @template T
+     * @param {(executor: import('../types.js').Executor, options: { snapshotIsolationOff: boolean }) => Promise<T>} run
+     * @returns {Promise<T>}
      */
-    async function claimDueMariadb(params) {
-        const claimOnce = () => inQueue(executor => mariadbWorker.claimDue(executor, p, params, {
-            snapshotIsolationOff,
-        }));
+    async function claimMariadb(run) {
+        const claimOnce = () => inQueue(executor => run(executor, { snapshotIsolationOff }));
 
         try {
             return await claimOnce();
@@ -649,7 +650,7 @@ export function createStore(adapter, tablePrefix, logger, {
 
     /** @type {(params: ClaimDueParams) => Promise<ClaimDueResult>} */
     const claimDueInQueue = adapter.dialect === 'mariadb'
-        ? claimDueMariadb
+        ? params => claimMariadb((executor, options) => mariadbWorker.claimDue(executor, p, params, options))
         : params => inJobsQueue(executor => sql.claimDue(executor, p, params));
 
     return {
@@ -670,10 +671,13 @@ export function createStore(adapter, tablePrefix, logger, {
         },
         probeGroups: lanes => sql.probeGroups(jobsQueue, p, lanes),
         findCandidates: (limitsByLane, ratedLanes) => findCandidates(sql, limitsByLane, ratedLanes),
-        claim: params => inJobsQueue(executor => sql.claim(executor, tablePrefix, {
-            ...params,
-            pausedLanes: pausedRecently(),
-        })),
+        claim: (params) => {
+            const withPauses = { ...params, pausedLanes: pausedRecently() };
+
+            return adapter.dialect === 'mariadb'
+                ? claimMariadb((executor, options) => mariadbWorker.claim(executor, p, withPauses, options))
+                : inJobsQueue(executor => sql.claim(executor, p, withPauses));
+        },
         claimDue: (params) => {
             // Each lane once: MySQL and MariaDB lock the rows of each request, so a lane requested twice would claim
             // its jobs twice. The first request of a lane counts

@@ -5,8 +5,8 @@ import { createStore } from './store.js';
  * A store on a fake adapter. The claim statement fails with `claimError` while it sets innodb_snapshot_isolation.
  * @param {import('../types.js').Dialect} dialect
  * @param {unknown} claimError
- * @returns {{ claims: string[], claimDue: () => Promise<unknown>, logger: Record<string, import('vitest').Mock>,
- *     transactions: () => number }}
+ * @returns {{ claims: string[], claim: () => Promise<unknown>, claimDue: () => Promise<unknown>,
+ *     logger: Record<string, import('vitest').Mock>, transactions: () => number }}
  */
 function storeWith(dialect, claimError) {
     /** @type {string[]} */
@@ -47,7 +47,16 @@ function storeWith(dialect, claimError) {
         choose: locked => locked,
     });
 
-    return { claims, claimDue, logger, transactions: () => transactions };
+    const claim = () => store.claim({
+        candidateIds: ['j1'],
+        fullIds: [],
+        lockToken: 'T',
+        lockedBy: 'test:T',
+        leaseMs: 60_000,
+        pick: locked => locked,
+    });
+
+    return { claims, claim, claimDue, logger, transactions: () => transactions };
 }
 
 /**
@@ -59,7 +68,7 @@ function dbError(code, errno) {
     return Object.assign(new Error(code), { code, errno });
 }
 
-describe('claimDue on MariaDB without innodb_snapshot_isolation', () => {
+describe('the claims on MariaDB without innodb_snapshot_isolation', () => {
     test('ER_UNKNOWN_SYSTEM_VARIABLE: claims again without the prefix, once, and from then on', async () => {
         const { claims, claimDue, logger, transactions } = storeWith(
             'mariadb',
@@ -74,6 +83,20 @@ describe('claimDue on MariaDB without innodb_snapshot_isolation', () => {
         expect(logger.debug).toHaveBeenCalledOnce();
         expect(logger.error).not.toHaveBeenCalled();
         expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    test('the claim of jobs with global limits: the same, and what one claim learned holds for the other', async () => {
+        const { claims, claim, claimDue, transactions } = storeWith(
+            'mariadb',
+            dbError('ER_UNKNOWN_SYSTEM_VARIABLE', 1193),
+        );
+
+        await expect(claim()).resolves.toMatchObject({ jobs: [], blockedKeys: [] });
+        await claim();
+        await claimDue();
+
+        expect(claims.map(sql => sql.includes('innodb_snapshot_isolation'))).toStrictEqual([true, false, false, false]);
+        expect(transactions()).toBe(4);
     });
 
     test('the errno alone, wrapped by an ORM: the same', async () => {
@@ -96,11 +119,12 @@ describe('claimDue on MariaDB without innodb_snapshot_isolation', () => {
     });
 
     test('MySQL: no prefix', async () => {
-        const { claims, claimDue } = storeWith('mysql', dbError('ER_UNKNOWN_SYSTEM_VARIABLE', 1193));
+        const { claims, claim, claimDue } = storeWith('mysql', dbError('ER_UNKNOWN_SYSTEM_VARIABLE', 1193));
 
         await claimDue();
+        await claim();
 
-        expect(claims.map(sql => sql.includes('innodb_snapshot_isolation'))).toStrictEqual([false]);
+        expect(claims.map(sql => sql.includes('innodb_snapshot_isolation'))).toStrictEqual([false, false]);
     });
 });
 
