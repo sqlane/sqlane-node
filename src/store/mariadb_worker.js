@@ -271,7 +271,8 @@ export async function findCandidates(executor, p, limitsByLane, { withRates, pau
 
 /**
  * Takes a slot of each key of the picked jobs, all or none per job: the lowest free slots. A held slot stays with its
- * holder; an ended linger is taken over. Slots are inserted in the order of (key, slot): no deadlocks between claims.
+ * holder; an ended linger is taken over. Slots are inserted in the order of (key, slot): claims rarely deadlock (gap
+ * locks).
  * @param {Executor} executor
  * @param {string} p
  * @param {ClaimedJob[]} jobs The picked jobs with global limits.
@@ -437,13 +438,14 @@ async function startJobs(executor, p, { ids, holds, nowMs, lockToken, lockedBy, 
 }
 
 /**
- * The prefix of the claim statements (`claim`, `claimDue`). With `innodb_snapshot_isolation` (MariaDB 10.11.8, 11.0.6,
- * 11.1.5, 11.2.4, 11.4.2 and later; ON by default since 11.6.2), a locking read of a row that the statement's read view
- * does not see fails with ER_CHECKREAD (1020). A subquery opens that view (the paused lanes, the payloads), so a job
- * that another transaction commits during the statement (its enqueue, its unblock) fails the whole claim. OFF: the
+ * The prefix of the statements that lock jobs for a claim (`claim`, `claimDue`) or an unblock (mariadb_final.js). With
+ * `innodb_snapshot_isolation` (MariaDB 10.11.8, 11.0.6, 11.1.5, 11.2.4, 11.4.2 and later; ON by default since 11.6.2),
+ * a locking read of a row that the statement's read view does not see fails with ER_CHECKREAD (1020). A subquery opens
+ * that view (the paused lanes, the payloads), so a job that another transaction commits during the statement (its
+ * enqueue, its unblock, its claim) fails the whole statement. OFF: the
  * newest version of the row is locked, checked and returned, as on 10.11 and MySQL; a payload that is not seen is read
  * again. A versioned comment: older versions skip it; the ones in between (11.0.0 to 11.4.1) know no such variable
- * (ER_UNKNOWN_SYSTEM_VARIABLE), and the store claims without it from then on.
+ * (ER_UNKNOWN_SYSTEM_VARIABLE), and the store runs without it from then on.
  */
 export const SNAPSHOT_ISOLATION_OFF = '/*M!101108 SET STATEMENT innodb_snapshot_isolation = OFF FOR */ ';
 

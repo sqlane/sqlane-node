@@ -1,6 +1,6 @@
-// MySQL and MariaDB: the locks of the claim and the completion of jobs with global limits. Each statement locks its own
-// rows only: a lock on a row or an index entry of another transaction is a deadlock under load. PostgreSQL locks rows
-// only, never index entries.
+// MySQL and MariaDB: the locks of the claim, the completion and the unblock of jobs with global limits. Each statement
+// locks its own rows only: a lock on a row or an index entry of another transaction is a deadlock under load.
+// PostgreSQL locks rows only, never index entries.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { mysql2Executor } from '../../src/adapters/executors.js';
@@ -154,7 +154,44 @@ describe.runIf(inject('databaseDialect') !== 'postgres')('mysql, mariadb: the lo
             await sleep(10);
         }
 
-        throw new Error('The claim statement did not read the paused lanes');
+        throw new Error('The statement did not read the paused lanes');
+    }
+
+    /**
+     * Stops each statement that reads the paused lanes at a job of the lane `stopped`, but those of `other`.
+     * @param {string} p
+     * @returns {Promise<void>}
+     */
+    async function stopAtPausedLane(p) {
+        await database.query(`RENAME TABLE ${p}paused_lanes TO ${p}paused_table`);
+        await database.query(`INSERT INTO ${p}paused_table (lane, paused_at) VALUES ('stopped', UTC_TIMESTAMP(3))`);
+        await database.query(`CREATE VIEW ${p}paused_lanes AS SELECT lane, paused_at FROM ${p}paused_table
+            WHERE GET_LOCK(CONCAT('${p}', lane), 10) = 1`);
+        await worked.query('SET SESSION innodb_snapshot_isolation = ON');
+        await other.query('SELECT GET_LOCK(?, 0)', [`${p}stopped`]);
+    }
+
+    /**
+     * Changes the job once `worked` has stopped, then lets it go on.
+     * @param {string} p
+     * @param {string} id
+     * @returns {Promise<void>}
+     */
+    async function changeMeanwhile(p, id) {
+        await untilStopped();
+        await database.query(`UPDATE ${p}jobs SET max_attempts = 77 WHERE id = ?`, [id]);
+        await other.query('SELECT RELEASE_ALL_LOCKS()');
+    }
+
+    /**
+     * @param {string} p
+     * @returns {Promise<void>}
+     */
+    async function dropView(p) {
+        // The transactions hold the view
+        await other.rollback();
+        await worked.rollback();
+        await database.query(`DROP VIEW ${p}paused_lanes`);
     }
 
     /**
@@ -224,32 +261,48 @@ describe.runIf(inject('databaseDialect') !== 'postgres')('mysql, mariadb: the lo
     });
 
     // innodb_snapshot_isolation (MariaDB 10.11.8 and later; ON by default from 11.6.2, ON here on 10.11 too). The read
-    // of the paused lanes opens the read view of the claim statement. Here it stops right there, on a lock of the test,
-    // and a change of the next job commits, as an unblock does under load
-    test.runIf(isMariadb)('mariadb: a job changed during the claim statement: claimed as it is now, no 1020', async () => {
-        const { p, ids: [pausedId, id] } = await dueJobs(2, { lanes: ['stopped', 'l'] });
-        const lock = `${p}stopped`;
+    // of the paused lanes opens the read view of a statement that locks jobs. Here it stops right there, on a lock of
+    // the test, and a change of the next job commits, as an unblock or a claim does under load
+    describe.runIf(isMariadb)('mariadb: a job changed during the statement that locks it', () => {
+        test('claimed as it is now, no 1020', async () => {
+            const { p, ids: [pausedId, id] } = await dueJobs(2, { lanes: ['stopped', 'l'] });
 
-        await database.query(`RENAME TABLE ${p}paused_lanes TO ${p}paused_table`);
-        await database.query(`INSERT INTO ${p}paused_table (lane, paused_at) VALUES ('stopped', UTC_TIMESTAMP(3))`);
-        await database.query(`CREATE VIEW ${p}paused_lanes AS SELECT lane, paused_at FROM ${p}paused_table
-            WHERE GET_LOCK(CONCAT('${p}', lane), 10) = 1`);
+            await stopAtPausedLane(p);
 
-        try {
-            await worked.query('SET SESSION innodb_snapshot_isolation = ON');
-            await other.query('SELECT GET_LOCK(?, 0)', [lock]);
+            try {
+                const claiming = Promise.allSettled([claim(p, [pausedId, id])]);
 
-            const claiming = Promise.allSettled([claim(p, [pausedId, id])]);
+                await changeMeanwhile(p, id);
+                await expect(claiming).resolves.toMatchObject([{ value: { jobs: [{ id, maxAttempts: 77 }] } }]);
+            } finally {
+                await dropView(p);
+            }
+        });
 
-            await untilStopped();
-            await database.query(`UPDATE ${p}jobs SET max_attempts = 77 WHERE id = ?`, [id]);
-            await other.query('SELECT RELEASE_LOCK(?)', [lock]);
+        // Without the paused lanes of a recent probe, or with many of them, an unblock reads them in its statement
+        test.each([
+            { on: 'a concurrency key', key: 'shared', run: mariadbFinal.unblock, unblocked: ['l'] },
+            { on: 'a rate key', key: '@api', run: mariadbFinal.unblockRates, unblocked: { lanes: ['l'] } },
+        ])('unblocked from $on, no 1020', async ({ key, run, unblocked }) => {
+            const { p, ids: [, id] } = await dueJobs(2, { lanes: ['stopped', 'l'] });
 
-            await expect(claiming).resolves.toMatchObject([{ value: { jobs: [{ id, maxAttempts: 77 }] } }]);
-        } finally {
-            // Its transaction holds the view
-            await worked.rollback();
-            await database.query(`DROP VIEW ${p}paused_lanes`);
-        }
+            await database.query(`UPDATE ${p}jobs SET status = 'blocked', blocked_on = ?, rate_limits = ?`, [
+                key,
+                JSON.stringify([{ key: '@api', max: 5, per_us: 1_000_000, burst: 5, cost: 1 }]),
+            ]);
+            await stopAtPausedLane(p);
+
+            try {
+                // Its first read, without locks, on `other`: it does not stop there
+                const unblocking = Promise.allSettled([run(mysql2Executor(other), p, [key], {
+                    inTransaction: func => func(mysql2Executor(worked)),
+                })]);
+
+                await changeMeanwhile(p, id);
+                await expect(unblocking).resolves.toMatchObject([{ value: unblocked }]);
+            } finally {
+                await dropView(p);
+            }
+        });
     });
 });

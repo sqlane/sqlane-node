@@ -2,6 +2,13 @@ export type Executor = import('../types.js').Executor;
 export type OwnedJob = import('./store.js').OwnedJob;
 export type FailureJobResult = import('./store.js').FailureJobResult;
 export type FailResult = import('./store.js').FailResult;
+export type LockOptions = {
+    /**
+     * Default: true. As in `claimDue`, for the statements of an unblock that
+     * lock the jobs: their read of the paused lanes opens a read view (SNAPSHOT_ISOLATION_OFF).
+     */
+    snapshotIsolationOff?: boolean;
+};
 /**
  * Renews the leases of the jobs that the process runs. A row locked by another transaction is skipped: it does not
  * block the others.
@@ -132,13 +139,13 @@ export declare function recoverStaleJob(executor: Executor, p: string, id: strin
  * @param {Executor} executor
  * @param {string} p
  * @param {string[]} keys
- * @param {{ inTransaction?: <T>(func: (executor: Executor) => Promise<T>) => Promise<T>,
+ * @param {{ inTransaction?: <T>(func: (executor: Executor, options?: LockOptions) => Promise<T>) => Promise<T>,
  *     paused?: readonly string[] | null }} [options] `inTransaction` runs the writes; default: on `executor`, which is
  *     in a transaction already. `paused`: the paused lanes of the last probe (`pausedFilter`); null: none seen.
  * @returns {Promise<string[]>} The lanes of the jobs that it made pending.
  */
 export declare function unblock(executor: Executor, p: string, keys: string[], { inTransaction, paused }?: {
-    inTransaction?: <T>(func: (executor: Executor) => Promise<T>) => Promise<T>;
+    inTransaction?: <T>(func: (executor: Executor, options?: LockOptions) => Promise<T>) => Promise<T>;
     paused?: readonly string[] | null;
 }): Promise<string[]>;
 /**
@@ -153,11 +160,14 @@ export declare function unblock(executor: Executor, p: string, keys: string[], {
  * @param {Executor} executor
  * @param {string} p
  * @param {string[]} keys
- * @param {import('./postgres_final.js').RateUnblockOptions} [options]
+ * @param {Omit<import('./postgres_final.js').RateUnblockOptions, 'inTransaction'> & {
+ *     inTransaction?: <T>(func: (executor: Executor, options?: LockOptions) => Promise<T>) => Promise<T> }} [options]
  * @returns {Promise<{ lanes: string[], waits: import('./postgres_final.js').RateUnblock[] }>} The lanes of the jobs
  *     that it made pending; the keys on which it found blocked jobs.
  */
-export declare function unblockRates(executor: Executor, p: string, keys: string[], options?: import('./postgres_final.js').RateUnblockOptions): Promise<{
+export declare function unblockRates(executor: Executor, p: string, keys: string[], options?: Omit<import('./postgres_final.js').RateUnblockOptions, 'inTransaction'> & {
+    inTransaction?: <T>(func: (executor: Executor, options?: LockOptions) => Promise<T>) => Promise<T>;
+}): Promise<{
     lanes: string[];
     waits: import('./postgres_final.js').RateUnblock[];
 }>;
@@ -168,11 +178,11 @@ export declare function unblockRates(executor: Executor, p: string, keys: string
  * @param {Executor} executor
  * @param {string} p
  * @param {number} limit
- * @param {import('./store.js').SweepParts} parts The parts to run: those that the read of the recovery
- *     found work for (readRecoveryWork). A part left out counts 0.
+ * @param {import('./store.js').SweepParts & LockOptions} parts The parts to run: those that the read of the recovery
+ *     found work for (readRecoveryWork). A part left out counts 0. `snapshotIsolationOff`: for its unblocks.
  * @returns {Promise<import('./store.js').SweepResult>}
  */
-export declare function sweepSlots(executor: Executor, p: string, limit: number, parts: import('./store.js').SweepParts): Promise<import('./store.js').SweepResult>;
+export declare function sweepSlots(executor: Executor, p: string, limit: number, parts: import('./store.js').SweepParts & LockOptions): Promise<import('./store.js').SweepResult>;
 /**
  * Deletes a batch of rows of rate keys whose tat passed: such a key has its full quota, as without a row. SKIP LOCKED:
  * a claim holds the rows of its keys.

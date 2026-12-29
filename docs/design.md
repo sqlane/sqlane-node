@@ -1006,18 +1006,23 @@ limit without keys. A key of a limit of 1 is a mutex.
   is stored with the max of its limit, frozen at enqueue.
 - **Slots.** A running job holds one row of `sqlane_concurrency_slots` per key: `(key, slot)`, the lowest slot that no
   job holds. A job starts if, for each of its keys, fewer slots are held than its own max. The claim inserts the rows in
-  the order of `(key, slot)`, so two claims do not wait for each other's slots in a circle, and a job holds all its slots
-  or none: two claims that race for one slot conflict on the primary key, and the loser drops the slots it took. Every
-  transition out of `running` deletes the rows in the same transaction, except when they linger (see below).
+  the order of `(key, slot)`, so two claims rarely wait for each other in a circle (the gap locks of MySQL and MariaDB,
+  see below), and a job holds all its slots or none: two claims that race for one slot conflict on the primary key, and
+  the loser drops the slots it took. Every transition out of `running` deletes the rows in the same transaction, except
+  when they linger (see below).
 - **Locks on MySQL and MariaDB.** A claim waits for slots while it holds its jobs, so no statement before may lock more
   than its own rows. The claim locks its jobs by primary key (`FORCE INDEX (PRIMARY)`). Through an index of the lane,
   which MySQL chose for 4 claims in 10 under load, `SKIP LOCKED` keeps the locks on the index entries of the rows that
   it skips: their owner needs these entries to start its jobs, while the claim waits for a slot of the owner. The
   deletes of slots name their index too: a delete of many of the slots else scans the table, and waits for the slots of
-  others. With 12 processes and 3 keys per job, about 100 deadlocks in 12 s became 0 to 9. Those left on MySQL are
-  between the inserts of a claim and the delete of a completion, which locks its slots in the order of its jobs, and
-  between two inserts (gap locks). The claim runs again at once, the completion after 100 ms and an
-  `error` event.
+  others. On MySQL, with 12 processes and 3 keys per job, about 100 deadlocks in 12 s became 0 to 9; with rate limits,
+  127 to 237 per run became 0 or 1. Those left are between the inserts of a claim and the delete of a completion, which
+  locks its slots in the order of its jobs (MariaDB 10.11 has a few of them too), and between two inserts (gap locks).
+  The claim runs again at once, the completion after 100 ms and an `error` event.
+- **Old and new workers together on MySQL.** With rate limits and concurrency limits on the same jobs, a mix of workers
+  before and after this change had 4 to 5 times the deadlocks of the old ones alone, some as `error` events. Probably
+  because an old claim locks the index entry first, and a new one the row (not proven). Each job still ran once, within
+  its limits, and it ends with the last old worker.
 - **Two maxes for one key.** Jobs enqueued before and after a deploy that changed a max carry different maxes. Each job
   checks its own: after a lowering, new jobs wait until the held slots drop below the new max. Two claims that race
   during the change can overshoot the lower max for a moment; with one max, the slots are exact.
@@ -1677,18 +1682,19 @@ MySQL files, changed where MariaDB differs. A change of the MySQL SQL must be ma
   `ER_CHECKREAD` (errno 1020). The payload subquery of the claim opens that view, so a job whose enqueue commits
   during the claim statement failed the whole claim: 37–50 % of the claims under heavy enqueues on 11.8. In the claim of
   jobs with global limits, the subquery of the paused lanes opens it, and a job that another process unblocks or blocks
-  during the statement failed the claim. Both claim statements start with
+  during the statement failed the claim. An unblock reads them too, in the statement that locks the blocked jobs, when
+  the last probe of the process is older than its poll interval (a busy worker, a sweep, a process without a runner) or
+  saw more than 50 paused lanes. The statements of both claims and of the unblocks start with
   `/*M!101108 SET STATEMENT innodb_snapshot_isolation = OFF FOR */`: the job is locked, its
   payload not seen and read again, as on 10.11 and MySQL. Older versions skip the versioned comment; a version from
   the gap (11.0.0–11.0.5, 11.1.0–11.1.4, 11.2.0–11.2.3, 11.3, 11.4.0–11.4.1) answers `ER_UNKNOWN_SYSTEM_VARIABLE`
-  (1193), and the store claims again without the prefix, from then on (a debug log). The claim of jobs with global
-  limits reads no payload in that statement, and checks the newest version of each job (its status, its due time), so it
-  sees all that it must. The other locking reads do without the prefix. They have no consistent read in the same
-  statement (`renewLeases`, `deleteExpiredJobs`), or lock their one row, by primary key, before the payload
-  subquery opens the view (`lockJob` of `failJob`; the stall recovery reads no payload). An unblock has one, of the
-  paused lanes, only without a recent probe (the sweep, a process without a runner): a 1020 there is left to the next
-  sweep. Each statement of the READ COMMITTED queue transaction has a read view of its own, so no view from an earlier
-  statement is open.
+  (1193), and the store runs the transaction again without the prefix, from then on (a debug log). The claim of jobs
+  with global limits and the unblocks read no payload in that statement, and check the newest version of each job (its
+  status, its due time, its key), so they see all that they must. The other locking reads do without the prefix. They
+  have no consistent read in the same statement (`renewLeases`, `deleteExpiredJobs`), or lock their one row, by primary
+  key, before the payload subquery opens the view (`lockJob` of `failJob`; the stall recovery reads no payload). Each
+  statement of the READ COMMITTED queue transaction has a read view of its own, so no view from an earlier statement is
+  open.
 - **Writes by a list of ids.** On a small table, MariaDB scans the whole table for `WHERE id IN (…)` and waits for
   the rows that other claims hold: concurrent claims then deadlock. These writes force the primary key (or the index
   of the column) with `FORCE INDEX`. A `DELETE` takes index hints only in its multi-table form, so it uses that form.

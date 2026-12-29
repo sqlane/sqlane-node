@@ -13,7 +13,7 @@ import { createMonotonicUlid } from '../ulid.js';
 import { insertJobsMariadb } from './mariadb_enqueue.js';
 import { insertReplyJobs, lockAddresses, moveAddress } from './mariadb_replies.js';
 import { addReplies, completeWithReplies, forwardWithAddress, jobEndsOf } from '../reply_payload.js';
-import { rateLimitsTable } from './mariadb_worker.js';
+import { rateLimitsTable, SNAPSHOT_ISOLATION_OFF } from './mariadb_worker.js';
 import { deleteEndedUnfinished } from './schedule_unfinished.js';
 import { endFailed, scheduledJobsOf, writeEnds } from './schedule_ends.js';
 
@@ -21,6 +21,11 @@ import { endFailed, scheduledJobsOf, writeEnds } from './schedule_ends.js';
 /** @typedef {import('./store.js').OwnedJob} OwnedJob */
 /** @typedef {import('./store.js').FailureJobResult} FailureJobResult */
 /** @typedef {import('./store.js').FailResult} FailResult */
+/**
+ * @typedef {object} LockOptions
+ * @property {boolean} [snapshotIsolationOff] Default: true. As in `claimDue`, for the statements of an unblock that
+ *     lock the jobs: their read of the paused lanes opens a read view (SNAPSHOT_ISOLATION_OFF).
+ */
 
 const NOW = 'UTC_TIMESTAMP(3)';
 /** The clock of the rate keys: µs */
@@ -541,7 +546,7 @@ export async function recoverStaleJob(executor, p, id, { leaseMs, stallDelayMs }
  * @param {Executor} executor
  * @param {string} p
  * @param {string[]} keys
- * @param {{ inTransaction?: <T>(func: (executor: Executor) => Promise<T>) => Promise<T>,
+ * @param {{ inTransaction?: <T>(func: (executor: Executor, options?: LockOptions) => Promise<T>) => Promise<T>,
  *     paused?: readonly string[] | null }} [options] `inTransaction` runs the writes; default: on `executor`, which is
  *     in a transaction already. `paused`: the paused lanes of the last probe (`pausedFilter`); null: none seen.
  * @returns {Promise<string[]>} The lanes of the jobs that it made pending.
@@ -583,18 +588,20 @@ export async function unblock(executor, p, keys, { inTransaction = func => func(
         return [];
     }
 
-    return inTransaction(transaction => unblockRooms(transaction, p, rooms, filter));
+    return inTransaction((transaction, options) => unblockRooms(transaction, p, { rooms, filter }, options));
 }
 
 /**
  * @param {Executor} executor In a transaction.
  * @param {string} p
- * @param {{ key: string, room: number }[]} rooms
- * @param {{ sql: string, params: string[] }} filter Of the paused lanes (`pausedFilter`).
+ * @param {{ rooms: { key: string, room: number }[], filter: { sql: string, params: string[] } }} params filter: of the
+ *     paused lanes (`pausedFilter`).
+ * @param {LockOptions} [options]
  * @returns {Promise<string[]>} The lanes of the jobs that it made pending.
  */
-async function unblockRooms(executor, p, rooms, filter) {
-    const picked = await executor.query(rooms.map(() => `(
+async function unblockRooms(executor, p, { rooms, filter }, { snapshotIsolationOff = true } = {}) {
+    const prefix = snapshotIsolationOff ? SNAPSHOT_ISOLATION_OFF : '';
+    const picked = await executor.query(prefix + rooms.map(() => `(
         SELECT j.id, j.lane FROM ${p}jobs j FORCE INDEX (${p}jobs_blocked)
          WHERE j.status = 'blocked' AND j.blocked_on = ?${filter.sql} ORDER BY j.run_at, j.id LIMIT ?
            FOR UPDATE SKIP LOCKED
@@ -640,7 +647,8 @@ function rateLimitOf(key, row) {
  * @param {Executor} executor
  * @param {string} p
  * @param {string[]} keys
- * @param {import('./postgres_final.js').RateUnblockOptions} [options]
+ * @param {Omit<import('./postgres_final.js').RateUnblockOptions, 'inTransaction'> & {
+ *     inTransaction?: <T>(func: (executor: Executor, options?: LockOptions) => Promise<T>) => Promise<T> }} [options]
  * @returns {Promise<{ lanes: string[], waits: import('./postgres_final.js').RateUnblock[] }>} The lanes of the jobs
  *     that it made pending; the keys on which it found blocked jobs.
  */
@@ -667,7 +675,7 @@ export async function unblockRates(executor, p, keys, options = {}) {
     });
     const open = heads.filter(({ most }) => most > 0);
     const { lanes, admissions } = open.length
-        ? await inTransaction(transaction => admitLocked(transaction, p, open, filter))
+        ? await inTransaction((transaction, lock) => admitLocked(transaction, p, { keys: open, filter }, lock))
         : { lanes: [], admissions: new Map() };
     /** @type {import('./postgres_final.js').RateUnblock[]} */
     const waits = [];
@@ -699,13 +707,15 @@ export async function unblockRates(executor, p, keys, options = {}) {
  * Locks the oldest blocked jobs of the keys, `most + 1` of each, and makes the prefix that fits pending.
  * @param {Executor} executor In a transaction.
  * @param {string} p
- * @param {{ key: string, debtUs: number, most: number }[]} keys
- * @param {{ sql: string, params: string[] }} filter Of the paused lanes (`pausedFilter`).
+ * @param {{ keys: { key: string, debtUs: number, most: number }[], filter: { sql: string, params: string[] } }} params
+ *     filter: of the paused lanes (`pausedFilter`).
+ * @param {LockOptions} [options]
  * @returns {Promise<{ lanes: string[], admissions: Map<string, import('../gcra.js').RateAdmission> }>} The lanes of the
  *     jobs that it made pending; the admission of each key with jobs locked.
  */
-async function admitLocked(executor, p, keys, filter) {
-    const rows = await executor.query(keys.map(() => `(
+async function admitLocked(executor, p, { keys, filter }, { snapshotIsolationOff = true } = {}) {
+    const prefix = snapshotIsolationOff ? SNAPSHOT_ISOLATION_OFF : '';
+    const rows = await executor.query(prefix + keys.map(() => `(
         SELECT j.blocked_on AS limit_key, j.id, j.lane,
                TIMESTAMPDIFF(MICROSECOND, '1970-01-01', j.run_at) AS run_at_us,
                e.max_starts, e.per_us, e.burst, e.cost
@@ -759,11 +769,13 @@ async function admitLocked(executor, p, keys, filter) {
  * @param {Executor} executor
  * @param {string} p
  * @param {number} limit
- * @param {import('./store.js').SweepParts} parts The parts to run: those that the read of the recovery
- *     found work for (readRecoveryWork). A part left out counts 0.
+ * @param {import('./store.js').SweepParts & LockOptions} parts The parts to run: those that the read of the recovery
+ *     found work for (readRecoveryWork). A part left out counts 0. `snapshotIsolationOff`: for its unblocks.
  * @returns {Promise<import('./store.js').SweepResult>}
  */
 export async function sweepSlots(executor, p, limit, parts) {
+    /** @type {<T>(func: (executor: Executor, options?: LockOptions) => Promise<T>) => Promise<T>} */
+    const inTransaction = func => func(executor, parts);
     // One DELETE, not the SKIP LOCKED read and the DELETE by primary key of MySQL: on 10.11 that DELETE by a list of
     // keys waited for a neighbor row deleted by another sweep, and two sweeps deadlocked; this one did not, under the
     // same load (test/integration/claim.test.js). A deadlock left runs the sweep again (store.js)
@@ -813,11 +825,11 @@ export async function sweepSlots(executor, p, limit, parts) {
         const slotKeys = keys.filter(key => !isRateKey(key));
 
         // oxlint-disable-next-line no-await-in-loop -- batches one after the other
-        unblocked += slotKeys.length ? (await unblock(executor, p, slotKeys)).length : 0;
+        unblocked += slotKeys.length ? (await unblock(executor, p, slotKeys, { inTransaction })).length : 0;
 
         if (rateKeys.length) {
             // oxlint-disable-next-line no-await-in-loop -- batches one after the other
-            const rates = await unblockRates(executor, p, rateKeys);
+            const rates = await unblockRates(executor, p, rateKeys, { inTransaction });
 
             unblocked += rates.lanes.length;
             // A key whose due jobs were still blocked lost its timer: its next unblock is here (`nextUnblockMs`)

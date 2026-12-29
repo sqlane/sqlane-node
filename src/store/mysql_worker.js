@@ -406,7 +406,8 @@ export async function findCandidates(executor, p, limitsByLane, { withRates, pau
 
 /**
  * Takes a slot of each key of the picked jobs, all or none per job: the lowest free slots. A held slot stays with its
- * holder; an ended linger is taken over. Slots are inserted in the order of (key, slot): no deadlocks between claims.
+ * holder; an ended linger is taken over. Slots are inserted in the order of (key, slot): claims rarely deadlock (gap
+ * locks).
  * @param {Executor} executor
  * @param {string} p
  * @param {ClaimedJob[]} jobs The picked jobs with global limits.
