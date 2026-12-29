@@ -675,6 +675,26 @@ describe('jobs with global limits: no wait for the poll or the sweep', () => {
         release('flood');
     }, 30_000);
 
+    test('jobs that a claim found but did not start: the next one starts after the first one', async () => {
+        const { sqlane } = await freshSqlane(/** @type {any} */ (WAKES_ONLY));
+        const { lane, handler, started, add } = keyedLane('l');
+
+        runnerOf(sqlane).mount([handler]);
+        await runnerOf(sqlane).start();
+        runnerOf(sqlane).pauseLocally({ lane });
+
+        for (const n of ['a', 'b', 'c']) {
+            // oxlint-disable-next-line no-await-in-loop -- in order
+            await add(sqlane, { n, keys: ['1'], hold: false });
+        }
+
+        // One claim finds all three. None of them is blocked on the key: its release has no job to unblock
+        await sleep(300);
+        runnerOf(sqlane).resumeLocally({ lane });
+        await waitFor(() => started.length === 3);
+        expect(started).toStrictEqual(['a', 'b', 'c']);
+    });
+
     test('drain(): rounds that only block jobs are not quiet', async () => {
         const { sqlane, p } = await freshSqlane(/** @type {any} */ (WAKES_ONLY));
         const holder = createSqlane(/** @type {any} */ ({

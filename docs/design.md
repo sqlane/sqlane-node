@@ -597,6 +597,7 @@ loop while started
   lanes with global limits: claim their candidates whose keys have room, by share; block those
     with a full key
   claimed or blocked some: start the handlers, loop at once
+    (a lane with limits stays in the turn while the claim left some of its candidates)
   none (other processes took them): back off 10–200 ms, with ±50 % jitter
   nothing due any more (all jobs blocked): wait for the end of a job of a key, the timer of a
     rate limit key, or the poll interval
