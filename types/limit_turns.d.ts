@@ -200,8 +200,8 @@ export type TurnChoice = {
  */
 /** A slot of a key stays free for so long for a job that needs a slot of another home too */
 export declare const KEEP_MS = 100;
-/** A waiting lane without a sign of life for so long keeps no slot free: its processes stopped, or paused it */
-export declare const LANE_GONE_MS = 1000;
+/** A lane that was not seen for so long does not use the key any more. One that does says so more often */
+export declare const LANE_USED_MS = 3600000;
 /**
  * @param {string} key
  * @returns {boolean} The limit has no value: many groups share it, and its jobs are at home there from their enqueue.

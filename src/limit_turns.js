@@ -64,7 +64,9 @@ export const KEEP_MS = 100;
 /** And not again before this: a key whose other key never frees loses little */
 const KEEP_PAUSE_MS = 1000;
 /** A waiting lane without a sign of life for so long keeps no slot free: its processes stopped, or paused it */
-export const LANE_GONE_MS = 1000;
+const LANE_GONE_MS = 800;
+/** A lane that was not seen for so long does not use the key any more. One that does says so more often */
+export const LANE_USED_MS = 3_600_000;
 /** A waiting lane renews its sign of life after this */
 const LANE_SEEN_MS = 300;
 
@@ -156,7 +158,7 @@ export function waitsOf(rows, own, { waiting, chosen }) {
  */
 function isStale(row, wait) {
     if (wait === 'none') {
-        return row.since !== null;
+        return row.since !== null || row.seenMs < 0 || row.seenMs > LANE_USED_MS / 4;
     }
 
     return wait === 'back' || row.since === null || row.seenMs < 0 || row.seenMs > LANE_SEEN_MS;

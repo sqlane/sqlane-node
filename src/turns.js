@@ -3,15 +3,15 @@
 // Nothing is forgotten: each turn reads the ready jobs and every home with room. A line is read when a job of its key
 // ends here; what this misses, a look each second finds. All that a process remembers here only saves it a read.
 import { isRateKey } from './rate_keys.js';
-import { chooseTurn, isHome, lanesBefore, LANE_GONE_MS, waitsOf } from './limit_turns.js';
+import { chooseTurn, isHome, lanesBefore, LANE_USED_MS, waitsOf } from './limit_turns.js';
 
 /** With jobs that wait, look again after this */
-const LOOK_AGAIN_MS = 1000;
-/** Beside a lane of another process that waits for the same key: the slot left for one of them waits for its look */
+const LOOK_AGAIN_MS = 800;
+/** Beside a lane of another process that uses the same key: the slot left for one of them waits for its look */
 const LOOK_BESIDE_MS = 25;
 const LOOK_BESIDE_MAX_MS = 250;
 /** From one look at the lines to the next; after a message of another process */
-const LOOK_LINES_MS = 900;
+const LOOK_LINES_MS = 700;
 const LOOK_TOLD_MS = 50;
 /** Keys that a job needs together are held together for so long after it was seen */
 const TOGETHER_MS = 5000;
@@ -165,8 +165,7 @@ export function createTurns({ store, tellLanes, random }) {
         noteRates(view, chose);
 
         const { found, lookMs } = view.blocked ? await lookAtLines() : { found: false, lookMs: Infinity };
-        const beside = view.lanes.some(row => !lanes.includes(row.lane) && row.since !== null
-            && row.seenMs < LANE_GONE_MS
+        const beside = view.lanes.some(row => !lanes.includes(row.lane) && row.seenMs < LANE_USED_MS
             && chose.waiting.get(row.key)?.size);
         // Of the moves too: the other processes read the same groups
         const lost = jobs.length < chose.chosen.length || (chose.moves.length > 0 && !moved);
