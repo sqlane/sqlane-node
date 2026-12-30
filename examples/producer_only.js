@@ -6,7 +6,13 @@ import { createSqlane } from '@sqlane/core';
 import { drizzleAdapter } from '@sqlane/core/adapter-drizzle';
 import { sendEmail } from './jobs.js';
 
-const db = drizzle({ client: new Pool({ connectionString: 'postgres://app@localhost/app', max: 2 }) });
+const pool = new Pool({ connectionString: 'postgres://app@localhost/app', max: 2 });
+
+// Without a listener, pg ends the process when a connection is lost
+pool.on('error', console.error);
+pool.on('connect', client => client.on('error', console.error));
+
+const db = drizzle({ client: pool });
 
 // No runner: this process only adds jobs. notify wakes the workers of the other processes.
 const sqlane = createSqlane({ adapter: drizzleAdapter(db, { dialect: 'postgres', notify: true }) });

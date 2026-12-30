@@ -123,6 +123,11 @@ export const buildReport = defineLane<{ reportId: string }>({ name: 'build_repor
 const url = process.env.DATABASE_URL!;
 const appPool = new Pool({ connectionString: url }); // your app's connection pool
 const queuePool = new Pool({ connectionString: url, max: 3 }); // the queue's own pool
+// Without a listener, pg ends the process when a connection is lost
+for (const pool of [appPool, queuePool]) {
+    pool.on('error', console.error);
+    pool.on('connect', client => client.on('error', console.error));
+}
 // notify: NOTIFY wakes the workers of every process at the commit
 const sqlane = createSqlane({
     adapter: pgAdapter(queuePool, { dialect: 'postgres', notify: true }),
@@ -345,6 +350,11 @@ export const buildReport = defineLane<{ reportId: string }>({ name: 'build_repor
 const url = process.env.DATABASE_URL!;
 const appPool = new Pool({ connectionString: url }); // your app's connection pool
 const queuePool = new Pool({ connectionString: url, max: 3 }); // the queue's own pool
+// Without a listener, pg ends the process when a connection is lost
+for (const pool of [appPool, queuePool]) {
+    pool.on('error', console.error);
+    pool.on('connect', client => client.on('error', console.error));
+}
 const db = new Kysely<Database>({ dialect: new PostgresDialect({ pool: appPool }) });
 const queueDb = new Kysely({ dialect: new PostgresDialect({ pool: queuePool }) });
 const sqlane = createSqlane({ adapter: kyselyAdapter(queueDb, { dialect: 'postgres' }) });
@@ -423,8 +433,15 @@ import { reports } from './schema.js'; // your Drizzle table
 export const buildReport = defineLane<{ reportId: string }>({ name: 'build_report' });
 
 const url = process.env.DATABASE_URL!;
-const db = drizzle({ client: new Pool({ connectionString: url }) }); // your app's
-const queueDb = drizzle({ client: new Pool({ connectionString: url, max: 3 }) }); // the queue's own
+const appPool = new Pool({ connectionString: url }); // your app's connection pool
+const queuePool = new Pool({ connectionString: url, max: 3 }); // the queue's own pool
+// Without a listener, pg ends the process when a connection is lost
+for (const pool of [appPool, queuePool]) {
+    pool.on('error', console.error);
+    pool.on('connect', client => client.on('error', console.error));
+}
+const db = drizzle({ client: appPool });
+const queueDb = drizzle({ client: queuePool });
 // notify: NOTIFY wakes the workers of every process at the commit
 const sqlane = createSqlane({
     adapter: drizzleAdapter(queueDb, { dialect: 'postgres', notify: true }),

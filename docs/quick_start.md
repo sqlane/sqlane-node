@@ -82,6 +82,9 @@ export const databaseUrl = process.env.DATABASE_URL
 
 // Your app's pool: your transactions and your handlers use it
 export const pool = new Pool({ connectionString: databaseUrl });
+// Without a listener, pg ends the process when a connection is lost
+pool.on('error', console.error);
+pool.on('connect', client => client.on('error', console.error));
 export const db = drizzle({ client: pool });
 ```
 
@@ -115,6 +118,9 @@ import { databaseUrl } from './db.js';
 
 // sqlane's own small pool, apart from your app's
 export const queuePool = new Pool({ connectionString: databaseUrl, max: 3 });
+// Without a listener, pg ends the process when a connection is lost
+queuePool.on('error', console.error);
+queuePool.on('connect', client => client.on('error', console.error));
 const queueDb = drizzle({ client: queuePool });
 
 export const sqlane = createSqlane({
