@@ -124,15 +124,17 @@ const LIMITS_OFF = `/* turn:limits_off */ SET SESSION wait_timeout = @sqlane_idl
  * A transaction that holds the rows of keys: a process that stops in it loses them after `ROW_HOLD_S`. The limits are
  * session variables: they get their values back after the commit, on the same connection. A connection that cannot
  * take them back is broken, and its pool drops it. The isolation is that of the next transaction only.
- * @template T
+ * @template T, R
  * @param {import('../types.js').Adapter<any>} adapter
  * @param {(executor: Executor) => Promise<T>} func
- * @returns {Promise<T>}
+ * @param {(result: T) => Promise<R>} then At once after the commit, beside the end of the limits: on another
+ *     connection, or on this one once it is free.
+ * @returns {Promise<R>}
  */
-export function holdingRows(adapter, func) {
+export async function holdingRows(adapter, func, then) {
     if (adapter.transactionalConnection) {
         // No connection outside a transaction (Prisma): the limits end before its commit
-        return adapter.queueTransaction(async (executor) => {
+        return then(await adapter.queueTransaction(async (executor) => {
             await executor.run(LIMITS_ON.replace(/,\s*@@transaction_isolation.*$/s, ''), []);
 
             try {
@@ -140,10 +142,13 @@ export function holdingRows(adapter, func) {
             } finally {
                 await executor.run(LIMITS_OFF, []);
             }
-        });
+        }));
     }
 
-    return adapter.withConnection(async (executor) => {
+    /** @type {Promise<R> | undefined} */
+    let after;
+
+    await adapter.withConnection(async (executor) => {
         await executor.run(LIMITS_ON, []);
 
         try {
@@ -153,8 +158,9 @@ export function holdingRows(adapter, func) {
                 const result = await func(executor);
 
                 await executor.run('COMMIT', []);
-
-                return result;
+                after = then(result);
+                // Its error comes from the await below
+                after.catch(() => {});
             } catch (error) {
                 // Also after a lock wait timeout: it ends the statement, not the transaction
                 await executor.run('ROLLBACK', []).catch(() => {});
@@ -164,6 +170,8 @@ export function holdingRows(adapter, func) {
             await executor.run(LIMITS_OFF, []).catch(() => {});
         }
     });
+
+    return /** @type {Promise<R>} */ (after);
 }
 
 // ---- The reads before the rows ----
@@ -496,27 +504,45 @@ export async function readReady(executor, p, { lanes, after, want, wide, memory 
 /**
  * Holds the rows of the keys, in their order, and reads them with the slots and the waiting lanes of the keys. One
  * statement: the derived table takes all the locks before the subqueries open the read view. Its LIMIT keeps it one.
+ * And the rows of the rate keys, which the claims of other lanes hold too: a locking read sees their last version.
  * @param {Executor} executor In a transaction.
  * @param {string} p
  * @param {readonly string[]} keys Sorted.
- * @returns {Promise<{ rows: Map<string, HeldKey>, nowMs: number | null }>}
+ * @param {readonly string[]} rateKeys Sorted.
+ * @returns {Promise<{ rows: Map<string, HeldKey>, debts: Map<string, number>, nowMs: number | null }>} `debts`: of the
+ *     rate keys that have a row. `nowMs`: the time of this read, after its waits. It is the start of the jobs: an
+ *     earlier one would put more starts into a window than the quota.
  */
-export async function lockTurns(executor, p, keys) {
+export async function lockTurns(executor, p, keys, rateKeys) {
     // UTC_TIMESTAMP is the start of the statement, before its waits: what passed since then comes on top
-    const rows = await executor.query(`/* turn:lock */
-        SELECT t.limit_key, t.last_group, ${epochUs('t.kept_until')} AS kept_us,
-               ${epochUs(NOW_US)} + TIMESTAMPDIFF(MICROSECOND, NOW(6), SYSDATE(6)) AS now_us,
+    const nowSql = `${epochUs(NOW_US)} + TIMESTAMPDIFF(MICROSECOND, NOW(6), SYSDATE(6))`;
+    const ofKeys = `
+        SELECT 'key' AS kind, t.limit_key, t.last_group, ${epochUs('t.kept_until')} AS at_us, ${nowSql} AS now_us,
                (SELECT JSON_ARRAYAGG(JSON_ARRAY(s.slot, ${HELD})) FROM ${p}concurrency_slots s WHERE s.limit_key = t.limit_key) AS slots,
                (SELECT JSON_ARRAYAGG(JSON_ARRAY(l.lane, ${epochUs('l.waits_since')}, ${epochUs('l.seen_at')}))
                   FROM ${p}limit_lanes l WHERE l.limit_key = t.limit_key) AS lanes
           FROM (
               SELECT limit_key, last_group, kept_until FROM ${p}limit_turns
                WHERE limit_key IN (${placeholders(keys.length)}) ORDER BY limit_key LIMIT 1000 FOR UPDATE
-          ) AS t
-    `, keys);
+          ) AS t`;
+    const ofRates = `
+        SELECT 'rate' AS kind, r.limit_key, NULL AS last_group, ${epochUs('r.tat')} AS at_us, ${nowSql} AS now_us, NULL AS slots, NULL AS lanes
+          FROM (
+              SELECT limit_key, tat FROM ${p}rate_limits
+               WHERE limit_key IN (${placeholders(rateKeys.length)}) ORDER BY limit_key LIMIT 1000 FOR UPDATE
+          ) AS r`;
+    const parts = [...keys.length ? [ofKeys] : [], ...rateKeys.length ? [ofRates] : []];
+    const all = await executor.query(`/* turn:lock */ ${parts.map(part => (parts.length > 1 ? `(${part})` : part)).join(' UNION ALL ')}`,
+        [...keys, ...rateKeys]);
+    const rows = all.filter(({ kind }) => kind === 'key');
+    const last = all.at(-1);
 
     return {
-        nowMs: rows.length ? Math.floor(Number(rows[0].now_us) / 1000) : null,
+        // The last one was locked last
+        nowMs: last ? Math.floor(Number(last.now_us) / 1000) : null,
+        debts: new Map(all.filter(({ kind }) => kind === 'rate').map(row => [
+            String(row.limit_key), Math.max(0, Number(row.at_us) - Number(row.now_us)),
+        ])),
         rows: new Map(rows.map((row) => {
             const key = String(row.limit_key);
             const nowUs = Number(row.now_us);
@@ -524,7 +550,7 @@ export async function lockTurns(executor, p, keys) {
             return [key, {
                 row: {
                     lastGroup: textOrNull(row.last_group),
-                    keptMs: (row.kept_us ?? null) === null ? null : (Number(row.kept_us) - nowUs) / 1000,
+                    keptMs: (row.at_us ?? null) === null ? null : (Number(row.at_us) - nowUs) / 1000,
                 },
                 slots: new Map((parsed(row.slots) ?? []).map((/** @type {[number, unknown]} */ [slot, held]) => (
                     [Number(slot), Boolean(Number(held))]))),
@@ -551,33 +577,18 @@ export async function createTurns(executor, p, keys) {
 }
 
 /**
- * Holds the rows of the rate keys, which the claims of other lanes hold too, and reads their debts. The time of this
- * read is the start of the jobs: an earlier one would put more starts into a window than the quota.
+ * Creates the rows of rate keys that have none, and holds them: a new key has its full quota. The sweep deletes the row
+ * of a key whose quota is full again.
  * @param {Executor} executor In the transaction of the rows.
  * @param {string} p
  * @param {readonly string[]} keys Sorted.
- * @returns {Promise<{ debts: Map<string, number>, nowMs: number | null }>}
+ * @returns {Promise<void>}
  */
-async function lockRates(executor, p, keys) {
-    if (!keys.length) {
-        return { debts: new Map(), nowMs: null };
-    }
-
+async function createRates(executor, p, keys) {
     await executor.run(`/* turn:rates */
         INSERT INTO ${p}rate_limits (limit_key, tat) VALUES ${placeholders(keys.length, `(?, ${NOW_US})`)}
         ON DUPLICATE KEY UPDATE tat = tat
     `, keys);
-
-    const rows = await executor.query(`/* turn:debts */
-        SELECT limit_key, GREATEST(TIMESTAMPDIFF(MICROSECOND, ${NOW_US}, tat), 0) AS debt_us,
-               ${epochUs(NOW)} DIV 1000 AS now_ms
-          FROM ${p}rate_limits WHERE limit_key IN (${placeholders(keys.length)})
-    `, keys);
-
-    return {
-        debts: new Map(rows.map(row => [String(row.limit_key), Number(row.debt_us)])),
-        nowMs: rows.length ? Number(rows[0].now_ms) : null,
-    };
 }
 
 /**
@@ -775,40 +786,42 @@ async function startJobs(executor, p, { choice, held, rows, nowMs, lockToken, lo
     const setParams = [lockToken, lockedBy, leaseMs * 1000, nowMs * 1000];
     const where = `j.id IN (${placeholders(ids.length)}) AND j.status IN ('pending', 'blocked')`;
 
-    let started;
-
-    if (pointers.length) {
-        const used = [...usedKeeps].filter(key => rows.has(key));
-        const kept = [...keeps].filter(key => rows.has(key));
-
-        const written = distinct([...pointers.map(([key]) => key), ...used, ...kept]);
-
-        started = await executor.run(`/* turn:start */
-            UPDATE ${p}limit_turns t FORCE INDEX (PRIMARY) JOIN ${p}jobs j FORCE INDEX (PRIMARY)
-               SET ${set}, t.last_group = CASE t.limit_key ${pointers.map(() => 'WHEN ? THEN ?').join(' ')} ELSE t.last_group END,
-                   t.kept_until = ${keptUntil('t.', used.length, kept.length)}
-             WHERE t.limit_key IN (${placeholders(written.length)}) AND ${where}
-        `, [...setParams, ...pointers.flat(), ...used, ...kept, ...written, ...ids]);
-    } else {
-        started = await executor.run(`/* turn:start */ UPDATE ${p}jobs j FORCE INDEX (PRIMARY) SET ${set} WHERE ${where}`,
-            [...setParams, ...ids]);
-    }
+    const startedIds = new Set(ids);
+    const increments = [...incrementsOf(chosen.filter(job => startedIds.has(job.id)))];
+    const used = [...usedKeeps].filter(key => rows.has(key));
+    const kept = [...keeps].filter(key => rows.has(key));
+    const written = distinct([...pointers.map(([key]) => key), ...used, ...kept]);
+    // Each row is written once, however many rows of the others it meets
+    const tables = [
+        ...written.length
+            ? [{
+                    from: `${p}limit_turns t FORCE INDEX (PRIMARY)`,
+                    set: `t.last_group = ${pointers.length ? `CASE t.limit_key ${pointers.map(() => 'WHEN ? THEN ?').join(' ')} ELSE t.last_group END` : 't.last_group'},
+                  t.kept_until = ${keptUntil('t.', used.length, kept.length)}`,
+                    setParams: [...pointers.flat(), ...used, ...kept],
+                    where: `t.limit_key IN (${placeholders(written.length)})`,
+                    params: written,
+                }]
+            : [],
+        ...increments.length
+            ? [{
+                    from: `${p}rate_limits r FORCE INDEX (PRIMARY)`,
+                    set: `r.tat = GREATEST(r.tat, ${NOW_US}) + INTERVAL (CASE r.limit_key ${increments.map(() => 'WHEN ? THEN ?').join(' ')} END) MICROSECOND`,
+                    setParams: increments.flat(),
+                    where: `r.limit_key IN (${placeholders(increments.length)})`,
+                    params: increments.map(([key]) => key),
+                }]
+            : [],
+        { from: `${p}jobs j FORCE INDEX (PRIMARY)`, set, setParams, where, params: ids },
+    ];
+    const started = await executor.run(`/* turn:start */
+        UPDATE ${tables.map(table => table.from).join(' JOIN ')} SET ${tables.map(table => table.set).join(', ')}
+         WHERE ${tables.map(table => table.where).join(' AND ')}
+    `, [...tables.flatMap(table => table.setParams), ...tables.flatMap(table => table.params)]);
 
     if (started < ids.length) {
         // They are locked here: never. Rolled back, or their slots would be held by nobody
         throw new Error(`sqlane: a turn started ${started} of ${ids.length} jobs`);
-    }
-
-    const startedIds = new Set(ids);
-    const increments = [...incrementsOf(chosen.filter(job => startedIds.has(job.id)))];
-
-    if (increments.length) {
-        await executor.run(`/* turn:quota */
-            UPDATE ${p}rate_limits
-               SET tat = GREATEST(tat, ${NOW_US})
-                   + INTERVAL (CASE limit_key ${increments.map(() => 'WHEN ? THEN ?').join(' ')} END) MICROSECOND
-             WHERE limit_key IN (${placeholders(increments.length)})
-        `, [...increments.flat(), ...increments.map(([key]) => key)]);
     }
 
     return ids;
@@ -1142,10 +1155,17 @@ export async function takeTurn(adapter, p, params, { memory, release }) {
     const nothing = new NothingToWriteError();
 
     const turn = async (/** @type {Executor} */ executor, /** @type {boolean} */ withRows) => {
-        const { rows, nowMs } = withRows && rowKeys.length
-            ? await lockTurns(executor, p, rowKeys)
-            : { rows: /** @type {Map<string, HeldKey>} */ (new Map()), nowMs: null };
-        const { debts, nowMs: quotaMs } = await lockRates(executor, p, withRows ? rateKeys : []);
+        let { rows, debts, nowMs } = withRows
+            ? await lockTurns(executor, p, rowKeys, rateKeys)
+            : { rows: /** @type {Map<string, HeldKey>} */ (new Map()), debts: new Map(), nowMs: null };
+        const noRow = withRows ? rateKeys.filter(key => !debts.has(key)) : [];
+
+        if (noRow.length) {
+            // Another claim may have created it, and taken quota, while this one waited: read again
+            await createRates(executor, p, noRow);
+            ({ rows, debts, nowMs } = await lockTurns(executor, p, rowKeys, rateKeys));
+        }
+
         const held = new Map([...rows].map(([key, { slots }]) => [key, slots]));
         const requests = placesOf(new Map([...rows].map(([key, { row }]) => [key, row])));
 
@@ -1156,7 +1176,7 @@ export async function takeTurn(adapter, p, params, { memory, release }) {
 
         choice = chose;
 
-        return { waits, chose, held, nowMs: quotaMs ?? nowMs ?? scout.nowMs(), rows: new Set(rows.keys()) };
+        return { waits, chose, held, nowMs: nowMs ?? scout.nowMs(), rows: new Set(rows.keys()) };
     };
     const write = async (
         /** @type {Executor} */ executor,
@@ -1190,35 +1210,38 @@ export async function takeTurn(adapter, p, params, { memory, release }) {
     const isFull = rowKeys.length > 0
         && rowKeys.every(key => !missing.includes(key) && isFullFor(key, { lanes, scout, memory }));
 
+    /** @type {StartableJob[]} */
+    let jobs = [];
+    const started = async () => {
+        try {
+            return await readStarted(adapter.queue, p, {
+                ids, chosen: /** @type {TurnChoice} */ (choice).chosen, lockToken: owner.lockToken,
+            });
+        } catch (error) {
+            await release(ids, owner.lockToken);
+            throw error;
+        }
+    };
+
     try {
         if (!isFull && (rowKeys.length || rateKeys.length)) {
-            await holdingRows(adapter, async executor => write(executor, await turn(executor, true)));
+            jobs = await holdingRows(adapter, async executor => write(executor, await turn(executor, true)), started);
         } else {
             // Full keys: their rows are not held, so no job of them starts
             const result = await turn(adapter.queue, false);
 
             if (result.chose.chosen.length) {
                 await adapter.queueTransaction(executor => write(executor, result));
+                jobs = await started();
             }
         }
     } catch (error) {
         if (error !== nothing) {
             throw error;
         }
-
-        ids = [];
     }
 
     const chose = /** @type {TurnChoice} */ (choice);
-    /** @type {StartableJob[]} */
-    let jobs;
-
-    try {
-        jobs = await readStarted(adapter.queue, p, { ids, chosen: chose.chosen, lockToken: owner.lockToken });
-    } catch (error) {
-        await release(ids, owner.lockToken);
-        throw error;
-    }
 
     const moved = chose.moves.length ? await moveJobs(adapter, p, chose.moves) : 0;
     const lines = moved ? chose.moves.filter(move => !move.home) : [];

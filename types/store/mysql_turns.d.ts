@@ -38,12 +38,14 @@ export declare const createTurnMemory: () => TurnMemory;
  * A transaction that holds the rows of keys: a process that stops in it loses them after `ROW_HOLD_S`. The limits are
  * session variables: they get their values back after the commit, on the same connection. A connection that cannot
  * take them back is broken, and its pool drops it. The isolation is that of the next transaction only.
- * @template T
+ * @template T, R
  * @param {import('../types.js').Adapter<any>} adapter
  * @param {(executor: Executor) => Promise<T>} func
- * @returns {Promise<T>}
+ * @param {(result: T) => Promise<R>} then At once after the commit, beside the end of the limits: on another
+ *     connection, or on this one once it is free.
+ * @returns {Promise<R>}
  */
-export declare function holdingRows<T>(adapter: import('../types.js').Adapter<any>, func: (executor: Executor) => Promise<T>): Promise<T>;
+export declare function holdingRows<T, R>(adapter: import('../types.js').Adapter<any>, func: (executor: Executor) => Promise<T>, then: (result: T) => Promise<R>): Promise<R>;
 export type Scout = {
     /**
      * Of the lanes.
@@ -138,13 +140,18 @@ export type HeldKey = {
 /**
  * Holds the rows of the keys, in their order, and reads them with the slots and the waiting lanes of the keys. One
  * statement: the derived table takes all the locks before the subqueries open the read view. Its LIMIT keeps it one.
+ * And the rows of the rate keys, which the claims of other lanes hold too: a locking read sees their last version.
  * @param {Executor} executor In a transaction.
  * @param {string} p
  * @param {readonly string[]} keys Sorted.
- * @returns {Promise<{ rows: Map<string, HeldKey>, nowMs: number | null }>}
+ * @param {readonly string[]} rateKeys Sorted.
+ * @returns {Promise<{ rows: Map<string, HeldKey>, debts: Map<string, number>, nowMs: number | null }>} `debts`: of the
+ *     rate keys that have a row. `nowMs`: the time of this read, after its waits. It is the start of the jobs: an
+ *     earlier one would put more starts into a window than the quota.
  */
-export declare function lockTurns(executor: Executor, p: string, keys: readonly string[]): Promise<{
+export declare function lockTurns(executor: Executor, p: string, keys: readonly string[], rateKeys: readonly string[]): Promise<{
     rows: Map<string, HeldKey>;
+    debts: Map<string, number>;
     nowMs: number | null;
 }>;
 /**
