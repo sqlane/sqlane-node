@@ -143,6 +143,14 @@ export type TurnChoice = {
      */
     keptForMs: number | null;
     /**
+     * The keys whose lines have room and jobs still: the next turn reads them again.
+     */
+    left: Set<string>;
+    /**
+     * The keys whose kept slot a job with two homes took.
+     */
+    usedKeeps: Set<string>;
+    /**
      * A place with room has jobs that were not read.
      */
     more: boolean;
@@ -196,6 +204,8 @@ export type TurnChoice = {
  * @property {number | null} rateWaitMs Until the first group in turn has its quota.
  * @property {Set<string>} keeps The keys that keep a slot from now on, for a job with two homes.
  * @property {number | null} keptForMs Until a kept slot is free for all.
+ * @property {Set<string>} left The keys whose lines have room and jobs still: the next turn reads them again.
+ * @property {Set<string>} usedKeeps The keys whose kept slot a job with two homes took.
  * @property {boolean} more A place with room has jobs that were not read.
  */
 /** A slot of a key stays free for so long for a job that needs a slot of another home too */

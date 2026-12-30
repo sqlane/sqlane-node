@@ -428,7 +428,7 @@ export async function keepSlots(executor, p, keys) {
  * @returns {Promise<import('./store.js').StartableJob[]>}
  */
 export async function startTurn(executor, p, { choice, lockToken, lockedBy, leaseMs }) {
-    const { chosen, holds, lastGroups, homes } = choice;
+    const { chosen, holds, lastGroups, homes, usedKeeps } = choice;
     const increments = incrementsOf(chosen);
     const [row] = await executor.query(`
         WITH t AS MATERIALIZED (
@@ -468,7 +468,9 @@ export async function startTurn(executor, p, { choice, lockToken, lockedBy, leas
                       (EXTRACT(EPOCH FROM clock_timestamp() - j.run_at) * 1000)::bigint AS waited_ms, j.reply_lane, j.fair_group
         ),
         turn AS (
-            UPDATE ${p}limit_turns r SET last_group = u.last_group
+            UPDATE ${p}limit_turns r
+               SET last_group = u.last_group,
+                   kept_until = CASE WHEN r.limit_key = ANY($13::text[]) THEN NULL ELSE r.kept_until END
               FROM unnest(${arrayParam(8, 'text')}, ${arrayParam(9, 'text')}) AS u(limit_key, last_group)
              WHERE r.limit_key = u.limit_key
         ),
@@ -492,6 +494,7 @@ export async function startTurn(executor, p, { choice, lockToken, lockedBy, leas
         [...increments.keys()],
         [...increments.values()],
         JSON.stringify(Object.fromEntries(homes)),
+        [...usedKeeps],
     ]);
     const jobs = parseClaimedJobs(row?.jobs, lockToken);
     const chosenById = new Map(chosen.map(job => [job.id, job]));

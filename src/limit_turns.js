@@ -56,6 +56,8 @@ import { isRateKey } from './rate_keys.js';
  * @property {number | null} rateWaitMs Until the first group in turn has its quota.
  * @property {Set<string>} keeps The keys that keep a slot from now on, for a job with two homes.
  * @property {number | null} keptForMs Until a kept slot is free for all.
+ * @property {Set<string>} left The keys whose lines have room and jobs still: the next turn reads them again.
+ * @property {Set<string>} usedKeeps The keys whose kept slot a job with two homes took.
  * @property {boolean} more A place with room has jobs that were not read.
  */
 
@@ -195,7 +197,7 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
         chosen: [], holds: [], homes: new Map(), lastGroups: new Map(), lastReady: null,
         moves: [], rows: new Set(), reads: new Set(), idle: new Set(),
         waiting: new Map(), rateWaitMs: null, more: false,
-        keeps: new Set(), keptForMs: null,
+        keeps: new Set(), keptForMs: null, left: new Set(), usedKeeps: new Set(),
     };
     /** @type {Set<string>} */
     const startedIds = new Set();
@@ -316,12 +318,13 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
             return '';
         }
 
-        const twoHomes = job.limits.filter(({ key }) => isHome(key)).length > 1;
+        const homes = keys.filter(isHome);
+        const twoHomes = homes.length > 1;
         const full = job.limits.find(({ key, max }) => (taken.get(key)?.size ?? 0)
             + kept.filter(each => each.key === key).length + Number(!twoHomes && isKept(key)) >= max);
 
         if (twoHomes && full && full.key !== place && isHome(full.key)) {
-            keepSlot(place);
+            keepSlots(homes);
         }
 
         const behind = keys.find(key => waits.has(key) || (place === '' ? lines.has(key) : job.behind.includes(key)));
@@ -345,7 +348,21 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
             return '';
         }
 
-        return rateWaitOf(job);
+        if (!twoHomes && job.rateLimits.some(({ key }) => isKept(key))) {
+            const keptLimit = /** @type {{ key: string }} */ (job.rateLimits.find(({ key }) => isKept(key)));
+
+            keepSlots([keptLimit.key]);
+
+            return keptLimit.key;
+        }
+
+        const rate = rateWaitOf(job);
+
+        if (twoHomes && rate !== null && rate !== place && isHome(rate)) {
+            keepSlots(homes);
+        }
+
+        return rate;
     }
 
     /**
@@ -358,18 +375,24 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
 
     /**
      * It is the turn of a job with two homes, and the other one is full: without a kept slot, it would start only when
-     * both have room by chance. In the row of the key: all processes keep it, and none has to remember it.
-     * @param {string} key
+     * both have room by chance. The free one stays, and the next room of the full one is for it. In the rows of the
+     * keys: all processes keep them, and none has to remember it. Not again soon after nobody took it.
+     * @param {readonly string[]} keys Its homes.
      */
-    function keepSlot(key) {
-        const ms = keptMs.get(key) ?? null;
+    function keepSlots(keys) {
+        const canKeep = keys.every((key) => {
+            const ms = keptMs.get(key) ?? null;
 
-        if (rows.has(key) && isHome(key) && (ms === null || ms < -KEEP_PAUSE_MS)) {
-            choice.keeps.add(key);
-        }
+            return rows.has(key) && (isKept(key) || ms === null || ms < -KEEP_PAUSE_MS);
+        });
 
-        if (isKept(key)) {
-            choice.keptForMs = Math.min(choice.keptForMs ?? Infinity, choice.keeps.has(key) ? KEEP_MS : Number(ms));
+        for (const key of canKeep ? keys : []) {
+            if (!isKept(key)) {
+                choice.keeps.add(key);
+            }
+
+            choice.keptForMs = Math.min(choice.keptForMs ?? Infinity,
+                choice.keeps.has(key) ? KEEP_MS : Number(keptMs.get(key)));
         }
     }
 
@@ -431,6 +454,14 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
 
         startedIds.add(job.id);
 
+        const homes = [...job.limits, ...job.rateLimits].map(each => each.key).filter(isHome);
+
+        for (const key of homes.length > 1 ? homes : []) {
+            // It was of use: the next such job may have it at once
+            choice.usedKeeps.add(key);
+            choice.keeps.delete(key);
+        }
+
         if (queue.key === '') {
             choice.lastReady = job.group;
         }
@@ -481,6 +512,12 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
 
         if (isOpen && !queue.started && !choice.moves.some(move => move.place === key)) {
             choice.idle.add(key);
+        }
+
+        if (places.some(place => place.room > queue.started) && key !== '' && !isHome(key) && (cut || [...queue.jobsOf.values()].flat().some(
+            job => !startedIds.has(job.id))) && !choice.moves.some(move => move.place === key)) {
+            // No slot was left for it, or its job needs another row: nobody else tells of its room
+            choice.left.add(key);
         }
 
         choice.more ||= isOpen && cut && queue.started > 0;

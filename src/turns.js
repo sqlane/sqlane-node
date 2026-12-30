@@ -36,6 +36,8 @@ const MAX_KEYS = 32;
 export function createTurns({ store, tellLanes, random }) {
     /** @type {Map<string, string | null>} The keys to read, with the group of the job that ended */
     const keysToRead = new Map();
+    /** @type {Map<string, string | null>} Keys whose lines had room and jobs left: the next turn reads them */
+    const leftKeys = new Map();
     /** @type {Map<string, number>} The rate keys with lines: their next start */
     const rateAt = new Map();
     /** @type {Set<string>} The rows that a turn missed: created if they do not exist */
@@ -68,13 +70,14 @@ export function createTurns({ store, tellLanes, random }) {
             }
         }
 
-        const ended = [...keysToRead].slice(0, MAX_KEYS);
+        const ended = [...new Map([...leftKeys, ...keysToRead])].slice(0, MAX_KEYS);
         const asked = [...new Set([...ended.map(([key]) => key), ...missing])];
         const keys = [...new Set([...asked, ...asked.flatMap(othersOf)])];
         const create = [...new Set([...missing, ...keys.filter(isHome)])];
 
         for (const [key] of ended) {
             keysToRead.delete(key);
+            leftKeys.delete(key);
         }
 
         missing.clear();
@@ -159,6 +162,10 @@ export function createTurns({ store, tellLanes, random }) {
 
         for (const key of chose.reads) {
             keysToRead.set(key, keysToRead.get(key) ?? null);
+        }
+
+        for (const key of chose.left) {
+            leftKeys.set(key, endedAt.get(key) ?? null);
         }
 
         tell(view, before);

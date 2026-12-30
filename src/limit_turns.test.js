@@ -97,10 +97,21 @@ describe('the choice of a turn', () => {
             { ...both, keptMs: new Map([['shared', ms]]) });
 
         expect(ids(choose(null, { other: [0] }))).toStrictEqual([]);
-        expect([...choose(null, { other: [0] }).keeps]).toStrictEqual(['shared']);
+        expect([...choose(null, { other: [0] }).keeps]).toStrictEqual(['other', 'shared']);
+        // Taken: the next such job may have it at once
+        expect([...choose(null).keeps, ...choose(null).usedKeeps]).toStrictEqual(['other', 'shared']);
         expect(ids(choose(40, { other: [0] }))).toStrictEqual([]);
         expect(ids(choose(-500, { other: [0] }))).toStrictEqual(['b1']);
         expect(ids(choose(40))).toStrictEqual(['a1']);
+    });
+
+    test('a line with room that no slot was left for is read again: nobody else tells of it', () => {
+        const lines = ['a', 'b'].map(name => place(`token:${name}`, [job(`${name}1`, name, [token(name)])],
+            { status: 'blocked', room: 1 }));
+        const choice = chooseTurn(view(lines), { ...params, want: 1 });
+
+        expect(ids(choice)).toStrictEqual(['a1']);
+        expect([...choice.left]).toStrictEqual(['token:b']);
     });
 
     test('a job of an old worker goes home from the ready ones', () => {
