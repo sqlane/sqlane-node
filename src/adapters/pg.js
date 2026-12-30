@@ -20,6 +20,47 @@ function isPool(connection) {
 }
 
 /**
+ * Runs func on a client of the pool. pg emits `error` on a client that loses its connection, and the listener of the
+ * pool covers only its idle clients: without one here, a restart of the server would end the process.
+ * @template T
+ * @param {import('pg').Pool} pool
+ * @param {(client: import('pg').PoolClient, discard: () => void) => Promise<T>} func `discard`: the pool
+ *     closes the client instead of taking it back.
+ * @returns {Promise<T>}
+ */
+async function onClient(pool, func) {
+    const client = await pool.connect();
+    /** @type {Error | undefined} The first error of the connection */
+    let lost;
+    let broken = false;
+
+    /** @param {Error} error */
+    const onError = (error) => {
+        lost ??= error;
+        broken = true;
+    };
+
+    client.on('error', onError);
+
+    try {
+        return await func(client, () => {
+            broken = true;
+        });
+    } catch (error) {
+        // The statements after the loss fail with "not queryable", without a code or its reason
+        if (lost && error instanceof Error && !('code' in error)) {
+            error.cause ??= lost;
+        }
+
+        throw error;
+    } finally {
+        // First the release, which adds the listener of the pool: the client is never without one
+        client.release(broken);
+        client.removeListener('error', onError);
+    }
+}
+
+/**
  * Runs func in a transaction of its own, on a client of the pool.
  * @template T
  * @param {import('pg').Pool} pool
@@ -28,25 +69,27 @@ function isPool(connection) {
  * @param {boolean} [readCommitted] Default: false: the isolation level of the session.
  * @returns {Promise<T>}
  */
-async function inOwnTransaction(pool, toExecutor, func, readCommitted = false) {
-    const client = await pool.connect();
-
-    try {
-        await client.query(readCommitted ? 'BEGIN ISOLATION LEVEL READ COMMITTED' : 'BEGIN');
-
+function inOwnTransaction(pool, toExecutor, func, readCommitted = false) {
+    return onClient(pool, async (client, discard) => {
         try {
+            await client.query(readCommitted ? 'BEGIN ISOLATION LEVEL READ COMMITTED' : 'BEGIN');
+
             const result = await func(toExecutor(client));
 
             await client.query('COMMIT');
 
             return result;
         } catch (error) {
-            await client.query('ROLLBACK');
+            try {
+                await client.query('ROLLBACK');
+            } catch {
+                // The connection is lost, and the transaction with it: the first error says more
+                discard();
+            }
+
             throw error;
         }
-    } finally {
-        client.release();
-    }
+    });
 }
 
 /**
@@ -57,8 +100,8 @@ async function inOwnTransaction(pool, toExecutor, func, readCommitted = false) {
  * @returns {Promise<() => Promise<void>>} Unlisten.
  */
 async function listen(pool, channel, onMessage) {
-    /** @type {import('pg').PoolClient | null} */
-    let client = null;
+    /** @type {{ client: import('pg').PoolClient, release: (broken: boolean) => void } | null} */
+    let current = null;
     let stopped = false;
 
     /** @param {import('pg').Notification} notification */
@@ -68,31 +111,69 @@ async function listen(pool, channel, onMessage) {
         }
     };
 
-    /** @returns {Promise<void>} */
+    /** @returns {Promise<void>} Rejects: it does not listen, and the client is released. */
     const connect = async () => {
-        const next = await pool.connect();
+        const client = await pool.connect();
+        /** @type {Error | undefined} */
+        let lost;
+        let released = false;
 
-        next.on('notification', onNotification);
-        next.once('error', (error) => {
-            next.release(error);
-
-            if (client === next) {
-                client = null;
+        /** @param {boolean} broken */
+        const release = (broken) => {
+            if (released) {
+                return;
             }
 
-            reconnectLater();
-        });
-        await next.query(`LISTEN "${channel}"`);
-        client = next;
+            released = true;
+            client.release(broken);
+            client.removeListener('notification', onNotification);
+            client.removeListener('error', onError);
+        };
+
+        /** @param {Error} error */
+        function onError(error) {
+            lost = error;
+            release(true);
+
+            // Else connect() rejects, or the unlisten runs
+            if (current?.client === client) {
+                current = null;
+                reconnectLater();
+            }
+        }
+
+        client.on('notification', onNotification);
+        client.on('error', onError);
+
+        try {
+            await client.query(`LISTEN "${channel}"`);
+        } catch (error) {
+            // Also a server that is up but refuses LISTEN: a standby during a failover
+            release(true);
+
+            throw error;
+        }
+
+        if (lost) {
+            throw lost;
+        }
+
+        if (stopped) {
+            release(true);
+
+            return;
+        }
+
+        current = { client, release };
     };
 
     /** Listens again in 1 s, until it works or the listener stops. */
     function reconnectLater() {
-        if (stopped) {
-            return;
-        }
-
         setTimeout(async () => {
+            if (stopped) {
+                return;
+            }
+
             try {
                 await connect();
             } catch {
@@ -106,17 +187,20 @@ async function listen(pool, channel, onMessage) {
     return async () => {
         stopped = true;
 
-        const current = client;
+        const last = current;
 
-        client = null;
+        current = null;
 
-        if (current) {
+        if (last) {
             try {
-                await current.query(`UNLISTEN "${channel}"`);
-            } finally {
-                current.removeListener('notification', onNotification);
-                current.release();
+                await last.client.query(`UNLISTEN "${channel}"`);
+            } catch (error) {
+                last.release(true);
+
+                throw error;
             }
+
+            last.release(false);
         }
     };
 }
@@ -147,15 +231,16 @@ export function pgAdapter(pool, options) {
         allowUnsupportedDbConfiguration,
         wrap: toExecutor,
         queue: toExecutor(pool),
-        withConnection: async (func) => {
-            const client = await pool.connect();
-
+        withConnection: func => onClient(pool, async (client, discard) => {
             try {
                 return await func(toExecutor(client));
-            } finally {
-                client.release();
+            } catch (error) {
+                // It may be lost already, or keep a setting or a lock of the session
+                discard();
+
+                throw error;
             }
-        },
+        }),
         queueTransaction: func => inOwnTransaction(pool, toExecutor, func, true),
         inTransaction: (connection, func) => (isPool(connection)
             ? inOwnTransaction(connection, toExecutor, func)

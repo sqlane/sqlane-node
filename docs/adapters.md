@@ -6,7 +6,8 @@ An adapter connects sqlane to the database driver or ORM that your app already u
 Each library's section stands alone. It shows the code for each database that the library supports, says when the
 workers start a job after your commit, and lists the traps of that library. What all adapters share comes after the
 libraries: [the dialect and the server check](#the-dialect-and-the-server-check),
-[logs and plugins of your ORM](#logs-and-plugins-of-your-orm) and [MariaDB](#mariadb). The queue's own pool, the
+[lost connections](#lost-connections), [logs and plugins of your ORM](#logs-and-plugins-of-your-orm) and
+[MariaDB](#mariadb). The queue's own pool, the
 connections that `enqueue` accepts and the wake-up after the commit are in
 [Lanes, enqueue and runners](learn/lanes_enqueue_and_runners.md).
 
@@ -155,6 +156,7 @@ export async function orderReport(reportId: string) {
 **Caveats.**
 
 - A client that you pass to `enqueue` must be in a transaction.
+- Your pools need [listeners for lost connections](#lost-connections), or a restart of the database ends the process.
 - With `notify`, sqlane keeps one connection of the queue's pool for LISTEN, so give that pool at least 2 connections.
 - Each enqueue that adds a job calls `pg_notify`. PostgreSQL drops the duplicate notifications of a transaction, so it
   delivers one notification per transaction and lane.
@@ -383,6 +385,8 @@ const sqlane = createSqlane({ adapter: kyselyAdapter(queueDb, { dialect: 'mysql'
 
 **Caveats.**
 
+- With the `PostgresDialect`, your pools need [listeners for lost connections](#lost-connections), or a restart of the
+  database ends the process.
 - sqlane runs its SQL without your Kysely plugins, so a `CamelCasePlugin` does not rename the columns that sqlane
   reads.
 - The adapter cannot check `dialect` against Kysely. The server check of the first `start()` or `schema.migrate()`
@@ -462,6 +466,8 @@ const sqlane = createSqlane({ adapter: drizzleAdapter(queueDb, { dialect: 'mysql
 **Caveats.**
 
 - The queue's Drizzle database must be over a pool, not over a single connection.
+- Over node-postgres, your pools need [listeners for lost connections](#lost-connections), or a restart of the database
+  ends the process.
 - `notify` is for PostgreSQL only, and the adapter throws a `ConfigError` if you set it on MySQL or MariaDB.
 - With `notify` over node-postgres, sqlane keeps one connection of the queue's pool for LISTEN, so give that pool at
   least 2 connections.
@@ -986,6 +992,37 @@ These sections hold for every adapter, so they moved to
   a transaction, or a pool.
 - <a id="wake-up-after-the-commit"></a>[Wake-up after the commit](learn/lanes_enqueue_and_runners.md#wake-up-after-the-commit):
   when sqlane sees the commit of each library, NOTIFY and hints.
+
+## Lost connections
+
+The server ends connections: a restart, a failover, `pg_terminate_backend`, `idle_in_transaction_session_timeout`. sqlane
+goes on after it. The work that ran on the connection fails with an `error` event or a rejected call, sqlane tries it
+again, and the pool opens a new connection.
+
+With pg, your app must listen for these errors too. pg emits an `error` event on the pool or on the client, and Node.js
+ends the process when nobody listens. Add both listeners to each pg `Pool` that you create, also under Drizzle, Kysely
+or Knex (`connectionPool`):
+
+```ts
+import { Pool } from 'pg';
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+// The connections that wait in the pool
+pool.on('error', error => console.error('An idle connection is lost', error));
+// The connections in use, also by your ORM
+pool.on('connect', (client) => {
+    client.on('error', error => console.error('A connection in use is lost', error));
+});
+```
+
+- **pg and Drizzle:** sqlane listens on the clients that it takes from a pool. It does not listen on a client or a
+  transaction that you pass to `enqueue`: that connection is yours, so it needs the `connect` listener above. Drizzle
+  0.45 does not listen in `db.transaction()` either.
+- **Kysely:** Kysely takes the clients and does not listen, and sqlane cannot reach them. Without the `connect`
+  listener on the queue's pool, a lost connection ends the worker.
+- **postgres.js 3.4:** your own `sql.begin()` ends the process when its connection is lost and it goes on. sqlane's
+  own transactions do not. postgres.js 4 fixes it.
+- **MySQL, MariaDB and the other libraries** need nothing: the driver or the library listens.
 
 ## Logs and plugins of your ORM
 

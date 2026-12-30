@@ -112,15 +112,15 @@ export function drizzleAdapter(db, options) {
     const hatches = { allowUnsupportedDbVersion, allowUnsupportedDbConfiguration };
 
     const isMysql = sessionKind === 'MySql2Session';
-    /** @type {Record<string, boolean>} The queue's client is a pool */
+    /** @type {Record<string, (client: any) => boolean>} The client is a pool */
     const isPoolByKind = {
-        MySql2Session: typeof pool.getConnection === 'function',
-        NodePgSession: typeof pool.totalCount === 'number',
-        PostgresJsSession: typeof pool.reserve === 'function' && typeof pool.release !== 'function',
+        MySql2Session: client => typeof client.getConnection === 'function',
+        NodePgSession: client => typeof client.totalCount === 'number',
+        PostgresJsSession: client => typeof client.reserve === 'function' && typeof client.release !== 'function',
     };
     const isPool = isPoolByKind[sessionKind];
 
-    if (!isPool) {
+    if (!isPool(pool)) {
         throw new ConfigError('drizzleAdapter: the queue\'s Drizzle database must be over a pool');
     }
 
@@ -141,18 +141,41 @@ export function drizzleAdapter(db, options) {
     };
     const base = baseByKind[sessionKind]();
 
+    /**
+     * @param {DrizzleConnection} connection
+     * @param {(executor: import('../types.js').Executor) => Promise<any>} func
+     * @param {boolean} readCommitted
+     * @returns {Promise<any>} A transaction of its own. Over a pool, as the driver's adapter runs it: Drizzle 0.45 does
+     *     not listen for the errors of the pg client that it takes, so a lost connection would end the process. Over
+     *     one connection, Drizzle's.
+     */
+    function inOwnTransaction(connection, func, readCommitted) {
+        const client = clientOf(connection);
+
+        if (isPool(client)) {
+            return readCommitted
+                ? /** @type {Promise<any>} */ (base.poolTransaction?.(client, func))
+                : base.inTransaction(client, func);
+        }
+
+        return connection.transaction(
+            tx => func(base.wrap(clientOf(tx))),
+            ...readCommitted ? [{ isolationLevel: 'read committed' }] : [],
+        );
+    }
+
     return {
         ...base,
         wrap: connection => base.wrap(clientOf(connection)),
-        // A database: in a Drizzle transaction of its own, on whatever client it has (a pool, or one connection)
+        // A database: in a transaction of its own, on whatever client it has (a pool, or one connection)
         inTransaction: (connection, func) => (isTransaction(connection)
             ? func(base.wrap(clientOf(connection)))
-            : connection.transaction(tx => func(base.wrap(clientOf(tx))))),
+            : inOwnTransaction(connection, func, false)),
         // A database: a READ COMMITTED transaction of sqlane's own on it (`...base` would carry the member of the
         // driver's adapter, which takes no Drizzle database)
         poolTransaction: (connection, func) => (isTransaction(connection)
             ? null
-            : connection.transaction(tx => func(base.wrap(clientOf(tx))), { isolationLevel: 'read committed' })),
+            : inOwnTransaction(connection, func, true)),
         // A database: on its pool, outside a transaction. A transaction: on its client.
         inStatement: (connection, func) => func(base.wrap(clientOf(connection))),
         // A database: the enqueue ran in a transaction of its own, committed when it returned. A transaction: Drizzle
