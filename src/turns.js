@@ -2,7 +2,7 @@
 // where the walk over the groups goes on, and when to look again. The choice: limit_turns.js.
 // Nothing is forgotten: the jobs stay pending, the process that ends a job looks at its lane again, and a process with
 // due jobs left looks again after a second, with no notification.
-import { chooseTurn, inTurn, sharedKeysOf } from './limit_turns.js';
+import { chooseTurn, inTurn, lanesBefore, sharedKeysOf, waitsOf } from './limit_turns.js';
 
 /** A process with due jobs that wait for a full key looks again after this */
 const LOOK_AGAIN_MS = 1000;
@@ -27,10 +27,11 @@ const MAX_SHARED_KEYS = 16;
 /**
  * @param {object} params
  * @param {import('./store/store.js').Store} params.store
+ * @param {(lanes: string[]) => void} params.tellLanes Wakes the lanes, here and in the other processes.
  * @param {(keys: string[]) => Promise<void>} params.unblockBlocked After a crowd was blocked on the keys.
  * @returns {{ take: typeof take, lanesOf: (keys: readonly string[]) => string[], forget: (lane: string) => void }}
  */
-export function createTurns({ store, unblockBlocked }) {
+export function createTurns({ store, tellLanes, unblockBlocked }) {
     /** @type {Map<string, LaneTurns>} */
     const lanes = new Map();
 
@@ -58,6 +59,8 @@ export function createTurns({ store, unblockBlocked }) {
         let after = null;
         /** @type {import('./limit_turns.js').TurnChoice | undefined} */
         let choice;
+        /** @type {{ key: string, lane: string }[]} */
+        let before = [];
         const { view, jobs } = await store.takeTurn({
             lane,
             keys,
@@ -69,12 +72,16 @@ export function createTurns({ store, unblockBlocked }) {
                 return after;
             },
             choose: (read, wanted) => {
-                choice = chooseTurn(read, { after, want: wanted, shared: s.shared, withShared });
+                before = lanesBefore(read.lanes, lane);
+                choice = chooseTurn(read, { after, want: wanted, shared: s.shared, withShared, kept: before });
 
-                return choice;
+                return { choice, waits: waitsOf(read.lanes, lane, keys, choice) };
             },
             ...owner,
         });
+        // A slot is free for them, or soon: their processes may not know
+        tellLanes([...new Set(before.map(each => each.lane))]);
+
         const chose = /** @type {import('./limit_turns.js').TurnChoice} */ (/** @type {unknown} */ (choice));
 
         for (const key of sharedKeysOf(view.jobs)) {

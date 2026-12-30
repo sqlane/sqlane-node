@@ -93,6 +93,13 @@ export async function readTurn(executor, p, { lane, after, most, want, keys }) {
                      FROM due
                )::text AS jobs,
                (SELECT json_object_agg(limit_key, slots) FROM held)::text AS held,
+               (
+                   SELECT json_agg(json_build_object(
+                              'key', l.limit_key, 'lane', l.lane, 'since', EXTRACT(EPOCH FROM l.waits_since),
+                              'seenMs', EXTRACT(EPOCH FROM clock_timestamp() - l.seen_at) * 1000
+                          ))
+                     FROM ${p}limit_lanes l WHERE l.limit_key = ANY(${arrayParam(5, 'text')})
+               )::text AS lanes,
                -- A stable time: the index finds the first future job without a walk over the due ones
                (
                    SELECT (EXTRACT(EPOCH FROM j.run_at - clock_timestamp()) * 1000)::bigint FROM ${p}jobs j
@@ -116,8 +123,32 @@ export async function readTurn(executor, p, { lane, after, most, want, keys }) {
         held: new Map(Object.entries(held).map(([key, slots]) => [key, new Set(slots)])),
         cut: groups.filter(group => group !== null).length >= most,
         groups,
+        lanes: JSON.parse(String(row?.lanes ?? '[]')),
         nextDelayMs: (row?.next_delay_ms ?? null) === null ? null : Math.max(0, Number(row?.next_delay_ms)),
     };
+}
+
+/**
+ * Writes how the lane waits for the keys, with their rows held.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {string} lane
+ * @param {readonly import('../limit_turns.js').LaneWait[]} waits
+ * @returns {Promise<void>}
+ */
+export async function writeWaits(executor, p, lane, waits) {
+    await executor.run(`
+        INSERT INTO ${p}limit_lanes AS l (limit_key, lane, waits_since, seen_at)
+        SELECT w.key, $1, CASE WHEN w.wait <> 'none' THEN clock_timestamp() END, clock_timestamp()
+          FROM unnest(${arrayParam(2, 'text')}, ${arrayParam(3, 'text')}) AS w(key, wait)
+        ON CONFLICT (limit_key, lane) DO UPDATE
+           SET waits_since = CASE WHEN EXCLUDED.waits_since IS NULL THEN NULL
+                                  WHEN (SELECT w.wait FROM unnest(${arrayParam(2, 'text')}, ${arrayParam(3, 'text')})
+                                            AS w(key, wait) WHERE w.key = l.limit_key) = 'keep'
+                                  THEN COALESCE(l.waits_since, EXCLUDED.waits_since)
+                                  ELSE EXCLUDED.waits_since END,
+               seen_at = EXCLUDED.seen_at
+    `, [lane, waits.map(({ key }) => key), waits.map(({ wait }) => wait)]);
 }
 
 /**

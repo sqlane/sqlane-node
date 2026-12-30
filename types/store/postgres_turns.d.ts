@@ -27,6 +27,15 @@ export declare function readTurn(executor: Executor, p: string, { lane, after, m
     keys: readonly string[];
 }): Promise<TurnView>;
 /**
+ * Writes how the lane waits for the keys, with their rows held.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {string} lane
+ * @param {readonly import('../limit_turns.js').LaneWait[]} waits
+ * @returns {Promise<void>}
+ */
+export declare function writeWaits(executor: Executor, p: string, lane: string, waits: readonly import('../limit_turns.js').LaneWait[]): Promise<void>;
+/**
  * Starts the chosen jobs that are still pending and get all their slots, moves the last group of the keys, and reads
  * the payloads: one statement. The order of the locks: the jobs (a locked one is skipped), then the slots by key.
  * @param {Executor} executor

@@ -448,6 +448,16 @@ const POSTGRES = {
         ],
         indexes: [['limit_turns_pkey', 'unique (limit_key)']],
     },
+    limit_lanes: {
+        migration: LIMIT_TURNS,
+        columns: [
+            ['limit_key', `${VARCHAR}(255)${C}`, true],
+            ['lane', `${VARCHAR}(128)${C}`, true],
+            ['waits_since', 'timestamp(6) with time zone', false],
+            ['seen_at', TIME, true],
+        ],
+        indexes: [['limit_lanes_pkey', 'unique (limit_key, lane)']],
+    },
 };
 
 /** @type {Record<import('../types.js').Dialect, Record<string, ExpectedTable>>} By table name without the prefix */

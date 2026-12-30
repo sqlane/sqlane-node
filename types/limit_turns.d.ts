@@ -24,6 +24,20 @@ export type TurnView = {
      * Until the next future job of the lane.
      */
     nextDelayMs: number | null;
+    /**
+     * The lanes that take turns on the held keys.
+     */
+    lanes: LaneRow[];
+};
+export type LaneRow = {
+    key: string;
+    lane: string;
+    since: number | null;
+    seenMs: number;
+};
+export type LaneWait = {
+    key: string;
+    wait: 'none' | 'keep' | 'back';
 };
 export type TurnChoice = {
     chosen: TurnJob[];
@@ -46,6 +60,10 @@ export type TurnChoice = {
         group: string;
         key: string;
     }[];
+    /**
+     * The shared keys that stopped a group.
+     */
+    waitsFor: Set<string>;
     /**
      * A full shared key for which a group waits.
      */
@@ -79,17 +97,41 @@ export declare function inTurn(groups: readonly (string | null)[], after: string
  */
 export declare function sharedKeysOf(jobs: readonly TurnJob[]): string[];
 /**
+ * The lanes that wait for a key take turns too: a turn leaves a free slot for each lane that waits longer. The order is
+ * total and decided with the row of the key held, so the lane that waits longest is never held back.
+ * @param {readonly LaneRow[]} rows
+ * @param {string} lane
+ * @returns {{ key: string, lane: string }[]} The lanes before this one.
+ */
+export declare function lanesBefore(rows: readonly LaneRow[], lane: string): {
+    key: string;
+    lane: string;
+}[];
+/**
+ * What a turn writes about its lane: that it uses the key, once; and, when other lanes use the key too, how it waits.
+ * @param {readonly LaneRow[]} rows
+ * @param {string} lane
+ * @param {readonly string[]} keys The held keys.
+ * @param {TurnChoice} choice
+ * @returns {LaneWait[]}
+ */
+export declare function waitsOf(rows: readonly LaneRow[], lane: string, keys: readonly string[], { waitsFor, lastGroups }: TurnChoice): LaneWait[];
+/**
  * @param {TurnView} view
  * @param {object} params
  * @param {string | null} params.after The group after which the turn starts.
  * @param {number} params.want The most jobs to start.
  * @param {ReadonlySet<string>} params.shared
+ * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
  * @param {boolean} params.withShared False: a look without the rows of the shared keys. Their jobs are left alone.
  * @returns {TurnChoice}
  */
-export declare function chooseTurn({ jobs, held }: TurnView, { after, want, shared, withShared }: {
+export declare function chooseTurn({ jobs, held }: TurnView, { after, want, shared, withShared, kept }: {
     after: string | null;
     want: number;
     shared: ReadonlySet<string>;
+    kept?: readonly {
+        key: string;
+    }[];
     withShared: boolean;
 }): TurnChoice;

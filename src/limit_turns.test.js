@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { chooseTurn, inTurn, sharedKeysOf } from './limit_turns.js';
+import { chooseTurn, inTurn, lanesBefore, sharedKeysOf, waitsOf } from './limit_turns.js';
 
 const SHARED = { key: 'shared', max: 3 };
 const own = (/** @type {string} */ group, max = 1) => ({ key: `customer:${group}`, max });
@@ -7,8 +7,10 @@ const job = (/** @type {string} */ id, /** @type {string | null} */ group, limit
     { id, group, limits });
 const view = (/** @type {any[]} */ jobs, held = {}) => ({
     jobs, held: new Map(Object.entries(held).map(([key, slots]) => [key, new Set(slots)])), groups: [], cut: false,
-    nextDelayMs: null,
+    nextDelayMs: null, lanes: [],
 });
+const row = (/** @type {string} */ lane, /** @type {number | null} */ since, seenMs = 0) => (
+    { key: 'shared', lane, since, seenMs });
 const params = { after: null, want: 10, shared: new Set(['shared']), withShared: true };
 const ids = (/** @type {{ chosen: { id: string }[] }} */ choice) => choice.chosen.map(({ id }) => id);
 
@@ -43,5 +45,21 @@ describe('the choice of a turn', () => {
         expect(inTurn(['b', null, 'a'], null)).toStrictEqual(['a', 'b', null]);
         expect(sharedKeysOf([job('a1', 'a', [own('a'), SHARED]), job('b1', 'b', [own('b'), SHARED])]))
             .toStrictEqual(['shared']);
+    });
+
+    test('a turn leaves a slot for each lane that waits longer, and goes behind it once it took one', () => {
+        const rows = [row('a', 5), row('b', 3), row('c', 9), row('gone', 1, 5000)];
+
+        expect(lanesBefore(rows, 'a')).toStrictEqual([{ key: 'shared', lane: 'b' }]);
+        expect(lanesBefore(rows, 'b')).toStrictEqual([]);
+
+        const jobs = [job('a1', 'a'), job('b1', 'b'), job('c1', 'c')];
+        const choice = chooseTurn(view(jobs), { ...params, kept: lanesBefore(rows, 'a') });
+
+        expect(ids(choice)).toStrictEqual(['a1', 'b1']);
+        expect(waitsOf(rows, 'a', ['shared'], choice)).toStrictEqual([{ key: 'shared', wait: 'back' }]);
+        // Alone on the key: its row is written once, and never again
+        expect(waitsOf([], 'a', ['shared'], choice)).toStrictEqual([{ key: 'shared', wait: 'none' }]);
+        expect(waitsOf([row('a', null)], 'a', ['shared'], choice)).toStrictEqual([]);
     });
 });

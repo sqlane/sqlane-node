@@ -225,7 +225,10 @@ export type TakeTurnParams = {
      * The group to start after.
      */
     afterOf: (lastGroups: Map<string, string | null>) => string | null;
-    choose: (view: import('../limit_turns.js').TurnView, want: number) => import('../limit_turns.js').TurnChoice;
+    choose: (view: import('../limit_turns.js').TurnView, want: number) => {
+        choice: import('../limit_turns.js').TurnChoice;
+        waits: import('../limit_turns.js').LaneWait[];
+    };
     lockToken: string;
     lockedBy: string;
     leaseMs: number;

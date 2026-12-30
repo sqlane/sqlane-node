@@ -42,11 +42,13 @@ export type LaneTurns = {
 /**
  * @param {object} params
  * @param {import('./store/store.js').Store} params.store
+ * @param {(lanes: string[]) => void} params.tellLanes Wakes the lanes, here and in the other processes.
  * @param {(keys: string[]) => Promise<void>} params.unblockBlocked After a crowd was blocked on the keys.
  * @returns {{ take: typeof take, lanesOf: (keys: readonly string[]) => string[], forget: (lane: string) => void }}
  */
-export declare function createTurns({ store, unblockBlocked }: {
+export declare function createTurns({ store, tellLanes, unblockBlocked }: {
     store: import('./store/store.js').Store;
+    tellLanes: (lanes: string[]) => void;
     unblockBlocked: (keys: string[]) => Promise<void>;
 }): {
     take: (lane: string, free: () => number, owner: {

@@ -33,7 +33,7 @@ import { baseVersion, compareVersions, installedVersion, parseVersion } from './
 const ALL_TABLES = [
     'jobs', 'payloads', 'schedules', 'schedule_unfinished_jobs', 'schedule_coverage', 'schedule_labels',
     'schedule_job_ends',
-    'concurrency_slots', 'rate_limits', 'paused_lanes', 'replies', 'progress', 'limit_turns', 'mutexes', 'job_keys', 'migrations',
+    'concurrency_slots', 'rate_limits', 'paused_lanes', 'replies', 'progress', 'limit_turns', 'limit_lanes', 'mutexes', 'job_keys', 'migrations',
 ];
 
 /**

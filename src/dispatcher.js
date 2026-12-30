@@ -107,6 +107,7 @@ function groupsLeft(rows, claimed) {
  *     with the handler of the claim: an unmount during the claim does not change it.
  * @param {(keys: readonly string[]) => Promise<void>} params.unblockKeys The unblock of the concurrency keys: never
  *     rejects.
+ * @param {(lane: string) => void} params.publishHint
  * @param {() => void} params.noteBlocked A crowd of jobs is blocked now.
  * @param {(keys: readonly string[]) => void} params.unblockPassed The unblock of the keys with room of the jobs that a
  *     claim blocked on another key.
@@ -131,6 +132,7 @@ export function createDispatcher({
     unblockKeys,
     unblockPassed,
     noteBlocked,
+    publishHint,
     armRateWake,
     wakeAfterRates,
     runningGroupsOf,
@@ -181,6 +183,17 @@ export function createDispatcher({
     let claimsInFlight = 0;
     const turns = createTurns({
         store,
+        tellLanes: (lanes) => {
+            const here = lanes.filter(lane => runnableEntry(lane));
+
+            if (here.length) {
+                wake(here);
+            }
+
+            for (const lane of lanes.filter(each => !here.includes(each))) {
+                publishHint(lane);
+            }
+        },
         unblockBlocked: async (keys) => {
             noteBlocked();
             await unblockKeys(keys);

@@ -14,6 +14,14 @@ const NULL_GROUP_ORDER = '\u007F';
  * @property {(string | null)[]} groups The groups that it read.
  * @property {boolean} cut There may be more groups.
  * @property {number | null} nextDelayMs Until the next future job of the lane.
+ * @property {LaneRow[]} lanes The lanes that take turns on the held keys.
+ */
+
+/**
+ * @typedef {{ key: string, lane: string, since: number | null, seenMs: number }} LaneRow `since`: the lane waits
+ *     for the key since then. `seenMs`: ago, its last sign of life.
+ * @typedef {{ key: string, wait: 'none' | 'keep' | 'back' }} LaneWait `keep`: it waits on, in its place. `back`: it
+ *     took a slot and waits for more, behind the other lanes.
  */
 
 /**
@@ -22,6 +30,7 @@ const NULL_GROUP_ORDER = '\u007F';
  * @property {{ key: string, slot: number, id: string }[]} holds Their slots, in the order of (key, slot).
  * @property {Map<string, string | null>} lastGroups Of each shared key of the chosen jobs: the last group.
  * @property {{ group: string, key: string }[]} full The groups that wait for a full key of their own.
+ * @property {Set<string>} waitsFor The shared keys that stopped a group.
  * @property {string | null} fullShared A full shared key for which a group waits.
  * @property {boolean} sharedRoom A shared key of a read job has room after the choice.
  * @property {boolean} sharedFits Without the rows: a job with shared keys could start.
@@ -70,16 +79,72 @@ export function sharedKeysOf(jobs) {
     return [...shared];
 }
 
+/** A waiting lane without a sign of life for so long keeps no slot free: its processes stopped, or paused it */
+const LANE_GONE_MS = 3000;
+/** A waiting lane renews its sign of life after this */
+const LANE_SEEN_MS = 900;
+
+/**
+ * The lanes that wait for a key take turns too: a turn leaves a free slot for each lane that waits longer. The order is
+ * total and decided with the row of the key held, so the lane that waits longest is never held back.
+ * @param {readonly LaneRow[]} rows
+ * @param {string} lane
+ * @returns {{ key: string, lane: string }[]} The lanes before this one.
+ */
+export function lanesBefore(rows, lane) {
+    const own = new Map(rows.filter(row => row.lane === lane).map(row => [row.key, row.since]));
+
+    return rows.filter(row => row.lane !== lane && row.since !== null && row.seenMs < LANE_GONE_MS
+        && row.since < (own.get(row.key) ?? Infinity)).map(({ key, lane: other }) => ({ key, lane: other }));
+}
+
+/**
+ * What a turn writes about its lane: that it uses the key, once; and, when other lanes use the key too, how it waits.
+ * @param {readonly LaneRow[]} rows
+ * @param {string} lane
+ * @param {readonly string[]} keys The held keys.
+ * @param {TurnChoice} choice
+ * @returns {LaneWait[]}
+ */
+export function waitsOf(rows, lane, keys, { waitsFor, lastGroups }) {
+    /** @type {LaneWait[]} */
+    const waits = [];
+
+    for (const key of keys) {
+        const own = rows.find(row => row.key === key && row.lane === lane);
+        const alone = !rows.some(row => row.key === key && row.lane !== lane);
+        /** @type {LaneWait['wait']} */
+        let wait = 'none';
+
+        if (!alone && waitsFor.has(key)) {
+            wait = lastGroups.has(key) ? 'back' : 'keep';
+        }
+
+        const isNew = !own && (waitsFor.has(key) || lastGroups.has(key));
+
+        const changed = own && (wait === 'none'
+            ? own.since !== null
+            : wait === 'back' || own.since === null || own.seenMs > LANE_SEEN_MS);
+
+        if (isNew || changed) {
+            waits.push({ key, wait });
+        }
+    }
+
+    return waits;
+}
+
 /**
  * @param {TurnView} view
  * @param {object} params
  * @param {string | null} params.after The group after which the turn starts.
  * @param {number} params.want The most jobs to start.
  * @param {ReadonlySet<string>} params.shared
+ * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
  * @param {boolean} params.withShared False: a look without the rows of the shared keys. Their jobs are left alone.
  * @returns {TurnChoice}
  */
-export function chooseTurn({ jobs, held }, { after, want, shared, withShared }) {
+export function chooseTurn({ jobs, held }, { after, want, shared, withShared, kept = [] }) {
     /** @type {Map<string | null, TurnJob[]>} */
     const byGroup = new Map();
 
@@ -91,11 +156,12 @@ export function chooseTurn({ jobs, held }, { after, want, shared, withShared }) 
     const taken = new Map([...held].map(([key, slots]) => [key, new Set(slots)]));
     /** @type {TurnChoice} */
     const choice = {
-        chosen: [], holds: [], lastGroups: new Map(), full: [], fullShared: null, sharedRoom: false, sharedFits: false,
+        chosen: [], holds: [], lastGroups: new Map(), full: [],
+        waitsFor: new Set(), fullShared: null, sharedRoom: false, sharedFits: false,
         others: jobs.some(job => !job.limits.some(({ key }) => shared.has(key))), ranOut: false,
     };
     const isFull = (/** @type {import('./concurrency_keys.js').GlobalLimit} */ { key, max }) => (
-        (taken.get(key)?.size ?? 0) >= max);
+        (taken.get(key)?.size ?? 0) + kept.filter(each => each.key === key).length >= max);
     const limitsRead = jobs.flatMap(job => job.limits);
 
     while (groups.length && choice.chosen.length < want) {
@@ -114,8 +180,10 @@ export function chooseTurn({ jobs, held }, { after, want, shared, withShared }) 
             } else if (job.limits.some(isFull)) {
                 const own = job.limits.find(limit => !shared.has(limit.key) && isFull(limit));
 
-                choice.fullShared = job.limits.find(limit => shared.has(limit.key) && isFull(limit))?.key
-                    ?? choice.fullShared;
+                for (const { key } of job.limits.filter(limit => shared.has(limit.key) && isFull(limit))) {
+                    choice.waitsFor.add(key);
+                    choice.fullShared = key;
+                }
 
                 if (own && group !== null && (held.get(own.key)?.size ?? 0) >= own.max) {
                     choice.full.push({ group, key: own.key });

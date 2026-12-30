@@ -247,8 +247,8 @@ function sizeBandedPlans(p, checkMs) {
  * @property {number} most The groups to read.
  * @property {() => number} want The jobs that may start: asked once the rows are held.
  * @property {(lastGroups: Map<string, string | null>) => string | null} afterOf The group to start after.
- * @property {(view: import('../limit_turns.js').TurnView, want: number) => import('../limit_turns.js').TurnChoice
- *     } choose
+ * @property {(view: import('../limit_turns.js').TurnView, want: number) => { choice:
+ *     import('../limit_turns.js').TurnChoice, waits: import('../limit_turns.js').LaneWait[] }} choose
  * @property {string} lockToken
  * @property {string} lockedBy
  * @property {number} leaseMs
@@ -732,9 +732,13 @@ export function createStore(adapter, tablePrefix, logger, {
                 const after = afterOf(lastGroups);
                 const wanted = want();
                 const view = await postgresTurns.readTurn(executor, p, { lane, after, most, want: wanted, keys });
-                const choice = choose(view, wanted);
+                const { choice, waits } = choose(view, wanted);
 
-                return { view, jobs: choice.chosen.length
+                if (waits.length) {
+                    await postgresTurns.writeWaits(executor, p, lane, waits);
+                }
+
+                return { view, wrote: waits.length > 0, jobs: choice.chosen.length
                     ? await postgresTurns.startTurn(executor, p, { choice, ...owner })
                     : [] };
             };
@@ -750,7 +754,7 @@ export function createStore(adapter, tablePrefix, logger, {
                 return await inJobsQueue(async (executor) => {
                     const result = await turn(executor, await postgresTurns.lockTurns(executor, p, keys));
 
-                    if (!result.jobs.length) {
+                    if (!result.jobs.length && !result.wrote) {
                         // Rolled back: a commit would wait for the disk with the rows held
                         nothing = result;
                         throw new Error('sqlane: no job in this turn');

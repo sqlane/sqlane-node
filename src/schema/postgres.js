@@ -447,8 +447,16 @@ export function postgresMigrations(p) {
                     limit_key varchar(255) COLLATE "C" NOT NULL PRIMARY KEY,
                     last_group varchar(255) COLLATE "C"
                 )`,
+                // The lanes that take turns on the key. waits_since: the lane has due jobs that wait for it
+                `CREATE TABLE IF NOT EXISTS ${p}limit_lanes (
+                    limit_key varchar(255) COLLATE "C" NOT NULL,
+                    lane varchar(128) COLLATE "C" NOT NULL,
+                    waits_since timestamptz(6),
+                    seen_at timestamptz(3) NOT NULL,
+                    PRIMARY KEY (limit_key, lane)
+                )`,
             ],
-            down: [`DROP TABLE IF EXISTS ${p}limit_turns`],
+            down: [`DROP TABLE IF EXISTS ${p}limit_lanes`, `DROP TABLE IF EXISTS ${p}limit_turns`],
         },
     ];
 }
