@@ -6,6 +6,9 @@ import { databaseUrl } from './db.js';
 
 // sqlane's own small pool, apart from your app's
 export const queuePool = new Pool({ connectionString: databaseUrl, max: 3 });
+// Without a listener, pg ends the process when a connection is lost
+queuePool.on('error', console.error);
+queuePool.on('connect', client => client.on('error', console.error));
 const queueDb = drizzle({ client: queuePool });
 
 export const sqlane = createSqlane({

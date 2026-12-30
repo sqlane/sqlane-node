@@ -5,11 +5,19 @@ import { Pool } from 'pg';
 import { createSqlane } from '@sqlane/core';
 import { drizzleAdapter } from '@sqlane/core/adapter-drizzle';
 
-/** The app's database: business transactions, handlers. */
-export const db = drizzle({ client: new Pool({ connectionString: 'postgres://app@localhost/app', max: 20 }) });
-
+/** The app's pool: business transactions, handlers. */
+const appPool = new Pool({ connectionString: 'postgres://app@localhost/app', max: 20 });
 /** The queue's own small pool: claims, leases, results, and the LISTEN connection of notify. */
-const queueDb = drizzle({ client: new Pool({ connectionString: 'postgres://app@localhost/app', max: 3 }) });
+const queuePool = new Pool({ connectionString: 'postgres://app@localhost/app', max: 3 });
+
+// Without a listener, pg ends the process when a connection is lost
+for (const pool of [appPool, queuePool]) {
+    pool.on('error', console.error);
+    pool.on('connect', client => client.on('error', console.error));
+}
+
+export const db = drizzle({ client: appPool });
+const queueDb = drizzle({ client: queuePool });
 
 export const sqlane = createSqlane({
     // NOTIFY wakes the workers of every process at the commit

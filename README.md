@@ -38,8 +38,17 @@ import { drizzleAdapter } from '@sqlane/core/adapter-drizzle';
 import { orders } from './schema.js';
 
 const url = process.env.DATABASE_URL;
-const db = drizzle({ client: new Pool({ connectionString: url }) }); // yours
-const queueDb = drizzle({ client: new Pool({ connectionString: url, max: 3 }) }); // sqlane's own
+const appPool = new Pool({ connectionString: url }); // yours
+const queuePool = new Pool({ connectionString: url, max: 3 }); // sqlane's own
+
+// Without a listener, pg ends the process when a connection is lost
+for (const pool of [appPool, queuePool]) {
+    pool.on('error', console.error);
+    pool.on('connect', client => client.on('error', console.error));
+}
+
+const db = drizzle({ client: appPool });
+const queueDb = drizzle({ client: queuePool });
 
 const sendReceipt = defineLane<{ orderId: number }>({ name: 'send_receipt' });
 const sqlane = createSqlane({ adapter: drizzleAdapter(queueDb, { dialect: 'postgres' }) });
