@@ -5,6 +5,7 @@
 // The rows of the keys (`<p>limit_turns`, `<p>rate_limits`) are held from the read of the slots until the commit.
 import { incrementsOf } from '../gcra.js';
 import { isRateKey } from '../rate_keys.js';
+import { KEEP_MS } from '../limit_turns.js';
 import { LINE_GROUP } from '../schema/postgres.js';
 import { notPaused } from './pauses.js';
 import {
@@ -56,7 +57,7 @@ const inPlace = (status, lane, key) => (status === 'pending'
  * @param {string} p
  * @param {readonly string[]} keys Sorted.
  * @param {readonly string[]} create Of them: those whose missing row is created. The others are held if they exist.
- * @returns {Promise<Map<string, string | null>>} The last group of each held key.
+ * @returns {Promise<Map<string, import('../limit_turns.js').KeyRow>>} The row of each held key.
  */
 export async function lockTurns(executor, p, keys, create) {
     const lock = () => executor.query(`
@@ -64,7 +65,8 @@ export async function lockTurns(executor, p, keys, create) {
             SELECT set_config('lock_timeout', '${ROW_WAIT_MS}', true),
                    set_config('idle_in_transaction_session_timeout', '${ROW_HOLD_MS}', true)
         )
-        SELECT r.limit_key, r.last_group FROM s CROSS JOIN ${p}limit_turns r
+        SELECT r.limit_key, r.last_group, (EXTRACT(EPOCH FROM r.kept_until - clock_timestamp()) * 1000)::bigint AS kept_ms
+          FROM s CROSS JOIN ${p}limit_turns r
          WHERE r.limit_key = ANY(${arrayParam(1, 'text')}) ORDER BY r.limit_key FOR UPDATE OF r
     `, [keys]);
     let rows = await lock();
@@ -89,7 +91,10 @@ export async function lockTurns(executor, p, keys, create) {
 
     return new Map(rows.map(row => [
         String(row.limit_key),
-        (row.last_group ?? null) === null ? null : String(row.last_group),
+        {
+            lastGroup: (row.last_group ?? null) === null ? null : String(row.last_group),
+            keptMs: (row.kept_ms ?? null) === null ? null : Number(row.kept_ms),
+        },
     ]));
 }
 
@@ -396,6 +401,20 @@ export async function writeWaits(executor, p, waits) {
         waits.map(({ key }) => key), waits.map(({ lane }) => lane), waits.map(({ wait }) => wait),
         waits.filter(({ wait }) => wait === 'keep').map(({ key, lane }) => `${key}\n${lane}`),
     ]);
+}
+
+/**
+ * A slot of each key stays free for a job that needs two of them, for a moment. With their rows held.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly string[]} keys
+ * @returns {Promise<void>}
+ */
+export async function keepSlots(executor, p, keys) {
+    await executor.run(`
+        UPDATE ${p}limit_turns SET kept_until = clock_timestamp() + ${KEEP_MS} * interval '1 millisecond'
+         WHERE limit_key = ANY(${arrayParam(1, 'text')})
+    `, [keys]);
 }
 
 /**

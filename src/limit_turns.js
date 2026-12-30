@@ -17,6 +17,8 @@ import { isRateKey } from './rate_keys.js';
  * @typedef {PlaceRequest & { exists: boolean, room: number, cut: boolean, depth: number,
  *     jobs: TurnJob[] }} Place `exists`: it has jobs. `cut`: it has more groups than the read ones. `depth`: the most
  *     jobs read of a group.
+ * @typedef {{ lastGroup: string | null, keptMs: number | null }} KeyRow The held row of a key. `keptMs`: a slot stays
+ *     free for a job with two homes, for so long still. Negative: since when no more.
  * @typedef {{ key: string, lane: string, since: number | null, seenMs: number }} LaneRow `since`: the lane waits
  *     for the key since then. `seenMs`: ago, its last sign of life.
  * @typedef {{ key: string, lane: string, wait: 'none' | 'keep' | 'back' }} LaneWait `keep`: it waits on, in its place.
@@ -52,9 +54,15 @@ import { isRateKey } from './rate_keys.js';
  * @property {Set<string>} idle The keys whose places have room, and gave neither a start nor a move.
  * @property {Map<string, Set<string>>} waiting Of the held keys: the lanes with jobs that wait for it still.
  * @property {number | null} rateWaitMs Until the first group in turn has its quota.
+ * @property {Set<string>} keeps The keys that keep a slot from now on, for a job with two homes.
+ * @property {number | null} keptForMs Until a kept slot is free for all.
  * @property {boolean} more A place with room has jobs that were not read.
  */
 
+/** A slot of a key stays free for so long for a job that needs a slot of another home too */
+export const KEEP_MS = 100;
+/** And not again before this: a key whose other key never frees loses little */
+const KEEP_PAUSE_MS = 1000;
 /** A waiting lane without a sign of life for so long keeps no slot free: its processes stopped, or paused it */
 export const LANE_GONE_MS = 1000;
 /** A waiting lane renews its sign of life after this */
@@ -168,10 +176,11 @@ function isStale(row, wait) {
  * @param {(lane: string) => number} params.freeOf The jobs of the lane that may start.
  * @param {ReadonlySet<string>} params.rows The keys whose rows are held.
  * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
+ * @param {ReadonlyMap<string, number | null>} [params.keptMs] Of the held keys (`KeyRow`).
  * @param {number} [params.first] The place where the round starts.
  * @returns {TurnChoice}
  */
-export function chooseTurn(view, { want, freeOf, rows, kept = [], first = 0 }) {
+export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new Map(), first = 0 }) {
     const { held, debts, lines } = view;
     const taken = new Map([...held].map(([key, slots]) => [key, new Set(slots)]));
     const used = new Map(debts);
@@ -184,6 +193,7 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], first = 0 }) {
         chosen: [], holds: [], homes: new Map(), lastGroups: new Map(), lastReady: null,
         moves: [], rows: new Set(), reads: new Set(), idle: new Set(),
         waiting: new Map(), rateWaitMs: null, more: false,
+        keeps: new Set(), keptForMs: null,
     };
     /** @type {Set<string>} */
     const startedIds = new Set();
@@ -304,8 +314,14 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], first = 0 }) {
             return '';
         }
 
-        const full = job.limits.find(({ key, max }) => (
-            (taken.get(key)?.size ?? 0) + kept.filter(each => each.key === key).length >= max));
+        const twoHomes = job.limits.filter(({ key }) => isHome(key)).length > 1;
+        const full = job.limits.find(({ key, max }) => (taken.get(key)?.size ?? 0)
+            + kept.filter(each => each.key === key).length + Number(!twoHomes && isKept(key)) >= max);
+
+        if (twoHomes && full && full.key !== place && isHome(full.key)) {
+            keepSlot(place);
+        }
+
         const behind = keys.find(key => waits.has(key) || (place === '' ? lines.has(key) : job.behind.includes(key)));
 
         if (full || behind !== undefined) {
@@ -328,6 +344,31 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], first = 0 }) {
         }
 
         return rateWaitOf(job);
+    }
+
+    /**
+     * @param {string} key
+     * @returns {boolean} One of its slots is only for a job with two homes.
+     */
+    function isKept(key) {
+        return choice.keeps.has(key) || (keptMs.get(key) ?? 0) > 0;
+    }
+
+    /**
+     * It is the turn of a job with two homes, and the other one is full: without a kept slot, it would start only when
+     * both have room by chance. In the row of the key: all processes keep it, and none has to remember it.
+     * @param {string} key
+     */
+    function keepSlot(key) {
+        const ms = keptMs.get(key) ?? null;
+
+        if (rows.has(key) && isHome(key) && (ms === null || ms < -KEEP_PAUSE_MS)) {
+            choice.keeps.add(key);
+        }
+
+        if (isKept(key)) {
+            choice.keptForMs = Math.min(choice.keptForMs ?? Infinity, choice.keeps.has(key) ? KEEP_MS : Number(ms));
+        }
     }
 
     /**

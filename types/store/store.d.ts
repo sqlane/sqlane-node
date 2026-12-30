@@ -232,7 +232,7 @@ export type TakeTurnParams = {
      * places
      * to read, by the last groups of the held keys.
      */
-    placesOf: (lastGroups: Map<string, string | null>) => import('../limit_turns.js').PlaceRequest[];
+    placesOf: (rows: Map<string, import('../limit_turns.js').KeyRow>) => import('../limit_turns.js').PlaceRequest[];
     choose: (view: import('../limit_turns.js').TurnView) => {
         choice: import('../limit_turns.js').TurnChoice;
         waits: import('../limit_turns.js').LaneWait[];

@@ -258,7 +258,8 @@ class NothingToWriteError extends Error {
  * @property {string[]} create Of them: those whose missing row is created.
  * @property {number} want The jobs that may start.
  * @property {boolean} wide The last turn only moved jobs: read many groups.
- * @property {(lastGroups: Map<string, string | null>) => import('../limit_turns.js').PlaceRequest[]} placesOf The
+ * @property {(rows: Map<string, import('../limit_turns.js').KeyRow>) =>
+ *     import('../limit_turns.js').PlaceRequest[]} placesOf The
  *     places
  *     to read, by the last groups of the held keys.
  * @property {(view: import('../limit_turns.js').TurnView) => { choice: import('../limit_turns.js').TurnChoice,
@@ -742,8 +743,8 @@ export function createStore(adapter, tablePrefix, logger, {
                 : claimDueInQueue(unique);
         },
         takeTurn: async ({ lanes, keys, create, want, wide, placesOf, choose, ...owner }) => {
-            const turn = async (/** @type {import('../types.js').Executor} */ executor, lastGroups = new Map()) => {
-                const places = placesOf(lastGroups);
+            const turn = async (/** @type {import('../types.js').Executor} */ executor, rows = new Map()) => {
+                const places = placesOf(rows);
                 const view = await postgresTurns.readTurn(executor, p, { lanes, places, held: keys, want, wide });
                 const { choice, waits } = choose(view);
 
@@ -751,7 +752,13 @@ export function createStore(adapter, tablePrefix, logger, {
                     await postgresTurns.writeWaits(executor, p, waits);
                 }
 
-                return { view, choice, wrote: waits.length + choice.chosen.length > 0, jobs: choice.chosen.length
+                if (choice.keeps.size) {
+                    await postgresTurns.keepSlots(executor, p, [...choice.keeps]);
+                }
+
+                const wrote = waits.length + choice.chosen.length + choice.keeps.size > 0;
+
+                return { view, choice, wrote, jobs: choice.chosen.length
                     ? await postgresTurns.startTurn(executor, p, { choice, ...owner })
                     : [] };
             };

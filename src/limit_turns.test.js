@@ -89,6 +89,20 @@ describe('the choice of a turn', () => {
             .toStrictEqual(['a1', 'b1']);
     });
 
+    test('a job with two homes: one keeps a slot for it while the other is full, for a moment, and not again soon', () => {
+        const OTHER = { key: 'other', max: 1 };
+        const both = { ...params, rows: new Set(['shared', 'other']) };
+        const choose = (/** @type {number | null} */ ms, held = {}) => chooseTurn(
+            view([place('shared', [job('a1', 'a', [OTHER, SHARED]), job('b1', 'b')])], { shared: [0, 1], ...held }),
+            { ...both, keptMs: new Map([['shared', ms]]) });
+
+        expect(ids(choose(null, { other: [0] }))).toStrictEqual([]);
+        expect([...choose(null, { other: [0] }).keeps]).toStrictEqual(['shared']);
+        expect(ids(choose(40, { other: [0] }))).toStrictEqual([]);
+        expect(ids(choose(-500, { other: [0] }))).toStrictEqual(['b1']);
+        expect(ids(choose(40))).toStrictEqual(['a1']);
+    });
+
     test('a job of an old worker goes home from the ready ones', () => {
         const choice = chooseTurn(view([place('', [job('a1', 'a'), job('b1', 'b', [])])]), params);
 

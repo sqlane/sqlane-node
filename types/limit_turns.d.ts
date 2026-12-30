@@ -20,6 +20,10 @@ export type Place = PlaceRequest & {
     depth: number;
     jobs: TurnJob[];
 };
+export type KeyRow = {
+    lastGroup: string | null;
+    keptMs: number | null;
+};
 export type LaneRow = {
     key: string;
     lane: string;
@@ -131,6 +135,14 @@ export type TurnChoice = {
      */
     rateWaitMs: number | null;
     /**
+     * The keys that keep a slot from now on, for a job with two homes.
+     */
+    keeps: Set<string>;
+    /**
+     * Until a kept slot is free for all.
+     */
+    keptForMs: number | null;
+    /**
      * A place with room has jobs that were not read.
      */
     more: boolean;
@@ -147,6 +159,8 @@ export type TurnChoice = {
  * @typedef {PlaceRequest & { exists: boolean, room: number, cut: boolean, depth: number,
  *     jobs: TurnJob[] }} Place `exists`: it has jobs. `cut`: it has more groups than the read ones. `depth`: the most
  *     jobs read of a group.
+ * @typedef {{ lastGroup: string | null, keptMs: number | null }} KeyRow The held row of a key. `keptMs`: a slot stays
+ *     free for a job with two homes, for so long still. Negative: since when no more.
  * @typedef {{ key: string, lane: string, since: number | null, seenMs: number }} LaneRow `since`: the lane waits
  *     for the key since then. `seenMs`: ago, its last sign of life.
  * @typedef {{ key: string, lane: string, wait: 'none' | 'keep' | 'back' }} LaneWait `keep`: it waits on, in its place.
@@ -180,8 +194,12 @@ export type TurnChoice = {
  * @property {Set<string>} idle The keys whose places have room, and gave neither a start nor a move.
  * @property {Map<string, Set<string>>} waiting Of the held keys: the lanes with jobs that wait for it still.
  * @property {number | null} rateWaitMs Until the first group in turn has its quota.
+ * @property {Set<string>} keeps The keys that keep a slot from now on, for a job with two homes.
+ * @property {number | null} keptForMs Until a kept slot is free for all.
  * @property {boolean} more A place with room has jobs that were not read.
  */
+/** A slot of a key stays free for so long for a job that needs a slot of another home too */
+export declare const KEEP_MS = 100;
 /** A waiting lane without a sign of life for so long keeps no slot free: its processes stopped, or paused it */
 export declare const LANE_GONE_MS = 1000;
 /**
@@ -255,15 +273,17 @@ export type Queue = {
  * @param {(lane: string) => number} params.freeOf The jobs of the lane that may start.
  * @param {ReadonlySet<string>} params.rows The keys whose rows are held.
  * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
+ * @param {ReadonlyMap<string, number | null>} [params.keptMs] Of the held keys (`KeyRow`).
  * @param {number} [params.first] The place where the round starts.
  * @returns {TurnChoice}
  */
-export declare function chooseTurn(view: TurnView, { want, freeOf, rows, kept, first }: {
+export declare function chooseTurn(view: TurnView, { want, freeOf, rows, kept, keptMs, first }: {
     want: number;
     freeOf: (lane: string) => number;
     rows: ReadonlySet<string>;
     kept?: readonly {
         key: string;
     }[];
+    keptMs?: ReadonlyMap<string, number | null>;
     first?: number;
 }): TurnChoice;

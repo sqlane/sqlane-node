@@ -9,9 +9,9 @@ export type PlaceRequest = import('../limit_turns.js').PlaceRequest;
  * @param {string} p
  * @param {readonly string[]} keys Sorted.
  * @param {readonly string[]} create Of them: those whose missing row is created. The others are held if they exist.
- * @returns {Promise<Map<string, string | null>>} The last group of each held key.
+ * @returns {Promise<Map<string, import('../limit_turns.js').KeyRow>>} The row of each held key.
  */
-export declare function lockTurns(executor: Executor, p: string, keys: readonly string[], create: readonly string[]): Promise<Map<string, string | null>>;
+export declare function lockTurns(executor: Executor, p: string, keys: readonly string[], create: readonly string[]): Promise<Map<string, import('../limit_turns.js').KeyRow>>;
 /**
  * Reads the places with room: their next groups and the oldest jobs of each, with the held slots of all their keys. And
  * the homes with room that it was not asked for. No lock: the start of the jobs checks them again.
@@ -37,6 +37,14 @@ export declare function readTurn(executor: Executor, p: string, { lanes, places,
  * @returns {Promise<void>}
  */
 export declare function writeWaits(executor: Executor, p: string, waits: readonly import('../limit_turns.js').LaneWait[]): Promise<void>;
+/**
+ * A slot of each key stays free for a job that needs two of them, for a moment. With their rows held.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly string[]} keys
+ * @returns {Promise<void>}
+ */
+export declare function keepSlots(executor: Executor, p: string, keys: readonly string[]): Promise<void>;
 /**
  * Starts the chosen jobs that nobody took and that get all their slots, straight from their places, moves the last
  * group

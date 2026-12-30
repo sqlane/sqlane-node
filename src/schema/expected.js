@@ -445,6 +445,7 @@ const POSTGRES = {
         columns: [
             ['limit_key', `${VARCHAR}(255)${C}`, true],
             ['last_group', `${VARCHAR}(255)${C}`, false],
+            ['kept_until', 'timestamp(6) with time zone', false],
         ],
         indexes: [['limit_turns_pkey', 'unique (limit_key)']],
     },

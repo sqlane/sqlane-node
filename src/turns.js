@@ -82,6 +82,8 @@ export function createTurns({ store, tellLanes, random }) {
         const endedAt = new Map(ended);
         /** @type {Set<string>} */
         let rows = new Set();
+        /** @type {Map<string, number | null>} */
+        let keptMs = new Map();
         /** @type {{ key: string, lane: string }[]} */
         let before = [];
         /** @type {ReturnType<typeof chooseTurn> | undefined} */
@@ -97,13 +99,14 @@ export function createTurns({ store, tellLanes, random }) {
                 create: create.toSorted(),
                 want,
                 wide,
-                placesOf: (lastGroups) => {
-                    rows = new Set([...lastGroups.keys(), ...keys.filter(isRateKey)]);
+                placesOf: (keyRows) => {
+                    keptMs = new Map([...keyRows].map(([key, row]) => [key, row.keptMs]));
+                    rows = new Set([...keyRows.keys(), ...keys.filter(isRateKey)]);
 
                     return lanes.flatMap(lane => [
                         { status: /** @type {const} */ ('pending'), lane, key: '', after: lastReady },
                         ...keys.flatMap((key) => {
-                            const after = lastGroups.get(key) ?? endedAt.get(key) ?? null;
+                            const after = keyRows.get(key)?.lastGroup ?? endedAt.get(key) ?? null;
                             const line = { status: /** @type {const} */ ('blocked'), lane, key, after };
 
                             return isHome(key) ? [{ ...line, status: /** @type {const} */ ('pending') }, line] : [line];
@@ -112,7 +115,7 @@ export function createTurns({ store, tellLanes, random }) {
                 },
                 choose: (view) => {
                     before = lanesBefore(view.lanes, lanes);
-                    choice = chooseTurn(view, { want, freeOf, rows, kept: before, first });
+                    choice = chooseTurn(view, { want, freeOf, rows, kept: before, keptMs, first });
                     needRows(view, choice);
 
                     return { choice, waits: waitsOf(view.lanes, lanes, choice) };
@@ -183,7 +186,7 @@ export function createTurns({ store, tellLanes, random }) {
         }
 
         const delayMs = Math.min(view.nextDelayMs ?? Infinity, waits ? LOOK_AGAIN_MS : Infinity, lookMs,
-            chose.rateWaitMs ?? Infinity, view.waitMs ?? Infinity,
+            chose.keptForMs ?? Infinity, chose.rateWaitMs ?? Infinity, view.waitMs ?? Infinity,
             ...[...rateAt.values()].map(at => Math.max(0, at - Date.now())));
 
         return {
