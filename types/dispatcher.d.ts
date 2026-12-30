@@ -92,6 +92,7 @@ export type Dispatcher = {
  * @param {(keys: readonly string[]) => Promise<void>} params.unblockKeys The unblock of the concurrency keys: never
  *     rejects.
  * @param {(lane: string) => void} params.publishHint
+ * @param {boolean} [params.notified] The database tells each process of new jobs (PostgreSQL, NOTIFY).
  * @param {(keys: readonly string[]) => void} params.unblockPassed The unblock of the keys with room of the jobs that a
  *     claim blocked on another key.
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
@@ -101,7 +102,7 @@ export type Dispatcher = {
  *     groups of the lane with jobs that run in this process, and how many.
  * @returns {Dispatcher}
  */
-export declare function createDispatcher({ store, registry, localMaxConcurrency, running, timings: t, random, state, logger, reportError, startJob, unblockKeys, unblockPassed, publishHint, armRateWake, wakeAfterRates, runningGroupsOf, }: {
+export declare function createDispatcher({ store, registry, localMaxConcurrency, running, timings: t, random, state, logger, reportError, startJob, unblockKeys, unblockPassed, publishHint, notified, armRateWake, wakeAfterRates, runningGroupsOf, }: {
     store: import('./store/store.js').Store;
     registry: import('./registry.js').Registry;
     localMaxConcurrency: number;
@@ -117,6 +118,7 @@ export declare function createDispatcher({ store, registry, localMaxConcurrency,
     startJob: StartJob;
     unblockKeys: (keys: readonly string[]) => Promise<void>;
     publishHint: (lane: string) => void;
+    notified?: boolean;
     unblockPassed: (keys: readonly string[]) => void;
     armRateWake: (key: string, delayMs: number) => void;
     wakeAfterRates: (entry: HandlerEntry, now?: number) => void;

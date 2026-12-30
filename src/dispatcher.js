@@ -73,6 +73,9 @@ const CLAIM_LANES_PER_SLOT = 4;
  *     has `fairGroup` and no job of it brought global limits.
  */
 
+/** Beside turns, without NOTIFY: from one look at the other lanes to the next */
+const PROBE_BESIDE_MS = 250;
+
 /**
  * @param {any} error
  * @returns {boolean} A turn waited too long for the row of a key.
@@ -115,6 +118,7 @@ function groupsLeft(rows, claimed) {
  * @param {(keys: readonly string[]) => Promise<void>} params.unblockKeys The unblock of the concurrency keys: never
  *     rejects.
  * @param {(lane: string) => void} params.publishHint
+ * @param {boolean} [params.notified] The database tells each process of new jobs (PostgreSQL, NOTIFY).
  * @param {(keys: readonly string[]) => void} params.unblockPassed The unblock of the keys with room of the jobs that a
  *     claim blocked on another key.
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
@@ -138,6 +142,7 @@ export function createDispatcher({
     unblockKeys,
     unblockPassed,
     publishHint,
+    notified = false,
     armRateWake,
     wakeAfterRates,
     runningGroupsOf,
@@ -202,6 +207,7 @@ export function createDispatcher({
     let turnWakes = 0;
     /** @type {(() => void) | null} */
     let endTurnSleep = null;
+    let besideAt = 0;
     /** A wake of the turns comes, for all the jobs that end together */
     let endsGathered = false;
 
@@ -458,7 +464,33 @@ export function createDispatcher({
             if ([...backlog].some(lane => !takesTurns(lane))) {
                 // They may take the slots that it left
                 wake([]);
+            } else if (!notified) {
+                probeBeside();
             }
+        }
+    }
+
+    /**
+     * Without NOTIFY, nobody tells of the new jobs of the other lanes. The ends of the jobs of the turns are no turns
+     * of their loop: it looks at them now and then while turns run.
+     */
+    function probeBeside() {
+        if (Date.now() - besideAt < PROBE_BESIDE_MS) {
+            return;
+        }
+
+        besideAt = Date.now();
+
+        for (const { name } of registry.entries()) {
+            if (!takesTurns(name)) {
+                wakeProbeLanes.add(name);
+            }
+        }
+
+        if (wakeProbeLanes.size) {
+            // Not the turns: they run
+            wakeCount++;
+            endSleep?.();
         }
     }
 

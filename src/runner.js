@@ -292,6 +292,7 @@ export function createRunner({
         unblockKeys,
         unblockPassed,
         publishHint: lane => hintChannel.publish(lane),
+        notified: hintsAfterCommit,
         armRateWake,
         wakeAfterRates,
         // Once per lane and claim: the running jobs of the lane, by group

@@ -1179,10 +1179,16 @@ export async function takeTurn(adapter, p, params, { memory, release }) {
         }
     };
 
+    // All full, and no lane beside that takes turns there: nothing can start, so the rows are not waited for. The next
+    // end of a job is a turn of its process
+    const isFull = rowKeys.length > 0
+        && rowKeys.every(key => !missing.includes(key) && isFullFor(key, { lanes, scout, memory }));
+
     try {
-        if (rowKeys.length || rateKeys.length) {
+        if (!isFull && (rowKeys.length || rateKeys.length)) {
             await holdingRows(adapter, async executor => write(executor, await turn(executor, true)));
         } else {
+            // Full keys: their rows are not held, so no job of them starts
             const result = await turn(adapter.queue, false);
 
             if (result.chose.chosen.length) {
@@ -1215,6 +1221,18 @@ export async function takeTurn(adapter, p, params, { memory, release }) {
         view: /** @type {TurnView} */ (view), jobs, moved,
         open: lines.length ? await openLines(adapter.queue, p, lines) : [],
     };
+}
+
+/**
+ * @param {string} key
+ * @param {{ lanes: readonly string[], scout: Scout, memory: TurnMemory }} context
+ * @returns {boolean} The key has no free slot, by the last job seen with it, and only these lanes wait for it. If the
+ *     max of its jobs has changed, a look at the lines finds it.
+ */
+function isFullFor(key, { lanes, scout, memory }) {
+    const state = isRateKey(key) ? null : roomOf(key, memory, { held: scout.held.get(key) ?? 0, debtUs: 0 });
+
+    return state !== null && state.room <= 0 && [...scout.lanesOf.get(key) ?? []].every(lane => lanes.includes(lane));
 }
 
 /**
