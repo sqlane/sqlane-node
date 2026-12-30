@@ -268,6 +268,8 @@ class NothingToWriteError extends Error {
  * @property {string} lockToken
  * @property {string} lockedBy
  * @property {number} leaseMs
+ * @property {(jobs: readonly StartableJob[]) => void} [start] MySQL and MariaDB: gets the jobs at the commit. What the
+ *     turn does after it (its moves) can fail, and the jobs run by then.
  */
 
 /**

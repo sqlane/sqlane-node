@@ -445,16 +445,24 @@ export function createDispatcher({
         slotsOfTurn = want;
         claimsInFlight++;
 
-        try {
-            const { jobs, ...result } = await turns.take(lanes, want, lane => rooms.get(lane) ?? 0, {
-                lockToken: lockToken(), lockedBy, leaseMs: t.leaseMs,
-            });
-
+        /** @type {Set<string>} */
+        const startedIds = new Set();
+        const start = (/** @type {readonly import('./store/store.js').StartableJob[]} */ jobs) => {
             slotsOfTurn = 0;
 
-            for (const job of jobs) {
+            for (const job of jobs.filter(({ id }) => !startedIds.has(id))) {
+                startedIds.add(job.id);
                 startJob(job, job.payload, /** @type {HandlerEntry} */ (captured.get(job.lane)));
             }
+        };
+
+        try {
+            const { jobs, ...result } = await turns.take(lanes, want, lane => rooms.get(lane) ?? 0, {
+                lockToken: lockToken(), lockedBy, leaseMs: t.leaseMs, start,
+            });
+
+            // Those that the store did not hand over at the commit
+            start(jobs);
 
             return { claimed: jobs.length, ...result };
         } finally {

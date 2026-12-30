@@ -28,6 +28,7 @@ export declare function createTurns({ store, tellLanes, random }: {
         lockToken: string;
         lockedBy: string;
         leaseMs: number;
+        start?: (jobs: readonly import('./store/store.js').StartableJob[]) => void;
     }) => Promise<TurnResult>;
     ended: (keys: readonly string[], group: string | null) => void;
     told: () => void;

@@ -309,15 +309,9 @@ const stepOf = key => (isHome(key) ? key : `${key.slice(0, key.indexOf(':'))};`)
  * @returns {{ homes: string[], steps: string[] }} The new ones.
  */
 function noteKeys({ homes, steps }, keys) {
-    const news = distinct(keys).filter(key => !steps.has(stepOf(key)));
-
-    if (steps.size > 2 * MAX_HOMES) {
-        homes.clear();
-        steps.clear();
-        steps.add('');
-
-        return { homes: [], steps: [] };
-    }
+    // More limits than that: a look at the lines finds the jobs of the others
+    const news = distinct(keys).filter(key => !steps.has(stepOf(key)))
+        .slice(0, Math.max(0, (2 * MAX_HOMES) - steps.size));
 
     for (const key of news) {
         steps.add(stepOf(key));
@@ -1131,7 +1125,7 @@ class NothingToWriteError extends Error {
  * @returns {Promise<import('./store.js').TurnTaken>}
  */
 export async function takeTurn(adapter, p, params, { memory, release }) {
-    const { lanes, keys, create, want, wide, placesOf, choose, ...owner } = params;
+    const { lanes, keys, create, want, wide, placesOf, choose, start, ...owner } = params;
     // One request per lane, as the choice of the places wants it: its pointer
     const readyAfter = placesOf(new Map()).find(({ key }) => key === '')?.after ?? '';
     const [scout, ready] = await Promise.all([
@@ -1241,8 +1235,9 @@ export async function takeTurn(adapter, p, params, { memory, release }) {
         }
     }
 
-    const chose = /** @type {TurnChoice} */ (choice);
+    start?.(jobs);
 
+    const chose = /** @type {TurnChoice} */ (choice);
     const moved = chose.moves.length ? await moveJobs(adapter, p, chose.moves) : 0;
     const lines = moved ? chose.moves.filter(move => !move.home) : [];
 

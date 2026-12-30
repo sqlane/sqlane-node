@@ -57,7 +57,8 @@ export function createTurns({ store, tellLanes, random }) {
      * @param {readonly string[]} lanes
      * @param {number} want The jobs that may start.
      * @param {(lane: string) => number} freeOf Of them, of a lane.
-     * @param {{ lockToken: string, lockedBy: string, leaseMs: number }} owner
+     * @param {{ lockToken: string, lockedBy: string, leaseMs: number,
+     *     start?: (jobs: readonly import('./store/store.js').StartableJob[]) => void }} owner
      * @returns {Promise<TurnResult>}
      */
     async function take(lanes, want, freeOf, owner) {

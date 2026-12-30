@@ -240,6 +240,11 @@ export type TakeTurnParams = {
     lockToken: string;
     lockedBy: string;
     leaseMs: number;
+    /**
+     * MySQL and MariaDB: gets the jobs at the commit. What the
+     * turn does after it (its moves) can fail, and the jobs run by then.
+     */
+    start?: (jobs: readonly StartableJob[]) => void;
 };
 export type StartableJob = ClaimedJob & {
     payload: {
