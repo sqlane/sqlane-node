@@ -113,7 +113,14 @@ export type PlaceRead = {
     jobs: TurnJob[];
     need: number;
     depth: number;
+    isShort: boolean;
 };
+/**
+ * Several lanes wait at the same key, each read as far as its part: the turn goes no further than the shortest read. A
+ * group behind its end may have older jobs there, or its turn before the others.
+ * @param {Map<PlaceRequest, PlaceRead>} reads
+ */
+export declare function endTogether(reads: Map<PlaceRequest, PlaceRead>): void;
 /**
  * The ready jobs of the lanes. Before the rows are held: a ready job that needs one goes to its home first.
  * @param {Executor} executor

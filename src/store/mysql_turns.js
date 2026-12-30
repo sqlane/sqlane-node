@@ -25,6 +25,8 @@ const JOBS_PER_GROUP = 100;
 /** The groups that a turn reads over those that it wants: of the ready jobs, and of a key */
 const EXTRA_READY = 16;
 const EXTRA_OF_KEY = 8;
+/** And of each lane over its part, if several lanes wait for the key */
+const EXTRA_BESIDE = 4;
 /** The groups that it reads of a place after a turn that only moved jobs: a crowd leaves in few turns */
 const WIDE = 256;
 /** The homes that a process remembers */
@@ -378,13 +380,53 @@ function limitsOf(row) {
 }
 
 /**
- * @typedef {{ request: PlaceRequest, groups: string[], jobs: TurnJob[], need: number, depth: number }} PlaceRead
+ * @typedef {{ request: PlaceRequest, groups: string[], jobs: TurnJob[], need: number, depth: number,
+ *     isShort: boolean }} PlaceRead `isShort`: it has more groups than these.
  */
+
+/**
+ * @param {string} group
+ * @param {string} after
+ * @returns {string} Sorts the groups in turn: those after `after` first.
+ */
+const turnOf = (group, after) => `${group > after ? 0 : 1}${group}`;
+
+/**
+ * Several lanes wait at the same key, each read as far as its part: the turn goes no further than the shortest read. A
+ * group behind its end may have older jobs there, or its turn before the others.
+ * @param {Map<PlaceRequest, PlaceRead>} reads
+ */
+export function endTogether(reads) {
+    /** @type {Map<string, string>} The last group in turn that is read of all lanes, by key */
+    const ends = new Map();
+
+    for (const { request, groups, need } of reads.values()) {
+        const last = groups.at(-1);
+
+        if (last !== undefined && groups.length >= need) {
+            const end = turnOf(last, request.after ?? '');
+
+            ends.set(request.key, end < (ends.get(request.key) ?? '2') ? end : /** @type {string} */ (ends.get(request.key)));
+        }
+    }
+
+    for (const read of reads.values()) {
+        const end = ends.get(read.request.key);
+        const isBefore = (/** @type {string} */ group) => end === undefined || turnOf(group, read.request.after ?? '') <= end;
+
+        if (!read.groups.every(isBefore)) {
+            read.groups = read.groups.filter(isBefore);
+            read.jobs = read.jobs.filter(job => isBefore(job.group));
+            read.isShort = true;
+        }
+    }
+}
 
 /**
  * @param {Executor} executor
  * @param {string} p
- * @param {readonly { request: PlaceRequest, need: number, room: number }[]} wanted `need`: groups. `room`: jobs.
+ * @param {readonly { request: PlaceRequest, need: number, room: number }[]} wanted `need`: groups. `room`: jobs. Of the
+ *     key, for all its lanes together.
  * @param {TurnMemory} memory
  * @returns {Promise<Map<PlaceRequest, PlaceRead>>}
  */
@@ -396,7 +438,10 @@ async function readPlaces(executor, p, wanted, memory) {
         return reads;
     }
 
-    const places = wanted.map(({ request, need, room }, n) => {
+    const lanesOfKey = (/** @type {string} */ key) => wanted.filter(({ request }) => request.key === key).length;
+    const places = wanted.map(({ request, need: needOfKey, room }, n) => {
+        const lanes = lanesOfKey(request.key);
+        const need = lanes === 1 || needOfKey === 1 ? needOfKey : Math.ceil(needOfKey / lanes) + EXTRA_BESIDE;
         const groups = Math.min(memory.groups.get(`${request.lane}\n${request.key}`) ?? need, need);
         // One of each, if there are groups enough. Else two more than its part: others may have some
         const part = groups >= need ? 1 : Math.min(Math.ceil(room / Math.max(groups, 1)) + 2, JOBS_PER_GROUP);
@@ -414,8 +459,8 @@ async function readPlaces(executor, p, wanted, memory) {
         rowsOf.set(Number(row.n), [...rowsOf.get(Number(row.n)) ?? [], row]);
     }
 
-    for (const [n, { request, need }] of wanted.entries()) {
-        const { after, depth } = places[n];
+    for (const [n, { request }] of wanted.entries()) {
+        const { after, need, depth } = places[n];
         const found = rowsOf.get(n) ?? [];
         const all = distinct(found.map(row => textOrNull(row.grp) ?? NO_GROUP)).toSorted((a, b) => (a < b ? -1 : 1));
         const from = all.findIndex(group => group > after);
@@ -428,7 +473,7 @@ async function readPlaces(executor, p, wanted, memory) {
         }
 
         reads.set(request, {
-            request, groups, need, depth,
+            request, groups, need, depth, isShort: groups.length >= need,
             jobs: found.filter(row => taken.has(textOrNull(row.grp) ?? NO_GROUP))
                 .map(row => Object.assign(limitsOf(row), {
                     id: String(row.id),
@@ -439,6 +484,8 @@ async function readPlaces(executor, p, wanted, memory) {
                 })),
         });
     }
+
+    endTogether(reads);
 
     for (const job of [...reads.values()].flatMap(read => read.jobs)) {
         for (const limit of [...job.limits, ...job.rateLimits]) {
@@ -1295,7 +1342,7 @@ async function readView(executor, p, { lanes, keys, want, wide, requests, scout,
         }
 
         const { depth } = read;
-        const cut = read.groups.length >= read.need;
+        const cut = read.isShort;
 
         if (request.key === '') {
             return { ...request, exists: true, room: want, cut, depth, jobs: read.jobs };
