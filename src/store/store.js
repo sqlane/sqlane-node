@@ -765,14 +765,18 @@ export function createStore(adapter, tablePrefix, logger, {
             /** @type {Awaited<ReturnType<typeof turn>> | undefined} */
             let result;
 
-            if (keys.length) {
+            // Twice in general: the rows that the first try missed exist then
+            for (let tries = 0; keys.length && tries < 3; tries++) {
                 try {
+                    // oxlint-disable-next-line no-await-in-loop, no-loop-func -- one try after the other
                     await inJobsQueue(async (executor) => {
-                        const done = await turn(executor, await postgresTurns.lockTurns(executor, p, keys, create));
+                        const rows = await postgresTurns.lockTurns(executor, p, keys, create);
 
-                        result = done;
+                        if (rows) {
+                            result = await turn(executor, rows);
+                        }
 
-                        if (!done.wrote) {
+                        if (!result?.wrote) {
                             // Rolled back: a commit would wait for the disk with the rows held
                             throw new NothingToWriteError();
                         }
@@ -782,7 +786,16 @@ export function createStore(adapter, tablePrefix, logger, {
                         throw error;
                     }
                 }
-            } else {
+
+                if (result) {
+                    break;
+                }
+
+                // oxlint-disable-next-line no-await-in-loop -- one try after the other
+                await postgresTurns.createTurns(jobsQueue, p, create);
+            }
+
+            if (!keys.length) {
                 result = await turn(jobsQueue);
             }
 

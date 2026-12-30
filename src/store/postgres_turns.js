@@ -56,11 +56,13 @@ const inPlace = (status, lane, key) => (status === 'pending'
  * @param {Executor} executor In a transaction.
  * @param {string} p
  * @param {readonly string[]} keys Sorted.
- * @param {readonly string[]} create Of them: those whose missing row is created. The others are held if they exist.
- * @returns {Promise<Map<string, import('../limit_turns.js').KeyRow>>} The row of each held key.
+ * @param {readonly string[]} create Of them: those that need a row. The others are held if they have one.
+ * @returns {Promise<Map<string, import('../limit_turns.js').KeyRow> | null>} The row of each held key. Null: a row is
+ *     missing. `createTurns` adds it once this transaction has ended: two processes that create rows while they hold
+ *     others would wait for each other.
  */
 export async function lockTurns(executor, p, keys, create) {
-    const lock = () => executor.query(`
+    const rows = await executor.query(`
         WITH s AS MATERIALIZED (
             SELECT set_config('lock_timeout', '${ROW_WAIT_MS}', true),
                    set_config('idle_in_transaction_session_timeout', '${ROW_HOLD_MS}', true)
@@ -69,16 +71,10 @@ export async function lockTurns(executor, p, keys, create) {
           FROM s CROSS JOIN ${p}limit_turns r
          WHERE r.limit_key = ANY(${arrayParam(1, 'text')}) ORDER BY r.limit_key FOR UPDATE OF r
     `, [keys]);
-    let rows = await lock();
     const found = new Set(rows.map(row => String(row.limit_key)));
 
     if (create.some(key => !found.has(key))) {
-        await executor.run(`
-            INSERT INTO ${p}limit_turns (limit_key)
-            SELECT k.key FROM unnest(${arrayParam(1, 'text')}) AS k(key) ORDER BY k.key COLLATE "C"
-            ON CONFLICT (limit_key) DO NOTHING
-        `, [create]);
-        rows = await lock();
+        return null;
     }
 
     const rateKeys = keys.filter(isRateKey);
@@ -96,6 +92,21 @@ export async function lockTurns(executor, p, keys, create) {
             keptMs: (row.kept_ms ?? null) === null ? null : Number(row.kept_ms),
         },
     ]));
+}
+
+/**
+ * Creates the missing rows of the keys. On its own, with no row held.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly string[]} keys
+ * @returns {Promise<void>}
+ */
+export async function createTurns(executor, p, keys) {
+    await executor.run(`
+        INSERT INTO ${p}limit_turns (limit_key)
+        SELECT k.key FROM unnest(${arrayParam(1, 'text')}) AS k(key) ORDER BY k.key COLLATE "C"
+        ON CONFLICT (limit_key) DO NOTHING
+    `, [keys]);
 }
 
 /**

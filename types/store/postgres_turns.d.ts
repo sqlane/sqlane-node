@@ -8,10 +8,20 @@ export type PlaceRequest = import('../limit_turns.js').PlaceRequest;
  * @param {Executor} executor In a transaction.
  * @param {string} p
  * @param {readonly string[]} keys Sorted.
- * @param {readonly string[]} create Of them: those whose missing row is created. The others are held if they exist.
- * @returns {Promise<Map<string, import('../limit_turns.js').KeyRow>>} The row of each held key.
+ * @param {readonly string[]} create Of them: those that need a row. The others are held if they have one.
+ * @returns {Promise<Map<string, import('../limit_turns.js').KeyRow> | null>} The row of each held key. Null: a row is
+ *     missing. `createTurns` adds it once this transaction has ended: two processes that create rows while they hold
+ *     others would wait for each other.
  */
-export declare function lockTurns(executor: Executor, p: string, keys: readonly string[], create: readonly string[]): Promise<Map<string, import('../limit_turns.js').KeyRow>>;
+export declare function lockTurns(executor: Executor, p: string, keys: readonly string[], create: readonly string[]): Promise<Map<string, import('../limit_turns.js').KeyRow> | null>;
+/**
+ * Creates the missing rows of the keys. On its own, with no row held.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly string[]} keys
+ * @returns {Promise<void>}
+ */
+export declare function createTurns(executor: Executor, p: string, keys: readonly string[]): Promise<void>;
 /**
  * Reads the places with room: their next groups and the oldest jobs of each, with the held slots of all their keys. And
  * the homes with room that it was not asked for. No lock: the start of the jobs checks them again.
