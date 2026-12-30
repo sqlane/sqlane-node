@@ -239,6 +239,9 @@ function sizeBandedPlans(p, checkMs) {
  *     ones (in the order of run_at), by share. PostgreSQL makes the same choice in SQL.
  */
 
+/** MySQL and MariaDB: the lanes of a turn stand for so long. An idle process looks at least that often, or polls */
+const TURN_LANES_SEEN_MS = 60_000;
+
 /** Ends the transaction of a turn that writes nothing */
 class NothingToWriteError extends Error {
     constructor() {
@@ -598,6 +601,13 @@ export function createStore(adapter, tablePrefix, logger, {
     let pausedSeenAt = 0;
     /** MySQL and MariaDB: what the turns saw of the keys (mysql_turns.js) */
     const turnMemory = mysqlTurns.createTurnMemory();
+    /**
+     * MySQL and MariaDB: the lanes of the last turn. The unblocks leave the keys that only they wait for
+     * @type {readonly string[]}
+     */
+    let turnLanesSeen = [];
+    let turnLanesSeenAt = -Infinity;
+    const turnLanesRecently = () => (Date.now() - turnLanesSeenAt < TURN_LANES_SEEN_MS ? turnLanesSeen : []);
     /** @returns {string[] | null} The paused lanes of a recent probe; null: none recent. */
     const pausedRecently = () => (Date.now() - pausedSeenAt <= pausedSeenMs ? pausedSeen : null);
 
@@ -683,7 +693,10 @@ export function createStore(adapter, tablePrefix, logger, {
                             ...parts,
                             ...options,
                         }))
-                    : inJobsQueue(executor => final.sweepSlots(executor, p, limit, parts)));
+                    : inJobsQueue(executor => final.sweepSlots(executor, p, limit, {
+                            ...parts,
+                            keysBeside: keys => mysqlTurns.keysBeside(executor, p, keys, turnLanesRecently()),
+                        })));
             } catch (error) {
                 if (!isQuickRetryError(error) || retry > MAX_SWEEP_RETRIES) {
                     throw error;
@@ -751,6 +764,9 @@ export function createStore(adapter, tablePrefix, logger, {
             const { lanes, keys, create, want, wide, placesOf, choose, ...owner } = params;
 
             if (adapter.dialect !== 'postgres') {
+                turnLanesSeen = lanes;
+                turnLanesSeenAt = Date.now();
+
                 return mysqlTurns.takeTurn(adapter, p, params, {
                     memory: turnMemory,
                     // As after a claim whose payloads could not be read
@@ -917,7 +933,11 @@ export function createStore(adapter, tablePrefix, logger, {
                         paused: pausedRecently(),
                     });
         },
-        unblockRates: async (keys, floors) => {
+        unblockRates: async (allKeys, floors) => {
+            const keys = adapter.dialect === 'postgres'
+                ? allKeys
+                : await mysqlTurns.keysBeside(adapter.queue, p, allKeys, turnLanesRecently());
+
             if (!keys.length) {
                 return { lanes: [], waits: [] };
             }

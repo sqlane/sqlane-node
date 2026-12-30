@@ -223,7 +223,9 @@ export async function scoutTurn(executor, p, { lanes, keys, memory }) {
 
     if (seen.length) {
         reads.push({
-            sql: `SELECT DISTINCT 'line', blocked_on, lane FROM ${places} WHERE blocked_on IN (${placeholders(seen.length)})`,
+            // Not DISTINCT with a constant: MySQL then reads the whole range of the key
+            sql: `SELECT 'line', blocked_on, lane FROM ${places} WHERE blocked_on IN (${placeholders(seen.length)})
+                   GROUP BY blocked_on, lane`,
             params: seen,
         });
     }
@@ -677,8 +679,9 @@ async function readOtherKeys(executor, p, { lanes, reads, held }) {
 
     if (lineKeys.length) {
         parts.push({
-            sql: `SELECT DISTINCT 'line' AS kind, blocked_on AS a, lane AS b, NULL AS c FROM ${p}jobs FORCE INDEX (${p}jobs_places)
-                   WHERE blocked_on IN (${placeholders(lineKeys.length)}) AND lane IN (${placeholders(lanes.length)})`,
+            sql: `SELECT 'line' AS kind, blocked_on AS a, lane AS b, NULL AS c FROM ${p}jobs FORCE INDEX (${p}jobs_places)
+                   WHERE blocked_on IN (${placeholders(lineKeys.length)}) AND lane IN (${placeholders(lanes.length)})
+                   GROUP BY blocked_on, lane`,
             params: [...lineKeys, ...lanes],
         });
     }
@@ -1096,6 +1099,26 @@ export async function openLines(executor, p, lines) {
 async function roomsOf(executor, p, keys) {
     return (await keysWithRoom(executor, p, `JSON_TABLE(?, '$[*]' COLUMNS (k ${ASCII_TEXT} PATH '$'))`,
         [JSON.stringify(distinct(keys))])).rooms;
+}
+
+/**
+ * The keys that a lane without turns waits for: only these are for the unblocks. A job at its home is `blocked`: an
+ * unblock would make it ready, and the next turn would bring it home again.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly string[]} keys
+ * @param {readonly string[]} turnLanes
+ * @returns {Promise<string[]>}
+ */
+export async function keysBeside(executor, p, keys, turnLanes) {
+    if (!turnLanes.length || !keys.length) {
+        return [...keys];
+    }
+
+    return distinct((await executor.query(`/* turn:beside */
+        SELECT blocked_on, lane FROM ${p}jobs FORCE INDEX (${p}jobs_places) WHERE blocked_on IN (${placeholders(keys.length)})
+         GROUP BY blocked_on, lane
+    `, keys)).filter(row => !turnLanes.includes(String(row.lane))).map(row => String(row.blocked_on)));
 }
 
 /**

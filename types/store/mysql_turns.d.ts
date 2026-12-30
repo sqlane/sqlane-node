@@ -201,6 +201,16 @@ export declare function openLines(executor: Executor, p: string, lines: readonly
     key: string;
 }[]): Promise<string[]>;
 /**
+ * The keys that a lane without turns waits for: only these are for the unblocks. A job at its home is `blocked`: an
+ * unblock would make it ready, and the next turn would bring it home again.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly string[]} keys
+ * @param {readonly string[]} turnLanes
+ * @returns {Promise<string[]>}
+ */
+export declare function keysBeside(executor: Executor, p: string, keys: readonly string[], turnLanes: readonly string[]): Promise<string[]>;
+/**
  * The unblock of the lanes with limits only, in a process with turns: the lines of the turns stay. The jobs without a
  * group of other lanes, each lane by its own range of the index, however long the lines of the turns are.
  * @param {Executor} executor

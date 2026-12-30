@@ -757,8 +757,10 @@ async function admitLocked(executor, p, keys, filter) {
  * @param {Executor} executor
  * @param {string} p
  * @param {number} limit
- * @param {import('./store.js').SweepParts} parts The parts to run: those that the read of the recovery
- *     found work for (readRecoveryWork). A part left out counts 0.
+ * @param {import('./store.js').SweepParts & { keysBeside?: (keys: string[]) => Promise<string[]> }} parts The parts to
+ *     run: those that the read of the recovery
+ *     found work for (readRecoveryWork). A part left out counts 0. `keysBeside`: the keys that are for an unblock, not
+ *     only for the turns of this process (mysql_turns.js).
  * @returns {Promise<import('./store.js').SweepResult>}
  */
 export async function sweepSlots(executor, p, limit, parts) {
@@ -814,8 +816,10 @@ export async function sweepSlots(executor, p, limit, parts) {
             break;
         }
 
-        const rateKeys = keys.filter(isRateKey);
-        const slotKeys = keys.filter(key => !isRateKey(key));
+        // oxlint-disable-next-line no-await-in-loop -- batches one after the other
+        const beside = parts.keysBeside ? await parts.keysBeside(keys) : keys;
+        const rateKeys = beside.filter(isRateKey);
+        const slotKeys = beside.filter(key => !isRateKey(key));
 
         // oxlint-disable-next-line no-await-in-loop -- batches one after the other
         unblocked += slotKeys.length ? (await unblock(executor, p, slotKeys)).length : 0;
