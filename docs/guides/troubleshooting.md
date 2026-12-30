@@ -239,6 +239,16 @@ GROUP BY locked_by, lane
 ORDER BY locked_by, lane;
 ```
 
+## The process exits when the database restarts
+
+The process ends with an uncaught exception, such as `terminating connection due to administrator command` (57P01) or
+`Connection terminated unexpectedly`, when PostgreSQL restarts, fails over or ends a connection.
+
+- Check: the stack of the exception is in `pg` or `pg-pool`, and names no code of yours.
+- Fix: update sqlane, whose pg adapter had this problem up to 12.4.1. Then add the two listeners of
+  [Lost connections](../adapters.md#lost-connections) to every pg `Pool` that you create.
+- With postgres.js 3.4, the exception is `Cannot read properties of null (reading 'write')`: update to postgres.js 4.
+
 ## The pool runs out of connections
 
 Your app's requests wait for a connection, or the workers emit `renew_leases` events.

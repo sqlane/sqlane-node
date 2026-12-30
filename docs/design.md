@@ -1662,6 +1662,18 @@ with SKIP LOCKED, so the processes share the work. A deleted job adds no reply. 
 - All other queue work uses the adapter's pool, which should be small. `forwardReply` runs a short transaction on it
   per call, so the forwards of a runner's handlers count toward its size. The queue's transactions on this pool use
   `READ COMMITTED`. `schema.migrate()` also runs on a connection of this pool.
+- **A lost connection does not end the process.** pg and mysql2 emit `error` on a connection that the server ends, and
+  Node.js ends the process when nobody listens. The listener of a pg pool covers only its idle clients, and that of a
+  mysql2 pool only the first error. So the adapter listens on each connection that it takes, until the connection is
+  back in the pool; a lost one, or one whose `ROLLBACK` failed, is closed instead. The caller gets the first error, not
+  that of the `ROLLBACK`. LISTEN starts again on a new client, once per second until it works.
+- **Whose connection it is decides who listens.** sqlane adds no listener to a connection that the app passes, nor to
+  the queue's pool: the app decides what to log. An ORM takes its own connections, and most of them listen. Drizzle 0.45
+  does not, so the adapter runs its transactions on the pool under it. Kysely does not either, and hides the client: the
+  app adds the listener to its pool ([Lost connections](adapters.md#lost-connections)).
+- **postgres.js 3 writes to a lost connection.** Its `begin` rejects, but the callback goes on, and the next statement
+  throws in a timer. In a transaction of its own, the adapter sends nothing after the loss, and does not tell postgres.js
+  how the callback ended, so that it sends no `COMMIT` or `ROLLBACK`.
 - Handlers use whatever connections they open. The `localMaxConcurrency` of the runner limits the running handlers of a process, so they
   cannot exhaust the app's pool.
 

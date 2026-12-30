@@ -67,5 +67,13 @@
  * @property {any} [connection] TypeORM 0.3.
  */
 
+/**
+ * postgres.js: keeps a transaction of sqlane's own from its connection once that is lost.
+ * @typedef {object} TransactionGuard
+ * @property {() => void} check Before a statement: throws once the connection is lost.
+ * @property {<T>(func: () => Promise<T>) => Promise<T>} settle Runs a callback of postgres.js: never settles once the
+ *     connection is lost.
+ */
+
 // oxlint-disable-next-line unicorn/require-module-specifiers -- makes the file a module: its typedefs are exported
 export {};

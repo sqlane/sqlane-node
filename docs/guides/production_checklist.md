@@ -12,6 +12,9 @@ Go through this list before the first deploy, and again before each major upgrad
 - **Your app's pool sized for the handlers too.** A runner runs up to `localMaxConcurrency` handlers at once, and each
   may hold one of your app's connections. See
   [The pool runs out of connections](troubleshooting.md#the-pool-runs-out-of-connections).
+- **Listeners for lost connections on every pg `Pool`,** your app's and the queue's: `pool.on('error')`, and
+  `client.on('error')` in `pool.on('connect')`. Without them, a restart or a failover of PostgreSQL can end the process.
+  See [Lost connections](../adapters.md#lost-connections).
 - **PgBouncer in transaction mode before 1.21:** `prepare: false` on the adapter. See the
   [adapter options](../api.md#adapters).
 - **A wake-up across processes.** `notify: true` on PostgreSQL with pg, postgres.js or Drizzle, or a
