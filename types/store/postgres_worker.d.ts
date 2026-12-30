@@ -24,6 +24,11 @@ export declare const HELD = "(s.held_until IS NULL OR s.held_until >= clock_time
  */
 export declare const unlessStalledOut: (column: string) => string;
 /**
+ * @param {string} tat
+ * @returns {string} The debt of a rate key in µs (gcra.js): how far its tat is ahead of now.
+ */
+export declare const debtUs: (tat: string) => string;
+/**
  * An array parameter, behind a subquery (an InitPlan): the planner does not see its elements, in a custom plan either.
  * PostgreSQL plans the first 5 executions of a prepared statement with the parameters' values, then keeps its generic
  * plan if that costs no more than the custom ones did. A generic plan assumes 10 elements in an array; a custom one,
@@ -79,6 +84,15 @@ export declare function findCandidates(executor: Executor, p: string, limitsByLa
     withRates: boolean;
     paused?: readonly string[] | null;
 }): Promise<import('./store.js').FoundCandidatesOf>;
+/**
+ * Locks the rows of the rate keys, in the order of the keys (no deadlocks between claims), and creates the missing
+ * ones: a new key has its full quota. The claim's first statement does it, with the jobs, when the candidates may have
+ * rate keys (`withRates`); else this one, for the keys that it found.
+ * @param {string} p
+ * @param {string} keys A FROM item `k` with the keys as `limit_key`, sorted, and its ORDER BY.
+ * @returns {string}
+ */
+export declare const lockRateKeysSql: (p: string, keys: string) => string;
 /**
  * Claims due jobs among the candidates, and blocks those with a full key. Call it in a queue transaction. The order of
  * the locks: the jobs, the rows of their rate keys, then their slots; the tat of a rate key moves only for the jobs

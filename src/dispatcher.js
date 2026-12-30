@@ -371,7 +371,7 @@ export function createDispatcher({
     function takesTurns(lane) {
         const definition = registry.getEntry(lane)?.definition;
 
-        return Boolean(definition?.fairGroup && definition.globalConcurrencyLimits);
+        return Boolean(definition?.fairGroup && (definition.globalConcurrencyLimits || definition.globalRateLimits));
     }
 
     /**

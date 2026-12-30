@@ -47,11 +47,6 @@ export function defineLane(options) {
         if (typeof options.fairGroup !== 'function') {
             throw new ConfigError(`${where}: "fairGroup" must be a function of the context, ({ payload })`);
         }
-
-        // Not yet: a rate limit key shared by groups would claim its jobs in the order of the key, not by group
-        if (options.globalRateLimits !== undefined) {
-            throw new ConfigError(`${where}: "fairGroup" does not combine with "globalRateLimits"`);
-        }
     }
 
     const { failureLane } = options;

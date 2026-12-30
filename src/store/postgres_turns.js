@@ -1,8 +1,12 @@
 // A turn of a lane with fair groups and global concurrency limits, on PostgreSQL. The rows of the keys that several
 // groups share (`<p>limit_turns`) are the place of decision: a claim holds them from its read of the slots until its
 // commit, so one claim at a time gives the slots of such a key to the next groups. The jobs stay pending meanwhile.
-import { HELD, arrayParam, claimedJobsJson, dueGroupsOf, epochMs, oldestFirst, parseClaimedJobs,
-    unlessStalledOut } from './postgres_worker.js';
+import {
+    HELD, arrayParam, claimedJobsJson, debtUs, dueGroupsOf, epochMs, lockRateKeysSql, oldestFirst, parseClaimedJobs,
+    unlessStalledOut,
+} from './postgres_worker.js';
+import { incrementsOf } from '../gcra.js';
+import { isRateKey } from '../rate_keys.js';
 import { notPaused } from './pauses.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
@@ -38,6 +42,14 @@ export async function lockTurns(executor, p, keys) {
         rows = await lock();
     }
 
+    const rateKeys = keys.filter(isRateKey);
+
+    if (rateKeys.length) {
+        // The rows that the claims of other lanes hold too
+        await executor.run(lockRateKeysSql(p, `unnest(${arrayParam(1, 'text')}) WITH ORDINALITY AS k(limit_key, position)
+            ORDER BY k.position`), [rateKeys]);
+    }
+
     return new Map(rows.map(row => [
         String(row.limit_key),
         (row.last_group ?? null) === null ? null : String(row.last_group),
@@ -56,7 +68,7 @@ export async function lockTurns(executor, p, keys) {
 export async function readTurn(executor, p, { lane, after, most, want, keys }) {
     const jobsOf = (/** @type {string} */ group) => oldestFirst(`
                  SELECT j.id, j.fair_group, j.run_at, ${unlessStalledOut('j.limit_keys')} AS limit_keys,
-                        ${unlessStalledOut('j.limit_maxes')} AS limit_maxes
+                        ${unlessStalledOut('j.limit_maxes')} AS limit_maxes, ${unlessStalledOut('j.rate_limits')} AS rates
                    FROM ${p}jobs j
                   WHERE j.status = 'pending' AND j.lane = $1 AND j.fair_group ${group}
                     AND j.run_at <= clock_timestamp()
@@ -88,7 +100,7 @@ export async function readTurn(executor, p, { lane, after, most, want, keys }) {
         )
         SELECT (SELECT json_agg(fair_group) FROM heads)::text AS groups,
                (
-                   SELECT json_agg(json_build_object('id', id, 'group', fair_group, 'keys', limit_keys, 'maxes', limit_maxes)
+                   SELECT json_agg(json_build_object('id', id, 'group', fair_group, 'keys', limit_keys, 'maxes', limit_maxes, 'rates', rates)
                                     ORDER BY run_at, id)
                      FROM due
                )::text AS jobs,
@@ -100,6 +112,10 @@ export async function readTurn(executor, p, { lane, after, most, want, keys }) {
                           ))
                      FROM ${p}limit_lanes l WHERE l.limit_key = ANY(${arrayParam(5, 'text')})
                )::text AS lanes,
+               (
+                   SELECT json_object_agg(r.limit_key, ${debtUs('r.tat')}) FROM ${p}rate_limits r
+                    WHERE r.limit_key = ANY(${arrayParam(5, 'text')})
+               )::text AS debts,
                -- A stable time: the index finds the first future job without a walk over the due ones
                (
                    SELECT (EXTRACT(EPOCH FROM j.run_at - clock_timestamp()) * 1000)::bigint FROM ${p}jobs j
@@ -107,7 +123,8 @@ export async function readTurn(executor, p, { lane, after, most, want, keys }) {
                     ORDER BY j.run_at LIMIT 1
                ) AS next_delay_ms
     `, [lane, after ?? '', most, want, keys]);
-    /** @type {{ id: string, group: string | null, keys: string[] | null, maxes: number[] | null }[]} */
+    /** @type {{ id: string, group: string | null, keys: string[] | null, maxes: number[] | null,
+     *     rates: import('../rate_keys.js').GlobalRateLimit[] | null }[]} */
     const jobs = JSON.parse(String(row?.jobs ?? '[]'));
     /** @type {(string | null)[]} */
     const groups = JSON.parse(String(row?.groups ?? '[]'));
@@ -115,12 +132,14 @@ export async function readTurn(executor, p, { lane, after, most, want, keys }) {
     const held = JSON.parse(String(row?.held ?? '{}'));
 
     return {
-        jobs: jobs.map(({ id, group, keys: jobKeys, maxes }) => ({
+        jobs: jobs.map(({ id, group, keys: jobKeys, maxes, rates }) => ({
             id,
             group,
+            rateLimits: rates ?? [],
             limits: (jobKeys ?? []).map((key, at) => ({ key, max: /** @type {number[]} */ (maxes)[at] })),
         })),
         held: new Map(Object.entries(held).map(([key, slots]) => [key, new Set(slots)])),
+        debts: new Map(Object.entries(JSON.parse(String(row?.debts ?? '{}')))),
         cut: groups.filter(group => group !== null).length >= most,
         groups,
         lanes: JSON.parse(String(row?.lanes ?? '[]')),
@@ -161,6 +180,7 @@ export async function writeWaits(executor, p, lane, waits) {
  */
 export async function startTurn(executor, p, { choice, lockToken, lockedBy, leaseMs }) {
     const { chosen, holds, lastGroups } = choice;
+    const increments = incrementsOf(chosen);
     const [row] = await executor.query(`
         WITH t AS MATERIALIZED (
             SELECT clock_timestamp() AS now
@@ -202,6 +222,11 @@ export async function startTurn(executor, p, { choice, lockToken, lockedBy, leas
             UPDATE ${p}limit_turns r SET last_group = u.last_group
               FROM unnest(${arrayParam(8, 'text')}, ${arrayParam(9, 'text')}) AS u(limit_key, last_group)
              WHERE r.limit_key = u.limit_key
+        ),
+        tat AS (
+            UPDATE ${p}rate_limits r SET tat = GREATEST(r.tat, clock_timestamp()) + u.inc * interval '1 microsecond'
+              FROM unnest(${arrayParam(10, 'text')}, ${arrayParam(11, 'bigint')}) AS u(limit_key, inc)
+             WHERE r.limit_key = u.limit_key
         )
         SELECT ${claimedJobsJson(p)} AS jobs, (SELECT count(*) FROM lost)::integer AS lost
     `, [
@@ -214,12 +239,16 @@ export async function startTurn(executor, p, { choice, lockToken, lockedBy, leas
         leaseMs,
         [...lastGroups.keys()],
         [...lastGroups.values()],
+        // Of the chosen jobs: one that another process took in between costs its quota too
+        [...increments.keys()],
+        [...increments.values()],
     ]);
     const jobs = parseClaimedJobs(row?.jobs, lockToken);
-    const limitsOf = new Map(chosen.map(job => [job.id, job.limits]));
+    const chosenById = new Map(chosen.map(job => [job.id, job]));
 
     for (const job of jobs) {
-        job.limits = job.stalls > job.maxStalls ? [] : limitsOf.get(job.id) ?? [];
+        job.limits = chosenById.get(job.id)?.limits ?? [];
+        job.rateLimits = chosenById.get(job.id)?.rateLimits ?? [];
     }
 
     if (Number(row?.lost ?? 0)) {

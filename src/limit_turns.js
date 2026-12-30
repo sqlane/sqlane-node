@@ -3,15 +3,20 @@
 // A key of several groups is shared: a claim holds its row while it decides. A key of one group (a limit per customer)
 // needs no row: the primary key of the slots guards it. See docs/design.md › Global limits.
 
+import { incrementUs, waitMsOf, waitUs } from './gcra.js';
+import { isRateKey } from './rate_keys.js';
+
 /** Sorts after every group (printable ASCII): the jobs without a group come last in the rotation */
 const NULL_GROUP_ORDER = '\u007F';
 
 /**
- * @typedef {{ id: string, group: string | null, limits: import('./concurrency_keys.js').GlobalLimit[] }} TurnJob
+ * @typedef {{ id: string, group: string | null, limits: import('./concurrency_keys.js').GlobalLimit[],
+ *     rateLimits: import('./rate_keys.js').GlobalRateLimit[] }} TurnJob
  * @typedef {object} TurnView What a turn read.
  * @property {TurnJob[]} jobs The oldest due jobs of the next groups, oldest first.
  * @property {Map<string, Set<number>>} held The held slots of their keys.
  * @property {(string | null)[]} groups The groups that it read.
+ * @property {Map<string, number>} debts Of the held rate keys, in µs.
  * @property {boolean} cut There may be more groups.
  * @property {number | null} nextDelayMs Until the next future job of the lane.
  * @property {LaneRow[]} lanes The lanes that take turns on the held keys.
@@ -35,6 +40,8 @@ const NULL_GROUP_ORDER = '\u007F';
  * @property {boolean} sharedRoom A shared key of a read job has room after the choice.
  * @property {boolean} sharedFits Without the rows: a job with shared keys could start.
  * @property {boolean} others A job without a shared key was read.
+ * @property {number | null} rateWaitMs Until the first group in turn has its quota.
+ * @property {boolean} unheld A job has a rate key whose row is not held: learn it, and take the turn again.
  * @property {boolean} ranOut A group had no read job left, and the turn still wanted some.
  */
 
@@ -66,9 +73,10 @@ export function sharedKeysOf(jobs) {
     /** @type {Set<string>} */
     const shared = new Set();
 
-    for (const { group, limits } of jobs) {
-        for (const { key } of limits) {
-            if (groupOf.has(key) && groupOf.get(key) !== group) {
+    for (const { group, limits, rateLimits } of jobs) {
+        for (const { key } of [...limits, ...rateLimits]) {
+            // Its row is the truth of a rate key: held in any case
+            if (isRateKey(key) || (groupOf.has(key) && groupOf.get(key) !== group)) {
                 shared.add(key);
             }
 
@@ -144,7 +152,7 @@ export function waitsOf(rows, lane, keys, { waitsFor, lastGroups }) {
  * @param {boolean} params.withShared False: a look without the rows of the shared keys. Their jobs are left alone.
  * @returns {TurnChoice}
  */
-export function chooseTurn({ jobs, held }, { after, want, shared, withShared, kept = [] }) {
+export function chooseTurn({ jobs, held, debts }, { after, want, shared, withShared, kept = [] }) {
     /** @type {Map<string | null, TurnJob[]>} */
     const byGroup = new Map();
 
@@ -158,10 +166,14 @@ export function chooseTurn({ jobs, held }, { after, want, shared, withShared, ke
     const choice = {
         chosen: [], holds: [], lastGroups: new Map(), full: [],
         waitsFor: new Set(), fullShared: null, sharedRoom: false, sharedFits: false,
-        others: jobs.some(job => !job.limits.some(({ key }) => shared.has(key))), ranOut: false,
+        rateWaitMs: null, unheld: false,
+        others: jobs.some(job => ![...job.limits, ...job.rateLimits].some(({ key }) => shared.has(key))), ranOut: false,
     };
     const isFull = (/** @type {import('./concurrency_keys.js').GlobalLimit} */ { key, max }) => (
         (taken.get(key)?.size ?? 0) + kept.filter(each => each.key === key).length >= max);
+    const used = new Map(debts);
+    /** @type {Set<string>} The rate keys kept for the first group that does not fit */
+    const keptRates = new Set();
     const limitsRead = jobs.flatMap(job => job.limits);
 
     while (groups.length && choice.chosen.length < want) {
@@ -188,7 +200,9 @@ export function chooseTurn({ jobs, held }, { after, want, shared, withShared, ke
                 if (own && group !== null && (held.get(own.key)?.size ?? 0) >= own.max) {
                     choice.full.push({ group, key: own.key });
                 }
-            } else if (!withShared && job.limits.some(({ key }) => shared.has(key))) {
+            } else if (withShared && !fitsRates(job)) {
+                // Its group waits
+            } else if (!withShared && [...job.limits, ...job.rateLimits].some(({ key }) => shared.has(key))) {
                 choice.sharedFits = true;
             } else {
                 take(job);
@@ -204,8 +218,50 @@ export function chooseTurn({ jobs, held }, { after, want, shared, withShared, ke
 
     return choice;
 
+    /**
+     * The first group in turn that has no quota keeps it: time alone frees it, so a job of a high cost, or with two
+     * keys, is not passed over by others for ever. Its other rate keys are kept too, for one interval of theirs at
+     * most.
+     * @param {TurnJob} job
+     * @returns {boolean}
+     */
+    function fitsRates({ rateLimits }) {
+        if (rateLimits.some(({ key }) => !debts.has(key))) {
+            choice.unheld = true;
+
+            return false;
+        }
+
+        if (rateLimits.some(({ key }) => keptRates.has(key))) {
+            return false;
+        }
+
+        const waits = rateLimits.map(limit => waitUs(used.get(limit.key) ?? 0, limit));
+        const wait = Math.max(0, ...waits);
+
+        if (wait <= 0) {
+            return true;
+        }
+
+        for (const [at, limit] of rateLimits.entries()) {
+            if (waits[at] > 0 || wait <= incrementUs(limit)) {
+                keptRates.add(limit.key);
+                choice.fullShared ??= limit.key;
+            }
+        }
+
+        choice.rateWaitMs = Math.min(choice.rateWaitMs ?? Infinity, Math.max(1, waitMsOf(wait)));
+
+        return false;
+    }
+
     /** @param {TurnJob} job */
     function take(job) {
+        for (const limit of job.rateLimits) {
+            used.set(limit.key, (used.get(limit.key) ?? 0) + incrementUs(limit));
+            choice.lastGroups.set(limit.key, job.group);
+        }
+
         for (const { key } of job.limits) {
             const slots = taken.get(key) ?? new Set();
             let slot = 0;

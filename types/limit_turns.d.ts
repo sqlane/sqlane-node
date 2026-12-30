@@ -2,6 +2,7 @@ export type TurnJob = {
     id: string;
     group: string | null;
     limits: import('./concurrency_keys.js').GlobalLimit[];
+    rateLimits: import('./rate_keys.js').GlobalRateLimit[];
 };
 export type TurnView = {
     /**
@@ -16,6 +17,10 @@ export type TurnView = {
      * The groups that it read.
      */
     groups: (string | null)[];
+    /**
+     * Of the held rate keys, in µs.
+     */
+    debts: Map<string, number>;
     /**
      * There may be more groups.
      */
@@ -81,6 +86,14 @@ export type TurnChoice = {
      */
     others: boolean;
     /**
+     * Until the first group in turn has its quota.
+     */
+    rateWaitMs: number | null;
+    /**
+     * A job has a rate key whose row is not held: learn it, and take the turn again.
+     */
+    unheld: boolean;
+    /**
      * A group had no read job left, and the turn still wanted some.
      */
     ranOut: boolean;
@@ -126,7 +139,7 @@ export declare function waitsOf(rows: readonly LaneRow[], lane: string, keys: re
  * @param {boolean} params.withShared False: a look without the rows of the shared keys. Their jobs are left alone.
  * @returns {TurnChoice}
  */
-export declare function chooseTurn({ jobs, held }: TurnView, { after, want, shared, withShared, kept }: {
+export declare function chooseTurn({ jobs, held, debts }: TurnView, { after, want, shared, withShared, kept }: {
     after: string | null;
     want: number;
     shared: ReadonlySet<string>;

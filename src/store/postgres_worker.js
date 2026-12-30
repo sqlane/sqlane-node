@@ -46,7 +46,7 @@ const LIMITED = '(limit_keys IS NOT NULL OR rate_limits IS NOT NULL) AND stalls 
  * @param {string} tat
  * @returns {string} The debt of a rate key in µs (gcra.js): how far its tat is ahead of now.
  */
-const debtUs = tat => `GREATEST((EXTRACT(EPOCH FROM ${tat} - clock_timestamp()) * 1000000)::bigint, 0)`;
+export const debtUs = tat => `GREATEST((EXTRACT(EPOCH FROM ${tat} - clock_timestamp()) * 1000000)::bigint, 0)`;
 /**
  * An array parameter, behind a subquery (an InitPlan): the planner does not see its elements, in a custom plan either.
  * PostgreSQL plans the first 5 executions of a prepared statement with the parameters' values, then keeps its generic
@@ -323,7 +323,7 @@ async function takeSlots(executor, p, jobs, { heldSlots, lockToken }) {
  * @param {string} keys A FROM item `k` with the keys as `limit_key`, sorted, and its ORDER BY.
  * @returns {string}
  */
-const lockRateKeysSql = (p, keys) => `
+export const lockRateKeysSql = (p, keys) => `
     INSERT INTO ${p}rate_limits AS r (limit_key, tat)
     SELECT k.limit_key, clock_timestamp() FROM ${keys}
     ON CONFLICT (limit_key) DO UPDATE SET tat = r.tat`;

@@ -4,10 +4,10 @@ import { chooseTurn, inTurn, lanesBefore, sharedKeysOf, waitsOf } from './limit_
 const SHARED = { key: 'shared', max: 3 };
 const own = (/** @type {string} */ group, max = 1) => ({ key: `customer:${group}`, max });
 const job = (/** @type {string} */ id, /** @type {string | null} */ group, limits = [SHARED]) => (
-    { id, group, limits });
+    { id, group, limits, rateLimits: [] });
 const view = (/** @type {any[]} */ jobs, held = {}) => ({
     jobs, held: new Map(Object.entries(held).map(([key, slots]) => [key, new Set(slots)])), groups: [], cut: false,
-    nextDelayMs: null, lanes: [],
+    nextDelayMs: null, lanes: [], debts: new Map(),
 });
 const row = (/** @type {string} */ lane, /** @type {number | null} */ since, seenMs = 0) => (
     { key: 'shared', lane, since, seenMs });

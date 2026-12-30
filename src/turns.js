@@ -2,6 +2,7 @@
 // where the walk over the groups goes on, and when to look again. The choice: limit_turns.js.
 // Nothing is forgotten: the jobs stay pending, the process that ends a job looks at its lane again, and a process with
 // due jobs left looks again after a second, with no notification.
+import { isRateKey } from './rate_keys.js';
 import { chooseTurn, inTurn, lanesBefore, sharedKeysOf, waitsOf } from './limit_turns.js';
 
 /** A process with due jobs that wait for a full key looks again after this */
@@ -75,7 +76,7 @@ export function createTurns({ store, tellLanes, unblockBlocked }) {
                 before = lanesBefore(read.lanes, lane);
                 choice = chooseTurn(read, { after, want: wanted, shared: s.shared, withShared, kept: before });
 
-                return { choice, waits: waitsOf(read.lanes, lane, keys, choice) };
+                return { choice, waits: waitsOf(read.lanes, lane, keys.filter(key => !isRateKey(key)), choice) };
             },
             ...owner,
         });
@@ -91,8 +92,13 @@ export function createTurns({ store, tellLanes, unblockBlocked }) {
         s.leading = chose.fullShared ?? s.leading;
         s.lockNext = false;
 
+        if (chose.unheld) {
+            return { jobs, again: true, lost: false, delayMs: null };
+        }
+
         const last = chose.chosen.at(-1);
-        const delayMs = Math.min(view.nextDelayMs ?? Infinity, view.jobs.length ? LOOK_AGAIN_MS : Infinity);
+        const delayMs = Math.min(view.nextDelayMs ?? Infinity, view.jobs.length ? LOOK_AGAIN_MS : Infinity,
+            chose.rateWaitMs ?? Infinity);
         const result = { jobs, again: false, lost: jobs.length < chose.chosen.length,
             delayMs: delayMs === Infinity ? null : delayMs };
 
