@@ -20,6 +20,7 @@ const FAIR_GROUPS = '0011_fair_groups';
 const REPLIES = '0012_replies';
 const PROGRESS = '0013_progress';
 const SCHEDULES = '0014_schedules_as_data';
+const LIMIT_TURNS = '0015_limit_turns';
 const ASCII = ' collate ascii_bin';
 
 /** @type {Record<string, ExpectedTable>} MySQL; MariaDB with its JSON as `longtext` */
@@ -438,6 +439,14 @@ const POSTGRES = {
             ['updated_at', TIME, true],
         ],
         indexes: [['progress_pkey', 'unique (id)']],
+    },
+    limit_turns: {
+        migration: LIMIT_TURNS,
+        columns: [
+            ['limit_key', `${VARCHAR}(255)${C}`, true],
+            ['last_group', `${VARCHAR}(255)${C}`, false],
+        ],
+        indexes: [['limit_turns_pkey', 'unique (limit_key)']],
     },
 };
 

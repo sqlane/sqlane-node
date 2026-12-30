@@ -18,6 +18,7 @@ import * as postgresFinal from './postgres_final.js';
 import * as postgresProgress from './postgres_progress.js';
 import * as postgresScheduleWrites from './postgres_schedule_writes.js';
 import * as postgresSchedules from './postgres_schedules.js';
+import * as postgresTurns from './postgres_turns.js';
 import * as postgresWorker from './postgres_worker.js';
 import { createPauseStore } from './pauses.js';
 import { isRateKey } from '../rate_keys.js';
@@ -237,6 +238,22 @@ function sizeBandedPlans(p, checkMs) {
  *     ones (in the order of run_at), by share. PostgreSQL makes the same choice in SQL.
  */
 
+/** @typedef {{ view: import('../limit_turns.js').TurnView, jobs: StartableJob[] }} TurnResult */
+
+/**
+ * @typedef {object} TakeTurnParams
+ * @property {string} lane
+ * @property {string[]} keys The shared keys to hold, sorted.
+ * @property {number} most The groups to read.
+ * @property {() => number} want The jobs that may start: asked once the rows are held.
+ * @property {(lastGroups: Map<string, string | null>) => string | null} afterOf The group to start after.
+ * @property {(view: import('../limit_turns.js').TurnView, want: number) => import('../limit_turns.js').TurnChoice
+ *     } choose
+ * @property {string} lockToken
+ * @property {string} lockedBy
+ * @property {number} leaseMs
+ */
+
 /**
  * A claimed job with its payload.
  * @typedef {ClaimedJob & { payload: { found: boolean, payload: unknown } }} StartableJob
@@ -358,6 +375,11 @@ function sizeBandedPlans(p, checkMs) {
  *     Of lanes with global limits: their oldest due jobs, at most 500 per lane. `ratedLanes`: the lanes that may have
  *     jobs with rate keys (`findCandidates` below); none: each search has the rate keys.
  * @property {(params: ClaimParams) => Promise<ClaimResult>} claim In a queue transaction of its own.
+ * @property {(params: TakeTurnParams) => Promise<TurnResult>} takeTurn PostgreSQL:
+ *     a turn of a lane with fair groups and global concurrency limits. With `keys`, in a
+ *     transaction that holds their rows; without, two statements.
+ * @property {(lane: string, full: { group: string, key: string }[]) => Promise<number>} blockGroups PostgreSQL: blocks
+ *     the due jobs of the groups on their full keys. How many.
  * @property {(params: ClaimDueParams) => Promise<ClaimDueResult>} claimDue Finds, chooses by share, claims and reads
  *     the due jobs of lanes without global limits, at once: one statement on PostgreSQL. It leaves the rows with
  *     limits. A lane requested more than once counts once, by its first request.
@@ -705,6 +727,46 @@ export function createStore(adapter, tablePrefix, logger, {
                 ? postgresWorker.claimDue(jobsQueue, p, unique)
                 : claimDueInQueue(unique);
         },
+        takeTurn: async ({ lane, keys, most, want, afterOf, choose, ...owner }) => {
+            const turn = async (/** @type {import('../types.js').Executor} */ executor, lastGroups = new Map()) => {
+                const after = afterOf(lastGroups);
+                const wanted = want();
+                const view = await postgresTurns.readTurn(executor, p, { lane, after, most, want: wanted, keys });
+                const choice = choose(view, wanted);
+
+                return { view, jobs: choice.chosen.length
+                    ? await postgresTurns.startTurn(executor, p, { choice, ...owner })
+                    : [] };
+            };
+
+            if (!keys.length) {
+                return turn(jobsQueue);
+            }
+
+            /** @type {Awaited<ReturnType<typeof turn>> | undefined} */
+            let nothing;
+
+            try {
+                return await inJobsQueue(async (executor) => {
+                    const result = await turn(executor, await postgresTurns.lockTurns(executor, p, keys));
+
+                    if (!result.jobs.length) {
+                        // Rolled back: a commit would wait for the disk with the rows held
+                        nothing = result;
+                        throw new Error('sqlane: no job in this turn');
+                    }
+
+                    return result;
+                });
+            } catch (error) {
+                if (nothing) {
+                    return nothing;
+                }
+
+                throw error;
+            }
+        },
+        blockGroups: (lane, full) => postgresTurns.blockGroups(jobsQueue, p, lane, full),
         readPayloads: ids => sql.readPayloads(jobsQueue, tablePrefix, ids),
         renewLeases: (jobs, leaseMs) => inJobsQueue(executor => final.renewLeases(executor, p, jobs, leaseMs)),
         markTimedOut: job => final.markTimedOut(jobsQueue, p, job),

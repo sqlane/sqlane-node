@@ -1,0 +1,152 @@
+// The turns of the lanes with fair groups and global concurrency limits in one process: which keys their groups share,
+// where the walk over the groups goes on, and when to look again. The choice: limit_turns.js.
+// Nothing is forgotten: the jobs stay pending, the process that ends a job looks at its lane again, and a process with
+// due jobs left looks again after a second, with no notification.
+import { chooseTurn, inTurn, sharedKeysOf } from './limit_turns.js';
+
+/** A process with due jobs that wait for a full key looks again after this */
+const LOOK_AGAIN_MS = 1000;
+/** The groups that a turn reads over the jobs that it wants: some wait for a key of their own */
+const EXTRA_GROUPS = 16;
+/** The groups that a read takes after one that started none */
+const CROWD_GROUPS = 128;
+/** The shared keys of a lane whose rows a turn locks at most: the last ones found */
+const MAX_SHARED_KEYS = 16;
+
+/**
+ * @typedef {object} LaneTurns
+ * @property {Set<string>} shared The shared keys seen so far.
+ * @property {string | null} leading The shared key that was full last: the turn follows its last group.
+ * @property {string | null} last The group of the last start here: the turn of a lane without shared keys.
+ * @property {{ from: string | null, start: string | null, since: number } | null} circle The walk over all the groups,
+ *     after a read that started nothing: after `from`, it ends at `start`.
+ * @property {boolean} lockNext The next turn locks the rows, and starts after `circle.from`.
+ * @property {number} circleAt No walk before, while each job read waits for a full shared key.
+ */
+
+/**
+ * @param {object} params
+ * @param {import('./store/store.js').Store} params.store
+ * @param {(keys: string[]) => Promise<void>} params.unblockBlocked After a crowd was blocked on the keys.
+ * @returns {{ take: typeof take, lanesOf: (keys: readonly string[]) => string[], forget: (lane: string) => void }}
+ */
+export function createTurns({ store, unblockBlocked }) {
+    /** @type {Map<string, LaneTurns>} */
+    const lanes = new Map();
+
+    /**
+     * One turn of the lane.
+     * @param {string} lane
+     * @param {() => number} free The jobs that may start now.
+     * @param {{ lockToken: string, lockedBy: string, leaseMs: number }} owner
+     * @returns {Promise<{ jobs: import('./store/store.js').StartableJob[], again: boolean, lost: boolean,
+     *     delayMs: number | null }>} `again`: the next turn at once. `lost`: others took the chosen jobs. `delayMs`:
+     *     else look again then.
+     */
+    async function take(lane, free, owner) {
+        const s = lanes.get(lane) ?? {
+            shared: new Set(), leading: null, last: null, circle: null, lockNext: false, circleAt: 0,
+        };
+
+        lanes.set(lane, s);
+
+        const { circle } = s;
+        const withShared = !circle || s.lockNext;
+        const keys = withShared ? [...s.shared].slice(-MAX_SHARED_KEYS).toSorted() : [];
+        const want = Math.max(1, free());
+        /** @type {string | null} */
+        let after = null;
+        /** @type {import('./limit_turns.js').TurnChoice | undefined} */
+        let choice;
+        const { view, jobs } = await store.takeTurn({
+            lane,
+            keys,
+            most: circle ? CROWD_GROUPS : want + EXTRA_GROUPS,
+            want: () => Math.max(1, free()),
+            afterOf: (lastGroups) => {
+                after = circle ? circle.from : lastGroups.get(s.leading ?? keys[0]) ?? s.last;
+
+                return after;
+            },
+            choose: (read, wanted) => {
+                choice = chooseTurn(read, { after, want: wanted, shared: s.shared, withShared });
+
+                return choice;
+            },
+            ...owner,
+        });
+        const chose = /** @type {import('./limit_turns.js').TurnChoice} */ (/** @type {unknown} */ (choice));
+
+        for (const key of sharedKeysOf(view.jobs)) {
+            s.shared.add(key);
+        }
+
+        s.leading = chose.fullShared ?? s.leading;
+        s.lockNext = false;
+
+        const last = chose.chosen.at(-1);
+        const delayMs = Math.min(view.nextDelayMs ?? Infinity, view.jobs.length ? LOOK_AGAIN_MS : Infinity);
+        const result = { jobs, again: false, lost: jobs.length < chose.chosen.length,
+            delayMs: delayMs === Infinity ? null : delayMs };
+
+        if (last) {
+            s.last = last.group;
+            s.circle = null;
+            // Room left: more jobs of the groups read, or more groups
+            result.again = free() > jobs.length && (chose.ranOut || view.cut)
+                && (chose.sharedRoom || !chose.fullShared);
+
+            return result;
+        }
+
+        if (chose.sharedFits) {
+            // The same groups again, with the rows
+            s.lockNext = true;
+            result.again = true;
+
+            return result;
+        }
+
+        if (view.cut && chose.full.length && !chose.fullShared) {
+            // A crowd: its jobs leave the walk, by today's way for a full key
+            if (await store.blockGroups(lane, chose.full)) {
+                await unblockBlocked([...new Set(chose.full.map(({ key }) => key))]);
+            }
+        }
+
+        // The jobs without a group come with each read: they do not say how far it went
+        const groups = inTurn(view.groups.filter(group => group !== null), after);
+        const now = Date.now();
+
+        if (!view.cut || (circle && passes(circle, groups))) {
+            s.circleAt = circle ? now + Math.max(LOOK_AGAIN_MS, 20 * (now - circle.since)) : s.circleAt;
+            s.circle = null;
+        } else if (circle || chose.others || chose.sharedRoom || !chose.fullShared || now >= s.circleAt) {
+            s.circle = {
+                from: groups.at(-1) ?? null, start: circle ? circle.start : after, since: circle?.since ?? now,
+            };
+            result.again = true;
+        }
+
+        return result;
+    }
+
+    return {
+        take,
+        // The lanes whose groups share one of the keys
+        lanesOf: keys => [...lanes].filter(([, { shared }]) => keys.some(key => shared.has(key))).map(([lane]) => lane),
+        forget: (lane) => {
+            lanes.delete(lane);
+        },
+    };
+}
+
+/**
+ * @param {{ from: string | null, start: string | null }} circle
+ * @param {(string | null)[]} groups Those of a read after `circle.from`, in turn.
+ * @returns {boolean} The read went past the group where the walk started.
+ */
+function passes({ from, start }, groups) {
+    // In turn after `from`, a group at or past the start comes after it
+    return groups.length > 0 && inTurn([...new Set([...groups, start])], from).at(-1) !== start;
+}

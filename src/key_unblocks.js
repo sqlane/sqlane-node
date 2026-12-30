@@ -6,6 +6,8 @@ import { createRateWakes } from './rate_wakes.js';
 const RATE_UNBLOCK_RETRY_MS = 1000;
 /** From one unblock of passed keys to the next (`unblockPassed`) */
 const PASSED_GAP_MS = 100;
+/** A process that saw blocked jobs unblocks before the next turn, for so long */
+const BLOCKED_SEEN_MS = 10_000;
 /** drain(): this many of them in a row, without a pause. Then the keys wait for a start of a job, or the next run */
 const DRAIN_PASSES = 50;
 
@@ -15,6 +17,8 @@ const DRAIN_PASSES = 50;
  *     pending again, as far as the keys have room, and wakes their lanes here and in the other processes. It runs after
  *     the commit of a release, and after the commit of a claim that blocked jobs: the later of the two sees both, so a
  *     job is not left blocked on a key with room. Never rejects: an error is reported.
+ * @property {() => boolean} seesBlocked An unblock here made a job pending in the last 10 s, or `noteBlocked()` came.
+ * @property {() => void} noteBlocked This process blocked a crowd of jobs.
  * @property {(keys: readonly string[]) => void} unblockPassed The same for the keys that still have room after a claim
  *     blocked jobs of them on another key: at once, then every 100 ms at most, with the keys that came meanwhile. So
  *     a long line of jobs that all wait for another key costs little: it moves on by a job per free slot each time.
@@ -124,6 +128,8 @@ export function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hi
         }
     }
 
+    let blockedSeenAt = -Infinity;
+
     /** @type {KeyUnblocks['unblockKeys']} */
     async function unblockKeys(keys) {
         for (const key of keys) {
@@ -132,7 +138,10 @@ export function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hi
         }
 
         try {
-            wakeUnblocked(await store.unblock([...new Set(keys)]));
+            const lanes = await store.unblock([...new Set(keys)]);
+
+            blockedSeenAt = lanes.length ? Date.now() : blockedSeenAt;
+            wakeUnblocked(lanes);
         } catch (error) {
             reportError('unblock', error);
         }
@@ -259,6 +268,10 @@ export function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hi
 
     return {
         unblockKeys,
+        seesBlocked: () => Date.now() - blockedSeenAt < BLOCKED_SEEN_MS,
+        noteBlocked: () => {
+            blockedSeenAt = Date.now();
+        },
         unblockPassed,
         armRateWake: (key, delayMs) => armRateWake(key, delayMs),
         resume: () => {

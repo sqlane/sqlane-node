@@ -289,6 +289,7 @@ export function createRunner({
         startJob,
         unblockKeys,
         unblockPassed,
+        noteBlocked: unblocks.noteBlocked,
         armRateWake,
         wakeAfterRates,
         // Once per lane and claim: the running jobs of the lane, by group
@@ -385,10 +386,17 @@ export function createRunner({
             } catch (error) {
                 reportError('run_job', error);
             } finally {
-                if (claimed.limits.length) {
+                const keys = claimed.limits.map(limit => limit.key);
+                const inTurns = keys.length > 0 && (dispatcher.takesTurns(claimed.lane)
+                    || dispatcher.turnLanesOf(keys).length > 0);
+
+                if (inTurns && !unblocks.seesBlocked()) {
+                    // No job was blocked lately: the next turn need not wait for the unblock
+                    unblockPassed(keys);
+                } else if (keys.length) {
                     // Its slots of the global limits are free: the jobs blocked on its keys are due before its slot of
                     // the instance is, so that the next turn shares that slot with them too
-                    await unblockKeys(claimed.limits.map(limit => limit.key));
+                    await unblockKeys(keys);
                 }
 
                 // A successful keyless completion with spare capacity adds no ready work. The post-claim probe
@@ -407,7 +415,15 @@ export function createRunner({
                 running.delete(job.key);
                 finishedCount++;
 
-                if (mustWake) {
+                if (inTurns) {
+                    // The jobs that wait for its keys are pending: nobody else tells this process
+                    wakeUp([...new Set([claimed.lane, ...dispatcher.turnLanesOf(keys)])]);
+
+                    if (!anyAdded([claimed.lane])) {
+                        // Unmounted or paused here
+                        hintChannel.publish(claimed.lane);
+                    }
+                } else if (mustWake) {
                     // Its own lane (with the lanes of its limits that were full), and the backlog
                     wakeUp([...new Set([claimed.lane, ...fullLimits.flatMap(limit => limit.lanes)])], {
                         speculative: true,

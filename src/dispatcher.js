@@ -13,6 +13,7 @@ import { limitsRoom, localLimitsOf, roomOf, shareLanesOf } from './local_limits.
 import { nowUs } from './local_rates.js';
 import { isRateKey } from './rate_keys.js';
 import { isQuickRetryError } from './transient_error.js';
+import { createTurns } from './turns.js';
 import { createMonotonicUlid } from './ulid.js';
 
 /** @typedef {import('./store/store.js').ClaimedJob} ClaimedJob */
@@ -65,6 +66,8 @@ const CLAIM_LANES_PER_SLOT = 4;
  * @property {(entry: HandlerEntry, now?: number) => number} freeSlots The jobs of the lane that can start now (or at
  *     `now`, in µs, for its local rate limits): under its local limits and the runner's cap.
  * @property {() => boolean} claiming A claim runs: it may have counted the free slots before a job ended.
+ * @property {(lane: string) => boolean} takesTurns The lane has fair groups and global concurrency limits (turns.js).
+ * @property {(keys: readonly string[]) => string[]} turnLanesOf The lanes whose groups share one of the keys.
  * @property {(lane: string) => boolean} claimsByGroup The lane is claimed by fair group now: its handler's definition
  *     has `fairGroup` and no job of it brought global limits.
  */
@@ -104,6 +107,7 @@ function groupsLeft(rows, claimed) {
  *     with the handler of the claim: an unmount during the claim does not change it.
  * @param {(keys: readonly string[]) => Promise<void>} params.unblockKeys The unblock of the concurrency keys: never
  *     rejects.
+ * @param {() => void} params.noteBlocked A crowd of jobs is blocked now.
  * @param {(keys: readonly string[]) => void} params.unblockPassed The unblock of the keys with room of the jobs that a
  *     claim blocked on another key.
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
@@ -126,6 +130,7 @@ export function createDispatcher({
     startJob,
     unblockKeys,
     unblockPassed,
+    noteBlocked,
     armRateWake,
     wakeAfterRates,
     runningGroupsOf,
@@ -174,6 +179,13 @@ export function createDispatcher({
     /** The last claim left due lanes out: the next turn runs at once, for them */
     let lanesLeftOut = false;
     let claimsInFlight = 0;
+    const turns = createTurns({
+        store,
+        unblockBlocked: async (keys) => {
+            noteBlocked();
+            await unblockKeys(keys);
+        },
+    });
 
     // ---- wakes ----
 
@@ -340,6 +352,59 @@ export function createDispatcher({
     }
 
     /**
+     * @param {string} lane
+     * @returns {boolean}
+     */
+    function takesTurns(lane) {
+        const definition = registry.getEntry(lane)?.definition;
+
+        return Boolean(definition?.fairGroup && definition.globalConcurrencyLimits);
+    }
+
+    /**
+     * A turn of each lane with fair groups and global limits. Before the other lanes, each within an equal part of the
+     * free slots.
+     * @param {HandlerEntry[]} entries
+     * @param {number} lanesOfTurn
+     * @returns {Promise<{ claimed: number, again: boolean, lost: number }>}
+     */
+    async function takeTurns(entries, lanesOfTurn) {
+        const total = { claimed: 0, again: false, lost: 0 };
+
+        for (const [at, entry] of entries.entries()) {
+            const free = () => Math.ceil(freeSlots(entry) / Math.max(1, lanesOfTurn - at));
+
+            backlog.delete(entry.name);
+            unschedule(entry.name);
+
+            if (free() > 0) {
+                // oxlint-disable-next-line no-await-in-loop -- one lane after the other: they share the free slots
+                const { jobs, again, lost, delayMs } = await turns.take(entry.name, free, {
+                    lockToken: lockToken(), lockedBy, leaseMs: t.leaseMs,
+                });
+
+                for (const job of jobs) {
+                    startJob(job, job.payload, entry);
+                }
+
+                total.claimed += jobs.length;
+                total.again ||= again;
+                total.lost += lost ? 1 : 0;
+
+                if (again || lost) {
+                    backlog.add(entry.name);
+                } else if (delayMs !== null) {
+                    schedule(entry.name, Date.now() + delayMs);
+                }
+            } else {
+                backlog.add(entry.name);
+            }
+        }
+
+        return total;
+    }
+
+    /**
      * The due groups that the claim of each grouped lane needs, by lane.
      * @param {ReadonlyMap<HandlerEntry, number>} maxJobsOf The slots of each lane of the claim.
      * @returns {Promise<Map<string, import('./store/store.js').GroupProbeRow[]>>}
@@ -503,7 +568,9 @@ export function createDispatcher({
         claimsInFlight++;
 
         try {
-            const turn = requestLanes(dueLanes);
+            const requested = requestLanes(dueLanes);
+            const turned = await takeTurns(requested.filter(entry => takesTurns(entry.name)), requested.length);
+            const turn = requested.filter(entry => !takesTurns(entry.name));
             // The handlers of the claim: an unmount during its awaits does not change them
             const captured = new Map(turn.map(entry => [entry.name, entry]));
             /** @type {HandlerEntry[]} */
@@ -533,9 +600,9 @@ export function createDispatcher({
                 : plain.lastTieWinner ?? withKeys.lastTieWinner);
 
             return {
-                candidates: plain.candidates + withKeys.candidates,
-                claimed: plain.claimed + withKeys.claimed,
-                blocked: withKeys.blocked,
+                candidates: plain.candidates + withKeys.candidates + turned.lost,
+                claimed: plain.claimed + withKeys.claimed + turned.claimed,
+                blocked: withKeys.blocked || turned.again,
             };
         } finally {
             claimsInFlight--;
@@ -1251,6 +1318,7 @@ export function createDispatcher({
                     backlog.delete(name);
                     unschedule(name);
                     groupPointers.delete(name);
+                    turns.forget(name);
                 }
             }
 
@@ -1271,5 +1339,7 @@ export function createDispatcher({
         freeSlots,
         claiming: () => claimsInFlight > 0,
         claimsByGroup,
+        takesTurns,
+        turnLanesOf: turns.lanesOf,
     };
 }

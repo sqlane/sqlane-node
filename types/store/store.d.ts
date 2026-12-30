@@ -203,6 +203,33 @@ export type ClaimDueParams = {
      */
     choose: (locked: StartableJob[]) => StartableJob[];
 };
+export type TurnResult = {
+    view: import('../limit_turns.js').TurnView;
+    jobs: StartableJob[];
+};
+export type TakeTurnParams = {
+    lane: string;
+    /**
+     * The shared keys to hold, sorted.
+     */
+    keys: string[];
+    /**
+     * The groups to read.
+     */
+    most: number;
+    /**
+     * The jobs that may start: asked once the rows are held.
+     */
+    want: () => number;
+    /**
+     * The group to start after.
+     */
+    afterOf: (lastGroups: Map<string, string | null>) => string | null;
+    choose: (view: import('../limit_turns.js').TurnView, want: number) => import('../limit_turns.js').TurnChoice;
+    lockToken: string;
+    lockedBy: string;
+    leaseMs: number;
+};
 export type StartableJob = ClaimedJob & {
     payload: {
         found: boolean;
@@ -354,6 +381,20 @@ export type StoreMethods = {
      * In a queue transaction of its own.
      */
     claim: (params: ClaimParams) => Promise<ClaimResult>;
+    /**
+     * PostgreSQL:
+     * a turn of a lane with fair groups and global concurrency limits. With `keys`, in a
+     * transaction that holds their rows; without, two statements.
+     */
+    takeTurn: (params: TakeTurnParams) => Promise<TurnResult>;
+    /**
+     * PostgreSQL: blocks
+     * the due jobs of the groups on their full keys. How many.
+     */
+    blockGroups: (lane: string, full: {
+        group: string;
+        key: string;
+    }[]) => Promise<number>;
     /**
      * Finds, chooses by share, claims and reads
      * the due jobs of lanes without global limits, at once: one statement on PostgreSQL. It leaves the rows with

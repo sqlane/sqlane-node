@@ -113,7 +113,9 @@ function fairGroupOf(definition, contextOf, options, where) {
         return null;
     }
 
-    for (const name of /** @type {const} */ (['globalConcurrencyLimits', 'globalRateLimits'])) {
+    // With the limits of the definition, those of the options may replace them: the lane takes turns within its limits
+    for (const name of /** @type {('globalConcurrencyLimits' | 'globalRateLimits')[]} */ (
+        definition.globalConcurrencyLimits ? ['globalRateLimits'] : ['globalConcurrencyLimits', 'globalRateLimits'])) {
         const limits = options[name];
 
         if (limits !== undefined && !(Array.isArray(limits) && limits.length === 0)) {

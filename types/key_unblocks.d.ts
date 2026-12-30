@@ -7,6 +7,14 @@ export type KeyUnblocks = {
      */
     unblockKeys: (keys: readonly string[]) => Promise<void>;
     /**
+     * An unblock here made a job pending in the last 10 s, or `noteBlocked()` came.
+     */
+    seesBlocked: () => boolean;
+    /**
+     * This process blocked a crowd of jobs.
+     */
+    noteBlocked: () => void;
+    /**
      * The same for the keys that still have room after a claim
      * blocked jobs of them on another key: at once, then every 100 ms at most, with the keys that came meanwhile. So
      * a long line of jobs that all wait for another key costs little: it moves on by a job per free slot each time.
@@ -50,6 +58,8 @@ export type KeyUnblocks = {
  *     pending again, as far as the keys have room, and wakes their lanes here and in the other processes. It runs after
  *     the commit of a release, and after the commit of a claim that blocked jobs: the later of the two sees both, so a
  *     job is not left blocked on a key with room. Never rejects: an error is reported.
+ * @property {() => boolean} seesBlocked An unblock here made a job pending in the last 10 s, or `noteBlocked()` came.
+ * @property {() => void} noteBlocked This process blocked a crowd of jobs.
  * @property {(keys: readonly string[]) => void} unblockPassed The same for the keys that still have room after a claim
  *     blocked jobs of them on another key: at once, then every 100 ms at most, with the keys that came meanwhile. So
  *     a long line of jobs that all wait for another key costs little: it moves on by a job per free slot each time.

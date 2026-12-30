@@ -1,0 +1,55 @@
+export type Executor = import('../types.js').Executor;
+export type TurnView = import('../limit_turns.js').TurnView;
+export type TurnChoice = import('../limit_turns.js').TurnChoice;
+/**
+ * Locks the rows of the keys in their order, and creates the missing ones. A statement of its own: the read after it
+ * has a new snapshot, and sees the slots of the claim that it waited for.
+ * @param {Executor} executor In a transaction.
+ * @param {string} p
+ * @param {readonly string[]} keys
+ * @returns {Promise<Map<string, string | null>>} The last group of each key.
+ */
+export declare function lockTurns(executor: Executor, p: string, keys: readonly string[]): Promise<Map<string, string | null>>;
+/**
+ * The next due groups of the lane after a group, the oldest due jobs of each, and the held slots of their keys. No
+ * lock: the start of the jobs checks them again.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {{ lane: string, after: string | null, most: number, want: number, keys: readonly string[] }} params `most`:
+ *     the groups to read; `want`: the jobs to find; `keys`: read their slots too.
+ * @returns {Promise<TurnView>}
+ */
+export declare function readTurn(executor: Executor, p: string, { lane, after, most, want, keys }: {
+    lane: string;
+    after: string | null;
+    most: number;
+    want: number;
+    keys: readonly string[];
+}): Promise<TurnView>;
+/**
+ * Starts the chosen jobs that are still pending and get all their slots, moves the last group of the keys, and reads
+ * the payloads: one statement. The order of the locks: the jobs (a locked one is skipped), then the slots by key.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {{ choice: TurnChoice, lockToken: string, lockedBy: string, leaseMs: number }} params
+ * @returns {Promise<import('./store.js').StartableJob[]>}
+ */
+export declare function startTurn(executor: Executor, p: string, { choice, lockToken, lockedBy, leaseMs }: {
+    choice: TurnChoice;
+    lockToken: string;
+    lockedBy: string;
+    leaseMs: number;
+}): Promise<import('./store.js').StartableJob[]>;
+/**
+ * Blocks the due jobs of groups whose own key is full, as a claim of a lane with limits only does: they leave the walk
+ * over the groups, until the end of a job of the key unblocks them. For a crowd of such groups only.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {string} lane
+ * @param {readonly { group: string, key: string }[]} full
+ * @returns {Promise<number>} The blocked jobs.
+ */
+export declare function blockGroups(executor: Executor, p: string, lane: string, full: readonly {
+    group: string;
+    key: string;
+}[]): Promise<number>;

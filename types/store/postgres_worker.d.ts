@@ -11,6 +11,19 @@ export type ClaimedJob = import('./store.js').ClaimedJob;
 /** The due jobs of each lane with global limits that a search of candidates reads */
 export declare const LIMIT_WINDOW_SIZE = 500;
 /**
+ * @param {string} column
+ * @returns {string} The epoch milliseconds of a time column.
+ */
+export declare const epochMs: (column: string) => string;
+export declare const HELD = "(s.held_until IS NULL OR s.held_until >= clock_timestamp())";
+/**
+ * A column of the limits of a job, null for a job past its maxStalls: its claim fails it, so it takes no slot and no
+ * quota, and is never blocked (docs/design.md › Leases and stalls).
+ * @param {string} column
+ * @returns {string}
+ */
+export declare const unlessStalledOut: (column: string) => string;
+/**
  * An array parameter, behind a subquery (an InitPlan): the planner does not see its elements, in a custom plan either.
  * PostgreSQL plans the first 5 executions of a prepared statement with the parameters' values, then keeps its generic
  * plan if that costs no more than the custom ones did. A generic plan assumes 10 elements in an array; a custom one,
@@ -79,6 +92,17 @@ export declare function findCandidates(executor: Executor, p: string, limitsByLa
  */
 export declare function claim(executor: Executor, p: string, { candidateIds, fullIds, lockToken, lockedBy, leaseMs, pick, withRates, }: ClaimParams): Promise<import('./store.js').ClaimResult>;
 /**
+ * @param {string} p
+ * @returns {string} The jobs of the CTE `claimed`, with their payloads, as a JSON text: oldest first.
+ */
+export declare function claimedJobsJson(p: string): string;
+/**
+ * @param {unknown} json The text of `claimedJobsJson`: null for none.
+ * @param {string} lockToken
+ * @returns {import('./store.js').StartableJob[]}
+ */
+export declare function parseClaimedJobs(json: unknown, lockToken: string): import('./store.js').StartableJob[];
+/**
  * Finds, chooses, claims and reads the due jobs of lanes without global limits, in one statement (a transaction of its
  * own). Each lane locks its oldest due jobs that no other claim holds (SKIP LOCKED), up to its `maxJobs`. The locked
  * rows are taken in the order of their share, `(running + rank in the lane − 1) / weight`, then the tie order, within
@@ -90,6 +114,12 @@ export declare function claim(executor: Executor, p: string, { candidateIds, ful
  * @returns {Promise<import('./store.js').ClaimDueResult>} The jobs in the order of run_at.
  */
 export declare function claimDue(executor: Executor, p: string, { requests, limitRooms, free, lockToken, lockedBy, leaseMs, }: import('./store.js').ClaimDueParams): Promise<import('./store.js').ClaimDueResult>;
+/**
+ * The next due groups of a lane (`fair_group`, `run_at`), as `probeGroups` reads them.
+ * @param {string} p
+ * @returns {string} The query of a LATERAL after a FROM item `lane` (`name`, `after`, `most`).
+ */
+export declare const dueGroupsOf: (p: string) => string;
 /**
  * The next due groups of each given lane, not paused (store.js, `probeGroups`). Several lanes with few groups: all
  * their groups. Else, of each lane, first its oldest pending jobs: fewer than `FEW_DUE_JOBS` due ones show all its due

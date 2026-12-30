@@ -1,0 +1,47 @@
+import { describe, expect, test } from 'vitest';
+import { chooseTurn, inTurn, sharedKeysOf } from './limit_turns.js';
+
+const SHARED = { key: 'shared', max: 3 };
+const own = (/** @type {string} */ group, max = 1) => ({ key: `customer:${group}`, max });
+const job = (/** @type {string} */ id, /** @type {string | null} */ group, limits = [SHARED]) => (
+    { id, group, limits });
+const view = (/** @type {any[]} */ jobs, held = {}) => ({
+    jobs, held: new Map(Object.entries(held).map(([key, slots]) => [key, new Set(slots)])), groups: [], cut: false,
+    nextDelayMs: null,
+});
+const params = { after: null, want: 10, shared: new Set(['shared']), withShared: true };
+const ids = (/** @type {{ chosen: { id: string }[] }} */ choice) => choice.chosen.map(({ id }) => id);
+
+describe('the choice of a turn', () => {
+    test('the groups start after the last one, and take turns round after round', () => {
+        const jobs = [job('a1', 'a'), job('a2', 'a'), job('b1', 'b'), job('c1', 'c')];
+
+        expect(ids(chooseTurn(view(jobs), { ...params, after: 'a' }))).toStrictEqual(['b1', 'c1', 'a1']);
+        expect(chooseTurn(view(jobs), { ...params, after: 'a' }).lastGroups.get('shared')).toBe('a');
+    });
+
+    test('a full own key makes its group wait as a whole, and takes nothing of the shared key', () => {
+        const jobs = [job('a1', 'a', [own('a'), SHARED]), job('a2', 'a'), job('b1', 'b', [own('b'), SHARED])];
+        const choice = chooseTurn(view(jobs, { 'customer:a': [0], 'shared': [0] }), params);
+
+        expect(ids(choice)).toStrictEqual(['b1']);
+        expect(choice.holds).toStrictEqual([
+            { key: 'customer:b', slot: 0, id: 'b1' }, { key: 'shared', slot: 1, id: 'b1' },
+        ]);
+        expect(choice.full).toStrictEqual([{ group: 'a', key: 'customer:a' }]);
+    });
+
+    test('without the rows, the jobs of shared keys only show that they fit', () => {
+        const choice = chooseTurn(view([job('a1', 'a'), job('b1', 'b', [own('b')])]), { ...params, withShared: false });
+
+        expect(ids(choice)).toStrictEqual(['b1']);
+        expect(choice.sharedFits).toBe(true);
+    });
+
+    test('the jobs without a group come last; a key of two groups is shared', () => {
+        expect(inTurn(['b', null, 'a'], 'a')).toStrictEqual(['b', null, 'a']);
+        expect(inTurn(['b', null, 'a'], null)).toStrictEqual(['a', 'b', null]);
+        expect(sharedKeysOf([job('a1', 'a', [own('a'), SHARED]), job('b1', 'b', [own('b'), SHARED])]))
+            .toStrictEqual(['shared']);
+    });
+});

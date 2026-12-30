@@ -59,6 +59,14 @@ export type Dispatcher = {
      */
     claiming: () => boolean;
     /**
+     * The lane has fair groups and global concurrency limits (turns.js).
+     */
+    takesTurns: (lane: string) => boolean;
+    /**
+     * The lanes whose groups share one of the keys.
+     */
+    turnLanesOf: (keys: readonly string[]) => string[];
+    /**
      * The lane is claimed by fair group now: its handler's definition
      * has `fairGroup` and no job of it brought global limits.
      */
@@ -79,6 +87,7 @@ export type Dispatcher = {
  *     with the handler of the claim: an unmount during the claim does not change it.
  * @param {(keys: readonly string[]) => Promise<void>} params.unblockKeys The unblock of the concurrency keys: never
  *     rejects.
+ * @param {() => void} params.noteBlocked A crowd of jobs is blocked now.
  * @param {(keys: readonly string[]) => void} params.unblockPassed The unblock of the keys with room of the jobs that a
  *     claim blocked on another key.
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
@@ -88,7 +97,7 @@ export type Dispatcher = {
  *     groups of the lane with jobs that run in this process, and how many.
  * @returns {Dispatcher}
  */
-export declare function createDispatcher({ store, registry, localMaxConcurrency, running, timings: t, random, state, logger, reportError, startJob, unblockKeys, unblockPassed, armRateWake, wakeAfterRates, runningGroupsOf, }: {
+export declare function createDispatcher({ store, registry, localMaxConcurrency, running, timings: t, random, state, logger, reportError, startJob, unblockKeys, unblockPassed, noteBlocked, armRateWake, wakeAfterRates, runningGroupsOf, }: {
     store: import('./store/store.js').Store;
     registry: import('./registry.js').Registry;
     localMaxConcurrency: number;
@@ -103,6 +112,7 @@ export declare function createDispatcher({ store, registry, localMaxConcurrency,
     reportError: (operation: import('./types.js').ErrorOperation, error: unknown) => void;
     startJob: StartJob;
     unblockKeys: (keys: readonly string[]) => Promise<void>;
+    noteBlocked: () => void;
     unblockPassed: (keys: readonly string[]) => void;
     armRateWake: (key: string, delayMs: number) => void;
     wakeAfterRates: (entry: HandlerEntry, now?: number) => void;

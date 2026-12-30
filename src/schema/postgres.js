@@ -437,6 +437,19 @@ export function postgresMigrations(p) {
                     DROP COLUMN IF EXISTS definition_hash`,
             ],
         },
+        {
+            // The turns of lanes with fair groups and global concurrency limits: a row per key that several groups
+            // share, locked by a claim while it decides. Only claims write it. Its down drops it: the turns start anew.
+            id: '0015_limit_turns',
+            version: '12.5.0',
+            statements: [
+                `CREATE TABLE IF NOT EXISTS ${p}limit_turns (
+                    limit_key varchar(255) COLLATE "C" NOT NULL PRIMARY KEY,
+                    last_group varchar(255) COLLATE "C"
+                )`,
+            ],
+            down: [`DROP TABLE IF EXISTS ${p}limit_turns`],
+        },
     ];
 }
 

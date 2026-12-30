@@ -48,10 +48,9 @@ export function defineLane(options) {
             throw new ConfigError(`${where}: "fairGroup" must be a function of the context, ({ payload })`);
         }
 
-        // Not supported: a key shared by groups would claim its jobs in the order of the key, not by group
-        if (options.globalConcurrencyLimits !== undefined || options.globalRateLimits !== undefined) {
-            throw new ConfigError(`${where}: "fairGroup" does not combine with "globalConcurrencyLimits" or `
-                + '"globalRateLimits"');
+        // Not yet: a rate limit key shared by groups would claim its jobs in the order of the key, not by group
+        if (options.globalRateLimits !== undefined) {
+            throw new ConfigError(`${where}: "fairGroup" does not combine with "globalRateLimits"`);
         }
     }
 
