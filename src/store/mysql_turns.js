@@ -1124,31 +1124,42 @@ export async function unblockBeside(executor, p, keys, { turnLanes, inTransactio
         return [];
     }
 
+    const rows = await executor.query(open.map(() => `(
+        SELECT j.id, j.lane, j.blocked_on, ${epochUs('j.run_at')} AS at
+          FROM ${p}jobs j FORCE INDEX (${p}jobs_places)
+         WHERE j.blocked_on = ? AND j.lane = ? AND j.fair_group IS NULL AND j.status = 'blocked' AND ${notPaused(p, 'j.lane')}
+         ORDER BY j.run_at, j.id LIMIT ?)`).join(' UNION ALL '),
+    open.flatMap(({ key, lane }) => [key, lane, rooms.get(key)]));
+    /** @type {Map<string, number>} */
+    const used = new Map();
+    const picked = rows.toSorted((a, b) => Number(a.at) - Number(b.at)).filter((row) => {
+        const key = String(row.blocked_on);
+
+        used.set(key, (used.get(key) ?? 0) + 1);
+
+        return Number(used.get(key)) <= Number(rooms.get(key));
+    }).map(row => String(row.id));
+
+    if (!picked.length) {
+        return [];
+    }
+
+    // Locked by primary key: a lock through the index of the places, and one of an older version through jobs_blocked,
+    // wait for each other's entries
     return inTransaction(async (transaction) => {
-        const rows = await transaction.query(open.map(() => `(
-            SELECT j.id, j.lane, j.blocked_on, ${epochUs('j.run_at')} AS at
-              FROM ${p}jobs j FORCE INDEX (${p}jobs_places)
-             WHERE j.blocked_on = ? AND j.lane = ? AND j.fair_group IS NULL AND j.status = 'blocked' AND ${notPaused(p, 'j.lane')}
-             ORDER BY j.run_at, j.id LIMIT ? FOR UPDATE OF j SKIP LOCKED)`).join(' UNION ALL '),
-        open.flatMap(({ key, lane }) => [key, lane, rooms.get(key)]));
-        /** @type {Map<string, number>} */
-        const used = new Map();
-        const picked = rows.toSorted((a, b) => Number(a.at) - Number(b.at)).filter((row) => {
-            const key = String(row.blocked_on);
+        const locked = await transaction.query(`
+            SELECT j.id, j.lane FROM ${p}jobs j FORCE INDEX (PRIMARY)
+             WHERE j.id IN (${placeholders(picked.length)}) AND j.status = 'blocked' FOR UPDATE SKIP LOCKED
+        `, picked);
 
-            used.set(key, (used.get(key) ?? 0) + 1);
-
-            return Number(used.get(key)) <= Number(rooms.get(key));
-        });
-
-        if (picked.length) {
+        if (locked.length) {
             await transaction.run(`
                 UPDATE ${p}jobs SET status = 'pending', blocked_on = NULL, updated_at = ${NOW}
-                 WHERE id IN (${placeholders(picked.length)}) AND status = 'blocked'
-            `, picked.map(row => String(row.id)));
+                 WHERE id IN (${placeholders(locked.length)}) AND status = 'blocked'
+            `, locked.map(row => String(row.id)));
         }
 
-        return distinct(picked.map(row => String(row.lane)));
+        return distinct(locked.map(row => String(row.lane)));
     });
 }
 
