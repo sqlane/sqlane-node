@@ -25,6 +25,10 @@ export type LaneTurns = {
      */
     lockNext: boolean;
     /**
+     * The rate keys of the last read: the next turn holds their rows.
+     */
+    rates: string[];
+    /**
      * No walk before, while each job read waits for a full shared key.
      */
     circleAt: number;
@@ -37,13 +41,15 @@ export type LaneTurns = {
  * @property {{ from: string | null, start: string | null, since: number } | null} circle The walk over all the groups,
  *     after a read that started nothing: after `from`, it ends at `start`.
  * @property {boolean} lockNext The next turn locks the rows, and starts after `circle.from`.
+ * @property {string[]} rates The rate keys of the last read: the next turn holds their rows.
  * @property {number} circleAt No walk before, while each job read waits for a full shared key.
  */
 /**
  * @param {object} params
  * @param {import('./store/store.js').Store} params.store
  * @param {(lanes: string[]) => void} params.tellLanes Wakes the lanes, here and in the other processes.
- * @param {(keys: string[]) => Promise<void>} params.unblockBlocked After a crowd was blocked on the keys.
+ * @param {(keys: string[]) => Promise<void>} params.unblockBlocked After jobs were blocked on the keys, or when blocked
+ *     jobs of keys with room are found.
  * @returns {{ take: typeof take, lanesOf: (keys: readonly string[]) => string[], forget: (lane: string) => void }}
  */
 export declare function createTurns({ store, tellLanes, unblockBlocked }: {

@@ -378,8 +378,10 @@ function sizeBandedPlans(p, checkMs) {
  * @property {(params: TakeTurnParams) => Promise<TurnResult>} takeTurn PostgreSQL:
  *     a turn of a lane with fair groups and global concurrency limits. With `keys`, in a
  *     transaction that holds their rows; without, two statements.
- * @property {(lane: string, full: { group: string, key: string }[]) => Promise<number>} blockGroups PostgreSQL: blocks
- *     the due jobs of the groups on their full keys. How many.
+ * @property {(after: string) => Promise<{ room: string[], last: string | null }>} lookAtBlocked PostgreSQL: the next
+ *     keys with blocked jobs after a key, those with room.
+ * @property {(lane: string, full: { group: string | null, key: string }[]) => Promise<number>} blockGroups
+ *     PostgreSQL: blocks the due jobs of the groups on their full keys. How many.
  * @property {(params: ClaimDueParams) => Promise<ClaimDueResult>} claimDue Finds, chooses by share, claims and reads
  *     the due jobs of lanes without global limits, at once: one statement on PostgreSQL. It leaves the rows with
  *     limits. A lane requested more than once counts once, by its first request.
@@ -770,6 +772,7 @@ export function createStore(adapter, tablePrefix, logger, {
                 throw error;
             }
         },
+        lookAtBlocked: after => postgresTurns.lookAtBlocked(jobsQueue, p, after),
         blockGroups: (lane, full) => postgresTurns.blockGroups(jobsQueue, p, lane, full),
         readPayloads: ids => sql.readPayloads(jobsQueue, tablePrefix, ids),
         renewLeases: (jobs, leaseMs) => inJobsQueue(executor => final.renewLeases(executor, p, jobs, leaseMs)),

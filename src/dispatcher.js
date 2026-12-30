@@ -196,7 +196,11 @@ export function createDispatcher({
         },
         unblockBlocked: async (keys) => {
             noteBlocked();
-            await unblockKeys(keys);
+            await unblockKeys(keys.filter(key => !isRateKey(key)));
+
+            for (const key of keys.filter(isRateKey)) {
+                armRateWake(key, 0);
+            }
         },
     });
 
@@ -1195,6 +1199,13 @@ export function createDispatcher({
         // A set: a probe of many lanes reads all lanes (MySQL, MariaDB), those of `direct` too. A lane requested twice
         // would lock and claim its jobs twice
         const due = new Set(direct);
+
+        if (!probed) {
+            // The probe shows no lane whose jobs are all blocked: a turn looks for those that nobody unblocked
+            for (const lane of [...lanes].filter(takesTurns)) {
+                due.add(lane);
+            }
+        }
 
         for (const row of probe) {
             if (row.delayMs > 0) {

@@ -1,14 +1,28 @@
 export type TurnJob = {
     id: string;
     group: string | null;
+    line: string;
     limits: import('./concurrency_keys.js').GlobalLimit[];
     rateLimits: import('./rate_keys.js').GlobalRateLimit[];
 };
 export type TurnView = {
     /**
-     * The oldest due jobs of the next groups, oldest first.
+     * The oldest due jobs of each line of the next groups, oldest first. A line: the jobs of a
+     * group with the same keys.
      */
     jobs: TurnJob[];
+    /**
+     * The most jobs of a line that it read.
+     */
+    perLine: number;
+    /**
+     * The groups with more lines than it read.
+     */
+    cutGroups: Set<string | null>;
+    /**
+     * There are blocked jobs, of any lane.
+     */
+    blocked: boolean;
     /**
      * The held slots of their keys.
      */
@@ -59,10 +73,11 @@ export type TurnChoice = {
      */
     lastGroups: Map<string, string | null>;
     /**
-     * The groups that wait for a full key of their own.
+     * The groups whose lines all wait: their full keys. A shared
+     * key only for a group with more lines than the turn read.
      */
     full: {
-        group: string;
+        group: string | null;
         key: string;
     }[];
     /**
@@ -139,7 +154,7 @@ export declare function waitsOf(rows: readonly LaneRow[], lane: string, keys: re
  * @param {boolean} params.withShared False: a look without the rows of the shared keys. Their jobs are left alone.
  * @returns {TurnChoice}
  */
-export declare function chooseTurn({ jobs, held, debts }: TurnView, { after, want, shared, withShared, kept }: {
+export declare function chooseTurn({ jobs, held, debts, perLine, cutGroups }: TurnView, { after, want, shared, withShared, kept }: {
     after: string | null;
     want: number;
     shared: ReadonlySet<string>;

@@ -50,15 +50,27 @@ export declare function startTurn(executor: Executor, p: string, { choice, lockT
     leaseMs: number;
 }): Promise<import('./store.js').StartableJob[]>;
 /**
- * Blocks the due jobs of groups whose own key is full, as a claim of a lane with limits only does: they leave the walk
- * over the groups, until the end of a job of the key unblocks them. For a crowd of such groups only.
+ * Blocks the due jobs of groups on a full key, as a claim of a lane with limits only does: they leave the lines, until
+ * the end of a job of the key unblocks them. For a crowd of groups at their own limit, and a group with too many lines.
  * @param {Executor} executor
  * @param {string} p
  * @param {string} lane
- * @param {readonly { group: string, key: string }[]} full
+ * @param {readonly { group: string | null, key: string }[]} full
  * @returns {Promise<number>} The blocked jobs.
  */
 export declare function blockGroups(executor: Executor, p: string, lane: string, full: readonly {
-    group: string;
+    group: string | null;
     key: string;
 }[]): Promise<number>;
+/**
+ * The next keys with blocked jobs, and those of them with room: their unblock was missed (a process that stopped), or
+ * their slots ended by time.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {string} after
+ * @returns {Promise<{ room: string[], last: string | null }>} `last`: null after the last key.
+ */
+export declare function lookAtBlocked(executor: Executor, p: string, after: string): Promise<{
+    room: string[];
+    last: string | null;
+}>;

@@ -7,14 +7,20 @@ import {
 } from './postgres_worker.js';
 import { incrementsOf } from '../gcra.js';
 import { isRateKey } from '../rate_keys.js';
+import { LINE, LINE_GROUP } from '../schema/postgres.js';
 import { notPaused } from './pauses.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('../limit_turns.js').TurnView} TurnView */
 /** @typedef {import('../limit_turns.js').TurnChoice} TurnChoice */
 
-/** The most jobs that a turn reads of one group */
-const JOBS_PER_GROUP = 100;
+/** The most jobs that a turn reads of one line: the jobs of a group with the same keys */
+const JOBS_PER_LINE = 100;
+/** The most lines that a turn reads of one group. If they all wait, their jobs are blocked, and the next ones come */
+const LINES_PER_GROUP = 32;
+const PENDING_LINE = '(j.status || \'\') = \'pending\'';
+/** Keys with blocked jobs that one look checks */
+const LOOK_KEYS = 500;
 /** The most jobs that a crowd blocks in one statement (`blockGroups`) */
 const BLOCK_BATCH = 2000;
 
@@ -66,14 +72,6 @@ export async function lockTurns(executor, p, keys) {
  * @returns {Promise<TurnView>}
  */
 export async function readTurn(executor, p, { lane, after, most, want, keys }) {
-    const jobsOf = (/** @type {string} */ group) => oldestFirst(`
-                 SELECT j.id, j.fair_group, j.run_at, ${unlessStalledOut('j.limit_keys')} AS limit_keys,
-                        ${unlessStalledOut('j.limit_maxes')} AS limit_maxes, ${unlessStalledOut('j.rate_limits')} AS rates
-                   FROM ${p}jobs j
-                  WHERE j.status = 'pending' AND j.lane = $1 AND j.fair_group ${group}
-                    AND j.run_at <= clock_timestamp()
-                  ORDER BY j.fair_group, j.run_at, j.id LIMIT ${JOBS_PER_GROUP}
-             `, 'per_group.jobs');
     const [row] = await executor.query(`
         WITH lane AS (
             SELECT $1::text AS name, $2::text AS after, $3::bigint AS most WHERE ${notPaused(p, '$1')}
@@ -81,16 +79,38 @@ export async function readTurn(executor, p, { lane, after, most, want, keys }) {
         heads AS MATERIALIZED (
             SELECT head.fair_group FROM lane CROSS JOIN LATERAL (${dueGroupsOf(p)}) AS head
         ),
-        per_group AS MATERIALIZED (
-            SELECT CASE WHEN count(*) >= $4::bigint THEN 1 ELSE $4::bigint / GREATEST(count(*), 1) + 1 END AS jobs
-              FROM heads
+        -- The lines of each group: from one set of keys to the next
+        lines AS MATERIALIZED (
+            SELECT g.grp, line.line
+              FROM (SELECT COALESCE(fair_group, chr(127) COLLATE "C") AS grp FROM heads) AS g
+             CROSS JOIN LATERAL (
+                 WITH RECURSIVE walk AS (
+                     SELECT '-9223372036854775808'::bigint AS line, 0 AS n
+                     UNION ALL
+                     SELECT next.line, walk.n + 1 FROM walk
+                      CROSS JOIN LATERAL (
+                          SELECT ${LINE} AS line FROM ${p}jobs j
+                           WHERE ${PENDING_LINE} AND j.lane = $1 AND ${LINE_GROUP} = g.grp AND ${LINE} > walk.line
+                           ORDER BY ${LINE_GROUP}, ${LINE} LIMIT 1
+                      ) AS next
+                      WHERE walk.n < ${LINES_PER_GROUP}
+                 )
+                 SELECT walk.line FROM walk WHERE walk.n > 0
+             ) AS line
+        ),
+        per_line AS MATERIALIZED (
+            SELECT CASE WHEN count(*) >= $4::bigint THEN 1
+                        ELSE LEAST($4::bigint / GREATEST(count(*), 1) + 1, ${JOBS_PER_LINE}) END AS jobs FROM heads
         ),
         due AS MATERIALIZED (
-            SELECT d.* FROM heads CROSS JOIN per_group CROSS JOIN LATERAL ${jobsOf('= heads.fair_group')} AS d
-             WHERE heads.fair_group IS NOT NULL
-            UNION ALL
-            SELECT d.* FROM heads CROSS JOIN per_group CROSS JOIN LATERAL ${jobsOf('IS NULL')} AS d
-             WHERE heads.fair_group IS NULL
+            SELECT d.*, lines.line FROM lines CROSS JOIN per_line CROSS JOIN LATERAL ${oldestFirst(`
+                 SELECT j.id, j.fair_group, j.run_at, ${unlessStalledOut('j.limit_keys')} AS limit_keys,
+                        ${unlessStalledOut('j.limit_maxes')} AS limit_maxes, ${unlessStalledOut('j.rate_limits')} AS rates
+                   FROM ${p}jobs j
+                  WHERE ${PENDING_LINE} AND j.lane = $1 AND ${LINE_GROUP} = lines.grp AND ${LINE} = lines.line
+                    AND j.run_at <= clock_timestamp()
+                  ORDER BY ${LINE_GROUP}, ${LINE}, j.run_at, j.id LIMIT ${JOBS_PER_LINE}
+             `, 'per_line.jobs')} AS d
         ),
         held AS (
             SELECT s.limit_key, json_agg(s.slot) AS slots
@@ -99,9 +119,22 @@ export async function readTurn(executor, p, { lane, after, most, want, keys }) {
              GROUP BY s.limit_key
         )
         SELECT (SELECT json_agg(fair_group) FROM heads)::text AS groups,
+               (SELECT jobs FROM per_line)::integer AS per_line,
                (
-                   SELECT json_agg(json_build_object('id', id, 'group', fair_group, 'keys', limit_keys, 'maxes', limit_maxes, 'rates', rates)
-                                    ORDER BY run_at, id)
+                   SELECT json_agg(NULLIF(grp, chr(127))) FROM (
+                       SELECT grp FROM lines GROUP BY grp HAVING count(*) >= ${LINES_PER_GROUP}
+                   ) AS many
+               )::text AS cut_groups,
+               (
+                   SELECT count(*) FROM (
+                       SELECT 1 FROM ${p}jobs j WHERE j.status = 'blocked' ORDER BY j.blocked_on LIMIT 1
+                   ) AS one
+               )::integer AS blocked,
+               (
+                   SELECT json_agg(json_build_object(
+                              'id', id, 'group', fair_group, 'line', line::text, 'keys', limit_keys,
+                              'maxes', limit_maxes, 'rates', rates
+                          ) ORDER BY run_at, id)
                      FROM due
                )::text AS jobs,
                (SELECT json_object_agg(limit_key, slots) FROM held)::text AS held,
@@ -123,7 +156,7 @@ export async function readTurn(executor, p, { lane, after, most, want, keys }) {
                     ORDER BY j.run_at LIMIT 1
                ) AS next_delay_ms
     `, [lane, after ?? '', most, want, keys]);
-    /** @type {{ id: string, group: string | null, keys: string[] | null, maxes: number[] | null,
+    /** @type {{ id: string, group: string | null, line: string, keys: string[] | null, maxes: number[] | null,
      *     rates: import('../rate_keys.js').GlobalRateLimit[] | null }[]} */
     const jobs = JSON.parse(String(row?.jobs ?? '[]'));
     /** @type {(string | null)[]} */
@@ -132,9 +165,10 @@ export async function readTurn(executor, p, { lane, after, most, want, keys }) {
     const held = JSON.parse(String(row?.held ?? '{}'));
 
     return {
-        jobs: jobs.map(({ id, group, keys: jobKeys, maxes, rates }) => ({
+        jobs: jobs.map(({ id, group, line, keys: jobKeys, maxes, rates }) => ({
             id,
             group,
+            line,
             rateLimits: rates ?? [],
             limits: (jobKeys ?? []).map((key, at) => ({ key, max: /** @type {number[]} */ (maxes)[at] })),
         })),
@@ -142,6 +176,9 @@ export async function readTurn(executor, p, { lane, after, most, want, keys }) {
         debts: new Map(Object.entries(JSON.parse(String(row?.debts ?? '{}')))),
         cut: groups.filter(group => group !== null).length >= most,
         groups,
+        perLine: Number(row?.per_line ?? 1),
+        cutGroups: new Set(JSON.parse(String(row?.cut_groups ?? '[]'))),
+        blocked: Number(row?.blocked ?? 0) > 0,
         lanes: JSON.parse(String(row?.lanes ?? '[]')),
         nextDelayMs: (row?.next_delay_ms ?? null) === null ? null : Math.max(0, Number(row?.next_delay_ms)),
     };
@@ -262,27 +299,70 @@ export async function startTurn(executor, p, { choice, lockToken, lockedBy, leas
 }
 
 /**
- * Blocks the due jobs of groups whose own key is full, as a claim of a lane with limits only does: they leave the walk
- * over the groups, until the end of a job of the key unblocks them. For a crowd of such groups only.
+ * Blocks the due jobs of groups on a full key, as a claim of a lane with limits only does: they leave the lines, until
+ * the end of a job of the key unblocks them. For a crowd of groups at their own limit, and a group with too many lines.
  * @param {Executor} executor
  * @param {string} p
  * @param {string} lane
- * @param {readonly { group: string, key: string }[]} full
+ * @param {readonly { group: string | null, key: string }[]} full
  * @returns {Promise<number>} The blocked jobs.
  */
 export async function blockGroups(executor, p, lane, full) {
     return executor.run(`
         WITH picked AS (
-            SELECT due.id, f.key FROM unnest(${arrayParam(2, 'text')}, ${arrayParam(3, 'text')}) AS f(grp, key)
+            SELECT DISTINCT ON (due.id) due.id, f.key
+              FROM unnest(${arrayParam(2, 'text')}, ${arrayParam(3, 'text')}) AS f(grp, key)
              CROSS JOIN LATERAL (
                  SELECT j.id FROM ${p}jobs j
-                  WHERE j.status = 'pending' AND j.lane = $1 AND j.fair_group = f.grp AND j.run_at <= clock_timestamp()
-                    AND f.key = ANY(j.limit_keys)
-                  ORDER BY j.fair_group, j.run_at, j.id LIMIT ${Math.ceil(BLOCK_BATCH / Math.max(full.length, 1))}
+                  WHERE ${PENDING_LINE} AND j.lane = $1
+                    AND ${LINE_GROUP} = COALESCE(f.grp, chr(127)) COLLATE "C" AND j.run_at <= clock_timestamp()
+                    AND (f.key = ANY(j.limit_keys) OR j.rate_limits @> jsonb_build_array(jsonb_build_object('key', f.key)))
+                  LIMIT ${Math.ceil(BLOCK_BATCH / Math.max(full.length, 1))}
                     FOR UPDATE SKIP LOCKED
              ) AS due
         )
         UPDATE ${p}jobs j SET status = 'blocked', blocked_on = picked.key, updated_at = clock_timestamp()
           FROM picked WHERE j.id = picked.id
     `, [lane, full.map(each => each.group), full.map(each => each.key)]);
+}
+
+/**
+ * The next keys with blocked jobs, and those of them with room: their unblock was missed (a process that stopped), or
+ * their slots ended by time.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {string} after
+ * @returns {Promise<{ room: string[], last: string | null }>} `last`: null after the last key.
+ */
+export async function lookAtBlocked(executor, p, after) {
+    const [row] = await executor.query(`
+        WITH RECURSIVE keys AS (
+            (SELECT blocked_on FROM ${p}jobs WHERE status = 'blocked' AND blocked_on > $1 ORDER BY blocked_on LIMIT 1)
+            UNION ALL
+            SELECT (
+                SELECT j.blocked_on FROM ${p}jobs j
+                 WHERE j.status = 'blocked' AND j.blocked_on > keys.blocked_on ORDER BY j.blocked_on LIMIT 1
+            ) FROM keys WHERE keys.blocked_on IS NOT NULL
+        ),
+        look AS MATERIALIZED (
+            SELECT blocked_on AS key FROM keys WHERE blocked_on IS NOT NULL LIMIT ${LOOK_KEYS}
+        ),
+        ended AS MATERIALIZED (
+            SELECT DISTINCT limit_key AS key FROM ${p}concurrency_slots
+             WHERE held_until < statement_timestamp() LIMIT ${LOOK_KEYS}
+        )
+        SELECT (
+                   SELECT json_agg(k.key) FROM (SELECT key FROM look UNION SELECT key FROM ended) AS k
+                    CROSS JOIN LATERAL (
+                        SELECT j.limit_maxes[array_position(j.limit_keys, k.key)] AS max FROM ${p}jobs j
+                         WHERE j.status = 'blocked' AND j.blocked_on = k.key ORDER BY j.run_at, j.id LIMIT 1
+                    ) AS head
+                    WHERE head.max IS NULL OR head.max > (
+                        SELECT count(*) FROM ${p}concurrency_slots s WHERE s.limit_key = k.key AND ${HELD}
+                    )
+               )::text AS room,
+               (SELECT CASE WHEN count(*) = ${LOOK_KEYS} THEN max(key) END FROM look) AS last
+    `, [after]);
+
+    return { room: JSON.parse(String(row?.room ?? '[]')), last: (row?.last ?? null) === null ? null : String(row?.last) };
 }

@@ -391,11 +391,18 @@ export type StoreMethods = {
      */
     takeTurn: (params: TakeTurnParams) => Promise<TurnResult>;
     /**
-     * PostgreSQL: blocks
-     * the due jobs of the groups on their full keys. How many.
+     * PostgreSQL: the next
+     * keys with blocked jobs after a key, those with room.
+     */
+    lookAtBlocked: (after: string) => Promise<{
+        room: string[];
+        last: string | null;
+    }>;
+    /**
+     *     PostgreSQL: blocks the due jobs of the groups on their full keys. How many.
      */
     blockGroups: (lane: string, full: {
-        group: string;
+        group: string | null;
         key: string;
     }[]) => Promise<number>;
     /**

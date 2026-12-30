@@ -7,6 +7,8 @@ import { chooseTurn, inTurn, lanesBefore, sharedKeysOf, waitsOf } from './limit_
 
 /** A process with due jobs that wait for a full key looks again after this */
 const LOOK_AGAIN_MS = 1000;
+/** Looks for blocked jobs whose key has room are this far apart: their unblock was missed */
+const LOOK_BLOCKED_MS = 900;
 /** The groups that a turn reads over the jobs that it wants: some wait for a key of their own */
 const EXTRA_GROUPS = 16;
 /** The groups that a read takes after one that started none */
@@ -22,6 +24,7 @@ const MAX_SHARED_KEYS = 16;
  * @property {{ from: string | null, start: string | null, since: number } | null} circle The walk over all the groups,
  *     after a read that started nothing: after `from`, it ends at `start`.
  * @property {boolean} lockNext The next turn locks the rows, and starts after `circle.from`.
+ * @property {string[]} rates The rate keys of the last read: the next turn holds their rows.
  * @property {number} circleAt No walk before, while each job read waits for a full shared key.
  */
 
@@ -29,12 +32,16 @@ const MAX_SHARED_KEYS = 16;
  * @param {object} params
  * @param {import('./store/store.js').Store} params.store
  * @param {(lanes: string[]) => void} params.tellLanes Wakes the lanes, here and in the other processes.
- * @param {(keys: string[]) => Promise<void>} params.unblockBlocked After a crowd was blocked on the keys.
+ * @param {(keys: string[]) => Promise<void>} params.unblockBlocked After jobs were blocked on the keys, or when blocked
+ *     jobs of keys with room are found.
  * @returns {{ take: typeof take, lanesOf: (keys: readonly string[]) => string[], forget: (lane: string) => void }}
  */
 export function createTurns({ store, tellLanes, unblockBlocked }) {
     /** @type {Map<string, LaneTurns>} */
     const lanes = new Map();
+    let lookAt = 0;
+    // The processes look at different keys
+    let lookAfter = String.fromCodePoint(33 + Math.floor(Math.random() * 90));
 
     /**
      * One turn of the lane.
@@ -47,14 +54,14 @@ export function createTurns({ store, tellLanes, unblockBlocked }) {
      */
     async function take(lane, free, owner) {
         const s = lanes.get(lane) ?? {
-            shared: new Set(), leading: null, last: null, circle: null, lockNext: false, circleAt: 0,
+            shared: new Set(), leading: null, last: null, circle: null, lockNext: false, circleAt: 0, rates: [],
         };
 
         lanes.set(lane, s);
 
         const { circle } = s;
         const withShared = !circle || s.lockNext;
-        const keys = withShared ? [...s.shared].slice(-MAX_SHARED_KEYS).toSorted() : [];
+        const keys = withShared ? [...new Set([...[...s.shared].slice(-MAX_SHARED_KEYS), ...s.rates])].toSorted() : [];
         const want = Math.max(1, free());
         /** @type {string | null} */
         let after = null;
@@ -85,29 +92,41 @@ export function createTurns({ store, tellLanes, unblockBlocked }) {
 
         const chose = /** @type {import('./limit_turns.js').TurnChoice} */ (/** @type {unknown} */ (choice));
 
+        s.rates = [...new Set(view.jobs.flatMap(job => job.rateLimits.map(({ key }) => key)))];
+
         for (const key of sharedKeysOf(view.jobs)) {
-            s.shared.add(key);
+            if (!isRateKey(key)) {
+                s.shared.add(key);
+            }
+        }
+
+        if (view.blocked && Date.now() >= lookAt) {
+            await lookAtBlocked();
         }
 
         s.leading = chose.fullShared ?? s.leading;
         s.lockNext = false;
 
-        if (chose.unheld) {
+        if (chose.unheld && !chose.chosen.length) {
             return { jobs, again: true, lost: false, delayMs: null };
         }
 
         const last = chose.chosen.at(-1);
-        const delayMs = Math.min(view.nextDelayMs ?? Infinity, view.jobs.length ? LOOK_AGAIN_MS : Infinity,
-            chose.rateWaitMs ?? Infinity);
+        const delayMs = Math.min(view.nextDelayMs ?? Infinity,
+            view.jobs.length || view.blocked ? LOOK_AGAIN_MS : Infinity, chose.rateWaitMs ?? Infinity);
         const result = { jobs, again: false, lost: jobs.length < chose.chosen.length,
             delayMs: delayMs === Infinity ? null : delayMs };
 
         if (last) {
             s.last = last.group;
             s.circle = null;
-            // Room left: more jobs of the groups read, or more groups
-            result.again = free() > jobs.length && (chose.ranOut || view.cut)
-                && (chose.sharedRoom || !chose.fullShared);
+            // Room left: more jobs of the groups read, or more groups. Or rows to hold first
+            result.again = chose.unheld || (free() > jobs.length && (chose.ranOut || view.cut)
+                && (chose.sharedRoom || !chose.fullShared));
+
+            if (free() > jobs.length && await blockLines(lane, chose.full, view.cutGroups)) {
+                result.again = true;
+            }
 
             return result;
         }
@@ -122,9 +141,11 @@ export function createTurns({ store, tellLanes, unblockBlocked }) {
 
         if (view.cut && chose.full.length && !chose.fullShared) {
             // A crowd: its jobs leave the walk, by today's way for a full key
-            if (await store.blockGroups(lane, chose.full)) {
-                await unblockBlocked([...new Set(chose.full.map(({ key }) => key))]);
-            }
+            await block(lane, chose.full);
+        } else if (await blockLines(lane, chose.full, view.cutGroups)) {
+            result.again = true;
+
+            return result;
         }
 
         // The jobs without a group come with each read: they do not say how far it went
@@ -142,6 +163,45 @@ export function createTurns({ store, tellLanes, unblockBlocked }) {
         }
 
         return result;
+    }
+
+    /**
+     * @param {string} lane
+     * @param {import('./limit_turns.js').TurnChoice['full']} full
+     * @returns {Promise<boolean>} Some jobs were blocked.
+     */
+    async function block(lane, full) {
+        const blocked = full.length > 0 && await store.blockGroups(lane, full) > 0;
+
+        if (blocked) {
+            // A release that committed meanwhile did not see them
+            await unblockBlocked([...new Set(full.map(({ key }) => key))]);
+        }
+
+        return blocked;
+    }
+
+    /**
+     * The groups with more lines than a turn reads, all waiting: other lines come next.
+     * @param {string} lane
+     * @param {import('./limit_turns.js').TurnChoice['full']} full
+     * @param {ReadonlySet<string | null>} cutGroups
+     * @returns {Promise<boolean>}
+     */
+    function blockLines(lane, full, cutGroups) {
+        return block(lane, full.filter(({ group }) => cutGroups.has(group)));
+    }
+
+    async function lookAtBlocked() {
+        lookAt = Date.now() + LOOK_BLOCKED_MS;
+
+        const { room, last } = await store.lookAtBlocked(lookAfter);
+
+        lookAfter = last ?? '';
+
+        if (room.length) {
+            await unblockBlocked(room);
+        }
     }
 
     return {

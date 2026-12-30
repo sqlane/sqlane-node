@@ -1,5 +1,11 @@
 // The schema of sqlane on PostgreSQL 15+. The migrations run in one transaction (transactional DDL).
 
+/** The group of a job, for the order of the turns: the jobs without one are the last group (printable ASCII) */
+export const LINE_GROUP = 'COALESCE(fair_group, chr(127) COLLATE "C")';
+/** The limit keys of a job as a number: a job past its maxStalls has none (its claim fails it) */
+export const LINE = `CASE WHEN stalls > max_stalls THEN 0::bigint
+    ELSE COALESCE(hash_array_extended(limit_keys, 0), 0) # COALESCE(jsonb_hash_extended(rate_limits, 0), 0) END`;
+
 /**
  * @param {string} p The table prefix.
  * @returns {import('../migrations.js').Migration[]}
@@ -455,8 +461,17 @@ export function postgresMigrations(p) {
                     seen_at timestamptz(3) NOT NULL,
                     PRIMARY KEY (limit_key, lane)
                 )`,
+                // A line: the pending jobs of a group with the same limit keys. All of them wait for the same limits,
+                // so a turn reads the head of each line. The odd status: no other index of the pending jobs fits its
+                // reads
+                `CREATE INDEX IF NOT EXISTS ${p}jobs_pending_line ON ${p}jobs
+                    (lane, (${LINE_GROUP}), (${LINE}), run_at, id) WHERE (status || '') = 'pending'`,
             ],
-            down: [`DROP TABLE IF EXISTS ${p}limit_lanes`, `DROP TABLE IF EXISTS ${p}limit_turns`],
+            down: [
+                `DROP INDEX IF EXISTS ${p}jobs_pending_line`,
+                `DROP TABLE IF EXISTS ${p}limit_lanes`,
+                `DROP TABLE IF EXISTS ${p}limit_turns`,
+            ],
         },
     ];
 }
