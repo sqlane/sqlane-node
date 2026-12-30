@@ -12,7 +12,7 @@ import { ANY_LANE } from './hint_channel.js';
 import { limitsRoom, localLimitsOf, roomOf, shareLanesOf } from './local_limits.js';
 import { nowUs } from './local_rates.js';
 import { isRateKey } from './rate_keys.js';
-import { isQuickRetryError } from './transient_error.js';
+import { isLockTimeoutError, isQuickRetryError } from './transient_error.js';
 import { createTurns } from './turns.js';
 import { createMonotonicUlid } from './ulid.js';
 
@@ -75,9 +75,9 @@ const CLAIM_LANES_PER_SLOT = 4;
 
 /**
  * @param {any} error
- * @returns {boolean} A turn waited too long for the row of a key (PostgreSQL: lock_not_available).
+ * @returns {boolean} A turn waited too long for the row of a key.
  */
-const isRowBusy = error => (error?.code ?? error?.cause?.code) === '55P03';
+const isRowBusy = isLockTimeoutError;
 
 /**
  * MySQL and MariaDB: the groups of each grouped lane with a locked row that the claim did not take.

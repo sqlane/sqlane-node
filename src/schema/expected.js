@@ -64,6 +64,7 @@ const MYSQL = {
             ['jobs_blocked', '(status, blocked_on, run_at, id)', LIMITS],
             ['jobs_list', '(lane, created_at, id)', LANES],
             ['jobs_status_lane_group', '(status, lane, fair_group, run_at, id)', FAIR_GROUPS],
+            ['jobs_places', '(blocked_on, lane, fair_group, run_at, id)', LIMIT_TURNS],
         ],
     },
     payloads: {
@@ -188,6 +189,25 @@ const MYSQL = {
         migration: '0007_rate_limits',
         columns: [['limit_key', `varchar(255)${ASCII}`, true], ['tat', 'datetime(6)', true]],
         indexes: [['PRIMARY', 'unique (limit_key)'], ['rate_limits_tat', '(tat)']],
+    },
+    limit_turns: {
+        migration: LIMIT_TURNS,
+        columns: [
+            ['limit_key', `varchar(255)${ASCII}`, true],
+            ['last_group', `varchar(255)${ASCII}`, false],
+            ['kept_until', 'datetime(6)', false],
+        ],
+        indexes: [['PRIMARY', 'unique (limit_key)']],
+    },
+    limit_lanes: {
+        migration: LIMIT_TURNS,
+        columns: [
+            ['limit_key', `varchar(255)${ASCII}`, true],
+            ['lane', `varchar(128)${ASCII}`, true],
+            ['waits_since', 'datetime(6)', false],
+            ['seen_at', 'datetime(3)', true],
+        ],
+        indexes: [['PRIMARY', 'unique (limit_key, lane)']],
     },
     paused_lanes: {
         migration: PAUSE,

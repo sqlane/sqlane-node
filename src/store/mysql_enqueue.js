@@ -1,6 +1,8 @@
 // Enqueue on MySQL: in the caller's transaction. MySQL has no RETURNING: the rows of this call are the rows with its
 // enqueue token.
 
+import { homeOf } from '../limit_turns.js';
+
 /** Rows per INSERT: 13 placeholders a row stay far below the 65,535 of MySQL. */
 const CHUNK_SIZE = 500;
 
@@ -23,6 +25,13 @@ function runAtSql(job) {
 }
 
 /**
+ * @param {import('../new_job.js').NewJob} job
+ * @returns {string | null} The key where a job of a lane with fair groups and global limits waits from its enqueue
+ *     (mysql_turns.js): it is `blocked` there. Not a delayed one: a turn brings it home once it is due.
+ */
+export const homeAtEnqueue = job => (job.takesTurns && !job.runAt && job.delayMs <= 0 ? homeOf(job) : null);
+
+/**
  * @param {import('../types.js').Executor} executor
  * @param {string} p
  * @param {import('../new_job.js').NewJob[]} jobs
@@ -35,8 +44,9 @@ async function insertChunk(executor, p, jobs, enqueueToken) {
     const withGroups = jobs.some(job => job.fairGroup !== null);
     // The column of the reply address only when a job has one: the statements without addresses stay unchanged
     const withReplies = jobs.some(job => job.reply);
-    const values = jobs.map(job => `(?, ?, 'pending', ${runAtSql(job).sql}, ?, ?, ?, ?, ?, ?, ?, ?, `
-        + `UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)${withGroups ? ', ?' : ''}${withReplies ? ', ?' : ''})`);
+    const withHomes = jobs.some(job => homeAtEnqueue(job) !== null);
+    const values = jobs.map(job => `(?, ?, '${homeAtEnqueue(job) === null ? 'pending' : 'blocked'}', ${runAtSql(job).sql}, ?, ?, ?, ?, ?, ?, ?, ?, `
+        + `UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)${withGroups ? ', ?' : ''}${withReplies ? ', ?' : ''}${withHomes ? ', ?' : ''})`);
     const params = jobs.flatMap((job) => {
         const row = [
             job.id,
@@ -60,13 +70,17 @@ async function insertChunk(executor, p, jobs, enqueueToken) {
             row.push(job.reply?.lane ?? null);
         }
 
+        if (withHomes) {
+            row.push(homeAtEnqueue(job));
+        }
+
         return row;
     });
 
     // A duplicate id keeps its row: its token is not this one.
     await executor.query(`
         INSERT INTO ${p}jobs (id, lane, status, run_at, max_attempts, max_stalls, limit_keys, limit_maxes,
-            rate_limits, enqueue_token, completed_retention_ms, failed_retention_ms, created_at, updated_at${withGroups ? ', fair_group' : ''}${withReplies ? ', reply_lane' : ''})
+            rate_limits, enqueue_token, completed_retention_ms, failed_retention_ms, created_at, updated_at${withGroups ? ', fair_group' : ''}${withReplies ? ', reply_lane' : ''}${withHomes ? ', blocked_on' : ''})
         VALUES ${values.join(', ')}
         ON DUPLICATE KEY UPDATE id = id
     `, params);

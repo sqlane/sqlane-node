@@ -12,6 +12,7 @@ import * as mariadbWorker from './mariadb_worker.js';
 import * as mysqlFinal from './mysql_final.js';
 import * as mysqlProgress from './mysql_progress.js';
 import * as mysqlScheduleWrites from './mysql_schedule_writes.js';
+import * as mysqlTurns from './mysql_turns.js';
 import * as mysqlSchedules from './mysql_schedules.js';
 import * as mysqlWorker from './mysql_worker.js';
 import * as postgresFinal from './postgres_final.js';
@@ -593,6 +594,8 @@ export function createStore(adapter, tablePrefix, logger, {
      */
     let pausedSeen = null;
     let pausedSeenAt = 0;
+    /** MySQL and MariaDB: what the turns saw of the keys (mysql_turns.js) */
+    const turnMemory = mysqlTurns.createTurnMemory();
     /** @returns {string[] | null} The paused lanes of a recent probe; null: none recent. */
     const pausedRecently = () => (Date.now() - pausedSeenAt <= pausedSeenMs ? pausedSeen : null);
 
@@ -742,7 +745,21 @@ export function createStore(adapter, tablePrefix, logger, {
                 ? postgresWorker.claimDue(jobsQueue, p, unique)
                 : claimDueInQueue(unique);
         },
-        takeTurn: async ({ lanes, keys, create, want, wide, placesOf, choose, ...owner }) => {
+        takeTurn: async (params) => {
+            const { lanes, keys, create, want, wide, placesOf, choose, ...owner } = params;
+
+            if (adapter.dialect !== 'postgres') {
+                return mysqlTurns.takeTurn(adapter, p, params, {
+                    memory: turnMemory,
+                    // As after a claim whose payloads could not be read
+                    release: async (ids, lockToken) => {
+                        await Promise.all(ids.map(id => inQueue(executor => final.releaseJob(executor, p, {
+                            id, lockToken,
+                        }, { delayMs: 0, lingerMs: 0 })).catch(() => {})));
+                    },
+                });
+            }
+
             const turn = async (/** @type {import('../types.js').Executor} */ executor, rows = new Map()) => {
                 const places = placesOf(rows);
                 const view = await postgresTurns.readTurn(executor, p, { lanes, places, held: keys, want, wide });
@@ -811,7 +828,7 @@ export function createStore(adapter, tablePrefix, logger, {
         },
         lookAtLines: async after => (adapter.dialect === 'postgres'
             ? postgresTurns.lookAtLines(jobsQueue, p, after)
-            : { room: [], last: null, any: false }),
+            : mysqlTurns.lookAtLines(adapter.queue, p, after)),
         readPayloads: ids => sql.readPayloads(jobsQueue, tablePrefix, ids),
         renewLeases: (jobs, leaseMs) => inJobsQueue(executor => final.renewLeases(executor, p, jobs, leaseMs)),
         markTimedOut: job => final.markTimedOut(jobsQueue, p, job),
@@ -878,6 +895,13 @@ export function createStore(adapter, tablePrefix, logger, {
 
             if (!slotKeys.length) {
                 return [];
+            }
+
+            if (adapter.dialect !== 'postgres' && turnLanes.length) {
+                // The places of these lanes are read by their turns
+                return mysqlTurns.unblockBeside(adapter.queue, p, slotKeys, {
+                    turnLanes, inTransaction: inLockingQueue,
+                });
             }
 
             // One statement on PostgreSQL; on MySQL and MariaDB, a read, then a transaction only when a key has room
