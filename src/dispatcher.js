@@ -202,6 +202,8 @@ export function createDispatcher({
     let turnWakes = 0;
     /** @type {(() => void) | null} */
     let endTurnSleep = null;
+    /** A wake of the turns comes, for all the jobs that end together */
+    let endsGathered = false;
 
     // ---- wakes ----
 
@@ -1476,7 +1478,14 @@ export function createDispatcher({
         turnLanes: () => registry.entries().map(entry => entry.name).filter(takesTurns),
         ended: (keys, group) => {
             turns.ended(keys, group);
-            wakeTurns();
+
+            if (!endsGathered) {
+                endsGathered = true;
+                setImmediate(() => {
+                    endsGathered = false;
+                    wakeTurns();
+                });
+            }
         },
         run: async (serverCheck) => {
             await Promise.all([run(serverCheck), runTurnsWhenChecked()]);

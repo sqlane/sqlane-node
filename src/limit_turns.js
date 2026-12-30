@@ -185,6 +185,8 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], first = 0 }) {
         moves: [], rows: new Set(), reads: new Set(), idle: new Set(),
         waiting: new Map(), rateWaitMs: null, more: false,
     };
+    /** @type {Set<string>} */
+    const startedIds = new Set();
     const placeOf = new Map(view.places.flatMap(place => place.jobs.map(job => [job.id, place])));
     const queues = queuesOf(view.places);
     const start = first % Math.max(1, queues.length);
@@ -259,7 +261,7 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], first = 0 }) {
         /** @type {Set<string>} The keys that older jobs wait for */
         const waits = new Set();
 
-        for (const job of queue.jobsOf.get(group) ?? []) {
+        for (const job of (queue.jobsOf.get(group) ?? []).filter(each => !startedIds.has(each.id))) {
             const rowsBefore = choice.rows.size;
             const key = waitKeyOf(job, queue.key, waits);
 
@@ -384,11 +386,17 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], first = 0 }) {
             used.set(limit.key, (used.get(limit.key) ?? 0) + incrementUs(limit));
         }
 
-        // The pointer of its place: a job with two shared keys has its turn in one of them
+        startedIds.add(job.id);
+
         if (queue.key === '') {
             choice.lastReady = job.group;
-        } else if (rows.has(queue.key)) {
-            choice.lastGroups.set(queue.key, job.group);
+        }
+
+        // The pointer of its line, and of each home of it
+        for (const key of [queue.key, ...[...job.limits, ...job.rateLimits].map(each => each.key).filter(isHome)]) {
+            if (key !== '' && rows.has(key)) {
+                choice.lastGroups.set(key, job.group);
+            }
         }
 
         if (home !== null) {
@@ -409,6 +417,11 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], first = 0 }) {
 
         for (const { job, key: waitsFor } of stuck) {
             const place = /** @type {Place} */ (placeOf.get(job.id));
+
+            if (place.key !== key) {
+                // It has its turn here too: its place moves it
+                continue;
+            }
 
             // Clogged; or a ready job that belongs to a home
             if (!queue.started || (key === '' && waitsFor === homeOf(job))) {
@@ -431,7 +444,7 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], first = 0 }) {
 
         if (rows.has(key)) {
             const unread = places.filter(place => place.exists && (cut || place.room <= 0)).map(place => place.lane);
-            const left = [...queue.jobsOf.values()].flat().map(job => job.lane);
+            const left = [...queue.jobsOf.values()].flat().filter(job => !startedIds.has(job.id)).map(job => job.lane);
 
             choice.waiting.set(key, new Set([...unread, ...left]));
         }
@@ -464,6 +477,17 @@ function queuesOf(places) {
 
         for (const job of place.jobs) {
             queue.jobsOf.set(job.group, [...queue.jobsOf.get(job.group) ?? [], job]);
+        }
+    }
+
+    // A job with two homes has its turn in both lines
+    for (const place of places.filter(({ key }) => key !== '' && isHome(key))) {
+        for (const job of place.jobs) {
+            for (const { key } of [...job.limits, ...job.rateLimits]) {
+                const other = isHome(key) && key !== place.key ? queues.get(key) : undefined;
+
+                other?.jobsOf.set(job.group, [...other.jobsOf.get(job.group) ?? [], job]);
+            }
         }
     }
 

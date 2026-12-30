@@ -141,7 +141,8 @@ function placeJobs(p, status) {
 /**
  * @param {string} p
  * @param {'pending' | 'blocked'} status
- * @returns {string} An older job of the group of `due` in the place of the key `k.key`.
+ * @returns {string} An older job of the group of `due` in the place of the key `k.key`. Not for an EXISTS: PostgreSQL
+ *     may hash that, and then reads the places of all keys.
  */
 const olderIn = (p, status) => `
     SELECT 1 FROM ${p}jobs j WHERE ${inPlace(status, 'place.lane', 'k.key')} AND ${LINE_GROUP} = due.grp
@@ -272,18 +273,17 @@ export async function readTurn(executor, p, { lanes, places, held, want, wide })
                                       UNION SELECT e.key FROM jsonb_to_recordset(due.rates) AS e(key text)
                                   ) AS k(key)
                                    WHERE place.key NOT IN ('', k.key) AND (
-                                       EXISTS (${olderIn(p, 'blocked')}) OR (
+                                       (${olderIn(p, 'blocked')}) IS NOT NULL OR (
                                            -- Only a key without a value is a home
-                                           strpos(k.key, ':') = 0 AND EXISTS (${olderIn(p, 'pending')})
+                                           strpos(k.key, ':') = 0 AND (${olderIn(p, 'pending')}) IS NOT NULL
                                        ))
                               )
                           ) ORDER BY run_at, id) FROM due JOIN place USING (n)
                )::text AS jobs,
                (
-                   SELECT json_object_agg(h.key, h.slots) FROM (
-                       SELECT s.limit_key AS key, json_agg(s.slot) AS slots FROM keys
-                         JOIN ${p}concurrency_slots s ON s.limit_key = keys.key AND ${HELD} GROUP BY s.limit_key
-                   ) AS h
+                   SELECT json_object_agg(keys.key, h.slots) FROM keys CROSS JOIN LATERAL (
+                       SELECT json_agg(s.slot) AS slots FROM ${p}concurrency_slots s WHERE s.limit_key = keys.key AND ${HELD}
+                   ) AS h WHERE h.slots IS NOT NULL
                )::text AS held,
                -- The keys of these jobs with a line of these lanes: a job that comes later goes behind it
                (

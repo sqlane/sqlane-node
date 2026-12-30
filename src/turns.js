@@ -13,6 +13,8 @@ const LOOK_BESIDE_MAX_MS = 250;
 /** From one look at the lines to the next; after a message of another process */
 const LOOK_LINES_MS = 900;
 const LOOK_TOLD_MS = 50;
+/** Keys that a job needs together are held together for so long after it was seen */
+const TOGETHER_MS = 5000;
 /** The keys of ended jobs that a turn reads: the others the next one */
 const MAX_KEYS = 32;
 
@@ -38,6 +40,8 @@ export function createTurns({ store, tellLanes, random }) {
     const rateAt = new Map();
     /** @type {Set<string>} The rows that a turn missed: created if they do not exist */
     const missing = new Set();
+    /** @type {Map<string, Map<string, number>>} The homes that jobs need together, until when: a turn holds them all */
+    const together = new Map();
     /** @type {Set<string>} The homes with room that gave nothing, in the turns since the last pause of the loop */
     const idle = new Set();
     let lastReady = String.fromCodePoint(33 + Math.floor(random() * 90));
@@ -65,7 +69,8 @@ export function createTurns({ store, tellLanes, random }) {
         }
 
         const ended = [...keysToRead].slice(0, MAX_KEYS);
-        const keys = [...new Set([...ended.map(([key]) => key), ...missing])];
+        const asked = [...new Set([...ended.map(([key]) => key), ...missing])];
+        const keys = [...new Set([...asked, ...asked.flatMap(othersOf)])];
         const create = [...new Set([...missing, ...keys.filter(isHome)])];
 
         for (const [key] of ended) {
@@ -132,11 +137,14 @@ export function createTurns({ store, tellLanes, random }) {
 
         lastReady = chose.lastReady ?? lastReady;
 
-        wide = moved > 0 && !jobs.length;
+        wide = chose.moves.length > 0 && !jobs.length;
 
-        for (const key of open) {
+        // The clogged places again: their next groups
+        for (const key of [...open, ...chose.moves.map(({ place }) => place).filter(place => place !== '')]) {
             keysToRead.set(key, keysToRead.get(key) ?? null);
         }
+
+        noteTogether(view);
 
         for (const key of chose.idle) {
             idle.add(key);
@@ -157,7 +165,8 @@ export function createTurns({ store, tellLanes, random }) {
         const beside = view.lanes.some(row => !lanes.includes(row.lane) && row.since !== null
             && row.seenMs < LANE_GONE_MS
             && chose.waiting.get(row.key)?.size);
-        const lost = jobs.length < chose.chosen.length;
+        // Of the moves too: the other processes read the same groups
+        const lost = jobs.length < chose.chosen.length || (chose.moves.length > 0 && !moved);
         const waits = view.places.some(place => place.exists) || view.fullHomes || view.blocked;
         const again = moved > 0 || missing.size > 0 || keysToRead.size > 0 || found
             || (!lost && chose.more && jobs.length < want);
@@ -194,6 +203,36 @@ export function createTurns({ store, tellLanes, random }) {
         const lines = view.others.filter(({ key }) => !view.lanes.some(row => row.key === key));
 
         tellLanes([...new Set([...free, ...lines].map(({ lane }) => lane))]);
+    }
+
+    /**
+     * Jobs with two homes start in a turn that finds room on both.
+     * @param {import('./limit_turns.js').TurnView} view
+     */
+    function noteTogether(view) {
+        const until = Date.now() + TOGETHER_MS;
+
+        for (const job of view.places.filter(({ key }) => key !== '' && isHome(key)).flatMap(place => place.jobs)) {
+            const homes = [...job.limits, ...job.rateLimits].map(({ key }) => key).filter(isHome);
+
+            for (const key of homes.length > 1 ? homes : []) {
+                const others = together.get(key) ?? new Map();
+
+                together.set(key, others);
+
+                for (const other of homes.filter(each => each !== key)) {
+                    others.set(other, until);
+                }
+            }
+        }
+    }
+
+    /**
+     * @param {string} key
+     * @returns {string[]} The keys that its jobs needed lately.
+     */
+    function othersOf(key) {
+        return [...together.get(key) ?? []].filter(([, until]) => until > Date.now()).map(([other]) => other);
     }
 
     /**
