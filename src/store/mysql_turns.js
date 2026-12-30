@@ -396,8 +396,9 @@ async function readPlaces(executor, p, wanted, memory) {
 
     const places = wanted.map(({ request, need, room }, n) => {
         const groups = Math.min(memory.groups.get(`${request.lane}\n${request.key}`) ?? need, need);
-        // Two more than its part: others may have some
-        const depth = room > 0 ? Math.min(Math.ceil(room / Math.max(groups, 1)) + 2, JOBS_PER_GROUP) : 1;
+        // One of each, if there are groups enough. Else two more than its part: others may have some
+        const part = groups >= need ? 1 : Math.min(Math.ceil(room / Math.max(groups, 1)) + 2, JOBS_PER_GROUP);
+        const depth = room > 0 ? part : 1;
 
         return { ...request, n, after: request.after ?? '', need, depth };
     });
@@ -550,15 +551,16 @@ export async function createTurns(executor, p, keys) {
 }
 
 /**
- * Holds the rows of the rate keys, which the claims of other lanes hold too, and reads their debts.
+ * Holds the rows of the rate keys, which the claims of other lanes hold too, and reads their debts. The time of this
+ * read is the start of the jobs: an earlier one would put more starts into a window than the quota.
  * @param {Executor} executor In the transaction of the rows.
  * @param {string} p
  * @param {readonly string[]} keys Sorted.
- * @returns {Promise<Map<string, number>>}
+ * @returns {Promise<{ debts: Map<string, number>, nowMs: number | null }>}
  */
 async function lockRates(executor, p, keys) {
     if (!keys.length) {
-        return new Map();
+        return { debts: new Map(), nowMs: null };
     }
 
     await executor.run(`/* turn:rates */
@@ -567,11 +569,15 @@ async function lockRates(executor, p, keys) {
     `, keys);
 
     const rows = await executor.query(`/* turn:debts */
-        SELECT limit_key, GREATEST(TIMESTAMPDIFF(MICROSECOND, ${NOW_US}, tat), 0) AS debt_us FROM ${p}rate_limits
-         WHERE limit_key IN (${placeholders(keys.length)})
+        SELECT limit_key, GREATEST(TIMESTAMPDIFF(MICROSECOND, ${NOW_US}, tat), 0) AS debt_us,
+               ${epochUs(NOW)} DIV 1000 AS now_ms
+          FROM ${p}rate_limits WHERE limit_key IN (${placeholders(keys.length)})
     `, keys);
 
-    return new Map(rows.map(row => [String(row.limit_key), Number(row.debt_us)]));
+    return {
+        debts: new Map(rows.map(row => [String(row.limit_key), Number(row.debt_us)])),
+        nowMs: rows.length ? Number(rows[0].now_ms) : null,
+    };
 }
 
 /**
@@ -1139,7 +1145,7 @@ export async function takeTurn(adapter, p, params, { memory, release }) {
         const { rows, nowMs } = withRows && rowKeys.length
             ? await lockTurns(executor, p, rowKeys)
             : { rows: /** @type {Map<string, HeldKey>} */ (new Map()), nowMs: null };
-        const debts = withRows ? await lockRates(executor, p, rateKeys) : new Map();
+        const { debts, nowMs: quotaMs } = await lockRates(executor, p, withRows ? rateKeys : []);
         const held = new Map([...rows].map(([key, { slots }]) => [key, slots]));
         const requests = placesOf(new Map([...rows].map(([key, { row }]) => [key, row])));
 
@@ -1150,7 +1156,7 @@ export async function takeTurn(adapter, p, params, { memory, release }) {
 
         choice = chose;
 
-        return { waits, chose, held, nowMs: nowMs ?? scout.nowMs(), rows: new Set(rows.keys()) };
+        return { waits, chose, held, nowMs: quotaMs ?? nowMs ?? scout.nowMs(), rows: new Set(rows.keys()) };
     };
     const write = async (
         /** @type {Executor} */ executor,
