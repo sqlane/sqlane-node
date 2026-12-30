@@ -846,7 +846,7 @@ export function createStore(adapter, tablePrefix, logger, {
         },
         lookAtLines: async after => (adapter.dialect === 'postgres'
             ? postgresTurns.lookAtLines(jobsQueue, p, after)
-            : mysqlTurns.lookAtLines(adapter.queue, p, after)),
+            : mysqlTurns.lookAtLines(adapter.queue, p, after, turnLanesRecently())),
         readPayloads: ids => sql.readPayloads(jobsQueue, tablePrefix, ids),
         renewLeases: (jobs, leaseMs) => inJobsQueue(executor => final.renewLeases(executor, p, jobs, leaseMs)),
         markTimedOut: job => final.markTimedOut(jobsQueue, p, job),
