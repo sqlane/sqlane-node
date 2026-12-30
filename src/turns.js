@@ -42,6 +42,7 @@ export function createTurns({ store, tellLanes, random }) {
     const idle = new Set();
     let lastReady = String.fromCodePoint(33 + Math.floor(random() * 90));
     let turnNumber = 0;
+    let wide = false;
     let lookAt = 0;
     let lookAfter = String.fromCodePoint(33 + Math.floor(random() * 90));
     let besideMs = LOOK_BESIDE_MS;
@@ -90,6 +91,7 @@ export function createTurns({ store, tellLanes, random }) {
                 keys: keys.toSorted(),
                 create: create.toSorted(),
                 want,
+                wide,
                 placesOf: (lastGroups) => {
                     rows = new Set([...lastGroups.keys(), ...keys.filter(isRateKey)]);
 
@@ -125,13 +127,14 @@ export function createTurns({ store, tellLanes, random }) {
             throw error;
         }
 
-        const { view, jobs, moved } = result;
+        const { view, jobs, moved, open } = result;
         const chose = /** @type {ReturnType<typeof chooseTurn>} */ (choice);
 
         lastReady = chose.lastReady ?? lastReady;
 
-        for (const { key } of moved ? chose.moves : []) {
-            // A job of the key may have ended meanwhile, and its process did not see the moved ones
+        wide = moved > 0 && !jobs.length;
+
+        for (const key of open) {
             keysToRead.set(key, keysToRead.get(key) ?? null);
         }
 

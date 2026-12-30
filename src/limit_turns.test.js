@@ -81,6 +81,14 @@ describe('the choice of a turn', () => {
             { ...params, rows: new Set(['shared', '@api:a']) }))).toStrictEqual(['a1']);
     });
 
+    test('a job whose second row is missing keeps its turn: the groups after it do not take the slot', () => {
+        const jobs = [job('a1', 'a', [SHARED, { key: 'other', max: 1 }]), job('b1', 'b')];
+
+        expect(ids(chooseTurn(view([place('shared', jobs)]), params))).toStrictEqual([]);
+        expect(ids(chooseTurn(view([place('shared', jobs)]), { ...params, rows: new Set(['shared', 'other']) })))
+            .toStrictEqual(['a1', 'b1']);
+    });
+
     test('a job of an old worker goes home from the ready ones', () => {
         const choice = chooseTurn(view([place('', [job('a1', 'a'), job('b1', 'b', [])])]), params);
 

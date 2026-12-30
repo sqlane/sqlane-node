@@ -24,10 +24,12 @@ const SPARSE_STEP = 32;
 /** The groups that a turn reads over those that it wants: of the ready jobs, and of a key */
 const EXTRA_READY = 16;
 const EXTRA_OF_KEY = 8;
+/** The groups that it reads of a place after a turn that only moved jobs: a crowd leaves in few turns */
+const WIDE = 256;
 /** The homes of a lane that a turn checks */
 const MAX_HOMES = 64;
 /** The jobs that one statement moves to the keys that they wait for */
-const MOVE_BATCH = 500;
+const MOVE_BATCH = 1000;
 /** The keys with lines that one look checks */
 const LOOK_KEYS = 2000;
 /** The rows of the keys: how long a turn waits for them, and how long a silent process holds them at most */
@@ -182,11 +184,12 @@ const json = (text, none) => JSON.parse(String(text ?? 'null')) ?? none;
  * the homes with room that it was not asked for. No lock: the start of the jobs checks them again.
  * @param {Executor} executor
  * @param {string} p
- * @param {{ lanes: readonly string[], places: readonly PlaceRequest[], held: readonly string[], want: number }} params
+ * @param {{ lanes: readonly string[], places: readonly PlaceRequest[], held: readonly string[], want: number,
+ *     wide: boolean }} params `wide`: many groups, the last turn only moved jobs.
  *     `held`: the keys whose rows are held.
  * @returns {Promise<TurnView>}
  */
-export async function readTurn(executor, p, { lanes, places, held, want }) {
+export async function readTurn(executor, p, { lanes, places, held, want, wide }) {
     const [row] = await executor.query(`
         WITH lane AS MATERIALIZED (
             SELECT l.name FROM unnest(${arrayParam(1, 'text')}) AS l(name) WHERE ${notPaused(p, 'l.name')}
@@ -207,7 +210,8 @@ export async function readTurn(executor, p, { lanes, places, held, want }) {
              WHERE status = 'blocked'
         ),
         open AS MATERIALIZED (
-            SELECT *, LEAST(room, $6::bigint) + CASE WHEN key = '' THEN ${EXTRA_READY} ELSE ${EXTRA_OF_KEY} END AS need
+            SELECT *, LEAST(room, $6::bigint) + CASE WHEN key = '' THEN ${EXTRA_READY} ELSE ${EXTRA_OF_KEY} END
+                      + CASE WHEN $8::boolean THEN ${WIDE} ELSE 0 END AS need
               FROM rooms WHERE room > 0
         ),
         due AS MATERIALIZED (
@@ -324,7 +328,7 @@ export async function readTurn(executor, p, { lanes, places, held, want }) {
                ) AS next_delay_ms
     `, [
         lanes, places.map(place => place.status), places.map(place => place.lane), places.map(place => place.key),
-        places.map(place => place.after ?? ''), want, held,
+        places.map(place => place.after ?? ''), want, held, wide,
     ]);
     /** @type {Map<number, { room: number, waitUs: number | null, need: number | null }>} */
     const rooms = new Map(json(row?.rooms, []).map((/** @type {any} */ each) => [each.n, each]));
@@ -568,6 +572,25 @@ export async function lookAtLines(executor, p, after) {
         last: (row?.last ?? null) === null ? null : String(row?.last),
         any: Number(row?.keys ?? 0) > 0,
     };
+}
+
+/**
+ * Of keys whose lines got jobs: those with room now. A job of the key may have ended meanwhile, and its process did not
+ * see the new ones.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly { lane: string, key: string }[]} lines
+ * @returns {Promise<string[]>}
+ */
+export async function openLines(executor, p, lines) {
+    const rows = await executor.query(`
+        WITH line AS MATERIALIZED (
+            SELECT DISTINCT * FROM unnest(${arrayParam(1, 'text')}, ${arrayParam(2, 'text')}) AS r(lane, key)
+        )
+        SELECT DISTINCT line.key FROM line CROSS JOIN ${roomOf(p, 'blocked', 'line')} AS r WHERE r.room > 0
+    `, [lines.map(({ lane }) => lane), lines.map(({ key }) => key)]);
+
+    return rows.map(row => String(row.key));
 }
 
 /**

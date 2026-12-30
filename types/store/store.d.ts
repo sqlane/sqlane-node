@@ -207,6 +207,7 @@ export type TurnTaken = {
     view: import('../limit_turns.js').TurnView;
     jobs: StartableJob[];
     moved: number;
+    open: string[];
 };
 export type TakeTurnParams = {
     lanes: readonly string[];
@@ -222,6 +223,10 @@ export type TakeTurnParams = {
      * The jobs that may start.
      */
     want: number;
+    /**
+     * The last turn only moved jobs: read many groups.
+     */
+    wide: boolean;
     /**
      * The
      * places

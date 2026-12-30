@@ -157,7 +157,8 @@ function isStale(row, wait) {
 /**
  * The jobs of the places of one key, by group. Several lanes with the same key and group share a line.
  * @typedef {{ key: string, places: Place[], groups: string[], jobsOf: Map<string, TurnJob[]>, at: number,
- *     started: number, waiting: Map<string, { job: TurnJob, key: string }>, more: boolean }} Queue
+ *     started: number, waiting: Map<string, { job: TurnJob, key: string }>, more: boolean,
+ *     pending: boolean }} Queue
  */
 
 /**
@@ -236,6 +237,13 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], first = 0 }) {
                 return true;
             }
 
+            if (queue.pending) {
+                // Its turn waits for a row that the next turn holds: the groups after it do not take its slot
+                queue.groups = [];
+
+                return false;
+            }
+
             queue.groups.splice(queue.at, 1);
         }
 
@@ -252,7 +260,11 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], first = 0 }) {
         const waits = new Set();
 
         for (const job of queue.jobsOf.get(group) ?? []) {
+            const rowsBefore = choice.rows.size;
             const key = waitKeyOf(job, queue.key, waits);
+
+            // Not of the ready jobs: they have no turn that others could take
+            queue.pending ||= key === '' && choice.rows.size > rowsBefore && queue.key !== '';
 
             if (key === null) {
                 return job;
@@ -444,6 +456,7 @@ function queuesOf(places) {
             started: 0,
             waiting: new Map(),
             more: false,
+            pending: false,
         };
 
         queues.set(place.key, queue);

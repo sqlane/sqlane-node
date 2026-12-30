@@ -247,7 +247,8 @@ class NothingToWriteError extends Error {
 }
 
 /**
- * @typedef {{ view: import('../limit_turns.js').TurnView, jobs: StartableJob[], moved: number }} TurnTaken
+ * @typedef {{ view: import('../limit_turns.js').TurnView, jobs: StartableJob[], moved: number,
+ *     open: string[] }} TurnTaken `open`: of the lines that got jobs, those whose key has room now.
  */
 
 /**
@@ -256,6 +257,7 @@ class NothingToWriteError extends Error {
  * @property {string[]} keys The keys whose rows are held, sorted.
  * @property {string[]} create Of them: those whose missing row is created.
  * @property {number} want The jobs that may start.
+ * @property {boolean} wide The last turn only moved jobs: read many groups.
  * @property {(lastGroups: Map<string, string | null>) => import('../limit_turns.js').PlaceRequest[]} placesOf The
  *     places
  *     to read, by the last groups of the held keys.
@@ -739,10 +741,10 @@ export function createStore(adapter, tablePrefix, logger, {
                 ? postgresWorker.claimDue(jobsQueue, p, unique)
                 : claimDueInQueue(unique);
         },
-        takeTurn: async ({ lanes, keys, create, want, placesOf, choose, ...owner }) => {
+        takeTurn: async ({ lanes, keys, create, want, wide, placesOf, choose, ...owner }) => {
             const turn = async (/** @type {import('../types.js').Executor} */ executor, lastGroups = new Map()) => {
                 const places = placesOf(lastGroups);
-                const view = await postgresTurns.readTurn(executor, p, { lanes, places, held: keys, want });
+                const view = await postgresTurns.readTurn(executor, p, { lanes, places, held: keys, want, wide });
                 const { choice, waits } = choose(view);
 
                 if (waits.length) {
@@ -781,7 +783,11 @@ export function createStore(adapter, tablePrefix, logger, {
             // After the commit: the rows are not held
             const moved = choice.moves.length ? await postgresTurns.moveJobs(jobsQueue, p, choice.moves) : 0;
 
-            return { view, jobs, moved };
+            const lines = moved ? choice.moves.filter(move => !move.home) : [];
+
+            return {
+                view, jobs, moved, open: lines.length ? await postgresTurns.openLines(jobsQueue, p, lines) : [],
+            };
         },
         lookAtLines: async after => (adapter.dialect === 'postgres'
             ? postgresTurns.lookAtLines(jobsQueue, p, after)

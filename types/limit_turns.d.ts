@@ -240,11 +240,13 @@ export type Queue = {
         key: string;
     }>;
     more: boolean;
+    pending: boolean;
 };
 /**
  * The jobs of the places of one key, by group. Several lanes with the same key and group share a line.
  * @typedef {{ key: string, places: Place[], groups: string[], jobsOf: Map<string, TurnJob[]>, at: number,
- *     started: number, waiting: Map<string, { job: TurnJob, key: string }>, more: boolean }} Queue
+ *     started: number, waiting: Map<string, { job: TurnJob, key: string }>, more: boolean,
+ *     pending: boolean }} Queue
  */
 /**
  * @param {TurnView} view

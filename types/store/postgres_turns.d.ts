@@ -17,15 +17,17 @@ export declare function lockTurns(executor: Executor, p: string, keys: readonly 
  * the homes with room that it was not asked for. No lock: the start of the jobs checks them again.
  * @param {Executor} executor
  * @param {string} p
- * @param {{ lanes: readonly string[], places: readonly PlaceRequest[], held: readonly string[], want: number }} params
+ * @param {{ lanes: readonly string[], places: readonly PlaceRequest[], held: readonly string[], want: number,
+ *     wide: boolean }} params `wide`: many groups, the last turn only moved jobs.
  *     `held`: the keys whose rows are held.
  * @returns {Promise<TurnView>}
  */
-export declare function readTurn(executor: Executor, p: string, { lanes, places, held, want }: {
+export declare function readTurn(executor: Executor, p: string, { lanes, places, held, want, wide }: {
     lanes: readonly string[];
     places: readonly PlaceRequest[];
     held: readonly string[];
     want: number;
+    wide: boolean;
 }): Promise<TurnView>;
 /**
  * Writes how the lanes of this process wait for the keys, with their rows held.
@@ -74,6 +76,18 @@ export declare function lookAtLines(executor: Executor, p: string, after: string
     last: string | null;
     any: boolean;
 }>;
+/**
+ * Of keys whose lines got jobs: those with room now. A job of the key may have ended meanwhile, and its process did not
+ * see the new ones.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly { lane: string, key: string }[]} lines
+ * @returns {Promise<string[]>}
+ */
+export declare function openLines(executor: Executor, p: string, lines: readonly {
+    lane: string;
+    key: string;
+}[]): Promise<string[]>;
 /**
  * The keys with a line of another lane than these: for the unblock of the lanes with limits only.
  * @param {Executor} executor
