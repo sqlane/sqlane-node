@@ -45,6 +45,14 @@ describe('the choice of a turn', () => {
         expect(ids(chooseTurn({ ...view(jobs, { 'token:dead': [0] }), perLine: 1 }, params))).toStrictEqual(['a3']);
     });
 
+    test('the oldest jobs of a group only: the younger ones of other lines are asked for, not forgotten', () => {
+        const jobs = [{ ...job('a1', 'a', [own('a')]), line: null }, { ...job('b1', 'b', [own('b')]), line: null }];
+        const choice = chooseTurn({ ...view(jobs, { 'customer:a': [0] }), perLine: 1 }, params);
+
+        expect(ids(choice)).toStrictEqual(['b1']);
+        expect(choice).toMatchObject({ unread: true, full: [] });
+    });
+
     test('without the rows, the jobs of shared keys only show that they fit', () => {
         const choice = chooseTurn(view([job('a1', 'a'), job('b1', 'b', [own('b')])]), { ...params, withShared: false });
 

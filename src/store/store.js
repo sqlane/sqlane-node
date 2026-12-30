@@ -245,6 +245,7 @@ function sizeBandedPlans(p, checkMs) {
  * @property {string} lane
  * @property {string[]} keys The shared keys to hold, sorted.
  * @property {number} most The groups to read.
+ * @property {boolean} deep Read the lines of all these groups.
  * @property {() => number} want The jobs that may start: asked once the rows are held.
  * @property {(lastGroups: Map<string, string | null>) => string | null} afterOf The group to start after.
  * @property {(view: import('../limit_turns.js').TurnView, want: number) => { choice:
@@ -729,11 +730,13 @@ export function createStore(adapter, tablePrefix, logger, {
                 ? postgresWorker.claimDue(jobsQueue, p, unique)
                 : claimDueInQueue(unique);
         },
-        takeTurn: async ({ lane, keys, most, want, afterOf, choose, ...owner }) => {
+        takeTurn: async ({ lane, keys, most, deep, want, afterOf, choose, ...owner }) => {
             const turn = async (/** @type {import('../types.js').Executor} */ executor, lastGroups = new Map()) => {
                 const after = afterOf(lastGroups);
                 const wanted = want();
-                const view = await postgresTurns.readTurn(executor, p, { lane, after, most, want: wanted, keys });
+                const view = await postgresTurns.readTurn(executor, p, {
+                    lane, after, most, want: wanted, keys, deep,
+                });
                 const { choice, waits } = choose(view, wanted);
 
                 if (waits.length) {

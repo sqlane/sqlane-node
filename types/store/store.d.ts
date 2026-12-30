@@ -218,6 +218,10 @@ export type TakeTurnParams = {
      */
     most: number;
     /**
+     * Read the lines of all these groups.
+     */
+    deep: boolean;
+    /**
      * The jobs that may start: asked once the rows are held.
      */
     want: () => number;

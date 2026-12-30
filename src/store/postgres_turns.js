@@ -67,11 +67,20 @@ export async function lockTurns(executor, p, keys) {
  * lock: the start of the jobs checks them again.
  * @param {Executor} executor
  * @param {string} p
- * @param {{ lane: string, after: string | null, most: number, want: number, keys: readonly string[] }} params `most`:
+ * @param {{ lane: string, after: string | null, most: number, want: number, keys: readonly string[],
+ *     deep: boolean }} params `deep`: the lines of all the groups, not only of those whose oldest jobs wait. `most`:
  *     the groups to read; `want`: the jobs to find; `keys`: read their slots too.
  * @returns {Promise<TurnView>}
  */
-export async function readTurn(executor, p, { lane, after, most, want, keys }) {
+export async function readTurn(executor, p, { lane, after, most, want, keys, deep }) {
+    const columns = `j.id, j.fair_group, j.run_at, ${unlessStalledOut('j.limit_keys')} AS limit_keys,
+                        ${unlessStalledOut('j.limit_maxes')} AS limit_maxes, ${unlessStalledOut('j.rate_limits')} AS rates`;
+    const oldestOf = (/** @type {string} */ group) => oldestFirst(`
+                 SELECT ${columns} FROM ${p}jobs j
+                  WHERE j.status = 'pending' AND j.lane = $1 AND j.fair_group ${group}
+                    AND j.run_at <= clock_timestamp()
+                  ORDER BY j.fair_group, j.run_at, j.id LIMIT ${JOBS_PER_LINE}
+             `, 'per_line.jobs');
     const [row] = await executor.query(`
         WITH lane AS (
             SELECT $1::text AS name, $2::text AS after, $3::bigint AS most WHERE ${notPaused(p, '$1')}
@@ -79,10 +88,34 @@ export async function readTurn(executor, p, { lane, after, most, want, keys }) {
         heads AS MATERIALIZED (
             SELECT head.fair_group FROM lane CROSS JOIN LATERAL (${dueGroupsOf(p)}) AS head
         ),
-        -- The lines of each group: from one set of keys to the next
+        per_line AS MATERIALIZED (
+            SELECT CASE WHEN count(*) >= $4::bigint THEN 1
+                        ELSE LEAST($4::bigint / GREATEST(count(*), 1) + 1, ${JOBS_PER_LINE}) END AS jobs FROM heads
+        ),
+        -- The oldest jobs of each group
+        oldest AS MATERIALIZED (
+            SELECT d.* FROM heads CROSS JOIN per_line CROSS JOIN LATERAL ${oldestOf('= heads.fair_group')} AS d
+             WHERE heads.fair_group IS NOT NULL
+            UNION ALL
+            SELECT d.* FROM heads CROSS JOIN per_line CROSS JOIN LATERAL ${oldestOf('IS NULL')} AS d
+             WHERE heads.fair_group IS NULL
+        ),
+        full_keys AS MATERIALIZED (
+            SELECT DISTINCT k.key, k.max FROM oldest CROSS JOIN LATERAL unnest(limit_keys, limit_maxes) AS k(key, max)
+             WHERE k.max <= (SELECT count(*) FROM ${p}concurrency_slots s WHERE s.limit_key = k.key AND ${HELD})
+        ),
+        -- The groups whose oldest jobs all wait: a younger one may pass, with other keys
+        waiting AS MATERIALIZED (
+            SELECT fair_group FROM oldest GROUP BY fair_group
+            HAVING $6::boolean OR bool_and(rates IS NOT NULL OR EXISTS (
+                SELECT 1 FROM unnest(limit_keys, limit_maxes) AS k(key, max)
+                 WHERE (k.key, k.max) IN (SELECT key, max FROM full_keys)
+            ))
+        ),
+        -- The lines of these groups: from one set of keys to the next
         lines AS MATERIALIZED (
             SELECT g.grp, line.line
-              FROM (SELECT COALESCE(fair_group, chr(127) COLLATE "C") AS grp FROM heads) AS g
+              FROM (SELECT COALESCE(fair_group, chr(127) COLLATE "C") AS grp FROM waiting) AS g
              CROSS JOIN LATERAL (
                  WITH RECURSIVE walk AS (
                      SELECT '-9223372036854775808'::bigint AS line, 0 AS n
@@ -98,19 +131,16 @@ export async function readTurn(executor, p, { lane, after, most, want, keys }) {
                  SELECT walk.line FROM walk WHERE walk.n > 0
              ) AS line
         ),
-        per_line AS MATERIALIZED (
-            SELECT CASE WHEN count(*) >= $4::bigint THEN 1
-                        ELSE LEAST($4::bigint / GREATEST(count(*), 1) + 1, ${JOBS_PER_LINE}) END AS jobs FROM heads
-        ),
         due AS MATERIALIZED (
             SELECT d.*, lines.line FROM lines CROSS JOIN per_line CROSS JOIN LATERAL ${oldestFirst(`
-                 SELECT j.id, j.fair_group, j.run_at, ${unlessStalledOut('j.limit_keys')} AS limit_keys,
-                        ${unlessStalledOut('j.limit_maxes')} AS limit_maxes, ${unlessStalledOut('j.rate_limits')} AS rates
-                   FROM ${p}jobs j
+                 SELECT ${columns} FROM ${p}jobs j
                   WHERE ${PENDING_LINE} AND j.lane = $1 AND ${LINE_GROUP} = lines.grp AND ${LINE} = lines.line
                     AND j.run_at <= clock_timestamp()
                   ORDER BY ${LINE_GROUP}, ${LINE}, j.run_at, j.id LIMIT ${JOBS_PER_LINE}
              `, 'per_line.jobs')} AS d
+            UNION ALL
+            SELECT oldest.*, NULL::bigint FROM oldest
+             WHERE NOT EXISTS (SELECT 1 FROM waiting WHERE waiting.fair_group IS NOT DISTINCT FROM oldest.fair_group)
         ),
         held AS (
             SELECT s.limit_key, json_agg(s.slot) AS slots
@@ -155,8 +185,8 @@ export async function readTurn(executor, p, { lane, after, most, want, keys }) {
                     WHERE j.status = 'pending' AND j.lane = $1 AND j.run_at > statement_timestamp()
                     ORDER BY j.run_at LIMIT 1
                ) AS next_delay_ms
-    `, [lane, after ?? '', most, want, keys]);
-    /** @type {{ id: string, group: string | null, line: string, keys: string[] | null, maxes: number[] | null,
+    `, [lane, after ?? '', most, want, keys, deep]);
+    /** @type {{ id: string, group: string | null, line: string | null, keys: string[] | null, maxes: number[] | null,
      *     rates: import('../rate_keys.js').GlobalRateLimit[] | null }[]} */
     const jobs = JSON.parse(String(row?.jobs ?? '[]'));
     /** @type {(string | null)[]} */

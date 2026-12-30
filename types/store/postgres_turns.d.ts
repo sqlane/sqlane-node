@@ -15,16 +15,18 @@ export declare function lockTurns(executor: Executor, p: string, keys: readonly 
  * lock: the start of the jobs checks them again.
  * @param {Executor} executor
  * @param {string} p
- * @param {{ lane: string, after: string | null, most: number, want: number, keys: readonly string[] }} params `most`:
+ * @param {{ lane: string, after: string | null, most: number, want: number, keys: readonly string[],
+ *     deep: boolean }} params `deep`: the lines of all the groups, not only of those whose oldest jobs wait. `most`:
  *     the groups to read; `want`: the jobs to find; `keys`: read their slots too.
  * @returns {Promise<TurnView>}
  */
-export declare function readTurn(executor: Executor, p: string, { lane, after, most, want, keys }: {
+export declare function readTurn(executor: Executor, p: string, { lane, after, most, want, keys, deep }: {
     lane: string;
     after: string | null;
     most: number;
     want: number;
     keys: readonly string[];
+    deep: boolean;
 }): Promise<TurnView>;
 /**
  * Writes how the lane waits for the keys, with their rows held.

@@ -29,6 +29,27 @@ export type LaneTurns = {
      */
     rates: string[];
     /**
+     * The next turn reads the lines of all its groups.
+     */
+    deep: boolean;
+    /**
+     * A walk over all the groups
+     * for jobs that need none of the busy keys, one read after each turn: the turns look at the next groups only.
+     */
+    side: {
+        from: string | null;
+        start: string | null;
+        since: number;
+    } | null;
+    /**
+     * The shared keys that stopped a group in the last turn.
+     */
+    busy: Set<string>;
+    /**
+     * No side walk before.
+     */
+    sideAt: number;
+    /**
      * No walk before, while each job read waits for a full shared key.
      */
     circleAt: number;
@@ -42,6 +63,11 @@ export type LaneTurns = {
  *     after a read that started nothing: after `from`, it ends at `start`.
  * @property {boolean} lockNext The next turn locks the rows, and starts after `circle.from`.
  * @property {string[]} rates The rate keys of the last read: the next turn holds their rows.
+ * @property {boolean} deep The next turn reads the lines of all its groups.
+ * @property {{ from: string | null, start: string | null, since: number } | null} side A walk over all the groups
+ *     for jobs that need none of the busy keys, one read after each turn: the turns look at the next groups only.
+ * @property {Set<string>} busy The shared keys that stopped a group in the last turn.
+ * @property {number} sideAt No side walk before.
  * @property {number} circleAt No walk before, while each job read waits for a full shared key.
  */
 /**

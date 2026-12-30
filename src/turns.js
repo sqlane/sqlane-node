@@ -13,6 +13,8 @@ const LOOK_BLOCKED_MS = 900;
 const EXTRA_GROUPS = 16;
 /** The groups that a read takes after one that started none */
 const CROWD_GROUPS = 128;
+/** From the end of a side walk to the next: this, and 20 times its length */
+const SIDE_WALK_MS = 500;
 /** The shared keys of a lane whose rows a turn locks at most: the last ones found */
 const MAX_SHARED_KEYS = 16;
 
@@ -25,6 +27,11 @@ const MAX_SHARED_KEYS = 16;
  *     after a read that started nothing: after `from`, it ends at `start`.
  * @property {boolean} lockNext The next turn locks the rows, and starts after `circle.from`.
  * @property {string[]} rates The rate keys of the last read: the next turn holds their rows.
+ * @property {boolean} deep The next turn reads the lines of all its groups.
+ * @property {{ from: string | null, start: string | null, since: number } | null} side A walk over all the groups
+ *     for jobs that need none of the busy keys, one read after each turn: the turns look at the next groups only.
+ * @property {Set<string>} busy The shared keys that stopped a group in the last turn.
+ * @property {number} sideAt No side walk before.
  * @property {number} circleAt No walk before, while each job read waits for a full shared key.
  */
 
@@ -53,12 +60,35 @@ export function createTurns({ store, tellLanes, unblockBlocked }) {
      *     else look again then.
      */
     async function take(lane, free, owner) {
-        const s = lanes.get(lane) ?? {
+        const s = lanes.get(lane) ?? /** @type {LaneTurns} */ ({
             shared: new Set(), leading: null, last: null, circle: null, lockNext: false, circleAt: 0, rates: [],
-        };
+            deep: false, side: null, busy: new Set(), sideAt: 0,
+        });
 
         lanes.set(lane, s);
 
+        const result = await turn(s, lane, free, owner);
+        const left = () => free() - result.jobs.length;
+
+        if (s.side && left() > 0) {
+            const jobs = await sideStep(s, lane, left, owner);
+
+            result.jobs.push(...jobs);
+            // The walk goes on after the next turn
+            result.again ||= Boolean(s.side) || jobs.length > 0;
+        }
+
+        return result;
+    }
+
+    /**
+     * @param {LaneTurns} s
+     * @param {string} lane
+     * @param {() => number} free
+     * @param {{ lockToken: string, lockedBy: string, leaseMs: number }} owner
+     * @returns {ReturnType<typeof take>}
+     */
+    async function turn(s, lane, free, owner) {
         const { circle } = s;
         const withShared = !circle || s.lockNext;
         const keys = withShared ? [...new Set([...[...s.shared].slice(-MAX_SHARED_KEYS), ...s.rates])].toSorted() : [];
@@ -72,6 +102,7 @@ export function createTurns({ store, tellLanes, unblockBlocked }) {
         const { view, jobs } = await store.takeTurn({
             lane,
             keys,
+            deep: s.deep,
             most: circle ? CROWD_GROUPS : want + EXTRA_GROUPS,
             want: () => Math.max(1, free()),
             afterOf: (lastGroups) => {
@@ -106,6 +137,8 @@ export function createTurns({ store, tellLanes, unblockBlocked }) {
 
         s.leading = chose.fullShared ?? s.leading;
         s.lockNext = false;
+        s.busy = withShared ? chose.waitsFor : s.busy;
+        s.deep = !s.deep && chose.unread && !chose.chosen.length;
 
         if (chose.unheld && !chose.chosen.length) {
             return { jobs, again: true, lost: false, delayMs: null };
@@ -126,7 +159,18 @@ export function createTurns({ store, tellLanes, unblockBlocked }) {
 
             if (free() > jobs.length && await blockLines(lane, chose.full, view.cutGroups)) {
                 result.again = true;
+            } else if (!result.again && !s.side && (view.cut || chose.unread) && Date.now() >= s.sideAt) {
+                // Slots left while keys are busy: a job that needs none of them may be in any group
+                s.side = { from: after, start: after, since: Date.now() };
             }
+
+            return result;
+        }
+
+        if (s.deep) {
+            // The same groups again, with their lines
+            s.lockNext = Boolean(circle) && withShared;
+            result.again = true;
 
             return result;
         }
@@ -163,6 +207,55 @@ export function createTurns({ store, tellLanes, unblockBlocked }) {
         }
 
         return result;
+    }
+
+    /**
+     * One read of the side walk, without the rows. It starts what needs no shared key. A job with a shared key that is
+     * not busy: the next turn starts there, with the rows.
+     * @param {LaneTurns} s
+     * @param {string} lane
+     * @param {() => number} free
+     * @param {{ lockToken: string, lockedBy: string, leaseMs: number }} owner
+     * @returns {Promise<import('./store/store.js').StartableJob[]>}
+     */
+    async function sideStep(s, lane, free, owner) {
+        const side = /** @type {NonNullable<LaneTurns['side']>} */ (s.side);
+        /** @type {import('./limit_turns.js').TurnChoice | undefined} */
+        let choice;
+        const { view, jobs } = await store.takeTurn({
+            lane,
+            keys: [],
+            deep: true,
+            most: CROWD_GROUPS,
+            want: () => Math.max(1, free()),
+            afterOf: () => side.from,
+            choose: (read, want) => {
+                choice = chooseTurn(read, {
+                    after: side.from, want, shared: s.shared, withShared: false, busy: s.busy,
+                });
+
+                return { choice, waits: [] };
+            },
+            ...owner,
+        });
+        const chose = /** @type {import('./limit_turns.js').TurnChoice} */ (/** @type {unknown} */ (choice));
+        const groups = inTurn(view.groups.filter(group => group !== null), side.from);
+
+        await blockLines(lane, chose.full, view.cutGroups);
+
+        if (chose.sharedFits) {
+            s.circle = { from: side.from, start: side.from, since: Date.now() };
+            s.lockNext = true;
+        }
+
+        if (!view.cut || passes(side, groups)) {
+            s.sideAt = Date.now() + Math.max(SIDE_WALK_MS, 20 * (Date.now() - side.since));
+            s.side = null;
+        } else {
+            s.side = { ...side, from: groups.at(-1) ?? null };
+        }
+
+        return jobs;
     }
 
     /**

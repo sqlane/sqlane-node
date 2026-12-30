@@ -11,11 +11,12 @@ import { isRateKey } from './rate_keys.js';
 const NULL_GROUP_ORDER = '\u007F';
 
 /**
- * @typedef {{ id: string, group: string | null, line: string, limits: import('./concurrency_keys.js').GlobalLimit[],
+ * @typedef {{ id: string, group: string | null, line: string | null,
+ *     limits: import('./concurrency_keys.js').GlobalLimit[],
  *     rateLimits: import('./rate_keys.js').GlobalRateLimit[] }} TurnJob
  * @typedef {object} TurnView What a turn read.
  * @property {TurnJob[]} jobs The oldest due jobs of each line of the next groups, oldest first. A line: the jobs of a
- *     group with the same keys.
+ *     group with the same keys. `line` null: the oldest jobs of the group, of any line.
  * @property {number} perLine The most jobs of a line that it read.
  * @property {Set<string | null>} cutGroups The groups with more lines than it read.
  * @property {boolean} blocked There are blocked jobs, of any lane.
@@ -48,6 +49,7 @@ const NULL_GROUP_ORDER = '\u007F';
  * @property {boolean} others A job without a shared key was read.
  * @property {number | null} rateWaitMs Until the first group in turn has its quota.
  * @property {boolean} unheld A job has a rate key whose row is not held: learn it, and take the turn again.
+ * @property {boolean} unread A group waits by its oldest jobs, and its other lines are not read: they may start.
  * @property {boolean} ranOut A group had no read job left, and the turn still wanted some.
  */
 
@@ -155,10 +157,13 @@ export function waitsOf(rows, lane, keys, { waitsFor, lastGroups }) {
  * @param {number} params.want The most jobs to start.
  * @param {ReadonlySet<string>} params.shared
  * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
+ * @param {ReadonlySet<string>} [params.busy] Keys left to the turns that hold their rows: as full.
  * @param {boolean} params.withShared False: a look without the rows of the shared keys. Their jobs are left alone.
  * @returns {TurnChoice}
  */
-export function chooseTurn({ jobs, held, debts, perLine, cutGroups }, { after, want, shared, withShared, kept = [] }) {
+export function chooseTurn({ jobs, held, debts, perLine, cutGroups }, {
+    after, want, shared, withShared, kept = [], busy = new Set(),
+}) {
     // The row of a rate key is its truth: held in any case
     const isShared = (/** @type {string} */ key) => isRateKey(key) || shared.has(key);
     /** @type {Map<string | null, TurnJob[][]>} */
@@ -169,7 +174,7 @@ export function chooseTurn({ jobs, held, debts, perLine, cutGroups }, { after, w
     const ageOf = (/** @type {TurnJob[]} */ line) => age.get(line[0].id) ?? 0;
 
     for (const job of jobs) {
-        const name = JSON.stringify([job.group, job.line]);
+        const name = JSON.stringify([job.group, job.line ?? job.limits.map(({ key }) => key)]);
         const line = lineOf.get(name) ?? [];
 
         if (!line.length) {
@@ -181,18 +186,20 @@ export function chooseTurn({ jobs, held, debts, perLine, cutGroups }, { after, w
     }
 
     /** The lines that may have more jobs than the read ones */
-    const cutLines = new Set([...lineOf.values()].filter(line => line.length >= perLine));
+    const cutLines = new Set([...lineOf.values()].filter(line => line[0].line !== null && line.length >= perLine));
+    /** The groups with their oldest jobs only */
+    const shortGroups = new Set(jobs.filter(job => job.line === null).map(job => job.group));
     let groups = inTurn([...linesOf.keys()], after);
     const taken = new Map([...held].map(([key, slots]) => [key, new Set(slots)]));
     /** @type {TurnChoice} */
     const choice = {
         chosen: [], holds: [], lastGroups: new Map(), full: [],
         waitsFor: new Set(), fullShared: null, sharedRoom: false, sharedFits: false,
-        rateWaitMs: null, unheld: false,
+        rateWaitMs: null, unheld: false, unread: false,
         others: jobs.some(job => ![...job.limits, ...job.rateLimits].some(({ key }) => isShared(key))), ranOut: false,
     };
     const isFull = (/** @type {import('./concurrency_keys.js').GlobalLimit} */ { key, max }) => (
-        (taken.get(key)?.size ?? 0) + kept.filter(each => each.key === key).length >= max);
+        busy.has(key) || (taken.get(key)?.size ?? 0) + kept.filter(each => each.key === key).length >= max);
     const used = new Map(debts);
     /** @type {Set<string>} The keys that this turn took a slot or quota of */
     const filled = new Set();
@@ -253,11 +260,15 @@ export function chooseTurn({ jobs, held, debts, perLine, cutGroups }, { after, w
             }
         }
 
-        if (byAge.length) {
+        if (shortGroups.has(group)) {
+            // The jobs after the read ones are younger: its lines may tell more
+            choice.unread ||= byAge.length > 0;
+            choice.ranOut = true;
+        } else if (byAge.length) {
             // All its lines wait, by their first job: only full keys, not those that this turn filled
             const own = [...waits].filter(key => cutGroups.has(group) || (group !== null && !isShared(key)));
 
-            choice.full.push(...own.filter(key => !filled.has(key)).map(key => ({ group, key })));
+            choice.full.push(...own.filter(key => !filled.has(key) && !busy.has(key)).map(key => ({ group, key })));
         }
 
         return null;
