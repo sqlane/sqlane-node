@@ -31,7 +31,7 @@ const MOVE_BATCH = 500;
 /** The keys with lines that one look checks */
 const LOOK_KEYS = 2000;
 /** The rows of the keys: how long a turn waits for them, and how long a silent process holds them at most */
-const ROW_WAIT_MS = 100;
+const ROW_WAIT_MS = 1000;
 const ROW_HOLD_MS = 2000;
 /** Sorts after every group: the jobs without one */
 const LAST_GROUP = 'chr(127) COLLATE "C"';
@@ -268,7 +268,10 @@ export async function readTurn(executor, p, { lanes, places, held, want }) {
                                       UNION SELECT e.key FROM jsonb_to_recordset(due.rates) AS e(key text)
                                   ) AS k(key)
                                    WHERE place.key NOT IN ('', k.key) AND (
-                                       EXISTS (${olderIn(p, 'blocked')}) OR EXISTS (${olderIn(p, 'pending')}))
+                                       EXISTS (${olderIn(p, 'blocked')}) OR (
+                                           -- Only a key without a value is a home
+                                           strpos(k.key, ':') = 0 AND EXISTS (${olderIn(p, 'pending')})
+                                       ))
                               )
                           ) ORDER BY run_at, id) FROM due JOIN place USING (n)
                )::text AS jobs,
