@@ -14,6 +14,10 @@ export type NewJob = {
      */
     limits: readonly import('./concurrency_keys.js').GlobalLimit[];
     /**
+     * Its lane has fair groups and global limits (limit_turns.js).
+     */
+    takesTurns?: boolean;
+    /**
      * Its global rate limits: sorted by key,
      * without duplicates. At most 10 keys with `limits`.
      */

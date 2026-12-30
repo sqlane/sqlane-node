@@ -1,5 +1,7 @@
 // Enqueue on PostgreSQL: one statement, atomic even outside a transaction.
 
+import { homeOf } from '../limit_turns.js';
+
 /**
  * A job as the input of the insert: a row of `jsonb_to_recordset`. Shared with the insert of the schedules.
  * @param {import('../new_job.js').NewJob} job
@@ -27,6 +29,13 @@ export function toJobInput(job) {
     // as small as without the column
     if (job.fairGroup !== null) {
         input.fair_group = job.fairGroup;
+    }
+
+    // The key where a job of a lane with fair groups and global limits waits (limit_turns.js)
+    const home = job.takesTurns ? homeOf(job) : null;
+
+    if (home !== null) {
+        input.blocked_on = home;
     }
 
     // Only a job with a reply address, as the group
@@ -129,6 +138,12 @@ function notifySql(jobs) {
 }
 
 /**
+ * @param {readonly import('../new_job.js').NewJob[]} jobs
+ * @returns {string} The column of the homes, if a job has one.
+ */
+export const homeColumn = jobs => (jobs.some(job => job.takesTurns && homeOf(job) !== null) ? ', blocked_on' : '');
+
+/**
  * Inserts the jobs, their payloads and their reply addresses. With a notify channel, a NOTIFY of each lane that got a
  * job, in the same statement.
  * @param {import('../types.js').Executor} executor
@@ -140,6 +155,7 @@ function notifySql(jobs) {
 export async function insertJobsPostgres(executor, p, jobs, { enqueueToken, notifyChannel = null }) {
     const input = jobs.map(toJobInput);
     const group = fairGroupColumn(jobs);
+    const home = homeColumn(jobs);
     const reply = replySql(p, jobs);
     const notify = notifySql(jobs);
     const rows = await executor.query(`
@@ -147,17 +163,17 @@ export async function insertJobsPostgres(executor, p, jobs, { enqueueToken, noti
             SELECT * FROM jsonb_to_recordset($1::text::jsonb) AS r(
                   id text, lane text, payload text, limit_keys text[], limit_maxes integer[], rate_limits jsonb,
                   max_attempts integer, max_stalls integer, completed_retention_ms bigint, failed_retention_ms bigint,
-                  delay_ms bigint, run_at timestamptz${group && ', fair_group text'}${reply.columns}
+                  delay_ms bigint, run_at timestamptz${group && ', fair_group text'}${home && ', blocked_on text'}${reply.columns}
             )
         ),
         inserted AS (
             INSERT INTO ${p}jobs (id, lane, status, run_at, max_attempts, max_stalls, limit_keys, limit_maxes,
-                rate_limits, enqueue_token, completed_retention_ms, failed_retention_ms, created_at, updated_at${group}${reply.jobColumn})
+                rate_limits, enqueue_token, completed_retention_ms, failed_retention_ms, created_at, updated_at${group}${home}${reply.jobColumn})
             SELECT id, lane, 'pending',
                    -- Truncated: timestamptz(3) rounds, and a rounded-up time is not due for the claim
                    COALESCE(run_at, date_trunc('milliseconds', clock_timestamp() + delay_ms * interval '1 millisecond')),
                    max_attempts, max_stalls, limit_keys, limit_maxes, rate_limits, $2, completed_retention_ms,
-                   failed_retention_ms, clock_timestamp(), clock_timestamp()${group}${reply.jobColumn}
+                   failed_retention_ms, clock_timestamp(), clock_timestamp()${group}${home}${reply.jobColumn}
               FROM input ORDER BY id
             ON CONFLICT (id) DO NOTHING
             RETURNING id${reply.returning}${notify.returning}

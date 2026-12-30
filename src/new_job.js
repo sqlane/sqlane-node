@@ -31,6 +31,7 @@ const ulid = createMonotonicUlid();
  * @property {string} payloadJson
  * @property {readonly import('./concurrency_keys.js').GlobalLimit[]} limits Its global limits: sorted by key, without
  *     duplicates.
+ * @property {boolean} [takesTurns] Its lane has fair groups and global limits (limit_turns.js).
  * @property {readonly import('./rate_keys.js').GlobalRateLimit[]} rateLimits Its global rate limits: sorted by key,
  *     without duplicates. At most 10 keys with `limits`.
  * @property {number} maxAttempts
@@ -223,6 +224,8 @@ export function buildNewJob({
     const rawLimits = options.globalConcurrencyLimits ?? definition.globalConcurrencyLimits?.(contextOf()) ?? [];
     const rawRateLimits = options.globalRateLimits ?? definition.globalRateLimits?.(contextOf()) ?? [];
     const limits = normalizeGlobalLimits(rawLimits, where);
+    const takesTurns = Boolean(definition.fairGroup
+        && (definition.globalConcurrencyLimits || definition.globalRateLimits));
     const id = dedupeKey === undefined ? ulid() : `${lane}:${dedupeKey}`;
 
     return {
@@ -235,6 +238,7 @@ export function buildNewJob({
         ...resolveJobSettings(definition, defaults, options),
         ...getSchedule(options, where),
         fairGroup,
+        ...takesTurns && { takesTurns },
         reply: replyTo && {
             lane: replyTo.lane.name,
             correlationJson: replyTo.correlationJson,

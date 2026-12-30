@@ -1,52 +1,24 @@
+export type PlaceRequest = {
+    status: 'pending' | 'blocked';
+    lane: string;
+    key: string;
+    after: string | null;
+};
 export type TurnJob = {
     id: string;
-    group: string | null;
-    line: string | null;
+    lane: string;
+    group: string;
+    runAtMs: number;
+    behind: string[];
     limits: import('./concurrency_keys.js').GlobalLimit[];
     rateLimits: import('./rate_keys.js').GlobalRateLimit[];
 };
-export type TurnView = {
-    /**
-     * The oldest due jobs of each line of the next groups, oldest first. A line: the jobs of a
-     * group with the same keys. `line` null: the oldest jobs of the group, of any line.
-     */
-    jobs: TurnJob[];
-    /**
-     * The most jobs of a line that it read.
-     */
-    perLine: number;
-    /**
-     * The groups with more lines than it read.
-     */
-    cutGroups: Set<string | null>;
-    /**
-     * There are blocked jobs, of any lane.
-     */
-    blocked: boolean;
-    /**
-     * The held slots of their keys.
-     */
-    held: Map<string, Set<number>>;
-    /**
-     * The groups that it read.
-     */
-    groups: (string | null)[];
-    /**
-     * Of the held rate keys, in µs.
-     */
-    debts: Map<string, number>;
-    /**
-     * There may be more groups.
-     */
+export type Place = PlaceRequest & {
+    exists: boolean;
+    room: number;
     cut: boolean;
-    /**
-     * Until the next future job of the lane.
-     */
-    nextDelayMs: number | null;
-    /**
-     * The lanes that take turns on the held keys.
-     */
-    lanes: LaneRow[];
+    depth: number;
+    jobs: TurnJob[];
 };
 export type LaneRow = {
     key: string;
@@ -56,7 +28,54 @@ export type LaneRow = {
 };
 export type LaneWait = {
     key: string;
+    lane: string;
     wait: 'none' | 'keep' | 'back';
+};
+export type TurnView = {
+    places: Place[];
+    /**
+     * The held slots of the keys.
+     */
+    held: Map<string, Set<number>>;
+    /**
+     * Of the held rate keys, in µs.
+     */
+    debts: Map<string, number>;
+    /**
+     * The keys of the jobs with a line of these lanes.
+     */
+    lines: Set<string>;
+    /**
+     * The other homes of these lanes with room.
+     */
+    openHomes: string[];
+    /**
+     * There are homes without room.
+     */
+    fullHomes: boolean;
+    /**
+     * Until a rate key without quota has some.
+     */
+    waitMs: number | null;
+    /**
+     * The lanes of other processes with a line of a key that was read.
+     */
+    others: {
+        key: string;
+        lane: string;
+    }[];
+    /**
+     * The lanes that take turns on the held keys.
+     */
+    lanes: LaneRow[];
+    /**
+     * There are blocked jobs, of any lane.
+     */
+    blocked: boolean;
+    /**
+     * Until the next future job of the lanes.
+     */
+    nextDelayMs: number | null;
 };
 export type TurnChoice = {
     chosen: TurnJob[];
@@ -69,103 +88,180 @@ export type TurnChoice = {
         id: string;
     }[];
     /**
-     * Of each shared key of the chosen jobs: the last group.
+     * Of the chosen jobs with a home: its key.
      */
-    lastGroups: Map<string, string | null>;
+    homes: Map<string, string>;
     /**
-     * The groups whose lines all wait: their full keys. A shared
-     * key only for a group with more lines than the turn read.
+     * Of the held keys that the chosen jobs carry: the last group.
      */
-    full: {
-        group: string | null;
+    lastGroups: Map<string, string>;
+    /**
+     * The last group that started from the ready jobs.
+     */
+    lastReady: string | null;
+    /**
+     * The groups whose oldest jobs go to the key that they wait for.
+     */
+    moves: {
+        status: 'pending' | 'blocked';
+        lane: string;
+        place: string;
+        group: string;
         key: string;
+        home: boolean;
     }[];
     /**
-     * The shared keys that stopped a group.
+     * The keys whose rows are missing for a job that could start.
      */
-    waitsFor: Set<string>;
+    rows: Set<string>;
     /**
-     * A full shared key for which a group waits.
+     * The places of these jobs.
      */
-    fullShared: string | null;
+    reads: Set<string>;
     /**
-     * A shared key of a read job has room after the choice.
+     * The keys whose places have room, and gave neither a start nor a move.
      */
-    sharedRoom: boolean;
+    idle: Set<string>;
     /**
-     * Without the rows: a job with shared keys could start.
+     * Of the held keys: the lanes with jobs that wait for it still.
      */
-    sharedFits: boolean;
-    /**
-     * A job without a shared key was read.
-     */
-    others: boolean;
+    waiting: Map<string, Set<string>>;
     /**
      * Until the first group in turn has its quota.
      */
     rateWaitMs: number | null;
     /**
-     * A job has a rate key whose row is not held: learn it, and take the turn again.
+     * A place with room has jobs that were not read.
      */
-    unheld: boolean;
-    /**
-     * A group waits by its oldest jobs, and its other lines are not read: they may start.
-     */
-    unread: boolean;
-    /**
-     * A group had no read job left, and the turn still wanted some.
-     */
-    ranOut: boolean;
+    more: boolean;
 };
 /**
- * @param {readonly (string | null)[]} groups Distinct.
+ * A place to read. `ready`: pending, key ''. The home of a key: pending. The line of a key: blocked.
+ * @typedef {{ status: 'pending' | 'blocked', lane: string, key: string, after: string | null }} PlaceRequest
+ * @typedef {{ id: string, lane: string, group: string, runAtMs: number,
+ *     behind: string[],
+ *     limits: import('./concurrency_keys.js').GlobalLimit[],
+ *     rateLimits: import('./rate_keys.js').GlobalRateLimit[] }} TurnJob `group`: chr(127) for none, after the others.
+ *     `behind`: the
+ *     keys for which an older job of the group waits in another place.
+ * @typedef {PlaceRequest & { exists: boolean, room: number, cut: boolean, depth: number,
+ *     jobs: TurnJob[] }} Place `exists`: it has jobs. `cut`: it has more groups than the read ones. `depth`: the most
+ *     jobs read of a group.
+ * @typedef {{ key: string, lane: string, since: number | null, seenMs: number }} LaneRow `since`: the lane waits
+ *     for the key since then. `seenMs`: ago, its last sign of life.
+ * @typedef {{ key: string, lane: string, wait: 'none' | 'keep' | 'back' }} LaneWait `keep`: it waits on, in its place.
+ *     `back`: it took a slot and waits for more, behind the other lanes.
+ */
+/**
+ * @typedef {object} TurnView What a turn read.
+ * @property {Place[]} places
+ * @property {Map<string, Set<number>>} held The held slots of the keys.
+ * @property {Map<string, number>} debts Of the held rate keys, in µs.
+ * @property {Set<string>} lines The keys of the jobs with a line of these lanes.
+ * @property {string[]} openHomes The other homes of these lanes with room.
+ * @property {boolean} fullHomes There are homes without room.
+ * @property {number | null} waitMs Until a rate key without quota has some.
+ * @property {{ key: string, lane: string }[]} others The lanes of other processes with a line of a key that was read.
+ * @property {LaneRow[]} lanes The lanes that take turns on the held keys.
+ * @property {boolean} blocked There are blocked jobs, of any lane.
+ * @property {number | null} nextDelayMs Until the next future job of the lanes.
+ */
+/**
+ * @typedef {object} TurnChoice
+ * @property {TurnJob[]} chosen
+ * @property {{ key: string, slot: number, id: string }[]} holds Their slots, in the order of (key, slot).
+ * @property {Map<string, string>} homes Of the chosen jobs with a home: its key.
+ * @property {Map<string, string>} lastGroups Of the held keys that the chosen jobs carry: the last group.
+ * @property {string | null} lastReady The last group that started from the ready jobs.
+ * @property {{ status: 'pending' | 'blocked', lane: string, place: string, group: string, key: string,
+ *     home: boolean }[]} moves The groups whose oldest jobs go to the key that they wait for.
+ * @property {Set<string>} rows The keys whose rows are missing for a job that could start.
+ * @property {Set<string>} reads The places of these jobs.
+ * @property {Set<string>} idle The keys whose places have room, and gave neither a start nor a move.
+ * @property {Map<string, Set<string>>} waiting Of the held keys: the lanes with jobs that wait for it still.
+ * @property {number | null} rateWaitMs Until the first group in turn has its quota.
+ * @property {boolean} more A place with room has jobs that were not read.
+ */
+/** A waiting lane without a sign of life for so long keeps no slot free: its processes stopped, or paused it */
+export declare const LANE_GONE_MS = 1000;
+/**
+ * @param {string} key
+ * @returns {boolean} The limit has no value: many groups share it, and its jobs are at home there from their enqueue.
+ */
+export declare const isHome: (key: string) => boolean;
+/**
+ * @param {{ limits: readonly { key: string }[], rateLimits: readonly { key: string }[] }} job
+ * @returns {string | null} The key where the job is at home.
+ */
+export declare const homeOf: ({ limits, rateLimits }: {
+    limits: readonly {
+        key: string;
+    }[];
+    rateLimits: readonly {
+        key: string;
+    }[];
+}) => string | null;
+/**
+ * @param {readonly string[]} groups Distinct.
  * @param {string | null} after
- * @returns {(string | null)[]} In turn, from the first group after `after`. Null: from the first group of all.
+ * @returns {string[]} In turn, from the first group after `after`.
  */
-export declare function inTurn(groups: readonly (string | null)[], after: string | null): (string | null)[];
+export declare function inTurn(groups: readonly string[], after: string | null): string[];
 /**
- * @param {readonly TurnJob[]} jobs
- * @returns {string[]} The keys that jobs of two groups or more carry.
- */
-export declare function sharedKeysOf(jobs: readonly TurnJob[]): string[];
-/**
- * The lanes that wait for a key take turns too: a turn leaves a free slot for each lane that waits longer. The order is
- * total and decided with the row of the key held, so the lane that waits longest is never held back.
+ * The lanes of other processes that wait for a key take turns too: a turn leaves a free slot for each that waits
+ * longer.
+ * The order is total and decided with the row of the key held: the lane that waits longest is never held back.
  * @param {readonly LaneRow[]} rows
- * @param {string} lane
- * @returns {{ key: string, lane: string }[]} The lanes before this one.
+ * @param {readonly string[]} own The lanes of this process.
+ * @returns {{ key: string, lane: string }[]} The lanes before the own ones.
  */
-export declare function lanesBefore(rows: readonly LaneRow[], lane: string): {
+export declare function lanesBefore(rows: readonly LaneRow[], own: readonly string[]): {
     key: string;
     lane: string;
 }[];
 /**
- * What a turn writes about its lane: that it uses the key, once; and, when other lanes use the key too, how it waits.
+ * What a turn writes about its lanes: that they use the key, once; and, when lanes of other processes use it, how they
+ * wait.
  * @param {readonly LaneRow[]} rows
- * @param {string} lane
- * @param {readonly string[]} keys The held keys.
+ * @param {readonly string[]} own
  * @param {TurnChoice} choice
  * @returns {LaneWait[]}
  */
-export declare function waitsOf(rows: readonly LaneRow[], lane: string, keys: readonly string[], { waitsFor, lastGroups }: TurnChoice): LaneWait[];
+export declare function waitsOf(rows: readonly LaneRow[], own: readonly string[], { waiting, chosen }: TurnChoice): LaneWait[];
+export type Queue = {
+    key: string;
+    places: Place[];
+    groups: string[];
+    jobsOf: Map<string, TurnJob[]>;
+    at: number;
+    started: number;
+    waiting: Map<string, {
+        job: TurnJob;
+        key: string;
+    }>;
+    more: boolean;
+};
+/**
+ * The jobs of the places of one key, by group. Several lanes with the same key and group share a line.
+ * @typedef {{ key: string, places: Place[], groups: string[], jobsOf: Map<string, TurnJob[]>, at: number,
+ *     started: number, waiting: Map<string, { job: TurnJob, key: string }>, more: boolean }} Queue
+ */
 /**
  * @param {TurnView} view
  * @param {object} params
- * @param {string | null} params.after The group after which the turn starts.
  * @param {number} params.want The most jobs to start.
- * @param {ReadonlySet<string>} params.shared
+ * @param {(lane: string) => number} params.freeOf The jobs of the lane that may start.
+ * @param {ReadonlySet<string>} params.rows The keys whose rows are held.
  * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
- * @param {ReadonlySet<string>} [params.busy] Keys left to the turns that hold their rows: as full.
- * @param {boolean} params.withShared False: a look without the rows of the shared keys. Their jobs are left alone.
+ * @param {number} [params.first] The place where the round starts.
  * @returns {TurnChoice}
  */
-export declare function chooseTurn({ jobs, held, debts, perLine, cutGroups }: TurnView, { after, want, shared, withShared, kept, busy, }: {
-    after: string | null;
+export declare function chooseTurn(view: TurnView, { want, freeOf, rows, kept, first }: {
     want: number;
-    shared: ReadonlySet<string>;
+    freeOf: (lane: string) => number;
+    rows: ReadonlySet<string>;
     kept?: readonly {
         key: string;
     }[];
-    busy?: ReadonlySet<string>;
-    withShared: boolean;
+    first?: number;
 }): TurnChoice;

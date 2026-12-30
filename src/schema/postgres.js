@@ -2,10 +2,6 @@
 
 /** The group of a job, for the order of the turns: the jobs without one are the last group (printable ASCII) */
 export const LINE_GROUP = 'COALESCE(fair_group, chr(127) COLLATE "C")';
-/** The limit keys of a job as a number: a job past its maxStalls has none (its claim fails it) */
-export const LINE = `CASE WHEN stalls > max_stalls THEN 0::bigint
-    ELSE COALESCE(hash_array_extended(limit_keys, 0), 0) # COALESCE(jsonb_hash_extended(rate_limits, 0), 0) END`;
-
 /**
  * @param {string} p The table prefix.
  * @returns {import('../migrations.js').Migration[]}
@@ -461,14 +457,17 @@ export function postgresMigrations(p) {
                     seen_at timestamptz(3) NOT NULL,
                     PRIMARY KEY (limit_key, lane)
                 )`,
-                // A line: the pending jobs of a group with the same limit keys. All of them wait for the same limits,
-                // so a turn reads the head of each line. The odd status: no other index of the pending jobs fits its
-                // reads
-                `CREATE INDEX IF NOT EXISTS ${p}jobs_pending_line ON ${p}jobs
-                    (lane, (${LINE_GROUP}), (${LINE}), run_at, id) WHERE (status || '') = 'pending'`,
+                // The places of the jobs of such lanes, by the key that they wait for (blocked_on), then by group.
+                // Pending: the ready jobs ('') and those at the home of a key. Blocked: the line of a key. The odd
+                // status: no other index fits their reads
+                `CREATE INDEX IF NOT EXISTS ${p}jobs_places ON ${p}jobs
+                    (lane, (COALESCE(blocked_on, '')), (${LINE_GROUP}), run_at, id) WHERE (status || '') = 'pending'`,
+                `CREATE INDEX IF NOT EXISTS ${p}jobs_lines ON ${p}jobs
+                    (blocked_on, lane, (${LINE_GROUP}), run_at, id) WHERE (status || '') = 'blocked'`,
             ],
             down: [
-                `DROP INDEX IF EXISTS ${p}jobs_pending_line`,
+                `DROP INDEX IF EXISTS ${p}jobs_lines`,
+                `DROP INDEX IF EXISTS ${p}jobs_places`,
                 `DROP TABLE IF EXISTS ${p}limit_lanes`,
                 `DROP TABLE IF EXISTS ${p}limit_turns`,
             ],

@@ -6,6 +6,8 @@ import { createRateWakes } from './rate_wakes.js';
 const RATE_UNBLOCK_RETRY_MS = 1000;
 /** From one unblock of passed keys to the next (`unblockPassed`) */
 const PASSED_GAP_MS = 100;
+/** From an unblock to the look for keys with room and blocked jobs: jobs that the app held during it */
+const LOOK_MS = 900;
 /** A process that saw blocked jobs unblocks before the next turn, for so long */
 const BLOCKED_SEEN_MS = 10_000;
 /** drain(): this many of them in a row, without a pause. Then the keys wait for a start of a job, or the next run */
@@ -17,8 +19,8 @@ const DRAIN_PASSES = 50;
  *     pending again, as far as the keys have room, and wakes their lanes here and in the other processes. It runs after
  *     the commit of a release, and after the commit of a claim that blocked jobs: the later of the two sees both, so a
  *     job is not left blocked on a key with room. Never rejects: an error is reported.
- * @property {() => boolean} seesBlocked An unblock here made a job pending in the last 10 s, or `noteBlocked()` came.
- * @property {() => void} noteBlocked This process blocked a crowd of jobs.
+ * @property {() => boolean} seesBlocked An unblock here made a job pending in the last 10 s,
+ *     of a lane that takes no turns.
  * @property {(keys: readonly string[]) => void} unblockPassed The same for the keys that still have room after a claim
  *     blocked jobs of them on another key: at once, then every 100 ms at most, with the keys that came meanwhile. So
  *     a long line of jobs that all wait for another key costs little: it moves on by a job per free slot each time.
@@ -40,6 +42,7 @@ const DRAIN_PASSES = 50;
 /**
  * @param {object} params
  * @param {import('./store/store.js').Store} params.store
+ * @param {() => string[]} [params.turnLanes] The lanes whose turns read their blocked jobs themselves.
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {(func: () => void, delayMs: number) => NodeJS.Timeout} params.setTimer An unref'd timer.
  * @param {(timer: NodeJS.Timeout) => void} params.clearTimer
@@ -48,7 +51,9 @@ const DRAIN_PASSES = 50;
  * @param {(operation: import('./types.js').ErrorOperation, error: unknown) => void} params.reportError
  * @returns {KeyUnblocks}
  */
-export function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hintChannel, reportError }) {
+export function createKeyUnblocks({
+    store, turnLanes = () => [], state, setTimer, clearTimer, wake, hintChannel, reportError,
+}) {
     /** The unblocks of rate keys that run: their keys left the timer, their jobs are not pending yet */
     let rateUnblocks = 0;
     /** @type {Set<Promise<void>>} The same: close() waits for them */
@@ -129,6 +134,40 @@ export function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hi
     }
 
     let blockedSeenAt = -Infinity;
+    let looking = false;
+    let lookAfter = '';
+
+    /** An unblock skips the jobs that another transaction holds: a look later, while there are blocked jobs. */
+    function lookLater() {
+        // With turns here, they look (turns.js)
+        if (looking || state() !== 'started' || turnLanes().length) {
+            return;
+        }
+
+        looking = true;
+        setTimer(async () => {
+            looking = false;
+
+            if (state() !== 'started') {
+                return;
+            }
+
+            try {
+                const { room, last, any } = await store.lookAtLines(lookAfter);
+
+                lookAfter = last ?? '';
+
+                if (room.length) {
+                    await unblockKeys(room);
+                } else if (any) {
+                    lookLater();
+                }
+            } catch (error) {
+                reportError('unblock', error);
+                lookLater();
+            }
+        }, LOOK_MS);
+    }
 
     /** @type {KeyUnblocks['unblockKeys']} */
     async function unblockKeys(keys) {
@@ -138,13 +177,15 @@ export function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hi
         }
 
         try {
-            const lanes = await store.unblock([...new Set(keys)]);
+            const lanes = await store.unblock([...new Set(keys)], turnLanes());
 
             blockedSeenAt = lanes.length ? Date.now() : blockedSeenAt;
             wakeUnblocked(lanes);
         } catch (error) {
             reportError('unblock', error);
         }
+
+        lookLater();
     }
 
     /** @type {KeyUnblocks['unblockPassed']} */
@@ -269,9 +310,6 @@ export function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hi
     return {
         unblockKeys,
         seesBlocked: () => Date.now() - blockedSeenAt < BLOCKED_SEEN_MS,
-        noteBlocked: () => {
-            blockedSeenAt = Date.now();
-        },
         unblockPassed,
         armRateWake: (key, delayMs) => armRateWake(key, delayMs),
         resume: () => {

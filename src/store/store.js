@@ -238,18 +238,29 @@ function sizeBandedPlans(p, checkMs) {
  *     ones (in the order of run_at), by share. PostgreSQL makes the same choice in SQL.
  */
 
-/** @typedef {{ view: import('../limit_turns.js').TurnView, jobs: StartableJob[] }} TurnResult */
+/** Ends the transaction of a turn that writes nothing */
+class NothingToWriteError extends Error {
+    constructor() {
+        super('sqlane: a turn with nothing to write');
+        this.name = 'NothingToWriteError';
+    }
+}
+
+/**
+ * @typedef {{ view: import('../limit_turns.js').TurnView, jobs: StartableJob[], moved: number }} TurnTaken
+ */
 
 /**
  * @typedef {object} TakeTurnParams
- * @property {string} lane
- * @property {string[]} keys The shared keys to hold, sorted.
- * @property {number} most The groups to read.
- * @property {boolean} deep Read the lines of all these groups.
- * @property {() => number} want The jobs that may start: asked once the rows are held.
- * @property {(lastGroups: Map<string, string | null>) => string | null} afterOf The group to start after.
- * @property {(view: import('../limit_turns.js').TurnView, want: number) => { choice:
- *     import('../limit_turns.js').TurnChoice, waits: import('../limit_turns.js').LaneWait[] }} choose
+ * @property {readonly string[]} lanes
+ * @property {string[]} keys The keys whose rows are held, sorted.
+ * @property {string[]} create Of them: those whose missing row is created.
+ * @property {number} want The jobs that may start.
+ * @property {(lastGroups: Map<string, string | null>) => import('../limit_turns.js').PlaceRequest[]} placesOf The
+ *     places
+ *     to read, by the last groups of the held keys.
+ * @property {(view: import('../limit_turns.js').TurnView) => { choice: import('../limit_turns.js').TurnChoice,
+ *     waits: import('../limit_turns.js').LaneWait[] }} choose
  * @property {string} lockToken
  * @property {string} lockedBy
  * @property {number} leaseMs
@@ -376,17 +387,15 @@ function sizeBandedPlans(p, checkMs) {
  *     Of lanes with global limits: their oldest due jobs, at most 500 per lane. `ratedLanes`: the lanes that may have
  *     jobs with rate keys (`findCandidates` below); none: each search has the rate keys.
  * @property {(params: ClaimParams) => Promise<ClaimResult>} claim In a queue transaction of its own.
- * @property {(params: TakeTurnParams) => Promise<TurnResult>} takeTurn PostgreSQL:
- *     a turn of a lane with fair groups and global concurrency limits. With `keys`, in a
- *     transaction that holds their rows; without, two statements.
- * @property {(after: string) => Promise<{ room: string[], last: string | null }>} lookAtBlocked PostgreSQL: the next
- *     keys with blocked jobs after a key, those with room.
- * @property {(lane: string, full: { group: string | null, key: string }[]) => Promise<number>} blockGroups
- *     PostgreSQL: blocks the due jobs of the groups on their full keys. How many.
+ * @property {(params: TakeTurnParams) => Promise<TurnTaken>} takeTurn PostgreSQL: a turn of the lanes with fair groups
+ *     and global limits. With `keys`, in a transaction that holds their rows. Then it moves the jobs that wait.
+ * @property {(after: string) => Promise<{ room: string[], last: string | null, any: boolean }>} lookAtLines
+ *     PostgreSQL: the next keys with blocked jobs after a key, those with room. Others: none.
  * @property {(params: ClaimDueParams) => Promise<ClaimDueResult>} claimDue Finds, chooses by share, claims and reads
  *     the due jobs of lanes without global limits, at once: one statement on PostgreSQL. It leaves the rows with
  *     limits. A lane requested more than once counts once, by its first request.
- * @property {(keys: string[]) => Promise<string[]>} unblock Makes the jobs blocked on the concurrency keys pending
+ * @property {(keys: string[], turnLanes?: string[]) => Promise<string[]>} unblock Makes the jobs blocked on the
+ *     concurrency keys pending
  *     again, the oldest first, as many as each key has room for: their lanes. It leaves the rate keys.
  * @property {(keys: string[], floors?: Map<string, number>)
  *     => Promise<{ lanes: string[], waits: RateUnblockWait[] }>} unblockRates Makes the jobs blocked on the rate keys
@@ -730,53 +739,53 @@ export function createStore(adapter, tablePrefix, logger, {
                 ? postgresWorker.claimDue(jobsQueue, p, unique)
                 : claimDueInQueue(unique);
         },
-        takeTurn: async ({ lane, keys, most, deep, want, afterOf, choose, ...owner }) => {
+        takeTurn: async ({ lanes, keys, create, want, placesOf, choose, ...owner }) => {
             const turn = async (/** @type {import('../types.js').Executor} */ executor, lastGroups = new Map()) => {
-                const after = afterOf(lastGroups);
-                const wanted = want();
-                const view = await postgresTurns.readTurn(executor, p, {
-                    lane, after, most, want: wanted, keys, deep,
-                });
-                const { choice, waits } = choose(view, wanted);
+                const places = placesOf(lastGroups);
+                const view = await postgresTurns.readTurn(executor, p, { lanes, places, held: keys, want });
+                const { choice, waits } = choose(view);
 
                 if (waits.length) {
-                    await postgresTurns.writeWaits(executor, p, lane, waits);
+                    await postgresTurns.writeWaits(executor, p, waits);
                 }
 
-                return { view, wrote: waits.length > 0, jobs: choice.chosen.length
+                return { view, choice, wrote: waits.length + choice.chosen.length > 0, jobs: choice.chosen.length
                     ? await postgresTurns.startTurn(executor, p, { choice, ...owner })
                     : [] };
             };
-
-            if (!keys.length) {
-                return turn(jobsQueue);
-            }
-
             /** @type {Awaited<ReturnType<typeof turn>> | undefined} */
-            let nothing;
+            let result;
 
-            try {
-                return await inJobsQueue(async (executor) => {
-                    const result = await turn(executor, await postgresTurns.lockTurns(executor, p, keys));
+            if (keys.length) {
+                try {
+                    await inJobsQueue(async (executor) => {
+                        const done = await turn(executor, await postgresTurns.lockTurns(executor, p, keys, create));
 
-                    if (!result.jobs.length && !result.wrote) {
-                        // Rolled back: a commit would wait for the disk with the rows held
-                        nothing = result;
-                        throw new Error('sqlane: no job in this turn');
+                        result = done;
+
+                        if (!done.wrote) {
+                            // Rolled back: a commit would wait for the disk with the rows held
+                            throw new NothingToWriteError();
+                        }
+                    });
+                } catch (error) {
+                    if (!(error instanceof NothingToWriteError)) {
+                        throw error;
                     }
-
-                    return result;
-                });
-            } catch (error) {
-                if (nothing) {
-                    return nothing;
                 }
-
-                throw error;
+            } else {
+                result = await turn(jobsQueue);
             }
+
+            const { view, jobs, choice } = /** @type {Awaited<ReturnType<typeof turn>>} */ (result);
+            // After the commit: the rows are not held
+            const moved = choice.moves.length ? await postgresTurns.moveJobs(jobsQueue, p, choice.moves) : 0;
+
+            return { view, jobs, moved };
         },
-        lookAtBlocked: after => postgresTurns.lookAtBlocked(jobsQueue, p, after),
-        blockGroups: (lane, full) => postgresTurns.blockGroups(jobsQueue, p, lane, full),
+        lookAtLines: async after => (adapter.dialect === 'postgres'
+            ? postgresTurns.lookAtLines(jobsQueue, p, after)
+            : { room: [], last: null, any: false }),
         readPayloads: ids => sql.readPayloads(jobsQueue, tablePrefix, ids),
         renewLeases: (jobs, leaseMs) => inJobsQueue(executor => final.renewLeases(executor, p, jobs, leaseMs)),
         markTimedOut: job => final.markTimedOut(jobsQueue, p, job),
@@ -837,18 +846,21 @@ export function createStore(adapter, tablePrefix, logger, {
             };
         },
         recoverStaleJob: (id, params) => inJobsQueue(executor => final.recoverStaleJob(executor, p, id, params)),
-        unblock: (keys) => {
+        unblock: async (keys, turnLanes = []) => {
             // A rate key has no slots: its room is its quota (unblockRates)
             const slotKeys = keys.filter(key => !isRateKey(key));
 
             if (!slotKeys.length) {
-                return Promise.resolve([]);
+                return [];
             }
 
             // One statement on PostgreSQL; on MySQL and MariaDB, a read, then a transaction only when a key has room
             return adapter.dialect === 'postgres'
-                ? postgresFinal.unblock(jobsQueue, p, slotKeys)
-                : final.unblock(adapter.queue, p, slotKeys, {
+                ? postgresFinal.unblock(jobsQueue, p, turnLanes.length
+                        // The lines of these lanes are read by their turns
+                        ? await postgresTurns.keysOfOthers(jobsQueue, p, slotKeys, turnLanes)
+                        : slotKeys, turnLanes)
+                : (family === 'mysql' && adapter.dialect === 'mysql' ? mysqlFinal : mariadbFinal).unblock(adapter.queue, p, slotKeys, {
                         inTransaction: inLockingQueue,
                         paused: pausedRecently(),
                     });

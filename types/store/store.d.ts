@@ -203,33 +203,32 @@ export type ClaimDueParams = {
      */
     choose: (locked: StartableJob[]) => StartableJob[];
 };
-export type TurnResult = {
+export type TurnTaken = {
     view: import('../limit_turns.js').TurnView;
     jobs: StartableJob[];
+    moved: number;
 };
 export type TakeTurnParams = {
-    lane: string;
+    lanes: readonly string[];
     /**
-     * The shared keys to hold, sorted.
+     * The keys whose rows are held, sorted.
      */
     keys: string[];
     /**
-     * The groups to read.
+     * Of them: those whose missing row is created.
      */
-    most: number;
+    create: string[];
     /**
-     * Read the lines of all these groups.
+     * The jobs that may start.
      */
-    deep: boolean;
+    want: number;
     /**
-     * The jobs that may start: asked once the rows are held.
+     * The
+     * places
+     * to read, by the last groups of the held keys.
      */
-    want: () => number;
-    /**
-     * The group to start after.
-     */
-    afterOf: (lastGroups: Map<string, string | null>) => string | null;
-    choose: (view: import('../limit_turns.js').TurnView, want: number) => {
+    placesOf: (lastGroups: Map<string, string | null>) => import('../limit_turns.js').PlaceRequest[];
+    choose: (view: import('../limit_turns.js').TurnView) => {
         choice: import('../limit_turns.js').TurnChoice;
         waits: import('../limit_turns.js').LaneWait[];
     };
@@ -389,26 +388,18 @@ export type StoreMethods = {
      */
     claim: (params: ClaimParams) => Promise<ClaimResult>;
     /**
-     * PostgreSQL:
-     * a turn of a lane with fair groups and global concurrency limits. With `keys`, in a
-     * transaction that holds their rows; without, two statements.
+     * PostgreSQL: a turn of the lanes with fair groups
+     * and global limits. With `keys`, in a transaction that holds their rows. Then it moves the jobs that wait.
      */
-    takeTurn: (params: TakeTurnParams) => Promise<TurnResult>;
+    takeTurn: (params: TakeTurnParams) => Promise<TurnTaken>;
     /**
-     * PostgreSQL: the next
-     * keys with blocked jobs after a key, those with room.
+     *     PostgreSQL: the next keys with blocked jobs after a key, those with room. Others: none.
      */
-    lookAtBlocked: (after: string) => Promise<{
+    lookAtLines: (after: string) => Promise<{
         room: string[];
         last: string | null;
+        any: boolean;
     }>;
-    /**
-     *     PostgreSQL: blocks the due jobs of the groups on their full keys. How many.
-     */
-    blockGroups: (lane: string, full: {
-        group: string | null;
-        key: string;
-    }[]) => Promise<number>;
     /**
      * Finds, chooses by share, claims and reads
      * the due jobs of lanes without global limits, at once: one statement on PostgreSQL. It leaves the rows with
@@ -416,10 +407,11 @@ export type StoreMethods = {
      */
     claimDue: (params: ClaimDueParams) => Promise<ClaimDueResult>;
     /**
-     * Makes the jobs blocked on the concurrency keys pending
+     * Makes the jobs blocked on the
+     * concurrency keys pending
      * again, the oldest first, as many as each key has room for: their lanes. It leaves the rate keys.
      */
-    unblock: (keys: string[]) => Promise<string[]>;
+    unblock: (keys: string[], turnLanes?: string[]) => Promise<string[]>;
     /**
      * Makes the jobs blocked on the rate keys
      * pending again, the oldest first, as many as the quota of each key allows now (at most 500), after the debt of

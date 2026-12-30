@@ -192,6 +192,8 @@ export function createRunner({
 
     const unblocks = createKeyUnblocks({
         store,
+        // oxlint-disable-next-line no-use-before-define -- called after start()
+        turnLanes: () => dispatcher.turnLanes(),
         state: () => state,
         setTimer,
         clearTimer,
@@ -289,7 +291,6 @@ export function createRunner({
         startJob,
         unblockKeys,
         unblockPassed,
-        noteBlocked: unblocks.noteBlocked,
         publishHint: lane => hintChannel.publish(lane),
         armRateWake,
         wakeAfterRates,
@@ -388,8 +389,7 @@ export function createRunner({
                 reportError('run_job', error);
             } finally {
                 const keys = claimed.limits.map(limit => limit.key);
-                const inTurns = keys.length > 0 && (dispatcher.takesTurns(claimed.lane)
-                    || dispatcher.turnLanesOf(keys).length > 0);
+                const inTurns = keys.length > 0 && dispatcher.turnLanes().length > 0;
 
                 if (inTurns && !unblocks.seesBlocked()) {
                     // No job was blocked lately: the next turn need not wait for the unblock
@@ -417,14 +417,16 @@ export function createRunner({
                 finishedCount++;
 
                 if (inTurns) {
-                    // The jobs that wait for its keys are pending: nobody else tells this process
-                    wakeUp([...new Set([claimed.lane, ...dispatcher.turnLanesOf(keys)])]);
+                    // A turn reads the places of its keys, with its slot free
+                    dispatcher.ended(keys, claimed.fairGroup);
 
                     if (!anyAdded([claimed.lane])) {
                         // Unmounted or paused here
                         hintChannel.publish(claimed.lane);
                     }
-                } else if (mustWake) {
+                }
+
+                if (mustWake || (inTurns && !dispatcher.takesTurns(claimed.lane))) {
                     // Its own lane (with the lanes of its limits that were full), and the backlog
                     wakeUp([...new Set([claimed.lane, ...fullLimits.flatMap(limit => limit.lanes)])], {
                         speculative: true,
@@ -581,7 +583,7 @@ export function createRunner({
                         ? (await store.probe(lanes)).filter(row => row.delayMs <= 0).map(row => row.name)
                         : [];
 
-                    ({ claimed, blocked } = due.length
+                    ({ claimed, blocked } = due.length || dispatcher.turnLanes().length
                         // oxlint-disable-next-line no-await-in-loop -- one round after the other
                         ? await dispatcher.claimAndStart(due)
                         : { claimed: 0, blocked: false });

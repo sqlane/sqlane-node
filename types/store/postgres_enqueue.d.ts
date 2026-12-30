@@ -13,6 +13,11 @@ export declare function toJobInput(job: import('../new_job.js').NewJob): Record<
  */
 export declare function fairGroupColumn(jobs: import('../new_job.js').NewJob[]): string;
 /**
+ * @param {readonly import('../new_job.js').NewJob[]} jobs
+ * @returns {string} The column of the homes, if a job has one.
+ */
+export declare const homeColumn: (jobs: readonly import('../new_job.js').NewJob[]) => string;
+/**
  * Inserts the jobs, their payloads and their reply addresses. With a notify channel, a NOTIFY of each lane that got a
  * job, in the same statement.
  * @param {import('../types.js').Executor} executor

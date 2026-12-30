@@ -1,45 +1,45 @@
 export type Executor = import('../types.js').Executor;
 export type TurnView = import('../limit_turns.js').TurnView;
 export type TurnChoice = import('../limit_turns.js').TurnChoice;
+export type PlaceRequest = import('../limit_turns.js').PlaceRequest;
 /**
- * Locks the rows of the keys in their order, and creates the missing ones. A statement of its own: the read after it
- * has a new snapshot, and sees the slots of the claim that it waited for.
+ * Holds the rows of the keys, in their order. A statement of its own: the read after it has a new snapshot. Its limits
+ * of time are for this transaction only: a process that stops in it loses the rows.
  * @param {Executor} executor In a transaction.
  * @param {string} p
- * @param {readonly string[]} keys
- * @returns {Promise<Map<string, string | null>>} The last group of each key.
+ * @param {readonly string[]} keys Sorted.
+ * @param {readonly string[]} create Of them: those whose missing row is created. The others are held if they exist.
+ * @returns {Promise<Map<string, string | null>>} The last group of each held key.
  */
-export declare function lockTurns(executor: Executor, p: string, keys: readonly string[]): Promise<Map<string, string | null>>;
+export declare function lockTurns(executor: Executor, p: string, keys: readonly string[], create: readonly string[]): Promise<Map<string, string | null>>;
 /**
- * The next due groups of the lane after a group, the oldest due jobs of each, and the held slots of their keys. No
- * lock: the start of the jobs checks them again.
+ * Reads the places with room: their next groups and the oldest jobs of each, with the held slots of all their keys. And
+ * the homes with room that it was not asked for. No lock: the start of the jobs checks them again.
  * @param {Executor} executor
  * @param {string} p
- * @param {{ lane: string, after: string | null, most: number, want: number, keys: readonly string[],
- *     deep: boolean }} params `deep`: the lines of all the groups, not only of those whose oldest jobs wait. `most`:
- *     the groups to read; `want`: the jobs to find; `keys`: read their slots too.
+ * @param {{ lanes: readonly string[], places: readonly PlaceRequest[], held: readonly string[], want: number }} params
+ *     `held`: the keys whose rows are held.
  * @returns {Promise<TurnView>}
  */
-export declare function readTurn(executor: Executor, p: string, { lane, after, most, want, keys, deep }: {
-    lane: string;
-    after: string | null;
-    most: number;
+export declare function readTurn(executor: Executor, p: string, { lanes, places, held, want }: {
+    lanes: readonly string[];
+    places: readonly PlaceRequest[];
+    held: readonly string[];
     want: number;
-    keys: readonly string[];
-    deep: boolean;
 }): Promise<TurnView>;
 /**
- * Writes how the lane waits for the keys, with their rows held.
+ * Writes how the lanes of this process wait for the keys, with their rows held.
  * @param {Executor} executor
  * @param {string} p
- * @param {string} lane
  * @param {readonly import('../limit_turns.js').LaneWait[]} waits
  * @returns {Promise<void>}
  */
-export declare function writeWaits(executor: Executor, p: string, lane: string, waits: readonly import('../limit_turns.js').LaneWait[]): Promise<void>;
+export declare function writeWaits(executor: Executor, p: string, waits: readonly import('../limit_turns.js').LaneWait[]): Promise<void>;
 /**
- * Starts the chosen jobs that are still pending and get all their slots, moves the last group of the keys, and reads
- * the payloads: one statement. The order of the locks: the jobs (a locked one is skipped), then the slots by key.
+ * Starts the chosen jobs that nobody took and that get all their slots, straight from their places, moves the last
+ * group
+ * of the held keys, and reads the payloads: one statement. The order of the locks: the jobs (a locked one is skipped),
+ * then the slots by key. A started job names its home again: a retry goes back there.
  * @param {Executor} executor
  * @param {string} p
  * @param {{ choice: TurnChoice, lockToken: string, lockedBy: string, leaseMs: number }} params
@@ -52,27 +52,34 @@ export declare function startTurn(executor: Executor, p: string, { choice, lockT
     leaseMs: number;
 }): Promise<import('./store.js').StartableJob[]>;
 /**
- * Blocks the due jobs of groups on a full key, as a claim of a lane with limits only does: they leave the lines, until
- * the end of a job of the key unblocks them. For a crowd of groups at their own limit, and a group with too many lines.
+ * Moves the oldest due jobs of groups to the key that they wait for: to its home (pending), or its line (blocked). The
+ * jobs of the group with other keys stay, and are its oldest ones now.
  * @param {Executor} executor
  * @param {string} p
- * @param {string} lane
- * @param {readonly { group: string | null, key: string }[]} full
- * @returns {Promise<number>} The blocked jobs.
+ * @param {TurnChoice['moves']} moves
+ * @returns {Promise<number>} The moved jobs.
  */
-export declare function blockGroups(executor: Executor, p: string, lane: string, full: readonly {
-    group: string | null;
-    key: string;
-}[]): Promise<number>;
+export declare function moveJobs(executor: Executor, p: string, moves: TurnChoice['moves']): Promise<number>;
 /**
- * The next keys with blocked jobs, and those of them with room: their unblock was missed (a process that stopped), or
- * their slots ended by time.
+ * The next keys with lines, and those of them with room: nobody took their jobs (a process that stopped, jobs that the
+ * app held for a while), or their slots ended by time.
  * @param {Executor} executor
  * @param {string} p
  * @param {string} after
- * @returns {Promise<{ room: string[], last: string | null }>} `last`: null after the last key.
+ * @returns {Promise<{ room: string[], last: string | null, any: boolean }>} `last`: null after the last key. `any`: a
+ *     key has a line.
  */
-export declare function lookAtBlocked(executor: Executor, p: string, after: string): Promise<{
+export declare function lookAtLines(executor: Executor, p: string, after: string): Promise<{
     room: string[];
     last: string | null;
+    any: boolean;
 }>;
+/**
+ * The keys with a line of another lane than these: for the unblock of the lanes with limits only.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly string[]} keys
+ * @param {readonly string[]} lanes
+ * @returns {Promise<string[]>}
+ */
+export declare function keysOfOthers(executor: Executor, p: string, keys: readonly string[], lanes: readonly string[]): Promise<string[]>;

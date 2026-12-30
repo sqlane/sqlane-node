@@ -67,10 +67,17 @@ const CLAIM_LANES_PER_SLOT = 4;
  *     `now`, in µs, for its local rate limits): under its local limits and the runner's cap.
  * @property {() => boolean} claiming A claim runs: it may have counted the free slots before a job ended.
  * @property {(lane: string) => boolean} takesTurns The lane has fair groups and global concurrency limits (turns.js).
- * @property {(keys: readonly string[]) => string[]} turnLanesOf The lanes whose groups share one of the keys.
+ * @property {() => string[]} turnLanes The handled ones.
+ * @property {(keys: readonly string[], group: string | null) => void} ended A job with these keys ended here: a turn.
  * @property {(lane: string) => boolean} claimsByGroup The lane is claimed by fair group now: its handler's definition
  *     has `fairGroup` and no job of it brought global limits.
  */
+
+/**
+ * @param {any} error
+ * @returns {boolean} A turn waited too long for the row of a key (PostgreSQL: lock_not_available).
+ */
+const isRowBusy = error => (error?.code ?? error?.cause?.code) === '55P03';
 
 /**
  * MySQL and MariaDB: the groups of each grouped lane with a locked row that the claim did not take.
@@ -108,7 +115,6 @@ function groupsLeft(rows, claimed) {
  * @param {(keys: readonly string[]) => Promise<void>} params.unblockKeys The unblock of the concurrency keys: never
  *     rejects.
  * @param {(lane: string) => void} params.publishHint
- * @param {() => void} params.noteBlocked A crowd of jobs is blocked now.
  * @param {(keys: readonly string[]) => void} params.unblockPassed The unblock of the keys with room of the jobs that a
  *     claim blocked on another key.
  * @param {(key: string, delayMs: number) => void} params.armRateWake The timer of a rate key with blocked jobs.
@@ -131,7 +137,6 @@ export function createDispatcher({
     startJob,
     unblockKeys,
     unblockPassed,
-    noteBlocked,
     publishHint,
     armRateWake,
     wakeAfterRates,
@@ -180,29 +185,23 @@ export function createDispatcher({
     let tiePointer = 0;
     /** The last claim left due lanes out: the next turn runs at once, for them */
     let lanesLeftOut = false;
+    /** The check of the server passed, or there was none: the turns may start */
+    let checked = Promise.resolve(true);
     let claimsInFlight = 0;
     const turns = createTurns({
         store,
+        random,
         tellLanes: (lanes) => {
-            const here = lanes.filter(lane => runnableEntry(lane));
-
-            if (here.length) {
-                wake(here);
-            }
-
-            for (const lane of lanes.filter(each => !here.includes(each))) {
+            for (const lane of lanes) {
                 publishHint(lane);
             }
         },
-        unblockBlocked: async (keys) => {
-            noteBlocked();
-            await unblockKeys(keys.filter(key => !isRateKey(key)));
-
-            for (const key of keys.filter(isRateKey)) {
-                armRateWake(key, 0);
-            }
-        },
     });
+    /** The slots that a turn may fill: the other lanes leave them */
+    let slotsOfTurn = 0;
+    let turnWakes = 0;
+    /** @type {(() => void) | null} */
+    let endTurnSleep = null;
 
     // ---- wakes ----
 
@@ -221,8 +220,13 @@ export function createDispatcher({
             }
         }
 
+        if (speculative) {
+            turns.told();
+        }
+
         wakeCount++;
         endSleep?.();
+        wakeTurns();
     }
 
     /**
@@ -330,7 +334,7 @@ export function createDispatcher({
 
     /** @returns {number} */
     function freeProcessSlots() {
-        return localMaxConcurrency - running.size;
+        return localMaxConcurrency - running.size - slotsOfTurn;
     }
 
     /**
@@ -361,6 +365,14 @@ export function createDispatcher({
 
     /**
      * @param {string} lane
+     * @returns {HandlerEntry | undefined} As `runnableEntry`, without the lanes of the turns.
+     */
+    function plainEntry(lane) {
+        return takesTurns(lane) ? undefined : runnableEntry(lane);
+    }
+
+    /**
+     * @param {string} lane
      * @returns {boolean} Claimed by fair group now: its handler's definition has `fairGroup`, and no job of it brought
      *     global limits (those claim the lane FIFO with its limits).
      */
@@ -378,47 +390,131 @@ export function createDispatcher({
         return Boolean(definition?.fairGroup && (definition.globalConcurrencyLimits || definition.globalRateLimits));
     }
 
+    /** @returns {string[]} The lanes of the turns: handled, not paused. */
+    function turnLanes() {
+        return registry.entries().map(entry => entry.name).filter(lane => takesTurns(lane) && !paused.has(lane));
+    }
+
+    /** Ends the sleep of the loop of the turns. */
+    function wakeTurns() {
+        turnWakes++;
+        endTurnSleep?.();
+    }
+
     /**
-     * A turn of each lane with fair groups and global limits. Before the other lanes, each within an equal part of the
-     * free slots.
-     * @param {HandlerEntry[]} entries
+     * The slots of a turn: beside other lanes, their part if they have due jobs, and always one less if there are more.
      * @param {number} lanesOfTurn
-     * @returns {Promise<{ claimed: number, again: boolean, lost: number }>}
+     * @returns {number}
      */
-    async function takeTurns(entries, lanesOfTurn) {
-        const total = { claimed: 0, again: false, lost: 0 };
+    function roomOfTurn(lanesOfTurn) {
+        const free = freeProcessSlots();
+        const others = registry.entries().length - registry.entries().filter(entry => takesTurns(entry.name)).length;
 
-        for (const [at, entry] of entries.entries()) {
-            const free = () => Math.ceil(freeSlots(entry) / Math.max(1, lanesOfTurn - at));
-
-            backlog.delete(entry.name);
-            unschedule(entry.name);
-
-            if (free() > 0) {
-                // oxlint-disable-next-line no-await-in-loop -- one lane after the other: they share the free slots
-                const { jobs, again, lost, delayMs } = await turns.take(entry.name, free, {
-                    lockToken: lockToken(), lockedBy, leaseMs: t.leaseMs,
-                });
-
-                for (const job of jobs) {
-                    startJob(job, job.payload, entry);
-                }
-
-                total.claimed += jobs.length;
-                total.again ||= again;
-                total.lost += lost ? 1 : 0;
-
-                if (again || lost) {
-                    backlog.add(entry.name);
-                } else if (delayMs !== null) {
-                    schedule(entry.name, Date.now() + delayMs);
-                }
-            } else {
-                backlog.add(entry.name);
-            }
+        if (!others || free <= 1) {
+            return free;
         }
 
-        return total;
+        const due = [...backlog].filter(lane => !takesTurns(lane)).length;
+
+        return Math.min(free - 1, Math.ceil(free * lanesOfTurn / (lanesOfTurn + due)));
+    }
+
+    /**
+     * A turn of all the lanes with fair groups and global limits.
+     * @returns {Promise<{ claimed: number, again: boolean, lost: boolean, rate: boolean, delayMs: number | null }>}
+     */
+    async function takeTurn() {
+        const lanes = turnLanes();
+        const want = lanes.length ? roomOfTurn(lanes.length) : 0;
+
+        if (want <= 0) {
+            return { claimed: 0, again: false, lost: false, rate: false, delayMs: null };
+        }
+
+        const captured = new Map(lanes.map(lane => [lane, /** @type {HandlerEntry} */ (registry.getEntry(lane))]));
+        const rooms = new Map([...captured].map(([lane, entry]) => [lane, Math.min(want, freeSlots(entry))]));
+
+        slotsOfTurn = want;
+        claimsInFlight++;
+
+        try {
+            const { jobs, ...result } = await turns.take(lanes, want, lane => rooms.get(lane) ?? 0, {
+                lockToken: lockToken(), lockedBy, leaseMs: t.leaseMs,
+            });
+
+            slotsOfTurn = 0;
+
+            for (const job of jobs) {
+                startJob(job, job.payload, /** @type {HandlerEntry} */ (captured.get(job.lane)));
+            }
+
+            return { claimed: jobs.length, ...result };
+        } finally {
+            slotsOfTurn = 0;
+            claimsInFlight--;
+
+            if ([...backlog].some(lane => !takesTurns(lane))) {
+                // They may take the slots that it left
+                wake([]);
+            }
+        }
+    }
+
+    /**
+     * The loop of the turns, beside the loop of the other lanes: neither waits for the other.
+     * @returns {Promise<void>}
+     */
+    async function runTurns() {
+        let retries = 0;
+        let lostMs = 0;
+
+        while (state() === 'started') {
+            const seen = turnWakes;
+            let delayMs = t.pollIntervalMs;
+
+            try {
+                // oxlint-disable-next-line no-await-in-loop -- one turn after the other
+                const { again, lost, delayMs: next } = await takeTurn();
+
+                retries = 0;
+                lostMs = lost ? Math.min(Math.max(lostMs * 2, 5), 100) : 0;
+
+                if (again && !lost) {
+                    continue;
+                }
+
+                delayMs = lost ? lostMs * (0.5 + Math.random()) : Math.min(next ?? Infinity, t.pollIntervalMs);
+            } catch (error) {
+                if (isRowBusy(error)) {
+                    // Another process holds a row for long
+                    delayMs = 50 + (Math.random() * 50);
+                } else if (isQuickRetryError(error) && retries < MAX_TRANSIENT_DISPATCH_RETRIES) {
+                    retries++;
+                    delayMs = TRANSIENT_RETRY_MIN_MS + (Math.random() * TRANSIENT_RETRY_JITTER_MS);
+                    logger?.debug({ err: error, operation: 'dispatch', retry: retries },
+                        'sqlane: a turn failed with a transient error, retried at once');
+                } else {
+                    retries = 0;
+                    reportError('dispatch', error);
+                    delayMs = Math.min(t.pollIntervalMs, 1000);
+                }
+            }
+
+            if (turnWakes === seen && state() === 'started') {
+                // oxlint-disable-next-line no-await-in-loop, no-loop-func -- one turn after the other
+                await new Promise((resolve) => {
+                    const timer = setTimeout(resolve, Math.max(delayMs, 0));
+
+                    endTurnSleep = () => {
+                        clearTimeout(timer);
+                        resolve(undefined);
+                    };
+                });
+                endTurnSleep = null;
+            }
+
+            turns.fresh();
+        }
     }
 
     /**
@@ -585,9 +681,11 @@ export function createDispatcher({
         claimsInFlight++;
 
         try {
-            const requested = requestLanes(dueLanes);
-            const turned = await takeTurns(requested.filter(entry => takesTurns(entry.name)), requested.length);
-            const turn = requested.filter(entry => !takesTurns(entry.name));
+            // drain() only: else the loop of the turns takes their jobs
+            const turned = state() === 'draining'
+                ? await takeTurn()
+                : { claimed: 0, again: false, lost: false, rate: false };
+            const turn = requestLanes(dueLanes.filter(lane => !takesTurns(lane)));
             // The handlers of the claim: an unmount during its awaits does not change them
             const captured = new Map(turn.map(entry => [entry.name, entry]));
             /** @type {HandlerEntry[]} */
@@ -617,9 +715,9 @@ export function createDispatcher({
                 : plain.lastTieWinner ?? withKeys.lastTieWinner);
 
             return {
-                candidates: plain.candidates + withKeys.candidates + turned.lost,
+                candidates: plain.candidates + withKeys.candidates + Number(turned.lost),
                 claimed: plain.claimed + withKeys.claimed + turned.claimed,
-                blocked: withKeys.blocked || turned.again,
+                blocked: withKeys.blocked || turned.again || turned.lost || turned.rate,
             };
         } finally {
             claimsInFlight--;
@@ -1137,7 +1235,7 @@ export function createDispatcher({
             lanes = new Set();
 
             for (const lane of [...scope.claim, ...scope.probe]) {
-                const entry = runnableEntry(lane);
+                const entry = plainEntry(lane);
                 // The room and the wake at one time: a rate quota that freed between two reads of the clock left the
                 // lane out of the turn with no timer armed, until the poll
                 const now = entry?.rates.length ? nowUs() : undefined;
@@ -1153,7 +1251,7 @@ export function createDispatcher({
                 }
             }
         } else {
-            lanes = new Set(lanesWithFreeSlots());
+            lanes = new Set(lanesWithFreeSlots().filter(lane => !takesTurns(lane)));
         }
 
         if (!lanes.size) {
@@ -1181,7 +1279,7 @@ export function createDispatcher({
         const probed = scope ? [...lanes].filter(lane => !scope.claim.has(lane)) : null;
         const probe = probed?.length === 0
             ? []
-            : (await store.probe(probed)).filter(row => runnableEntry(row.name));
+            : (await store.probe(probed)).filter(row => plainEntry(row.name));
         const now = Date.now();
 
         if (probed) {
@@ -1199,13 +1297,6 @@ export function createDispatcher({
         // A set: a probe of many lanes reads all lanes (MySQL, MariaDB), those of `direct` too. A lane requested twice
         // would lock and claim its jobs twice
         const due = new Set(direct);
-
-        if (!probed) {
-            // The probe shows no lane whose jobs are all blocked: a turn looks for those that nobody unblocked
-            for (const lane of [...lanes].filter(takesTurns)) {
-                due.add(lane);
-            }
-        }
 
         for (const row of probe) {
             if (row.delayMs > 0) {
@@ -1257,6 +1348,14 @@ export function createDispatcher({
         /** The transient errors in a row that the next turns retry at once */
         let transientRetries = 0;
         let pendingCheck = serverCheck;
+        /** @type {((passed: boolean) => void) | undefined} */
+        let endCheck;
+
+        if (serverCheck) {
+            checked = new Promise((resolve) => {
+                endCheck = resolve;
+            });
+        }
 
         while (state() === 'started') {
             const seenWakes = wakeCount;
@@ -1267,11 +1366,14 @@ export function createDispatcher({
                     // oxlint-disable-next-line no-await-in-loop -- once, before the first turn
                     await pendingCheck();
                     pendingCheck = null;
+                    endCheck?.(true);
                 } catch (error) {
                     reportError('server_check', error);
 
                     if (error instanceof ConfigError || error instanceof SchemaNotReadyError) {
                         // A wrong dialect, an unsupported version or a schema not migrated: no claim, ever
+                        endCheck?.(false);
+
                         return;
                     }
 
@@ -1308,6 +1410,15 @@ export function createDispatcher({
             // oxlint-disable-next-line no-await-in-loop -- one turn after the other
             await sleepUntilWake(delayMs, seenWakes);
         }
+
+        // Closed before the check passed
+        endCheck?.(false);
+    }
+
+    async function runTurnsWhenChecked() {
+        if (await checked) {
+            await runTurns();
+        }
     }
 
     return {
@@ -1342,7 +1453,6 @@ export function createDispatcher({
                     backlog.delete(name);
                     unschedule(name);
                     groupPointers.delete(name);
-                    turns.forget(name);
                 }
             }
 
@@ -1358,12 +1468,18 @@ export function createDispatcher({
             }
         },
         isPaused: lane => paused.has(lane),
-        run,
         claimAndStart,
         freeSlots,
         claiming: () => claimsInFlight > 0,
         claimsByGroup,
         takesTurns,
-        turnLanesOf: turns.lanesOf,
+        turnLanes: () => registry.entries().map(entry => entry.name).filter(takesTurns),
+        ended: (keys, group) => {
+            turns.ended(keys, group);
+            wakeTurns();
+        },
+        run: async (serverCheck) => {
+            await Promise.all([run(serverCheck), runTurnsWhenChecked()]);
+        },
     };
 }
