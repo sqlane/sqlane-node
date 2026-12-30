@@ -996,8 +996,11 @@ These sections hold for every adapter, so they moved to
 ## Lost connections
 
 The server ends connections: a restart, a failover, `pg_terminate_backend`, `idle_in_transaction_session_timeout`. sqlane
-goes on after it. The work that ran on the connection fails with an `error` event or a rejected call, sqlane tries it
-again, and the pool opens a new connection.
+goes on after it. Its own work on the connection fails with an `error` event, and it tries that again on a new
+connection.
+
+A call of your app rejects, and sqlane does not repeat it. If the connection was lost during the commit, the call rejects
+though its job may have been added. So call `enqueue` again with a `dedupeKey`: the job is then added once.
 
 With pg, your app must listen for these errors too. pg emits an `error` event on the pool or on the client, and Node.js
 ends the process when nobody listens. Add both listeners to each pg `Pool` that you create, also under Drizzle, Kysely
@@ -1018,10 +1021,11 @@ pool.on('connect', (client) => {
 - **pg and Drizzle:** sqlane listens on the clients that it takes from a pool. It does not listen on a client or a
   transaction that you pass to `enqueue`: that connection is yours, so it needs the `connect` listener above. Drizzle
   0.45 does not listen in `db.transaction()` either.
-- **Kysely:** Kysely takes the clients and does not listen, and sqlane cannot reach them. Without the `connect`
-  listener on the queue's pool, a lost connection ends the worker.
+- **Kysely, and Knex with `connectionPool`:** they take the clients and do not listen, and sqlane cannot reach them.
+  Without the `connect` listener on the queue's pool, a lost connection ends the worker.
 - **postgres.js 3.4:** your own `sql.begin()` ends the process when its connection is lost and it goes on. sqlane's
-  own transactions do not. postgres.js 4 fixes it.
+  own transactions do not, but `schema.migrate()` does, and so does a connection that is lost while it opens. Update to
+  postgres.js 4, which fixes all of them.
 - **MySQL, MariaDB and the other libraries** need nothing: the driver or the library listens.
 
 ## Logs and plugins of your ORM

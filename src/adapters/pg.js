@@ -20,6 +20,27 @@ function isPool(connection) {
 }
 
 /**
+ * @param {import('pg').Pool} pool
+ * @param {(error: Error) => void} onError
+ * @returns {Promise<import('pg').PoolClient>} With the listener on. By the callback: the pool takes its own
+ *     listener off first, and an error can come before an `await` of `connect()` goes on.
+ */
+function take(pool, onError) {
+    return new Promise((resolve, reject) => {
+        pool.connect((error, client) => {
+            if (error || !client) {
+                reject(error);
+
+                return;
+            }
+
+            client.on('error', onError);
+            resolve(client);
+        });
+    });
+}
+
+/**
  * Runs func on a client of the pool. pg emits `error` on a client that loses its connection, and the listener of the
  * pool covers only its idle clients: without one here, a restart of the server would end the process.
  * @template T
@@ -29,7 +50,6 @@ function isPool(connection) {
  * @returns {Promise<T>}
  */
 async function onClient(pool, func) {
-    const client = await pool.connect();
     /** @type {Error | undefined} The first error of the connection */
     let lost;
     let broken = false;
@@ -40,7 +60,7 @@ async function onClient(pool, func) {
         broken = true;
     };
 
-    client.on('error', onError);
+    const client = await take(pool, onError);
 
     try {
         return await func(client, () => {
@@ -113,10 +133,11 @@ async function listen(pool, channel, onMessage) {
 
     /** @returns {Promise<void>} Rejects: it does not listen, and the client is released. */
     const connect = async () => {
-        const client = await pool.connect();
         /** @type {Error | undefined} */
         let lost;
         let released = false;
+        /** @type {import('pg').PoolClient | null} */
+        let client = null;
 
         /** @param {boolean} broken */
         const release = (broken) => {
@@ -125,14 +146,20 @@ async function listen(pool, channel, onMessage) {
             }
 
             released = true;
-            client.release(broken);
-            client.removeListener('notification', onNotification);
-            client.removeListener('error', onError);
+            client?.release(broken);
+            client?.removeListener('notification', onNotification);
+            client?.removeListener('error', onError);
         };
 
         /** @param {Error} error */
         function onError(error) {
             lost = error;
+
+            // Lost while the pool hands it over
+            if (!client) {
+                return;
+            }
+
             release(true);
 
             // Else connect() rejects, or the unlisten runs
@@ -142,8 +169,8 @@ async function listen(pool, channel, onMessage) {
             }
         }
 
+        client = await take(pool, onError);
         client.on('notification', onNotification);
-        client.on('error', onError);
 
         try {
             await client.query(`LISTEN "${channel}"`);
@@ -155,6 +182,8 @@ async function listen(pool, channel, onMessage) {
         }
 
         if (lost) {
+            release(true);
+
             throw lost;
         }
 

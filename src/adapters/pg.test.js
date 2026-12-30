@@ -65,8 +65,8 @@ function fakePool() {
     /** @type {{ with: 'error' | 'lost connection' | null }} */
     const fail = { with: null };
 
-    /** @returns {Promise<any>} */
-    async function connect() {
+    /** @param {(error: undefined, client: any) => void} callback */
+    function connect(callback) {
         const client = Object.assign(new EventEmitter(), {
             /** @type {unknown[]} */
             releases: [],
@@ -85,11 +85,32 @@ function fakePool() {
         });
 
         clients.push(client);
-
-        return client;
+        callback(undefined, client);
     }
 
     return { clients, fail, pool: { totalCount: 0, query: () => {}, connect } };
+}
+
+/**
+ * A pool that loses each connection as it hands it over.
+ * @returns {{ pool: any, clients: any[] }}
+ */
+function losingPool() {
+    const { pool: fake, clients, fail } = fakePool();
+    const { connect } = fake;
+
+    fail.with = 'error';
+
+    /** @param {(error: undefined, client: any) => void} callback */
+    function connectAndLose(callback) {
+        connect((/** @type {undefined} */ error, /** @type {any} */ client) => {
+            callback(error, client);
+            // Throws when nobody listens
+            client.emit('error', new Error('lost'));
+        });
+    }
+
+    return { clients, pool: { ...fake, connect: connectAndLose } };
 }
 
 /**
@@ -101,6 +122,24 @@ async function listenOn(fake) {
 
     return /** @type {NonNullable<typeof listen>} */ (listen)('ready', () => {});
 }
+
+describe('a connection lost right when the pool hands it over, before an await of connect() goes on', () => {
+    test('a transaction: it rejects, and the client leaves the pool', async () => {
+        const { pool: fake, clients } = losingPool();
+
+        await expect(pgAdapter(fake, { dialect: 'postgres' }).queueTransaction(async () => {})).rejects.toThrow('error');
+        expect(clients.map(({ releases }) => releases)).toStrictEqual([[true]]);
+        expect(clients[0].eventNames()).toStrictEqual([]);
+    });
+
+    test('LISTEN: it rejects, and the client leaves the pool', async () => {
+        const { pool: fake, clients } = losingPool();
+
+        await expect(listenOn(fake)).rejects.toThrow('error');
+        expect(clients.map(({ releases }) => releases)).toStrictEqual([[true]]);
+        expect(clients[0].eventNames()).toStrictEqual([]);
+    });
+});
 
 describe('listen', () => {
     beforeEach(() => {
