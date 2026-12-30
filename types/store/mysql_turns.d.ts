@@ -183,9 +183,11 @@ export declare function moveJobs(adapter: import('../types.js').Adapter<any>, p:
  * @param {Executor} executor
  * @param {string} p
  * @param {string} after
+ * @param {readonly string[]} [lanes] Only the lines of these lanes, if they are not paused: a turn starts no other.
+ *     None: of all lanes, for a process without turns.
  * @returns {Promise<{ room: string[], last: string | null, any: boolean }>}
  */
-export declare function lookAtLines(executor: Executor, p: string, after: string): Promise<{
+export declare function lookAtLines(executor: Executor, p: string, after: string, lanes?: readonly string[]): Promise<{
     room: string[];
     last: string | null;
     any: boolean;

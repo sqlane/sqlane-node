@@ -1031,33 +1031,31 @@ export async function moveJobs(adapter, p, moves) {
  * The keys with room among some keys, by the first job in their place.
  * @param {Executor} executor
  * @param {string} p
- * @param {string} keys A FROM item with the keys as `k`.
- * @param {readonly unknown[]} params
- * @returns {Promise<{ keys: string[], rooms: Map<string, number> }>} `rooms`: of the keys with room.
+ * @param {readonly string[]} keys
+ * @param {readonly string[]} [lanes] Only their jobs. None: of all lanes.
+ * @returns {Promise<Map<string, number>>} The room of those that have some.
  */
-async function keysWithRoom(executor, p, keys, params) {
+async function roomsOf(executor, p, keys, lanes = []) {
     const rows = await executor.query(`/* turn:room */
         SELECT x.k, ${limitsText('limit_keys')} AS limit_keys, ${limitsText('limit_maxes')} AS limit_maxes,
                ${limitsText('rate_limits')} AS rates,
                (SELECT COUNT(*) FROM ${p}concurrency_slots s WHERE s.limit_key = x.k AND ${HELD}) AS held,
                (SELECT GREATEST(TIMESTAMPDIFF(MICROSECOND, ${NOW_US}, r.tat), 0) FROM ${p}rate_limits r WHERE r.limit_key = x.k) AS debt_us
           FROM (
-              SELECT g.k, (SELECT o.id FROM ${p}jobs o FORCE INDEX (${p}jobs_places) WHERE o.blocked_on = g.k
-                            ORDER BY o.blocked_on, o.lane, o.fair_group, o.run_at, o.id LIMIT 1) AS id FROM ${keys} AS g
+              SELECT g.k, (SELECT o.id FROM ${p}jobs o FORCE INDEX (${p}jobs_places) WHERE o.blocked_on = g.k${lanes.length ? ` AND o.lane IN (${placeholders(lanes.length)})` : ''}
+                            ORDER BY o.blocked_on, o.lane, o.fair_group, o.run_at, o.id LIMIT 1) AS id
+                FROM JSON_TABLE(?, '$[*]' COLUMNS (k ${ASCII_TEXT} PATH '$')) AS g
           ) AS x STRAIGHT_JOIN ${p}jobs j ON j.id = x.id
-    `, params);
+    `, [...lanes, JSON.stringify(distinct(keys))]);
 
-    return {
-        keys: rows.map(row => String(row.k)),
-        rooms: new Map(rows.map((row) => {
-            const { limits, rateLimits } = limitsOf(row);
-            const limit = limits.find(({ key }) => key === row.k);
-            const rate = rateLimits.find(({ key }) => key === row.k);
-            const open = rate && waitUs(Number(row.debt_us ?? 0), rate) > 0 ? 0 : 1000;
+    return new Map(rows.map((row) => {
+        const { limits, rateLimits } = limitsOf(row);
+        const limit = limits.find(({ key }) => key === row.k);
+        const rate = rateLimits.find(({ key }) => key === row.k);
+        const open = rate && waitUs(Number(row.debt_us ?? 0), rate) > 0 ? 0 : 1000;
 
-            return /** @type {[string, number]} */ ([String(row.k), limit ? limit.max - Number(row.held) : open]);
-        }).filter(([, room]) => room > 0)),
-    };
+        return /** @type {[string, number]} */ ([String(row.k), limit ? limit.max - Number(row.held) : open]);
+    }).filter(([, room]) => room > 0));
 }
 
 /**
@@ -1065,16 +1063,21 @@ async function keysWithRoom(executor, p, keys, params) {
  * @param {Executor} executor
  * @param {string} p
  * @param {string} after
+ * @param {readonly string[]} [lanes] Only the lines of these lanes, if they are not paused: a turn starts no other.
+ *     None: of all lanes, for a process without turns.
  * @returns {Promise<{ room: string[], last: string | null, any: boolean }>}
  */
-export async function lookAtLines(executor, p, after) {
-    const { keys, rooms } = await keysWithRoom(executor, p, `(
-        SELECT blocked_on AS k FROM ${p}jobs FORCE INDEX (${p}jobs_places) WHERE blocked_on > ? GROUP BY blocked_on LIMIT ${LOOK_KEYS}
-    )`, [after]);
+export async function lookAtLines(executor, p, after, lanes = []) {
+    const rows = await executor.query(`/* turn:look */
+        SELECT blocked_on, lane FROM ${p}jobs FORCE INDEX (${p}jobs_places)
+         WHERE blocked_on > ?${lanes.length ? ` AND lane IN (${placeholders(lanes.length)})` : ''}
+         GROUP BY blocked_on, lane HAVING lane NOT IN (SELECT lane FROM ${p}paused_lanes) LIMIT ${LOOK_KEYS}
+    `, [after, ...lanes]);
+    const keys = distinct(rows.map(row => String(row.blocked_on)));
 
     return {
-        room: [...rooms.keys()],
-        last: keys.length >= LOOK_KEYS ? keys.toSorted((a, b) => (a < b ? -1 : 1))[keys.length - 1] : null,
+        room: keys.length ? [...(await roomsOf(executor, p, keys, lanes)).keys()] : [],
+        last: rows.length >= LOOK_KEYS ? /** @type {string} */ (keys.at(-1)) : null,
         any: keys.length > 0,
     };
 }
@@ -1088,17 +1091,6 @@ export async function lookAtLines(executor, p, after) {
  */
 export async function openLines(executor, p, lines) {
     return [...(await roomsOf(executor, p, lines.map(({ key }) => key))).keys()];
-}
-
-/**
- * @param {Executor} executor
- * @param {string} p
- * @param {readonly string[]} keys
- * @returns {Promise<Map<string, number>>} Those with a line and room.
- */
-async function roomsOf(executor, p, keys) {
-    return (await keysWithRoom(executor, p, `JSON_TABLE(?, '$[*]' COLUMNS (k ${ASCII_TEXT} PATH '$'))`,
-        [JSON.stringify(distinct(keys))])).rooms;
 }
 
 /**
