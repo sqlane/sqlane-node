@@ -1,5 +1,6 @@
 // The unblocks of the jobs blocked on keys: on a concurrency key after a release or a claim that blocked jobs, on a
 // rate key by the timer of the process that blocked them. See docs/design.md › Global limits, Rate limits.
+import { isRateKey } from './rate_keys.js';
 import { createRateWakes } from './rate_wakes.js';
 
 /** A failed unblock of rate keys: again after this */
@@ -158,8 +159,16 @@ export function createKeyUnblocks({
 
                 lookAfter = last ?? '';
 
-                if (room.length) {
-                    await unblockKeys(room);
+                const rateKeys = room.filter(isRateKey);
+                const slotKeys = room.filter(key => !isRateKey(key));
+
+                if (rateKeys.length) {
+                    // Their timer is lost, such as with the process that had it. This sets one again
+                    await runRateUnblock(rateKeys);
+                }
+
+                if (slotKeys.length) {
+                    await unblockKeys(slotKeys);
                 } else if (any) {
                     lookLater();
                 }

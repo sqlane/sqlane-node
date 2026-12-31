@@ -250,6 +250,26 @@ describe('turns', () => {
         expect(ran).toStrictEqual([0, 1]);
     }, 15_000);
 
+    test('a lane with limits only behind a lane with turns, on one rate limit: its jobs start as the quota allows', async () => {
+        const rate = { globalRateLimits: () => [defineRateLimit({ name: 'api', max: 100, per: '1s', burst: 10 })] };
+        const ran = { turns: 0, limits: 0 };
+        const { runner, add } = process([
+            [laneOf('turns', () => [], rate), () => {
+                ran.turns++;
+            }],
+            [{ name: 'limits', timeout: '1m', ...rate }, () => {
+                ran.limits++;
+            }],
+        ]);
+
+        await add(0, Array.from({ length: 60 }, (_, n) => ({ g: `g${n % 3}` })));
+        await add(1, Array.from({ length: 40 }, () => ({})));
+        await runner.start();
+        // 100 jobs: about 1 s of quota. The sweep, which would find them too, comes after 30 s
+        await waitFor(() => ran.turns + ran.limits === 100, 4000);
+        expect(ran).toStrictEqual({ turns: 60, limits: 40 });
+    }, 15_000);
+
     test('several lanes with turns beside plain lanes: the free slots go by the weights', async () => {
         const count = { turns: 0, plain: 0 };
         const { runner, add } = process([

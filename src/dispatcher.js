@@ -74,6 +74,8 @@ const CLAIM_LANES_PER_SLOT = 4;
  *     has `fairGroup` and no job of it brought global limits.
  */
 
+/** A claim blocked jobs on a rate key behind the jobs of turns: their unblock after this */
+const BEHIND_TURNS_MS = 100;
 /** Beside turns, without NOTIFY: from one look at the other lanes to the next */
 const PROBE_BESIDE_MS = 250;
 
@@ -1283,6 +1285,13 @@ export function createDispatcher({
         // A rate key frees by time: its timer, here
         for (const { key, delayMs } of rateWaits) {
             armRateWake(key, delayMs);
+        }
+
+        if (turnLanes().length) {
+            // MySQL and MariaDB: jobs behind one of a turn, which has no timer. The unblock tells the next time
+            for (const key of blockedKeys.filter(isRateKey)) {
+                armRateWake(key, BEHIND_TURNS_MS);
+            }
         }
 
         if (blockedKeys.length) {
