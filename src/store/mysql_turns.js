@@ -10,6 +10,7 @@
 import { incrementsOf, waitUs } from '../gcra.js';
 import { homeOf, isHome, KEEP_MS } from '../limit_turns.js';
 import { isRateKey } from '../rate_keys.js';
+import { deleteIdleRows } from './mysql_worker.js';
 import { notPaused } from './pauses.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
@@ -1514,45 +1515,18 @@ export async function unblockBeside(executor, p, keys, { turnLanes, memory, inTr
 
 /**
  * Deletes a batch of the rows of keys and lanes that no turn used for a day: a key that comes back gets a new row, and
- * begins with the first group. Read without locks, then locked by the primary key: a scan with locks would stop the
- * turns of the keys in use.
+ * begins with the first group.
  * @param {Executor} executor In a transaction.
  * @param {string} p
  * @param {number} limit
  * @returns {Promise<number>} The deleted rows.
  */
 export async function deleteIdleTurns(executor, p, limit) {
-    const lanes = { table: `${p}limit_lanes`, columns: ['limit_key', 'lane'], used: 'seen_at', limit };
-    const keys = { table: `${p}limit_turns`, columns: ['limit_key'], used: 'used_at', limit };
-
-    return await deleteIdleRows(executor, lanes) + await deleteIdleRows(executor, keys);
-}
-
-/**
- * @param {Executor} executor
- * @param {{ table: string, columns: string[], used: string, limit: number }} params `columns`: the primary key.
- *     `used`: the column with the time of the last use.
- * @returns {Promise<number>} The deleted rows.
- */
-async function deleteIdleRows(executor, { table, columns, used, limit }) {
-    const idle = `${used} < ${NOW} - INTERVAL 1 DAY`;
-    const rowIs = `(${columns.map(column => `${column} = ?`).join(' AND ')})`;
-    const keysOf = (/** @type {readonly Record<string, unknown>[]} */ rows) => rows.flatMap(
-        row => columns.map(column => row[column]));
-    const found = await executor.query(`SELECT ${columns.join(', ')} FROM ${table} WHERE ${idle} LIMIT ?`, [limit]);
-
-    if (!found.length) {
-        return 0;
-    }
-
-    const locked = await executor.query(`
-        SELECT ${columns.join(', ')} FROM ${table} FORCE INDEX (PRIMARY)
-         WHERE (${found.map(() => rowIs).join(' OR ')}) AND ${idle} FOR UPDATE SKIP LOCKED
-    `, keysOf(found));
-
-    return locked.length
-        ? executor.run(`DELETE FROM ${table} WHERE ${locked.map(() => rowIs).join(' OR ')}`, keysOf(locked))
-        : 0;
+    return await deleteIdleRows(executor, {
+        table: `${p}limit_lanes`, columns: ['limit_key', 'lane'], idle: `seen_at < ${NOW} - INTERVAL 1 DAY`, limit,
+    }) + await deleteIdleRows(executor, {
+        table: `${p}limit_turns`, columns: ['limit_key'], idle: `used_at < ${NOW} - INTERVAL 1 DAY`, limit,
+    });
 }
 
 // ---- The turn ----

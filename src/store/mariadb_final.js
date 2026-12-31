@@ -19,6 +19,8 @@ import { rateLimitsTable, SNAPSHOT_ISOLATION_OFF } from './mariadb_worker.js';
 import { deleteEndedUnfinished } from './schedule_unfinished.js';
 import { endFailed, scheduledJobsOf, writeEnds } from './schedule_ends.js';
 
+export { deleteIdleRateKeys } from './mysql_final.js';
+
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('./store.js').OwnedJob} OwnedJob */
 /** @typedef {import('./store.js').FailureJobResult} FailureJobResult */
@@ -848,29 +850,6 @@ export async function sweepSlots(executor, p, limit, parts) {
     }
 
     return { lingers, orphans, unblocked, rateWaits };
-}
-
-/**
- * Deletes a batch of rows of rate keys whose tat passed: such a key has its full quota, as without a row. SKIP LOCKED:
- * a claim holds the rows of its keys.
- * @param {Executor} executor In a transaction.
- * @param {string} p
- * @param {number} limit
- * @returns {Promise<number>} The deleted rows.
- */
-export async function deleteIdleRateKeys(executor, p, limit) {
-    const keys = (await executor.query(`
-        SELECT limit_key FROM ${p}rate_limits WHERE tat < ${NOW_US} LIMIT ? FOR UPDATE SKIP LOCKED
-    `, [limit])).map(row => String(row.limit_key));
-
-    if (!keys.length) {
-        return 0;
-    }
-
-    return executor.run(
-        `DELETE r FROM ${p}rate_limits r FORCE INDEX (PRIMARY) WHERE r.limit_key IN (${placeholders(keys.length)})`,
-        keys,
-    );
 }
 
 /**

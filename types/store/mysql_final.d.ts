@@ -216,14 +216,14 @@ export declare function sweepSlots(executor: Executor, p: string, limit: number,
     unblockBeside?: UnblockBeside;
 }): Promise<import('./store.js').SweepResult>;
 /**
- * Deletes a batch of rows of rate keys whose tat passed: such a key has its full quota, as without a row. SKIP LOCKED:
- * a claim holds the rows of its keys.
+ * Deletes a batch of rows of rate keys whose tat passed: such a key has its full quota, as without a row. Not those
+ * that a claim or a turn holds.
  * @param {Executor} executor In a transaction.
  * @param {string} p
  * @param {number} limit
  * @returns {Promise<number>} The deleted rows.
  */
-export declare function deleteIdleRateKeys(executor: Executor, p: string, limit: number): Promise<number>;
+export declare const deleteIdleRateKeys: (executor: Executor, p: string, limit: number) => Promise<number>;
 /**
  * Deletes a batch of completed and failed jobs whose retention ended, with their payloads, reply addresses and
  * progress: no reply. SKIP LOCKED: processes share the work.

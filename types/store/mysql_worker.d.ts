@@ -106,3 +106,19 @@ export declare function claimDue(executor: Executor, p: string, { requests, free
  * @returns {Promise<Map<string, unknown>>} The payloads by job id, as JSON gives them back.
  */
 export declare function readPayloads(executor: Executor, p: string, ids: string[]): Promise<Map<string, unknown>>;
+/**
+ * Deletes a batch of idle rows, on MySQL and MariaDB. The read takes no lock: one through another index than the
+ * primary key waits for an update that holds the row, and that one for it. Then each row is locked and deleted by its
+ * own lookup, past those that others hold: for a list of keys, both databases may read all rows of a small table, and
+ * wait for those of keys in use.
+ * @param {import('../types.js').Executor} executor In a transaction.
+ * @param {{ table: string, columns: readonly string[], idle: string, limit: number }} params `columns`: the primary
+ *     key, of ASCII texts. `idle`: a condition.
+ * @returns {Promise<number>} The deleted rows.
+ */
+export declare function deleteIdleRows(executor: import('../types.js').Executor, { table, columns, idle, limit }: {
+    table: string;
+    columns: readonly string[];
+    idle: string;
+    limit: number;
+}): Promise<number>;

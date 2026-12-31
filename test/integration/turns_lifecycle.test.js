@@ -298,3 +298,38 @@ test('the cleanup deletes the rows of keys and lanes that no turn used for a day
     await waitFor(() => ran === 60);
     expect(errorsOf()).toStrictEqual([]);
 }, 20_000);
+
+test('the deletes of idle rows wait for no row that a turn holds, however few rows there are', async () => {
+    const store = createStore(testAdapter.adapter, p);
+    const { now, ago, long } = {
+        mysql: { now: 'UTC_TIMESTAMP(6)', ago: 'UTC_TIMESTAMP(6) - INTERVAL 25 HOUR', long: 'UTC_TIMESTAMP(6) + INTERVAL 1 HOUR' },
+        postgres: { now: 'now()', ago: 'now() - interval \'25 hours\'', long: 'now() + interval \'1 hour\'' },
+    }[database.family];
+    const turn = await testAdapter.connect();
+
+    const idle = Array.from({ length: 14 }, (_, n) => `t${n}`);
+
+    await database.query(`INSERT INTO ${p}rate_limits (limit_key, tat)
+        VALUES ('@c', ${long}), ('@held', ${ago}), ${idle.map(key => `('@${key}', ${ago})`).join(', ')}`);
+    await database.query(`INSERT INTO ${p}limit_turns (limit_key, used_at)
+        VALUES ('c', ${now}), ('held', ${ago}), ${idle.map(key => `('${key}', ${ago})`).join(', ')}`);
+    await turn.begin();
+
+    for (const [table, keys] of [['rate_limits', ['@c', '@held']], ['limit_turns', ['c', 'held']]]) {
+        for (const key of keys) {
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            await turn.execute(`SELECT limit_key FROM ${p}${table} WHERE limit_key = '${key}' FOR UPDATE`);
+        }
+    }
+
+    try {
+        const deleted = Promise.all([store.deleteIdleRateKeys(100), store.deleteIdleTurns(100)]);
+
+        await expect(Promise.race([deleted, sleep(2000, 'waits')])).resolves.toStrictEqual([14, 14]);
+    } finally {
+        await turn.rollback();
+        await turn.release();
+    }
+
+    await expect(store.deleteIdleRateKeys(100)).resolves.toBe(1);
+}, 15_000);
