@@ -61,6 +61,7 @@ function process(handlers, { slots = 10, adapter = testAdapter.adapter } = {}) {
     return { sqlane, runner, lanes, add, errors };
 }
 
+const isPostgres = inject('databaseDialect') === 'postgres';
 const waitFor = (/** @type {() => unknown} */ check, ms = 5000) => vi.waitFor(
     async () => expect(Boolean(await check())).toBe(true), { timeout: ms, interval: 10 });
 const laneOf = (/** @type {string} */ name, /** @type {(payload: any) => any[]} */ limits, more = {}) => ({
@@ -68,7 +69,27 @@ const laneOf = (/** @type {string} */ name, /** @type {(payload: any) => any[]} 
     globalConcurrencyLimits: (/** @type {any} */ { payload }) => limits(payload), ...more,
 });
 
-describe.runIf(inject('databaseDialect') === 'postgres')('turns', () => {
+/** SQL: the first key of a job */
+const FIRST_KEY = isPostgres ? 'limit_keys[1]' : 'JSON_UNQUOTE(JSON_EXTRACT(limit_keys, \'$[0]\'))';
+
+/** Writes each move of a waiting job to `<p>moves`. */
+async function traceMoves() {
+    if (!isPostgres) {
+        await database.query(`CREATE TRIGGER ${p}moved AFTER UPDATE ON ${p}jobs FOR EACH ROW
+            INSERT INTO ${p}moves SELECT NEW.id FROM DUAL
+             WHERE NEW.status IN ('pending', 'blocked') AND NOT NEW.blocked_on <=> OLD.blocked_on`);
+
+        return;
+    }
+
+    await database.query(`CREATE FUNCTION ${p}moved() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        INSERT INTO ${p}moves VALUES (NEW.id); RETURN NEW; END $$`);
+    await database.query(`CREATE TRIGGER moved AFTER UPDATE ON ${p}jobs FOR EACH ROW
+        WHEN (NEW.status IN ('pending', 'blocked') AND NEW.blocked_on IS DISTINCT FROM OLD.blocked_on)
+        EXECUTE FUNCTION ${p}moved()`);
+}
+
+describe('turns', () => {
     test('a statement after the commit of a turn fails: its jobs run, and the lane goes on', async () => {
         const { adapter, rejectOn } = hookAdapter(testAdapter.adapter);
         const token = defineConcurrencyLimit({ name: 'token', max: 1 });
@@ -80,8 +101,8 @@ describe.runIf(inject('databaseDialect') === 'postgres')('turns', () => {
         }]], { adapter });
 
         // Every move and every look fails, for the whole test
-        rejectOn(/look AS MATERIALIZED/u, () => new Error('connection lost'));
-        rejectOn(/WITH m AS MATERIALIZED/u, () => new Error('connection lost'));
+        rejectOn(/look AS MATERIALIZED|turn:look/u, () => new Error('connection lost'));
+        rejectOn(/WITH m AS MATERIALIZED|turn:to_move/u, () => new Error('connection lost'));
         await add(0, Array.from({ length: 300 }, (_, n) => ({ g: `g${n % 3}`, k: `k${n % 3}`, n })));
         await runner.start();
         await waitFor(() => ran.length === 300, 15_000);
@@ -161,7 +182,7 @@ describe.runIf(inject('databaseDialect') === 'postgres')('turns', () => {
         ], { adapter: recordingAdapter(testAdapter.adapter, statements) });
 
         await add(0, Array.from({ length: 300 }, (_, n) => ({ g: `g${n}`, k: `k${n}` })));
-        await database.query(`UPDATE ${p}jobs SET status = 'blocked', blocked_on = limit_keys[1]`);
+        await database.query(`UPDATE ${p}jobs SET status = 'blocked', blocked_on = ${FIRST_KEY}`);
         await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane: lanes[0] });
         await runner.start();
         await sleep(500);
@@ -272,7 +293,7 @@ describe.runIf(inject('databaseDialect') === 'postgres')('turns', () => {
         expect(most).toBeLessThanOrEqual(8);
     }, 20_000);
 
-    test('the read of a turn is not compiled (JIT), whatever the statistics', async () => {
+    test.runIf(isPostgres)('the read of a turn is not compiled (JIT), whatever the statistics', async () => {
         const { add } = process([[laneOf('l', ({ g }) => [
             defineConcurrencyLimit({ name: 'customer', max: 1 }).key(g), defineConcurrencyLimit({ name: 'k', max: 9 }),
         ]), () => {}]]);
@@ -320,12 +341,8 @@ describe.runIf(inject('databaseDialect') === 'postgres')('turns', () => {
         const processes = [process(handlers), process(handlers), process(handlers)];
         const [{ add }] = processes;
 
-        await database.query(`CREATE TABLE ${p}moves (id text)`);
-        await database.query(`CREATE FUNCTION ${p}moved() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-            INSERT INTO ${p}moves VALUES (NEW.id); RETURN NEW; END $$`);
-        await database.query(`CREATE TRIGGER moved AFTER UPDATE ON ${p}jobs FOR EACH ROW
-            WHEN (NEW.status IN ('pending', 'blocked') AND NEW.blocked_on IS DISTINCT FROM OLD.blocked_on)
-            EXECUTE FUNCTION ${p}moved()`);
+        await database.query(`CREATE TABLE ${p}moves (id VARCHAR(255))`);
+        await traceMoves();
         await add(0, Array.from({ length: 1800 }, (_, n) => {
             const i = Math.floor(n / 6);
 
@@ -334,7 +351,7 @@ describe.runIf(inject('databaseDialect') === 'postgres')('turns', () => {
         await Promise.all(processes.map(({ runner }) => runner.start()));
         await waitFor(() => ran === 1800, 40_000);
 
-        const [{ n }] = await database.query(`SELECT count(*)::int AS n FROM ${p}moves`);
+        const [{ n }] = await database.query(`SELECT count(*) AS n FROM ${p}moves`);
 
         await database.query(`DROP TABLE ${p}moves`);
         expect(Number(n) / 1800).toBeLessThan(15);

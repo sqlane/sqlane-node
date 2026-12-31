@@ -240,7 +240,7 @@ function sizeBandedPlans(p, checkMs) {
  *     ones (in the order of run_at), by share. PostgreSQL makes the same choice in SQL.
  */
 
-/** PostgreSQL: the keys with several maxes that a process remembers */
+/** The keys with several maxes that a process remembers */
 const MAX_MAXES_SEEN = 100;
 /** MySQL and MariaDB: the lanes of a turn stand for so long. An idle process looks at least that often, or polls */
 const TURN_LANES_SEEN_MS = 60_000;
@@ -255,10 +255,9 @@ class NothingToWriteError extends Error {
 
 /**
  * @typedef {{ view: import('../limit_turns.js').TurnView, jobs: StartableJob[], lost?: string[],
- *     partial?: string[], moved?: number, open?: string[] }} TurnTaken `lost`: the chosen
- *     jobs whose slot another claim took. The others that did not
+ *     partial?: string[] }} TurnTaken `lost`: the chosen jobs whose slot another claim took. The others that did not
  *     start are held by a transaction. None: the store cannot tell. `partial`: those that hold some of their slots
- *     still, for `freePartial`. `moved`, `open`: not read any more.
+ *     still, for `freePartial`.
  */
 
 /**
@@ -279,8 +278,6 @@ class NothingToWriteError extends Error {
  * @property {string} lockToken
  * @property {string} lockedBy
  * @property {number} leaseMs
- * @property {(jobs: readonly StartableJob[]) => void} [start] MySQL and MariaDB: gets the jobs at the commit. What the
- *     turn does after it (its moves) can fail, and the jobs run by then.
  */
 
 /**
@@ -614,7 +611,7 @@ export function createStore(adapter, tablePrefix, logger, {
     let pausedSeen = null;
     let pausedSeenAt = 0;
     /**
-     * PostgreSQL: of keys whose jobs have several maxes, the greatest one that a turn saw. The room of a key is read by
+     * Of keys whose jobs have several maxes, the greatest one that a turn saw. The room of a key is read by
      * its first job, which may be from before a deploy that raised the max. Too great: a read that gives nothing.
      * @type {Map<string, number>}
      */
@@ -640,7 +637,7 @@ export function createStore(adapter, tablePrefix, logger, {
         }
     };
     /** MySQL and MariaDB: what the turns saw of the keys (mysql_turns.js) */
-    const turnMemory = mysqlTurns.createTurnMemory();
+    const turnMemory = mysqlTurns.createTurnMemory(maxesSeen);
     /**
      * MySQL and MariaDB: the lanes of the last turn. The unblocks leave the keys that only they wait for
      * @type {readonly string[]}
@@ -852,11 +849,12 @@ export function createStore(adapter, tablePrefix, logger, {
 
                 return mysqlTurns.takeTurn(adapter, p, {
                     ...params,
-                    // They come after the start of the jobs (turns.js)
                     choose: (view) => {
                         const chose = choose(view);
 
-                        return { ...chose, choice: { ...chose.choice, moves: [] } };
+                        noteMaxes(view, chose.choice);
+
+                        return chose;
                     },
                 }, {
                     memory: turnMemory,

@@ -32,7 +32,7 @@ export declare function createTurns({ store, tellLanes, reportError, random }: {
         fullLanes: boolean;
         want: number;
         freeOf: (lane: string) => number;
-    }, owner: {
+    }, { start, ...owner }: {
         lockToken: string;
         lockedBy: string;
         leaseMs: number;

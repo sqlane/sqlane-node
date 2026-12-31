@@ -31,6 +31,10 @@ export type TurnMemory = {
      * Of the keys with several lanes: them.
      */
     lanes: Map<string, Set<string>>;
+    /**
+     * The greatest max of keys whose jobs have several (store.js).
+     */
+    maxes: ReadonlyMap<string, number>;
 };
 export type KnownGroups = {
     names: string[] | null;
@@ -46,18 +50,25 @@ export type KnownGroups = {
  * @property {Map<string, KnownGroups>} groups Of a place (`placeName`).
  * @property {Set<string>} toLearn The places of keys with more groups than a turn reads: the next scout learns them.
  * @property {Map<string, Set<string>>} lanes Of the keys with several lanes: them.
+ * @property {ReadonlyMap<string, number>} maxes The greatest max of keys whose jobs have several (store.js).
  */
 /**
  * @typedef {{ names: string[] | null, at: number }} KnownGroups `names`: all groups of the place, sorted; the reads
  *     keep them right. Null: more than MAX_KNOWN_GROUPS. `at`: when that was seen.
  */
-/** @returns {TurnMemory} */
-export declare const createTurnMemory: () => TurnMemory;
+/**
+ * @param {ReadonlyMap<string, number>} [maxes]
+ * @returns {TurnMemory}
+ */
+export declare const createTurnMemory: (maxes?: ReadonlyMap<string, number>) => TurnMemory;
 export type TurnContext = {
     memory: TurnMemory;
     sql: TurnSql;
+    passed?: readonly string[];
 };
-/** @typedef {{ memory: TurnMemory, sql: TurnSql }} TurnContext */
+/**
+ * @typedef {{ memory: TurnMemory, sql: TurnSql, passed?: readonly string[] }} TurnContext `passed`: jobs to read past.
+ */
 /**
  * @param {string} idle The variable that ends a silent session.
  * @param {string} isolation The variable of the isolation level.
@@ -235,12 +246,6 @@ export type PlaceRead = {
     isShort: boolean;
 };
 /**
- * Several lanes wait at the same key, each read as far as its part: the turn goes no further than the shortest read. A
- * group behind its end may have older jobs there, or its turn before the others.
- * @param {Map<PlaceRequest, PlaceRead>} reads
- */
-export declare function endTogether(reads: Map<PlaceRequest, PlaceRead>): void;
-/**
  * Where the reads of a place start: after the pointer, then after each known group in turn. The groups that came
  * meanwhile show up between them.
  * @param {readonly string[]} names All its known groups, sorted.
@@ -271,7 +276,7 @@ export declare function readPlaces(executor: Executor, p: string, wanted: readon
     request: PlaceRequest;
     need: number;
     room: number;
-}[], { memory, sql: dialectSql }: TurnContext): Promise<Map<PlaceRequest, PlaceRead>>;
+}[], { memory, passed, sql: dialectSql }: TurnContext): Promise<Map<PlaceRequest, PlaceRead>>;
 /**
  * The ready jobs of the lanes. Before the rows are held: a ready job that needs one goes to its home first.
  * @param {Executor} executor

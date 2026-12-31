@@ -78,11 +78,11 @@ export function createTurns({ store, tellLanes, reportError, random }) {
      *     `lanes`: those with a free slot. `fullLanes`: there are others. `want`: the jobs that may start. `freeOf`: of
      *     them, of a lane.
      * @param {{ lockToken: string, lockedBy: string, leaseMs: number,
-     *     start: (jobs: readonly import('./store/store.js').StartableJob[]) => void }} owner `start` gets the jobs
+     *     start: (jobs: readonly import('./store/store.js').StartableJob[]) => void }} params `start` gets the jobs
      *     right after the commit: whatever fails later, they run.
      * @returns {Promise<TurnResult>}
      */
-    async function take({ lanes, fullLanes, want, freeOf }, owner) {
+    async function take({ lanes, fullLanes, want, freeOf }, { start, ...owner }) {
         const asked = dueKeys();
         const keys = [...new Set([...asked.keys(), ...[...asked.keys()].flatMap(othersOf)])].toSorted();
         const create = keys.filter(key => isHome(key) || asked.get(key)?.create);
@@ -147,7 +147,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         const { view, jobs, partial = [] } = result;
         const chose = /** @type {ReturnType<typeof chooseTurn>} */ (choice);
 
-        owner.start(jobs);
+        start(jobs);
         lastReady = chose.lastReady ?? lastReady;
         homesAfter = view.lastHome ?? '';
         noteTogether(view);
