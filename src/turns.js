@@ -133,7 +133,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                         want, freeOf, rows, kept: before, keptMs,
                         since: key => (key === '' ? readySince : asked.get(key)?.at ?? Number.MAX_SAFE_INTEGER),
                     });
-                    needRows(view, choice);
+                    needRows(view, choice, keptMs);
 
                     return { choice, waits: waitsOf(view.lanes, lanes, choice) };
                 },
@@ -485,15 +485,17 @@ export function createTurns({ store, tellLanes, reportError, random }) {
 }
 
 /**
- * A line with several groups, or lanes of other processes, needs its row: they take turns there.
+ * A line with several groups, or lanes of other processes, needs its row: they take turns there. That of a rate key is
+ * another one than the row of its quota.
  * @param {import('./limit_turns.js').TurnView} view
  * @param {ReturnType<typeof chooseTurn>} choice
+ * @param {ReadonlyMap<string, unknown>} held The keys whose rows of the turns are held.
  */
-function needRows(view, choice) {
+function needRows(view, choice, held) {
     for (const { key, status, jobs } of view.places) {
         if (status === 'blocked' && !isHome(key) && jobs.length
             && (view.others.some(other => other.key === key) || jobs.some(job => job.group !== jobs[0].group))
-            && !choice.waiting.has(key)) {
+            && !held.has(key)) {
             choice.rows.add(key);
         }
     }

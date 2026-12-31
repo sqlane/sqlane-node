@@ -270,6 +270,26 @@ describe('turns', () => {
         expect(ran).toStrictEqual({ turns: 60, limits: 40 });
     }, 15_000);
 
+    test.each([
+        ['rate limit', { globalRateLimits: () => [defineRateLimit({ name: 'r', max: 50, per: '1s', burst: 5 }).key('x')] }],
+        ['concurrency limit', { globalConcurrencyLimits: () => [defineConcurrencyLimit({ name: 'c', max: 2 }).key('x')] }],
+    ])('several groups wait at one %s with a value: a new group has its turn, also the last one by name', async (_kind, limits) => {
+        /** @type {string[]} */
+        const ran = [];
+        const { runner, add } = process([[laneOf('l', () => [], limits), async ({ payload }) => {
+            ran.push(payload.g);
+            await sleep(20);
+        }]]);
+
+        await add(0, Array.from({ length: 600 }, (_, n) => ({ g: ['a', 'b'][n % 2] })));
+        await runner.start();
+        await waitFor(() => ran.length > 20);
+        await add(0, Array.from({ length: 5 }, () => ({ g: 'z' })));
+        // Each third start. Else z waits for all jobs of a and b: over 5 s
+        await waitFor(() => ran.filter(g => g === 'z').length === 5, 3000);
+        expect(ran.length).toBeLessThan(200);
+    }, 15_000);
+
     test('several lanes with turns beside plain lanes: the free slots go by the weights', async () => {
         const count = { turns: 0, plain: 0 };
         const { runner, add } = process([

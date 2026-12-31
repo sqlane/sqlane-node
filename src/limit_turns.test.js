@@ -166,6 +166,16 @@ describe('the choice of a turn', () => {
             { status: 'blocked', room: 2 })], { 'token:x': [0] }), params).moves).toMatchObject([{ most: 2 }]);
     });
 
+    test('a ready job behind a line goes there, also if it hides nobody and others start: it has no turn outside', () => {
+        const jobs = [job('a1', 'a', [token('x')]), job('b1', 'b', [token('free')])];
+        const choice = chooseTurn(view([place('', jobs)], {}, { lines: new Set(['token:x']) }), params);
+
+        expect(ids(choice)).toStrictEqual(['b1']);
+        expect(choice.moves.map(({ group, key }) => [group, key])).toStrictEqual([['a', 'token:x']]);
+        // Without a line, it starts from here once the key has room
+        expect(chooseTurn(view([place('', [job('a1', 'a', [token('x')])])], { 'token:x': [0] }), params).moves).toStrictEqual([]);
+    });
+
     test('lanes that were read less far: the turn ends where the shortest read ends', () => {
         const short = place('shared', [job('la', 'a'), job('lb', 'b')], { cut: true });
         const long = place('shared', ['b', 'c'].map(group => job(`m${group}`, group, [SHARED], { lane: 'm' })), { lane: 'm' });

@@ -17,9 +17,10 @@ const job = (/** @type {string} */ id, /** @type {any[]} */ limits, more = {}) =
  * @param {(params: import('./store/store.js').TakeTurnParams) => Partial<TurnView>} read
  * @param {object} [store] More of the store.
  * @param {(chosen: any[]) => any[]} [startOf] Of the chosen jobs, those that nobody holds. Default: all.
+ * @param {string[] | null} [rows] The keys that have a row. Null: all.
  * @returns {any}
  */
-function setup(read, store = {}, startOf = chosen => chosen) {
+function setup(read, store = {}, startOf = chosen => chosen, rows = null) {
     /** @type {string[][]} */
     const keysOfTurns = [];
     /** @type {string[]} */
@@ -32,7 +33,7 @@ function setup(read, store = {}, startOf = chosen => chosen) {
         store: /** @type {any} */ ({
             takeTurn: async (/** @type {import('./store/store.js').TakeTurnParams} */ params) => {
                 keysOfTurns.push([...params.keys]);
-                params.placesOf(new Map(params.keys.map(key => [key, { lastGroup: null, keptMs: null }])));
+                params.placesOf(new Map((rows ?? params.keys).map(key => [key, { lastGroup: null, keptMs: null }])));
 
                 const view = { ...NOTHING, ...read(params) };
                 const { choice } = params.choose(view);
@@ -120,6 +121,23 @@ describe('the agenda', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    test('a line of a rate key with several groups gets its row: without one, no turn knows which group is next', async () => {
+        const rateLimits = [{ key: '@r:x', max: 1, per_us: 1_000_000, burst: 1, cost: 1 }];
+        const waiting = ['a1', 'b1'].map(id => job(id, [], { rateLimits }));
+        /** @type {string[][]} */
+        const created = [];
+        const { turns, take } = setup((params) => {
+            created.push([...params.create]);
+
+            return { debts: new Map([['@r:x', 0]]), places: params.keys.map(key => place(key, waiting)) };
+        }, {}, chosen => chosen, []);
+
+        turns.ended(['@r:x'], 'a');
+        await take();
+        await take();
+        expect(created).toStrictEqual([[], ['@r:x']]);
     });
 
     test('a home that gave nothing is read again after a while, also when the loop never pauses', async () => {

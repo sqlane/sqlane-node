@@ -557,11 +557,14 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
             }
 
             // Clogged, and other jobs are behind these: more groups, or more jobs of the group. Else they wait well
-            // where they are, and each move is a write. Or a ready job that belongs to a home
+            // where they are, and each move is a write
             const hides = !isPending(place) || cut
                 || place.jobs.filter(({ group }) => group === job.group).length >= place.depth;
 
-            if ((!queue.started && !queue.skipped && hides) || (key === '' && waitsFor === homeOf(job))) {
+            // A ready job that belongs to a home, or behind a line: only the groups in the line have turns there
+            const joins = key === '' && (waitsFor === homeOf(job) || lines.has(waitsFor));
+
+            if ((!queue.started && !queue.skipped && hides) || joins) {
                 choice.moves.push({
                     status: place.status,
                     lane: job.lane,
