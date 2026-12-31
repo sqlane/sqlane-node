@@ -3,10 +3,11 @@
 // runs through `sql.unsafe(query, parameters, { prepare: true })`, with `$1` placeholders. No import of postgres.js:
 // the adapter uses the instance that it gets, and checks what it uses. postgres.js has no after-commit hook: after an
 // enqueue in a transaction, sqlane re-probes; with `{ notify: true }`, NOTIFY wakes the workers at the commit.
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { ConfigError } from '../errors.js';
 import { checkAdapterDialect, OWN_KEYS } from './dialect.js';
 
-/** @import { PostgresJsOwnOptions } from './adapter_types.js' */
+/** @import { PostgresJsOwnOptions, TransactionGuard } from './adapter_types.js' */
 
 /**
  * The `sql` of postgres.js: a pool, a transaction or a reserved connection, as far as the adapter reads it.
@@ -41,22 +42,36 @@ import { checkAdapterDialect, OWN_KEYS } from './dialect.js';
  */
 const PREPARE = Object.freeze({ prepare: true });
 
+/** @type {TransactionGuard} The pool, or a transaction of the app */
+const NO_GUARD = { check: () => {}, settle: func => func() };
+
 /**
  * @param {PostgresJsSql} sql
+ * @param {TransactionGuard} [guard]
  * @returns {import('../store/savepoint.js').SavepointExecutor} In a transaction, with `savepoint`: postgres.js fails a
  *     transaction at its end for a statement that failed in it, though SQL rolled back to a savepoint after it; a
  *     statement that fails under `sql.savepoint` only rolls back to it.
  */
-function executorOf(sql) {
+function executorOf(sql, guard = NO_GUARD) {
     const { savepoint } = sql;
+    /**
+     * @param {string} query
+     * @param {readonly unknown[]} params
+     * @returns {Promise<any>} A RowList: an array with `count`.
+     */
+    const send = async (query, params) => {
+        guard.check();
+
+        return sql.unsafe(query, [...params], PREPARE);
+    };
 
     return {
-        // A RowList: an array with `count`
-        query: async (query, params) => [...await sql.unsafe(query, [...params], PREPARE)],
-        run: async (query, params) => Number((await sql.unsafe(query, [...params], PREPARE)).count ?? 0),
+        query: async (query, params) => [...await send(query, params)],
+        run: async (query, params) => Number((await send(query, params)).count ?? 0),
         ...savepoint && {
             savepoint: async (func) => {
-                await savepoint.call(sql, inner => func(executorOf(inner)));
+                guard.check();
+                await savepoint.call(sql, inner => guard.settle(() => func(executorOf(inner, guard))));
             },
         },
     };
@@ -68,6 +83,55 @@ function executorOf(sql) {
  */
 function isPool(sql) {
     return typeof sql.reserve === 'function' && typeof sql.release !== 'function';
+}
+
+/**
+ * Runs func in a transaction of its own. When the connection is lost, postgres.js 3 rejects `begin`, but its
+ * transaction goes on: the next statement, also its own COMMIT or ROLLBACK, writes to a socket that is gone, in a
+ * timer, and the TypeError ends the process. So after the loss, no statement of func reaches it, and it never learns
+ * how func ended.
+ * @template T
+ * @param {PostgresJsSql} pool
+ * @param {string} mode The options of BEGIN.
+ * @param {(executor: import('../types.js').Executor) => Promise<T>} func
+ * @returns {Promise<T>}
+ */
+async function inOwnTransaction(pool, mode, func) {
+    /** @type {{ error: unknown } | null} `begin` rejected. While func still runs, only a lost connection does that */
+    let ended = null;
+    /** @type {TransactionGuard} */
+    const guard = {
+        check: () => {
+            if (ended) {
+                throw ended.error;
+            }
+        },
+        settle: async (callback) => {
+            try {
+                return await callback();
+            } catch (error) {
+                // A statement that fails with its connection rejects just before `begin` does
+                await nextTurn();
+
+                throw error;
+            } finally {
+                if (ended) {
+                    await new Promise(() => {});
+                }
+            }
+        },
+    };
+
+    try {
+        return await /** @type {NonNullable<PostgresJsSql['begin']>} */ (pool.begin)(
+            mode,
+            tx => guard.settle(() => func(executorOf(tx, guard))),
+        );
+    } catch (error) {
+        ended = { error };
+
+        throw error;
+    }
 }
 
 /**
@@ -103,13 +167,12 @@ export function postgresJsAdapter(sql, options) {
         ['postgres'],
         OWN_KEYS.postgresJs,
     );
-    const begin = /** @type {NonNullable<PostgresJsSql['begin']>} */ (sql.begin);
 
     return {
         dialect,
         allowUnsupportedDbVersion,
         allowUnsupportedDbConfiguration,
-        wrap: executorOf,
+        wrap: connection => executorOf(connection),
         queue: executorOf(sql),
         withConnection: async (func) => {
             const reserved = await /** @type {NonNullable<PostgresJsSql['reserve']>} */ (sql.reserve)();
@@ -120,17 +183,14 @@ export function postgresJsAdapter(sql, options) {
                 reserved.release();
             }
         },
-        queueTransaction: func => begin.call(sql, 'isolation level read committed', tx => func(executorOf(tx))),
+        queueTransaction: func => inOwnTransaction(sql, 'isolation level read committed', func),
         // A transaction, or a reserved connection in one: as it is
         inTransaction: (connection, func) => (isPool(connection)
-            ? /** @type {NonNullable<PostgresJsSql['begin']>} */ (connection.begin)('', tx => func(executorOf(tx)))
+            ? inOwnTransaction(connection, '', func)
             : func(executorOf(connection))),
         // The pool: a READ COMMITTED transaction of sqlane's own on it
         poolTransaction: (connection, func) => (isPool(connection)
-            ? /** @type {NonNullable<PostgresJsSql['begin']>} */ (connection.begin)(
-                    'isolation level read committed',
-                    tx => func(executorOf(tx)),
-                )
+            ? inOwnTransaction(connection, 'isolation level read committed', func)
             : null),
         inStatement: (connection, func) => func(executorOf(connection)),
         // The pool: the enqueue ran in a transaction of its own, committed when it returned

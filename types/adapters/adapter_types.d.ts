@@ -72,6 +72,17 @@ export type QueryRunnerLike = {
      */
     connection?: any;
 };
+export type TransactionGuard = {
+    /**
+     * Before a statement: throws once the connection is lost.
+     */
+    check: () => void;
+    /**
+     * Runs a callback of postgres.js: never settles once the
+     * connection is lost.
+     */
+    settle: <T>(func: () => Promise<T>) => Promise<T>;
+};
 /**
  * @typedef {object} PgOwnOptions
  * @property {boolean} [notify] Hints by LISTEN/NOTIFY: `pg_notify` in the enqueue transaction, delivered on commit.
@@ -124,5 +135,12 @@ export type QueryRunnerLike = {
  * @property {() => Promise<void>} release
  * @property {any} [dataSource] TypeORM 1.x.
  * @property {any} [connection] TypeORM 0.3.
+ */
+/**
+ * postgres.js: keeps a transaction of sqlane's own from its connection once that is lost.
+ * @typedef {object} TransactionGuard
+ * @property {() => void} check Before a statement: throws once the connection is lost.
+ * @property {<T>(func: () => Promise<T>) => Promise<T>} settle Runs a callback of postgres.js: never settles once the
+ *     connection is lost.
  */
 export {};

@@ -7,4 +7,7 @@ export const databaseUrl = process.env.DATABASE_URL
 
 // Your app's pool: your transactions and your handlers use it
 export const pool = new Pool({ connectionString: databaseUrl });
+// Without a listener, pg ends the process when a connection is lost
+pool.on('error', console.error);
+pool.on('connect', client => client.on('error', console.error));
 export const db = drizzle({ client: pool });

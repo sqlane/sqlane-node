@@ -59,6 +59,12 @@ export const db = drizzle({ client: appPool });
 /** The queue's own small pool: claims, leases, results, and the LISTEN connection of notify */
 export const queuePool = new Pool({ connectionString: process.env.DATABASE_URL, max: 3 });
 
+// Without a listener, pg ends the process when a connection is lost
+for (const pool of [appPool, queuePool]) {
+    pool.on('error', console.error);
+    pool.on('connect', client => client.on('error', console.error));
+}
+
 export const sqlane = createSqlane({
     adapter: drizzleAdapter(drizzle({ client: queuePool }), { dialect: 'postgres', notify: true }),
 });
