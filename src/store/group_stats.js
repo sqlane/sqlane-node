@@ -22,14 +22,12 @@ const UNFINISHED = '\'pending\', \'blocked\', \'running\'';
  * @returns {Promise<import('../types.js').LaneFairGroupStatsResult>}
  */
 export async function readFairGroupStats(executor, family, p, { lane, top, orderBy }) {
-    const takesTurns = (await lanesInTurns(executor, family, p, [lane])).length > 0;
-    const source = takesTurns
-        ? shownJobs(family, p, `j.lane = ${family === 'postgres' ? '$1' : '?'} AND j.status IN (${UNFINISHED})`)
-        : `${p}jobs`;
+    const placeholder = family === 'postgres' ? '$1' : '?';
+    const source = (await lanesInTurns(executor, family, p, [lane])).length
+        ? shownJobs(family, p, `j.lane = ${placeholder} AND j.status IN (${UNFINISHED})`)
+        : `${p}jobs WHERE lane = ${placeholder} AND status IN (${UNFINISHED})`;
     const sql = family === 'postgres' ? postgresSql(source, orderBy) : mysqlSql(source, orderBy);
-    // MySQL and MariaDB: the lane of the source too
-    const params = takesTurns && family !== 'postgres' ? [lane, lane, top + 1] : [lane, top + 1];
-    const rows = await executor.query(sql, params);
+    const rows = await executor.query(sql, [lane, top + 1]);
 
     return {
         fairGroups: rows.slice(0, top).map(row => ({
@@ -45,7 +43,7 @@ export async function readFairGroupStats(executor, family, p, { lane, top, order
 }
 
 /**
- * @param {string} source `<p>jobs`, or its jobs with the status that they show (`shownJobs`).
+ * @param {string} source The unfinished jobs of the lane: a FROM item, or a table and its WHERE.
  * @param {'oldestDue' | 'pending'} orderBy
  * @returns {string} Ties by the group in byte order ("C"), the null group last.
  */
@@ -62,7 +60,6 @@ function postgresSql(source, orderBy) {
                (EXTRACT(EPOCH FROM ${now} - min(run_at) FILTER (WHERE status = 'pending' AND run_at <= ${now}))
                    * 1000)::bigint AS oldest_due_age_ms
           FROM ${source}
-         WHERE lane = $1 AND status IN (${UNFINISHED})
          GROUP BY fair_group
          ORDER BY ${order}, fair_group COLLATE "C" ASC NULLS LAST
          LIMIT $2
@@ -70,7 +67,7 @@ function postgresSql(source, orderBy) {
 }
 
 /**
- * @param {string} source `<p>jobs`, or its jobs with the status that they show (`shownJobs`).
+ * @param {string} source The unfinished jobs of the lane: a FROM item, or a table and its WHERE.
  * @param {'oldestDue' | 'pending'} orderBy
  * @returns {string} MySQL and MariaDB. Ties by the group in byte order (`ascii_bin`), the null group last.
  */
@@ -91,7 +88,6 @@ function mysqlSql(source, orderBy) {
                TIMESTAMPDIFF(MICROSECOND, MIN(IF(status = 'pending' AND run_at <= ${now}, run_at, NULL)), ${now})
                    DIV 1000 AS oldest_due_age_ms
           FROM ${source}
-         WHERE lane = ? AND status IN (${UNFINISHED})
          GROUP BY fair_group
         ) AS g
          ORDER BY ${order}, fair_group IS NULL, fair_group

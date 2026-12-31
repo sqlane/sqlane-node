@@ -161,37 +161,22 @@ export function shownStatusOf(row, keys = []) {
  * @returns {Promise<string[]>}
  */
 export async function lanesInTurns(executor, family, p, lanes) {
-    const { useIndex, homeStatus } = SQL[family];
-    const most = Math.max(MIN_SAMPLE, Math.min(MAX_SAMPLE, Math.floor(ALL_SAMPLES / Math.max(lanes.length, 1))));
+    const isPostgres = family === 'postgres';
     /** @type {string[]} */
     const found = [];
+    // PostgreSQL: one plan for all lanes. The others: a SELECT for each lane, as MariaDB has no LATERAL
+    const most = isPostgres ? Infinity : LANES_PER_READ;
 
-    for (let start = 0; start < lanes.length; start += LANES_PER_READ) {
-        const some = lanes.slice(start, start + LANES_PER_READ);
-        /** @type {string[]} */
-        const params = [];
-        const sample = (
-            /** @type {string} */ lane, /** @type {string} */ index, /** @type {string} */ filter,
-            /** @type {string} */ order,
-        ) => {
-            params.push(lane);
-
-            return `(SELECT j.lane, CASE WHEN ${isOfTurns(family)} THEN 1 ELSE 0 END AS of_turns
-                       FROM ${p}jobs j${useIndex(`${p}${index}`)}
-                      WHERE ${filter}j.lane = ${family === 'postgres' ? `$${params.length}` : '?'}
-                      ORDER BY ${order} LIMIT ${most})`;
-        };
-        const samples = some.flatMap(lane => [
-            sample(lane, 'jobs_list', '', 'j.created_at, j.id'),
-            sample(lane, 'jobs_list', '', 'j.created_at DESC, j.id DESC'),
-            sample(lane, 'jobs_status_lane_run_at', `j.status = '${homeStatus}' AND `, 'j.run_at'),
-        ]);
+    for (let start = 0; start < lanes.length; start += most) {
+        const some = lanes.slice(start, start + most);
+        const from = isPostgres
+            ? `unnest(${arrayParam(1, 'text')}) AS l(lane) CROSS JOIN LATERAL (${samplesOf(family, p, 'l.lane', lanes.length)}) AS jobs`
+            : `(${some.map(() => samplesOf(family, p, '?', lanes.length)).join(' UNION ALL ')}) AS jobs`;
 
         try {
             // oxlint-disable-next-line no-await-in-loop -- some lanes after the others
-            const rows = await executor.query(`
-                SELECT DISTINCT lane FROM (${samples.join(' UNION ALL ')}) AS jobs WHERE of_turns = 1
-            `, params);
+            const rows = await executor.query(`SELECT DISTINCT jobs.lane FROM ${from} WHERE jobs.of_turns = 1`,
+                isPostgres ? [some] : some.flatMap(lane => [lane, lane, lane]));
 
             found.push(...rows.map(row => String(row.lane)));
         } catch (error) {
@@ -205,6 +190,27 @@ export async function lanesInTurns(executor, family, p, lanes) {
     }
 
     return found;
+}
+
+/**
+ * @param {Family} family
+ * @param {string} p
+ * @param {string} lane SQL.
+ * @param {number} count The lanes that are asked for: of many, fewer jobs each.
+ * @returns {string} A few jobs of the lane: `lane`, and `of_turns`. Its SQL has the lane three times.
+ */
+function samplesOf(family, p, lane, count) {
+    const { useIndex, homeStatus } = SQL[family];
+    const most = Math.max(MIN_SAMPLE, Math.min(MAX_SAMPLE, Math.floor(ALL_SAMPLES / count)));
+    const sample = (/** @type {string} */ index, /** @type {string} */ filter, /** @type {string} */ order) => `(
+        SELECT j.lane, CASE WHEN ${isOfTurns(family)} THEN 1 ELSE 0 END AS of_turns FROM ${p}jobs j${useIndex(`${p}${index}`)}
+         WHERE j.lane = ${lane}${filter} ORDER BY ${order} LIMIT ${most})`;
+
+    return [
+        sample('jobs_list', '', 'j.created_at, j.id'),
+        sample('jobs_list', '', 'j.created_at DESC, j.id DESC'),
+        sample('jobs_status_lane_run_at', ` AND j.status = '${homeStatus}'`, 'j.run_at'),
+    ].join(' UNION ALL ');
 }
 
 /**
