@@ -147,7 +147,11 @@ function placeJobs(p, status, passed) {
                  ) AS w WHERE run_at <= clock_timestamp() LIMIT open.need
              ),
              size AS MATERIALIZED (
-                 SELECT count(*) AS groups, LEAST(open.need / GREATEST(count(*), 1) + 1, ${JOBS_PER_GROUP}) AS depth FROM grps
+                 SELECT count(*) AS groups,
+                        -- One job of each, if there are groups enough: the row of the key is held meanwhile
+                        CASE WHEN count(*) >= open.need THEN 1
+                             ELSE LEAST(open.need / GREATEST(count(*), 1) + 1, ${JOBS_PER_GROUP}) END AS depth
+                   FROM grps
              )
              SELECT size.groups, size.depth, d.* FROM size CROSS JOIN grps CROSS JOIN LATERAL ${oldestFirst(`
                  SELECT j.id, ${LINE_GROUP} AS grp, j.run_at, ${unlessStalledOut('j.limit_keys')} AS limit_keys,
