@@ -222,6 +222,34 @@ describe.runIf(inject('databaseDialect') === 'postgres')('turns', () => {
         expect(count.turns / (count.turns + count.plain)).toBeLessThan(0.85);
     }, 20_000);
 
+    test('a plain lane beside busy lanes with turns: its job starts with the next free slot', async () => {
+        const limit = defineConcurrencyLimit({ name: 'k', max: 100 });
+        /** @type {number[]} */
+        const waits = [];
+        const { runner, add } = process([
+            [{ name: 'plain' }, ({ payload }) => {
+                waits.push(Date.now() - payload.at);
+            }],
+            [laneOf('a', () => [limit]), () => sleep(20)],
+            [laneOf('b', () => [limit]), () => sleep(20)],
+            [laneOf('c', () => [limit]), () => sleep(20)],
+        ], { slots: 4 });
+
+        await Promise.all([1, 2, 3].map(lane => add(lane, Array.from({ length: 1000 }, (_, n) => ({ g: `g${n % 20}` })))));
+        await runner.start();
+        await sleep(500);
+
+        for (let i = 0; i < 20; i++) {
+            // oxlint-disable-next-line no-await-in-loop -- one job after the other
+            await add(0, [{ at: Date.now() }]);
+            // oxlint-disable-next-line no-await-in-loop -- the same
+            await sleep(50);
+        }
+
+        await waitFor(() => waits.length === 20, 1000);
+        expect(Math.max(...waits)).toBeLessThan(500);
+    }, 20_000);
+
     test('a max that a deploy raised holds for the new jobs, also with old ones in the first group', async () => {
         let running = 0;
         let most = 0;

@@ -27,7 +27,7 @@ const TOGETHER_MS = 5000;
 const MAX_KEYS = 32;
 const MAX_FRUITLESS = 8;
 /** A chosen job that another transaction holds is passed over for so long */
-const PASS_MS = 1000;
+const PASS_MS = 500;
 const MAX_PASSED = 1000;
 /** The jobs that a first move takes. Each further one of the same crowd takes four times as many */
 const FIRST_MOVE = 64;

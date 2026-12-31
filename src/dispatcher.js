@@ -212,8 +212,13 @@ export function createDispatcher({
     let slotsForTurns = 0;
     /** @type {Set<string>} The lanes of the turns that had more jobs to start than slots, at the last turn */
     let hungryLanes = new Set();
-    /** A turn found no slot, as a claim of the other lanes had them */
-    let turnWaits = false;
+    /**
+     * `now`: a turn left the free slots to the other lanes, and waits until their loop has looked at them. `done`: it
+     * has
+     * @type {'none' | 'now' | 'done'}
+     */
+    let othersGo = 'none';
+    let shareNumber = 0;
     let turnWakes = 0;
     /** @type {(() => void) | null} */
     let endTurnSleep = null;
@@ -414,25 +419,36 @@ export function createDispatcher({
         return registry.entries().map(entry => entry.name).filter(lane => takesTurns(lane) && !paused.has(lane));
     }
 
+    /** Ends the sleep of the loop of the other lanes. Not that of the turns: they would wake themselves for ever. */
+    function wakeOthers() {
+        wakeCount++;
+        endSleep?.();
+    }
+
     /** Ends the sleep of the loop of the turns. */
     function wakeTurns() {
         turnWakes++;
         endTurnSleep?.();
     }
 
+    /** @returns {string[]} The other lanes with due jobs, or a wake that was not looked at. */
+    function othersDue() {
+        return [...new Set([...backlog, ...wakeLanes, ...wakeProbeLanes])].filter(plainEntry);
+    }
+
     /**
      * The slots of the lanes of the turns by the share of all lanes with due jobs, as `fill()` gives them.
-     * @param {number} free
+     * @param {number} free With those of a turn or a claim that runs.
      * @param {readonly string[]} lanes Of the turns.
+     * @param {readonly string[]} others
      * @returns {number}
      */
-    function shareOfTurns(free, lanes) {
-        const others = [...backlog].filter(lane => !takesTurns(lane));
-        const entries = [...lanes, ...others].flatMap(lane => runnableEntry(lane) ?? []);
+    function shareOfTurns(free, lanes, others) {
         const { chosen } = fill({
-            lanes: shareLanesOf(entries),
+            lanes: shareLanesOf([...lanes, ...others].flatMap(lane => runnableEntry(lane) ?? [])),
             free,
-            base: tiePointer,
+            // Equal shares: another lane first each time
+            base: shareNumber++ % tieSpan(),
             size: tieSpan(),
             take: lane => lane.name,
         });
@@ -441,24 +457,38 @@ export function createDispatcher({
     }
 
     /**
-     * The slots of a turn: all, or beside other lanes with due jobs its share. Always one less if there are other
-     * lanes: a job of theirs that comes during the turn finds a slot.
+     * The slots of a turn: beside other lanes with due jobs its share. If that is none, they have one go first. Else
+     * all, or one less if there are other lanes: a job of theirs that comes during the turn finds a slot.
      * @param {readonly string[]} lanes
      * @returns {number}
      */
     function roomOfTurn(lanes) {
         const free = localMaxConcurrency - running.size - slotsOfClaim;
-        const hasOthers = registry.entries().some(entry => !takesTurns(entry.name));
+        const others = othersDue();
+        const hadTheirGo = othersGo === 'done';
 
-        turnWaits = free <= 0 && slotsOfClaim > 0;
+        othersGo = 'none';
 
-        if (!hasOthers || free <= 1) {
-            return free;
+        if (free <= 0) {
+            // A claim of the other lanes that runs may leave some
+            othersGo = slotsOfClaim > 0 ? 'now' : 'none';
+
+            return 0;
         }
 
-        const areDue = [...backlog].some(lane => !takesTurns(lane));
+        if (!others.length) {
+            return registry.entries().some(entry => !takesTurns(entry.name)) ? Math.max(1, free - 1) : free;
+        }
 
-        return Math.min(free - 1, areDue ? Math.max(1, shareOfTurns(free, lanes)) : free);
+        const share = Math.min(free, shareOfTurns(free + slotsOfClaim, lanes, others));
+
+        if (!share && !hadTheirGo) {
+            othersGo = 'now';
+
+            return 0;
+        }
+
+        return Math.max(1, share);
     }
 
     /**
@@ -470,6 +500,10 @@ export function createDispatcher({
         const want = handled.length ? roomOfTurn(handled) : 0;
 
         if (want <= 0) {
+            if (othersGo === 'now' && !slotsOfClaim) {
+                wakeOthers();
+            }
+
             return { claimed: 0, again: false, lost: false, rate: false, delayMs: null };
         }
 
@@ -518,9 +552,8 @@ export function createDispatcher({
             claimsInFlight--;
 
             if ([...backlog].some(lane => !takesTurns(lane))) {
-                // They may take the slots that it left. Not a wake of the turns: they would wake themselves for ever
-                wakeCount++;
-                endSleep?.();
+                // They may take the slots that it left
+                wakeOthers();
             } else if (!notified) {
                 probeBeside();
             }
@@ -545,9 +578,7 @@ export function createDispatcher({
         }
 
         if (wakeProbeLanes.size) {
-            // Not the turns: they run
-            wakeCount++;
-            endSleep?.();
+            wakeOthers();
         }
     }
 
@@ -772,7 +803,11 @@ export function createDispatcher({
         const hungry = turnLanes().filter(lane => hungryLanes.has(lane));
 
         slotsForTurns = 0;
-        slotsForTurns = hungry.length && state() === 'started' ? shareOfTurns(freeProcessSlots(), hungry) : 0;
+        slotsForTurns = hungry.length && state() === 'started'
+            // A turn that runs has some of them
+            ? Math.max(0, shareOfTurns(
+                    freeProcessSlots() + slotsOfTurn, hungry, dueLanes.filter(plainEntry)) - slotsOfTurn)
+            : 0;
         slotsOfClaim = Math.max(0, freeProcessSlots());
 
         try {
@@ -815,13 +850,13 @@ export function createDispatcher({
                 blocked: withKeys.blocked || turned.again || turned.lost || turned.rate,
             };
         } finally {
-            const isTheirs = turnWaits || slotsForTurns > 0;
+            const left = slotsForTurns > 0;
 
             claimsInFlight--;
             slotsForTurns = 0;
             slotsOfClaim = 0;
 
-            if (isTheirs) {
+            if (left) {
                 wakeTurns();
             }
         }
@@ -1490,6 +1525,11 @@ export function createDispatcher({
                 // oxlint-disable-next-line no-await-in-loop -- one turn after the other
                 delayMs = await dispatch();
                 transientRetries = 0;
+
+                if (othersGo === 'now') {
+                    othersGo = 'done';
+                    wakeTurns();
+                }
             } catch (error) {
                 // The lanes of its wakes are lost: all lanes
                 wakeAll = true;
