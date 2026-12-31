@@ -1070,6 +1070,54 @@ test.each([
     expect(Math.min(folded, 1)).toBe(folds);
 });
 
+test.each([
+    { label: 'with', hasLimitTurns: true, batches: [1000, 1000] },
+    { label: 'without', hasLimitTurns: false, batches: [] },
+])('the cleanup $label 0015_limit_turns: the idle rows of the turns, batch after batch', async ({ hasLimitTurns, batches }) => {
+    const registry = createRegistry({ defaultTimeoutMs: null });
+    const left = [1000, 3, ...Array.from({ length: 50 }, () => 0)];
+    /** @type {number[]} */
+    const deletes = [];
+    let cleanups = 0;
+    const store = /** @type {import('./store/store.js').Store} */ (/** @type {unknown} */ ({
+        probe: async () => [],
+        findRecoveryWork: async () => NO_RECOVERY_WORK,
+        sweepSlots: async () => ({ lingers: 0, orphans: 0, unblocked: 0, rateWaits: [] }),
+        deleteExpiredJobs: async () => {
+            cleanups++;
+
+            return 0;
+        },
+        deleteIdleTurns: async (/** @type {number} */ limit) => {
+            deletes.push(limit);
+
+            return Number(left.shift());
+        },
+    }));
+
+    addLane(registry, 'ping', () => {});
+
+    const runner = createRunner({
+        store,
+        registry,
+        localMaxConcurrency: 10,
+        defaults: resolveDefaults(),
+        cleanup: true,
+        hasLimitTurns: () => hasLimitTurns,
+        logger: undefined,
+        onEvent: () => {},
+        hintChannel: createHintChannel({ hint: null, channel: 'c', reportError: () => {} }),
+        hintsAfterCommit: false,
+        timings: { cleanupIntervalMs: 20 },
+    });
+
+    await runner.start();
+    // A second run: the first one ended
+    await waitFor(() => cleanups > 1, 1000);
+    await runner.close({ deadline: 0 });
+    expect(deletes.slice(0, 2)).toStrictEqual(batches);
+});
+
 /**
  * A batch of the fold whose rows are all held: two full batches, then the last one.
  * @param {number} limit
