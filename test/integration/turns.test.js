@@ -112,7 +112,8 @@ describe('turns', () => {
         // Every move and every look fails, for the whole test
         rejectOn(/look AS MATERIALIZED|turn:look/u, () => new Error('connection lost'));
         rejectOn(/WITH m AS MATERIALIZED|turn:to_move/u, () => new Error('connection lost'));
-        await add(0, Array.from({ length: 300 }, (_, n) => ({ g: `g${n % 3}`, k: `k${n % 3}`, n })));
+        // More groups than a turn reads, at three full keys: a turn that starts nothing has to move some
+        await add(0, Array.from({ length: 300 }, (_, n) => ({ g: `g${n % 60}`, k: `k${n % 3}`, n })));
         await runner.start();
         await waitFor(() => ran.length === 300, 15_000);
         expect(new Set(ran).size).toBe(300);
