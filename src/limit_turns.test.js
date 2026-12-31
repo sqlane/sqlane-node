@@ -21,6 +21,12 @@ const ids = (/** @type {{ chosen: { id: string }[] }} */ choice) => choice.chose
 const row = (/** @type {string} */ lane, /** @type {number | null} */ since, seenMs = 0) => (
     { key: 'shared', lane, since, seenMs });
 
+// The line of the customer of group b, beside the home of all groups
+const chooseBesideLine = (/** @type {string} */ after, /** @type {number} */ want) => chooseTurn(view([
+    place('customer:b', [job('b1', 'b', [{ key: 'customer:b', max: 2 }, SHARED])], { status: 'blocked' }),
+    place('shared', [job('b2', 'b'), job('s1', 's'), job('z1', 'z')], { after }),
+]), { ...params, want });
+
 describe('the choice of a turn', () => {
     test('a home is a key without a value; the jobs without a group come last', () => {
         expect(homeOf({ limits: [{ key: 'customer:a' }, { key: 'shared' }], rateLimits: [] })).toBe('shared');
@@ -99,6 +105,14 @@ describe('the choice of a turn', () => {
         expect([...choice.rows].toSorted()).toStrictEqual(['@api', '@customer:a', '@customer:b', '@customer:c']);
         // The rate of the shared key lets one start; what the next turn needs is asked for again
         expect(ids(chooseTurn(read(), { ...params, want: 3, rows: choice.rows }))).toStrictEqual(['a1']);
+    });
+
+    test('a start out of the line of its customer takes the turn of its group at the home only if that is next', () => {
+        // Else each start of b sends the turn back to the group after it, and z never has one
+        expect(chooseBesideLine('s', 1).lastGroups.get('shared')).toBeUndefined();
+        expect(chooseBesideLine('a', 1).lastGroups.get('shared')).toBe('b');
+        // b had its turn: s is next
+        expect(ids(chooseBesideLine('a', 2))).toStrictEqual(['b1', 's1']);
     });
 
     test('a job with two homes: one keeps a slot for it while the other is full, for a moment, and not again soon', () => {

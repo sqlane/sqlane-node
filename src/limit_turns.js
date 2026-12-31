@@ -504,9 +504,17 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
             choice.lastReady = job.group;
         }
 
-        // The pointer of its line, and of each home of it
-        for (const key of [queue.key, ...[...job.limits, ...job.rateLimits].map(each => each.key).filter(isHome)]) {
-            if (key !== '' && rows.has(key)) {
+        // The pointer of its line. And of its other homes where its group is next: it had its turn there. Not if others
+        // are before it: each start of a big group out of its line would send the turn back to the groups after it
+        for (const key of new Set([queue.key, ...homes])) {
+            const other = key === queue.key ? null : queues.find(each => each.key === key);
+            const isNext = other?.groups[other.at % Math.max(1, other.groups.length)] === job.group;
+
+            if (other && isNext) {
+                other.at++;
+            }
+
+            if (key !== '' && rows.has(key) && (key === queue.key || isNext)) {
                 choice.lastGroups.set(key, job.group);
             }
         }
