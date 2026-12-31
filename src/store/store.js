@@ -678,10 +678,16 @@ export function createStore(adapter, tablePrefix, logger, {
      * other orders: a deadlock (or a serialization failure, a 1020) says nothing about the next try, so it runs again
      * at once, as a turn of the dispatcher. Not a lock wait timeout: the lock is likely still held.
      * @param {number} limit
-     * @param {SweepParts} parts
+     * @param {SweepParts} found The parts with work.
      * @returns {Promise<SweepResult>}
      */
-    async function sweepSlots(limit, parts) {
+    async function sweepSlots(limit, found) {
+        const turnLanes = turnLanesRecently();
+        // Turns read their lines themselves
+        const parts = adapter.dialect !== 'postgres' && found.blocked && turnLanes.length
+            ? { ...found, blocked: await mysqlTurns.hasBlockedBeside(adapter.queue, p, turnLanes) }
+            : found;
+
         if (!parts.lingers && !parts.orphans && !parts.blocked) {
             return { lingers: 0, orphans: 0, unblocked: 0, rateWaits: [] };
         }

@@ -50,6 +50,11 @@ const LEARN_AGAIN_MS = 30_000;
 /** The group of the jobs without one: after the others (printable ASCII) */
 const NO_GROUP = '\u007F';
 
+/**
+ * For the slots, the lanes and the debts of a key. These tables are empty most of the time, and so say their
+ * statistics: without the hint, MySQL then reads all slots for each key, however many there are by now.
+ */
+const BY_KEY = 'FORCE INDEX (PRIMARY)';
 const NOW = 'UTC_TIMESTAMP(3)';
 const NOW_US = 'UTC_TIMESTAMP(6)';
 const HELD = `(s.held_until IS NULL OR s.held_until >= ${NOW})`;
@@ -298,7 +303,7 @@ export async function scoutTurn(executor, p, { lanes, keys, memory }) {
 
     if (slotKeys.length) {
         reads.push({
-            sql: `SELECT 'held', s.limit_key, COUNT(*) FROM ${p}concurrency_slots s
+            sql: `SELECT 'held', s.limit_key, COUNT(*) FROM ${p}concurrency_slots s ${BY_KEY}
                    WHERE s.limit_key IN (${placeholders(slotKeys.length)}) AND ${HELD} GROUP BY s.limit_key`,
             params: slotKeys,
         });
@@ -892,10 +897,10 @@ export async function lockTurns(executor, p, keys, rateKeys) {
         SELECT t.kind, t.limit_key, t.last_group, ${epochUs('t.at')} AS at_us,
                ${epochUs(NOW_US)} + TIMESTAMPDIFF(MICROSECOND, NOW(6), SYSDATE(6)) AS now_us,
                IF(t.kind = 'key', (SELECT JSON_ARRAYAGG(JSON_ARRAY(s.slot, ${HELD}))
-                  FROM ${p}concurrency_slots s WHERE s.limit_key = t.limit_key), NULL) AS slots,
+                  FROM ${p}concurrency_slots s ${BY_KEY} WHERE s.limit_key = t.limit_key), NULL) AS slots,
                IF(t.kind = 'key', (
                    SELECT JSON_ARRAYAGG(JSON_ARRAY(l.lane, ${epochUs('l.waits_since')}, ${epochUs('l.seen_at')}))
-                  FROM ${p}limit_lanes l WHERE l.limit_key = t.limit_key), NULL) AS lanes
+                  FROM ${p}limit_lanes l ${BY_KEY} WHERE l.limit_key = t.limit_key), NULL) AS lanes
           FROM (${locks.join(' UNION ALL ')}) AS t
     `, [...keys, ...rateKeys]);
     const rows = all.filter(({ kind }) => kind === 'key');
@@ -991,7 +996,7 @@ async function readOtherKeys(executor, p, { lanes, reads, held }) {
 
     if (slotKeys.length) {
         parts.push({
-            sql: `SELECT 'slot' AS kind, s.limit_key AS a, s.slot AS b, ${HELD} AS c FROM ${p}concurrency_slots s
+            sql: `SELECT 'slot' AS kind, s.limit_key AS a, s.slot AS b, ${HELD} AS c FROM ${p}concurrency_slots s ${BY_KEY}
                    WHERE s.limit_key IN (${placeholders(slotKeys.length)})`,
             params: slotKeys,
         });
@@ -1367,13 +1372,13 @@ async function roomsOf(executor, p, keys, lanes = []) {
     const rows = await executor.query(`/* turn:room */
         SELECT x.k, ${limitsText('limit_keys')} AS limit_keys, ${limitsText('limit_maxes')} AS limit_maxes,
                ${limitsText('rate_limits')} AS rates,
-               (SELECT COUNT(*) FROM ${p}concurrency_slots s WHERE s.limit_key = x.k AND ${HELD}) AS held,
-               (SELECT GREATEST(TIMESTAMPDIFF(MICROSECOND, ${NOW_US}, r.tat), 0) FROM ${p}rate_limits r WHERE r.limit_key = x.k) AS debt_us
+               (SELECT COUNT(*) FROM ${p}concurrency_slots s ${BY_KEY} WHERE s.limit_key = x.k AND ${HELD}) AS held,
+               (SELECT GREATEST(TIMESTAMPDIFF(MICROSECOND, ${NOW_US}, r.tat), 0) FROM ${p}rate_limits r ${BY_KEY} WHERE r.limit_key = x.k) AS debt_us
           FROM (
               SELECT g.k, (SELECT o.id FROM ${p}jobs o FORCE INDEX (${p}jobs_places) WHERE o.blocked_on = g.k${lanes.length ? ` AND o.lane IN (${placeholders(lanes.length)})` : ''}
                             ORDER BY o.blocked_on, o.lane, o.fair_group, o.run_at, o.id LIMIT 1) AS id
                 FROM JSON_TABLE(?, '$[*]' COLUMNS (k ${ASCII_TEXT} PATH '$')) AS g
-          ) AS x STRAIGHT_JOIN ${p}jobs j ON j.id = x.id
+          ) AS x STRAIGHT_JOIN ${p}jobs j ${BY_KEY} ON j.id = x.id
     `, [...lanes, JSON.stringify(distinct(keys))]);
 
     return new Map(rows.map((row) => {
@@ -1425,6 +1430,22 @@ export async function lookAtLines(executor, p, after, turns) {
  */
 export async function openLines(executor, p, lines) {
     return [...(await roomsOf(executor, p, lines.map(({ key }) => key))).keys()];
+}
+
+/**
+ * The first blocked lane that takes no turns comes right after a lane with turns, or is the first one of all.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly string[]} turnLanes
+ * @returns {Promise<boolean>} A lane without turns has blocked jobs: the sweep has to look at their keys.
+ */
+export async function hasBlockedBeside(executor, p, turnLanes) {
+    const starts = ['', ...turnLanes];
+    const rows = await executor.query(`/* turn:beside */ ${starts.map(() => `(
+        SELECT lane FROM ${p}jobs FORCE INDEX (${p}jobs_status_lane_group)
+         WHERE status = 'blocked' AND lane > ? ORDER BY status, lane LIMIT 1)`).join(' UNION ALL ')}`, starts);
+
+    return rows.some(row => !turnLanes.includes(String(row.lane)));
 }
 
 /**

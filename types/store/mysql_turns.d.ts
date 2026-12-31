@@ -350,6 +350,14 @@ export declare function openLines(executor: Executor, p: string, lines: readonly
     key: string;
 }[]): Promise<string[]>;
 /**
+ * The first blocked lane that takes no turns comes right after a lane with turns, or is the first one of all.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly string[]} turnLanes
+ * @returns {Promise<boolean>} A lane without turns has blocked jobs: the sweep has to look at their keys.
+ */
+export declare function hasBlockedBeside(executor: Executor, p: string, turnLanes: readonly string[]): Promise<boolean>;
+/**
  * The keys that a lane without turns waits for: only these are for the unblocks. A job at its home is `blocked`: an
  * unblock would make it ready, and the next turn would bring it home again.
  * @param {Executor} executor
