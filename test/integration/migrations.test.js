@@ -35,7 +35,10 @@ const JOB_LIST = ['0008_job_list'];
 const LANES = ['0009_lanes'];
 const PAUSE = ['0010_pause'];
 const FAIR_GROUPS = ['0011_fair_groups'];
-const REPLIES = ['0012_replies', '0013_progress', '0014_schedules_as_data'];
+/** Not on MariaDB yet */
+const TURN_TABLES = inject('databaseDialect') === 'mariadb' ? [] : ['limit_turns', 'limit_lanes'];
+const LIMIT_TURNS = inject('databaseDialect') === 'mariadb' ? [] : ['0015_limit_turns'];
+const REPLIES = ['0012_replies', '0013_progress', '0014_schedules_as_data', ...LIMIT_TURNS];
 /** The migrations of 11.0, in the order of their revert */
 const REPLIES_REVERTED = REPLIES.toReversed();
 /** The migrations of 9.0 and later */
@@ -227,7 +230,8 @@ test('applies the migrations once', async () => {
     await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: ALL_MIGRATIONS });
     await expect(listTables(tablePrefix)).resolves.toStrictEqual(
         ['concurrency_slots', 'jobs', 'migrations', 'paused_lanes', 'payloads', 'progress', 'rate_limits', 'replies',
-            'schedule_coverage', 'schedule_job_ends', 'schedule_labels', 'schedule_unfinished_jobs', 'schedules']
+            'schedule_coverage', 'schedule_job_ends', 'schedule_labels', 'schedule_unfinished_jobs', 'schedules',
+            ...TURN_TABLES]
             .map(table => `${tablePrefix}${table}`).toSorted(),
     );
     await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: [] });
@@ -735,8 +739,8 @@ test('a database of 11.0 before 0014: the rows of 10.x convert, keyless rows go,
 
     await migrateAllBut(tablePrefix, 1, TEN_X_SCHEDULES_SQL[database.family](tablePrefix));
     await expect(sqlane.schema.getMigrationStatus())
-        .resolves.toMatchObject({ ok: false, missingRequired: ['0014_schedules_as_data'] });
-    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: ['0014_schedules_as_data'] });
+        .resolves.toMatchObject({ ok: false, missingRequired: ['0014_schedules_as_data', ...LIMIT_TURNS] });
+    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: ['0014_schedules_as_data', ...LIMIT_TURNS] });
 
     await expect(convertedRows(tablePrefix)).resolves.toStrictEqual(CONVERTED);
     await expect(unfinishedRows(tablePrefix)).resolves.toStrictEqual(UNFINISHED_OF_TEN_X);
@@ -790,7 +794,7 @@ test.runIf(isMysqlFamily)('0014 cut after each of its steps (no record): migrate
             ...done.map(stepSql),
         ]);
         // oxlint-disable-next-line no-await-in-loop -- one cut after the other
-        await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: ['0014_schedules_as_data'] });
+        await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: ['0014_schedules_as_data', ...LIMIT_TURNS] });
         // oxlint-disable-next-line no-await-in-loop -- one cut after the other
         await expect(convertedRows(tablePrefix)).resolves.toStrictEqual(CONVERTED);
         // oxlint-disable-next-line no-await-in-loop -- one cut after the other
@@ -1268,7 +1272,8 @@ const TABLES_OF_6 = ['jobs', 'payloads', 'schedules', 'concurrency_slots', 'rate
 /** The tables of a full migrate, in the order that drop() names them: migrations last */
 const ALL_TABLES = [
     'jobs', 'payloads', 'schedules', 'schedule_unfinished_jobs', 'schedule_coverage', 'schedule_labels',
-    'schedule_job_ends', 'concurrency_slots', 'rate_limits', 'paused_lanes', 'replies', 'progress', 'migrations',
+    'schedule_job_ends', 'concurrency_slots', 'rate_limits', 'paused_lanes', 'replies', 'progress', ...TURN_TABLES,
+    'migrations',
 ];
 
 test('drop: every table of the prefix, migrations last; migrate() works again', async () => {
@@ -1526,6 +1531,7 @@ test('an empty prefix: every table missing, every migration missing; no throw', 
             ['schedule_coverage', false], ['schedule_labels', false], ['schedule_job_ends', false],
             ['concurrency_slots', true], ['rate_limits', true],
             ['paused_lanes', false], ['replies', false], ['progress', false],
+            ...TURN_TABLES.map(table => [table, false]),
         ].map(([table, required]) => ({ table: `${tablePrefix}${table}`, issue: 'missing_table', required })),
     });
     await expect(sqlane.schema.getMigrationStatus()).resolves.toStrictEqual({

@@ -260,6 +260,11 @@ const TIME = 'timestamp(3) with time zone';
  * @returns {string} The predicate of a partial index on a status, as `pg_get_expr` writes it.
  */
 const whereStatus = status => ` where ((status)::text = '${status}'::text)`;
+/**
+ * @param {string} status
+ * @returns {string} Of the indexes of the turns (schema/postgres.js).
+ */
+const whereOddStatus = status => ` where (((status)::text || ''::text) = '${status}'::text)`;
 
 /** @type {Record<string, ExpectedTable>} */
 const POSTGRES = {
@@ -303,6 +308,9 @@ const POSTGRES = {
             ['jobs_expires_at', '(expires_at)'],
             ['jobs_blocked', `(blocked_on, run_at, id)${whereStatus('blocked')}`, LIMITS],
             ['jobs_list', '(lane, created_at, id)', LANES],
+            // Without their columns that are expressions
+            ['jobs_places', `(lane, run_at, id)${whereOddStatus('pending')}`, LIMIT_TURNS],
+            ['jobs_lines', `(blocked_on, lane, run_at, id)${whereOddStatus('blocked')}`, LIMIT_TURNS],
         ],
     },
     payloads: {
