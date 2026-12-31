@@ -396,18 +396,19 @@ export function createTurns({ store, tellLanes, reportError, random }) {
             return { found: false, lookMs: lookAt - now };
         }
 
-        lookAt = now + LOOK_LINES_MS;
-
         const { room, last } = await store.lookAtLines(lookAfter, lanes);
         const found = room.filter(key => !agenda.has(key));
+        // From the middle to the end: the keys before it at once
+        const isHalf = last === null && lookAfter !== '';
 
+        lookAt = isHalf ? 0 : now + LOOK_LINES_MS;
         lookAfter = last ?? '';
 
         for (const key of found) {
             put(key);
         }
 
-        return { found: found.length > 0, lookMs: LOOK_LINES_MS };
+        return { found: found.length > 0, lookMs: isHalf ? 0 : LOOK_LINES_MS };
     }
 
     /**

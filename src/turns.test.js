@@ -152,6 +152,23 @@ describe('the agenda', () => {
     });
 });
 
+test('a look that began in the middle goes on with the first keys at once, then not for a while', async () => {
+    /** @type {string[]} */
+    const looks = [];
+    const { take } = setup(() => ({ blocked: true }), {
+        lookAtLines: async (/** @type {string} */ after) => {
+            looks.push(after);
+
+            return { room: [], last: null, any: true };
+        },
+    });
+
+    await expect(take()).resolves.toMatchObject({ delayMs: 0 });
+    await take();
+    await take();
+    expect(looks).toStrictEqual(['!', '']);
+});
+
 describe('the jobs that others hold', () => {
     test('a job that the app holds is passed over, the job after it starts; for a lost slot, no job is', async () => {
         /** @type {(readonly string[])[]} */
