@@ -148,6 +148,27 @@ describe('turns', () => {
         expect(ran).toBe(200);
     }, 20_000);
 
+    test('the app holds the last job of a lane without a shared limit, and rolls back: it starts soon', async () => {
+        /** @type {string[]} */
+        const ran = [];
+        const { runner, add } = process([[laneOf('l', ({ g }) => [defineConcurrencyLimit({ name: 'own', max: 2 }).key(g)]), ({ job }) => {
+            ran.push(job.id);
+        }]]);
+        const [held] = await add(0, [{ g: 'a' }, { g: 'b' }]);
+        const app = await testAdapter.connect();
+
+        await app.begin();
+        await app.execute(`SELECT id FROM ${p}jobs WHERE id = '${held}' FOR UPDATE`);
+        await runner.start();
+        await waitFor(() => ran.length === 1);
+        await sleep(1200);
+        await app.rollback();
+        app.release();
+        // The poll: 5 s
+        await waitFor(() => ran.includes(held), 1500);
+        expect(ran).toHaveLength(2);
+    }, 15_000);
+
     test('a plain lane at its local limit beside an idle lane with turns: no turn after the other', async () => {
         /** @type {import('./helpers/statements.js').Statement[]} */
         const statements = [];

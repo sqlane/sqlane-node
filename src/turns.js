@@ -190,6 +190,8 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         const waits = view.places.some(place => place.exists) || view.fullHomes || view.blocked;
         const delayMs = Math.min(view.nextDelayMs ?? Infinity, waits ? LOOK_AGAIN_MS : Infinity, looked.lookMs,
             chose.keptForMs ?? Infinity, chose.rateWaitMs ?? Infinity, view.waitMs ?? Infinity,
+            // No read shows these jobs meanwhile: they may be the only ones
+            ...[...passed.values()].map(until => Math.max(1, until - now)),
             ...[...agenda.values()].map(({ at }) => Math.max(0, at - now)));
 
         return {

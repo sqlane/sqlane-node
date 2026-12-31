@@ -16,9 +16,10 @@ const job = (/** @type {string} */ id, /** @type {any[]} */ limits, more = {}) =
  * Turns over a fake store. `read` gives the view of a turn, by its request.
  * @param {(params: import('./store/store.js').TakeTurnParams) => Partial<TurnView>} read
  * @param {object} [store] More of the store.
+ * @param {(chosen: any[]) => any[]} [startOf] Of the chosen jobs, those that nobody holds. Default: all.
  * @returns {any}
  */
-function setup(read, store = {}) {
+function setup(read, store = {}, startOf = chosen => chosen) {
     /** @type {string[][]} */
     const keysOfTurns = [];
     /** @type {string[]} */
@@ -36,7 +37,7 @@ function setup(read, store = {}) {
                 const view = { ...NOTHING, ...read(params) };
                 const { choice } = params.choose(view);
 
-                return { view, jobs: choice.chosen, lost: [] };
+                return { view, jobs: startOf(choice.chosen), lost: [] };
             },
             moveJobs: async () => ({ moved: 0, open: [] }),
             lookAtLines: async () => ({ room: [], last: null, any: false }),
@@ -161,6 +162,18 @@ describe('the agenda', () => {
         await expect(take({ want: 1 })).resolves.toMatchObject({ again: false, jobs: [{ id: 'a:1' }] });
         await take({ want: 1 });
         expect(keysOfTurns[1]).toContain('a:2');
+    });
+
+    test('the app holds the last job of all: a turn looks again soon, though it reads no job meanwhile', async () => {
+        // The database leaves out the jobs that are passed over
+        const { take } = setup(({ passed }) => ({ places: [place('', [job('a1', [])])].slice(passed.length) }), {}, () => []);
+
+        await expect(take()).resolves.toMatchObject({ jobs: [], again: true });
+
+        const { delayMs } = await take();
+
+        expect(delayMs).toBeGreaterThan(0);
+        expect(delayMs).toBeLessThanOrEqual(500);
     });
 
     test('a turn that fails gives its keys back', async () => {
