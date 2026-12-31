@@ -56,6 +56,7 @@ const place = (/** @type {string} */ key, /** @type {any[]} */ jobs, more = {}) 
     status: /** @type {'pending' | 'blocked'} */ (key.includes(':') ? 'blocked' : 'pending'),
     lane: 'l', key, after: null, exists: true, room: 5, cut: false, depth: 9, jobs, ...more,
 });
+const twoJobs = (/** @type {string} */ key) => place(key, ['a', 'b'].map(name => job(`${name}${key}`, [{ key, max: 5 }])));
 
 describe('what comes after the commit of a turn', () => {
     test.each(['moveJobs', 'lookAtLines'])('%s fails: the started jobs run, the error is told, the turns go on', async (
@@ -95,6 +96,29 @@ describe('the agenda', () => {
 
         expect(keysOfTurns[0]).toContain('b:1');
         expect(keysOfTurns[0].length).toBeLessThanOrEqual(32);
+    });
+
+    test('many keys get room at once: each has a turn before one has its second', async () => {
+        vi.useFakeTimers();
+
+        try {
+            const lines = Array.from({ length: 100 }, (_, i) => `a:${String(i).padStart(3, '0')}`);
+            const { turns, take, started } = setup(({ keys }) => ({ places: keys.map(twoJobs) }));
+
+            turns.ended(lines, 'a');
+            await vi.advanceTimersByTimeAsync(1);
+
+            for (let i = 0; i < 10; i++) {
+                // oxlint-disable-next-line no-await-in-loop -- one turn after the other
+                await take();
+                // oxlint-disable-next-line no-await-in-loop -- the same
+                await vi.advanceTimersByTimeAsync(1);
+            }
+
+            expect(new Set(started.map((/** @type {string} */ id) => id.slice(1))).size).toBe(100);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     test('a home that gave nothing is read again after a while, also when the loop never pauses', async () => {

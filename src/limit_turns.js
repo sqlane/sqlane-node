@@ -61,6 +61,7 @@ import { isRateKey } from './rate_keys.js';
  * @property {Set<string>} left The keys whose places have room and jobs still, for want of a slot or of a read: the
  *     next turn reads them again.
  * @property {Set<string>} usedKeeps The keys whose kept slot a job with two homes took.
+ * @property {Set<string>} served The keys of the places that started a job; '' for the ready jobs.
  * @property {boolean} more A place with room has jobs that were not read.
  */
 
@@ -204,10 +205,11 @@ const isPending = ({ status, key }) => status === 'pending' || isHome(key);
  * @param {ReadonlySet<string>} params.rows The keys whose rows are held.
  * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
  * @param {ReadonlyMap<string, number | null>} [params.keptMs] Of the held keys (`KeyRow`).
- * @param {number} [params.first] The place where the round starts.
+ * @param {(key: string) => number} [params.since] Since when the place of a key waits for its turn ('': the ready
+ *     jobs). The round starts with the longest.
  * @returns {TurnChoice}
  */
-export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new Map(), first = 0 }) {
+export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new Map(), since = () => 0 }) {
     const { held, debts, lines } = view;
     const taken = new Map([...held].map(([key, slots]) => [key, new Set(slots)]));
     const used = new Map(debts);
@@ -221,6 +223,7 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
         moves: [], rows: new Set(), reads: new Set(), idle: new Set(),
         waiting: new Map(), rateWaitMs: null, more: false,
         keeps: new Set(), keptForMs: null, left: new Set(), usedKeeps: new Set(),
+        served: new Set(),
     };
     /** @type {Set<string>} */
     const startedIds = new Set();
@@ -230,8 +233,7 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
     const reservedSlots = new Map();
     const placeOf = new Map(view.places.flatMap(place => place.jobs.map(job => [job.id, place])));
     const queues = queuesOf(view.places);
-    const start = first % Math.max(1, queues.length);
-    const active = [...queues.slice(start), ...queues.slice(0, start)];
+    const active = queues.toSorted((a, b) => since(a.key) - since(b.key));
 
     const isDone = () => choice.chosen.length + reserved.size >= want;
 
@@ -535,6 +537,7 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
 
         startedOf.set(job.lane, (startedOf.get(job.lane) ?? 0) + 1);
         queue.started++;
+        choice.served.add(queue.key);
         choice.chosen.push(job);
     }
 

@@ -66,7 +66,8 @@ export function createTurns({ store, tellLanes, reportError, random }) {
     const passed = new Map();
     let lastReady = String.fromCodePoint(33 + Math.floor(random() * 90));
     let homesAfter = '';
-    let turnNumber = 0;
+    /** The last turn that started a ready job: since then the others wait for theirs */
+    let readySince = 0;
     /** The turns in a row that only moved jobs */
     let moveTurns = 0;
     let lookAt = 0;
@@ -94,7 +95,6 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         let before = [];
         /** @type {ReturnType<typeof chooseTurn> | undefined} */
         let choice;
-        const first = turnNumber++;
         /** @type {Awaited<ReturnType<import('./store/store.js').Store['takeTurn']>>} */
         let result;
 
@@ -129,7 +129,10 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                     }
 
                     before = lanesBefore(view.lanes, lanes);
-                    choice = chooseTurn(view, { want, freeOf, rows, kept: before, keptMs, first });
+                    choice = chooseTurn(view, {
+                        want, freeOf, rows, kept: before, keptMs,
+                        since: key => (key === '' ? readySince : asked.get(key)?.at ?? Number.MAX_SAFE_INTEGER),
+                    });
                     needRows(view, choice);
 
                     return { choice, waits: waitsOf(view.lanes, lanes, choice) };
@@ -149,6 +152,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
 
         start(jobs);
         lastReady = chose.lastReady ?? lastReady;
+        readySince = chose.served.has('') ? Date.now() : readySince;
         homesAfter = view.lastHome ?? '';
         noteTogether(view);
         tell(view, before);
@@ -257,7 +261,8 @@ export function createTurns({ store, tellLanes, reportError, random }) {
 
         for (const key of keys) {
             const entry = asked.get(key);
-            const again = { after: entry?.after ?? null };
+            // Without a start it keeps its time: else a key that is read with many others has its turn by luck
+            const again = { after: entry?.after ?? null, at: chose.served.has(key) ? now : entry?.at ?? now };
             const isBeside = Boolean(chose.waiting.get(key)?.size) && view.lanes.some(
                 row => row.key === key && !lanes.includes(row.lane) && row.seenMs < LANE_USED_MS);
 

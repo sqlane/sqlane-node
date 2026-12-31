@@ -158,6 +158,10 @@ export type TurnChoice = {
      */
     usedKeeps: Set<string>;
     /**
+     * The keys of the places that started a job; '' for the ready jobs.
+     */
+    served: Set<string>;
+    /**
      * A place with room has jobs that were not read.
      */
     more: boolean;
@@ -237,10 +241,11 @@ export type Queue = {
  * @param {ReadonlySet<string>} params.rows The keys whose rows are held.
  * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
  * @param {ReadonlyMap<string, number | null>} [params.keptMs] Of the held keys (`KeyRow`).
- * @param {number} [params.first] The place where the round starts.
+ * @param {(key: string) => number} [params.since] Since when the place of a key waits for its turn ('': the ready
+ *     jobs). The round starts with the longest.
  * @returns {TurnChoice}
  */
-export declare function chooseTurn(view: TurnView, { want, freeOf, rows, kept, keptMs, first }: {
+export declare function chooseTurn(view: TurnView, { want, freeOf, rows, kept, keptMs, since }: {
     want: number;
     freeOf: (lane: string) => number;
     rows: ReadonlySet<string>;
@@ -248,5 +253,5 @@ export declare function chooseTurn(view: TurnView, { want, freeOf, rows, kept, k
         key: string;
     }[];
     keptMs?: ReadonlyMap<string, number | null>;
-    first?: number;
+    since?: (key: string) => number;
 }): TurnChoice;
