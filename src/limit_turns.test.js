@@ -16,6 +16,7 @@ const view = (/** @type {any[]} */ places, held = {}, more = {}) => ({
     nextDelayMs: null, ...more,
 });
 const params = { want: 10, freeOf: () => 10, rows: new Set(['shared']) };
+const rate = (/** @type {string} */ key) => ({ key, max: 10, per_us: 1_000_000, burst: 1, cost: 1 });
 const ids = (/** @type {{ chosen: { id: string }[] }} */ choice) => choice.chosen.map(({ id }) => id);
 const row = (/** @type {string} */ lane, /** @type {number | null} */ since, seenMs = 0) => (
     { key: 'shared', lane, since, seenMs });
@@ -71,8 +72,7 @@ describe('the choice of a turn', () => {
     });
 
     test('without the row of a home or of a rate key, nothing starts: all its rows are asked for', () => {
-        const rate = { key: '@api:a', max: 10, per_us: 1_000_000, burst: 1, cost: 1 };
-        const jobs = [job('a1', 'a', [SHARED], { rateLimits: [rate] })];
+        const jobs = [job('a1', 'a', [SHARED], { rateLimits: [rate('@api:a')] })];
         const choice = chooseTurn(view([place('shared', jobs)]), params);
 
         expect(ids(choice)).toStrictEqual([]);
@@ -87,6 +87,18 @@ describe('the choice of a turn', () => {
         expect(ids(chooseTurn(view([place('shared', jobs)]), params))).toStrictEqual([]);
         expect(ids(chooseTurn(view([place('shared', jobs)]), { ...params, rows: new Set(['shared', 'other']) })))
             .toStrictEqual(['a1', 'b1']);
+    });
+
+    test('each group has a rate key of its own: the turn asks for the rows of all the groups that it could start', () => {
+        const jobs = [...'abcd'].map(group => job(`${group}1`, group, [], { rateLimits: [rate(`@customer:${group}`), rate('@api')] }));
+        const read = () => view([place('@api', jobs)]);
+        const choice = chooseTurn(read(), { ...params, want: 3, rows: new Set(['@api']) });
+
+        // One group for each turn: a small customer waited for hundreds of jobs of a big one
+        expect(ids(choice)).toStrictEqual([]);
+        expect([...choice.rows].toSorted()).toStrictEqual(['@api', '@customer:a', '@customer:b', '@customer:c']);
+        // The rate of the shared key lets one start; what the next turn needs is asked for again
+        expect(ids(chooseTurn(read(), { ...params, want: 3, rows: choice.rows }))).toStrictEqual(['a1']);
     });
 
     test('a job with two homes: one keeps a slot for it while the other is full, for a moment, and not again soon', () => {

@@ -250,6 +250,9 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         const now = Date.now();
         const waitMs = Math.min(chose.rateWaitMs ?? Infinity, view.waitMs ?? Infinity);
         const movedFrom = new Set(chose.moves.map(({ place }) => place));
+        // The row of a rate key with a value holds its quota. The other row has the turns of its line, if it has one
+        const isCreated = (/** @type {string} */ key) => chose.rows.has(key) && (!isRateKey(key) || isHome(key)
+            || view.places.some(place => place.key === key && place.exists));
         let beside = false;
 
         for (const key of keys) {
@@ -262,7 +265,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
 
             if (chose.rows.has(key) || chose.reads.has(key)) {
                 // The next turn holds what its job needs
-                put(key, { ...again, create: chose.rows.has(key) });
+                put(key, { ...again, create: isCreated(key) });
             } else if (movedFrom.has(key) && moved > 0) {
                 // Its next groups. Of a line only if there are more: its room is given to the jobs that left it
                 if (isHome(key)) {
@@ -300,7 +303,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         }
 
         for (const key of [...chose.rows, ...chose.reads]) {
-            put(key, { create: chose.rows.has(key) });
+            put(key, { create: isCreated(key) });
         }
 
         for (const key of view.openHomes) {

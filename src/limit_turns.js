@@ -94,6 +94,13 @@ export const homeOf = ({ limits, rateLimits }) => (
     [...limits, ...rateLimits].find(({ key }) => isHome(key))?.key ?? null);
 
 /**
+ * @param {{ limits: readonly { key: string }[], rateLimits: readonly { key: string }[] }} job
+ * @returns {string[]} The keys whose rows a turn holds while it starts the job.
+ */
+const rowsOf = ({ limits, rateLimits }) => (
+    [...limits, ...rateLimits].map(({ key }) => key).filter(key => isHome(key) || isRateKey(key)));
+
+/**
  * @param {readonly string[]} groups Distinct.
  * @param {string | null} after
  * @returns {string[]} In turn, from the first group after `after`.
@@ -269,6 +276,7 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
 
             if (queue.pending) {
                 // Its turn waits for a row that the next turn holds: the groups after it do not take its slot
+                needRowsAfter(queue);
                 queue.groups = [];
 
                 return false;
@@ -278,6 +286,23 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
         }
 
         return false;
+    }
+
+    /**
+     * The next turn holds the rows of the groups after this one too. Else a turn starts one job, if each group has a
+     * rate key of its own.
+     * @param {Queue} queue
+     */
+    function needRowsAfter({ groups, at, jobsOf }) {
+        const others = [...groups.slice(at + 1), ...groups.slice(0, at)];
+
+        for (const group of others.slice(0, want - choice.chosen.length - 1)) {
+            const job = jobsOf.get(group)?.find(({ id }) => !startedIds.has(id));
+
+            for (const key of job ? rowsOf(job) : []) {
+                choice.rows.add(key);
+            }
+        }
     }
 
     /**
@@ -347,7 +372,7 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
             return full?.key ?? behind ?? '';
         }
 
-        const needed = keys.filter(key => isHome(key) || isRateKey(key));
+        const needed = rowsOf(job);
 
         if (needed.some(key => !rows.has(key))) {
             // All of them, and its place: the next turn holds and reads only what it is told
