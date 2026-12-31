@@ -150,8 +150,7 @@ test('schema.migrate() through Prisma: the tables, once', async () => {
  * kept.
  */
 const REVERTED_AFTER_TIMEOUT = [
-    ...(dialect === 'postgres' ? ['0014_schedules_as_data', '0013_progress'] : []),
-    '0012_replies', '0011_fair_groups', '0010_pause', '0009_lanes', '0008_job_list',
+    '0015_limit_turns', '0014_schedules_as_data', '0013_progress', '0012_replies', '0011_fair_groups', '0010_pause', '0009_lanes', '0008_job_list',
 ];
 
 test('schema.rollback() through Prisma: a table lock held longer than lockTimeout, a MigrationLockTimeoutError', async () => {

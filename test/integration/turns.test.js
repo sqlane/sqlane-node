@@ -72,21 +72,30 @@ const laneOf = (/** @type {string} */ name, /** @type {(payload: any) => any[]} 
 /** SQL: the first key of a job */
 const FIRST_KEY = isPostgres ? 'limit_keys[1]' : 'JSON_UNQUOTE(JSON_EXTRACT(limit_keys, \'$[0]\'))';
 
-/** Writes each move of a waiting job to `<p>moves`. */
-async function traceMoves() {
-    if (!isPostgres) {
-        await database.query(`CREATE TRIGGER ${p}moved AFTER UPDATE ON ${p}jobs FOR EACH ROW
-            INSERT INTO ${p}moves SELECT NEW.id FROM DUAL
-             WHERE NEW.status IN ('pending', 'blocked') AND NOT NEW.blocked_on <=> OLD.blocked_on`);
+/**
+ * @param {any} base The adapter.
+ * @param {(jobs: number) => void} onMove Gets the number of the jobs that a statement moves to another key.
+ * @returns {any}
+ */
+function movesAdapter(base, onMove) {
+    const counting = (/** @type {any} */ executor) => Object.assign(Object.create(executor), {
+        run: async (/** @type {string} */ sql, /** @type {unknown[]} */ params) => {
+            const changed = await executor.run(sql, params);
 
-        return;
-    }
+            if (/WITH m AS MATERIALIZED|turn:move/u.test(sql)) {
+                onMove(changed);
+            }
 
-    await database.query(`CREATE FUNCTION ${p}moved() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-        INSERT INTO ${p}moves VALUES (NEW.id); RETURN NEW; END $$`);
-    await database.query(`CREATE TRIGGER moved AFTER UPDATE ON ${p}jobs FOR EACH ROW
-        WHEN (NEW.status IN ('pending', 'blocked') AND NEW.blocked_on IS DISTINCT FROM OLD.blocked_on)
-        EXECUTE FUNCTION ${p}moved()`);
+            return changed;
+        },
+    });
+
+    return {
+        ...base,
+        queue: counting(base.queue),
+        queueTransaction: (/** @type {any} */ func) => base.queueTransaction(
+            (/** @type {any} */ executor) => func(counting(executor))),
+    };
 }
 
 describe('turns', () => {
@@ -338,11 +347,13 @@ describe('turns', () => {
             ran++;
             await sleep(2 + (Math.random() * 15));
         }]];
-        const processes = [process(handlers), process(handlers), process(handlers)];
+        let moves = 0;
+        const adapter = movesAdapter(testAdapter.adapter, (jobs) => {
+            moves += jobs;
+        });
+        const processes = [1, 2, 3].map(() => process(handlers, { adapter }));
         const [{ add }] = processes;
 
-        await database.query(`CREATE TABLE ${p}moves (id VARCHAR(255))`);
-        await traceMoves();
         await add(0, Array.from({ length: 1800 }, (_, n) => {
             const i = Math.floor(n / 6);
 
@@ -351,9 +362,7 @@ describe('turns', () => {
         await Promise.all(processes.map(({ runner }) => runner.start()));
         await waitFor(() => ran === 1800, 40_000);
 
-        const [{ n }] = await database.query(`SELECT count(*) AS n FROM ${p}moves`);
-
-        await database.query(`DROP TABLE ${p}moves`);
-        expect(Number(n) / 1800).toBeLessThan(15);
+        expect(moves).toBeGreaterThan(0);
+        expect(moves / 1800).toBeLessThan(15);
     }, 60_000);
 });

@@ -905,7 +905,7 @@ test.runIf(isMysqlFamily)('a rollback of 0012 cut after the DROP TABLE (column a
     const tablePrefix = nextPrefix();
     const sqlane = sqlaneOf(tablePrefix, '11.0.0');
 
-    await sqlane.schema.migrate();
+    await sqlane.schema.migrate({ targetVersion: '11.0.0' });
     // 0014 and 0013 reverted, then 0012 cut after its first step
     await database.query(`DROP TABLE ${tablePrefix}schedule_coverage`);
     await database.query(`DROP TABLE ${tablePrefix}schedule_unfinished_jobs`);
@@ -1196,7 +1196,7 @@ test('rollback: nothing above targetVersion, or no table: nothing reverted', asy
     await sqlane.schema.migrate({ targetVersion: '6.0.0' });
     await expect(sqlane.schema.rollback({ targetVersion: '6.0.0' })).resolves.toStrictEqual({ reverted: [] });
     await sqlane.schema.migrate();
-    await expect(sqlane.schema.rollback({ targetVersion: '11.0.0' })).resolves.toStrictEqual({ reverted: [] });
+    await expect(sqlane.schema.rollback({ targetVersion: '12.5.0' })).resolves.toStrictEqual({ reverted: [] });
     await expect(recordedIds(tablePrefix)).resolves.toStrictEqual(ALL_MIGRATIONS.toSorted());
 });
 
