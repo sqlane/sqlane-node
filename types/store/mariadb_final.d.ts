@@ -178,11 +178,15 @@ export declare function unblockRates(executor: Executor, p: string, keys: string
  * @param {Executor} executor
  * @param {string} p
  * @param {number} limit
- * @param {import('./store.js').SweepParts & LockOptions} parts The parts to run: those that the read of the recovery
- *     found work for (readRecoveryWork). A part left out counts 0. `snapshotIsolationOff`: for its unblocks.
+ * @param {import('./store.js').SweepParts & LockOptions & { keysBeside?: (keys: string[]) => Promise<string[]> }} parts
+ *     The parts to run: those that the read of the recovery found work for (readRecoveryWork). A part left out counts
+ *     0. `snapshotIsolationOff`: for its unblocks. `keysBeside`: the keys that are for an unblock, not only for the
+ *     turns of this process (mysql_turns.js).
  * @returns {Promise<import('./store.js').SweepResult>}
  */
-export declare function sweepSlots(executor: Executor, p: string, limit: number, parts: import('./store.js').SweepParts & LockOptions): Promise<import('./store.js').SweepResult>;
+export declare function sweepSlots(executor: Executor, p: string, limit: number, parts: import('./store.js').SweepParts & LockOptions & {
+    keysBeside?: (keys: string[]) => Promise<string[]>;
+}): Promise<import('./store.js').SweepResult>;
 /**
  * Deletes a batch of rows of rate keys whose tat passed: such a key has its full quota, as without a row. SKIP LOCKED:
  * a claim holds the rows of its keys.

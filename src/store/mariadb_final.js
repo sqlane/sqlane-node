@@ -13,6 +13,7 @@ import { createMonotonicUlid } from '../ulid.js';
 import { insertJobsMariadb } from './mariadb_enqueue.js';
 import { insertReplyJobs, lockAddresses, moveAddress } from './mariadb_replies.js';
 import { addReplies, completeWithReplies, forwardWithAddress, jobEndsOf } from '../reply_payload.js';
+import { deleteSlots } from './mysql_final.js';
 import { rateLimitsTable, SNAPSHOT_ISOLATION_OFF } from './mariadb_worker.js';
 import { deleteEndedUnfinished } from './schedule_unfinished.js';
 import { endFailed, scheduledJobsOf, writeEnds } from './schedule_ends.js';
@@ -178,15 +179,7 @@ async function completeOwned(executor, p, jobs, ends) {
     // A job of a scheduled time: its end, to its schedule's row unless another transaction holds it
     ends.deferred += await endCompleted(executor, p, ids, changed);
 
-    const withKeys = jobs.filter(job => job.limits?.length);
-
-    if (withKeys.length) {
-        await executor.run(`
-            DELETE s FROM ${p}concurrency_slots s FORCE INDEX (${p}concurrency_slots_job_id)
-             WHERE s.job_id IN (${placeholders(withKeys.length)})
-               AND (s.job_id, s.lock_token) IN (${withKeys.map(() => '(?, ?)').join(', ')})
-        `, [...withKeys.map(job => job.id), ...withKeys.flatMap(job => [job.id, job.lockToken])]);
-    }
+    await deleteSlots(executor, p, jobs);
 
     return changed;
 }
@@ -769,8 +762,10 @@ async function admitLocked(executor, p, { keys, filter }, { snapshotIsolationOff
  * @param {Executor} executor
  * @param {string} p
  * @param {number} limit
- * @param {import('./store.js').SweepParts & LockOptions} parts The parts to run: those that the read of the recovery
- *     found work for (readRecoveryWork). A part left out counts 0. `snapshotIsolationOff`: for its unblocks.
+ * @param {import('./store.js').SweepParts & LockOptions & { keysBeside?: (keys: string[]) => Promise<string[]> }} parts
+ *     The parts to run: those that the read of the recovery found work for (readRecoveryWork). A part left out counts
+ *     0. `snapshotIsolationOff`: for its unblocks. `keysBeside`: the keys that are for an unblock, not only for the
+ *     turns of this process (mysql_turns.js).
  * @returns {Promise<import('./store.js').SweepResult>}
  */
 export async function sweepSlots(executor, p, limit, parts) {
@@ -821,8 +816,10 @@ export async function sweepSlots(executor, p, limit, parts) {
             break;
         }
 
-        const rateKeys = keys.filter(isRateKey);
-        const slotKeys = keys.filter(key => !isRateKey(key));
+        // oxlint-disable-next-line no-await-in-loop -- batches one after the other
+        const beside = parts.keysBeside ? await parts.keysBeside(keys) : keys;
+        const rateKeys = beside.filter(isRateKey);
+        const slotKeys = beside.filter(key => !isRateKey(key));
 
         // oxlint-disable-next-line no-await-in-loop -- batches one after the other
         unblocked += slotKeys.length ? (await unblock(executor, p, slotKeys, { inTransaction })).length : 0;

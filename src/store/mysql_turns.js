@@ -1,4 +1,5 @@
-// The statements of a turn on MySQL (turns.js, limit_turns.js; PostgreSQL: postgres_turns.js). A waiting job is in one
+// The statements of a turn on MySQL and MariaDB (turns.js, limit_turns.js; PostgreSQL: postgres_turns.js; what MariaDB
+// writes differently: mariadb_turns.js). A waiting job is in one
 // place: `ready` (pending), or the place of the key that it waits for (`blocked`, `blocked_on` = the key). The home of
 // a key and its line are one place here: a job with a home is `blocked` from its enqueue. So `ready` is exactly the
 // pending jobs of the lane, on the index of the fair groups, and one new index serves all the keys:
@@ -40,6 +41,12 @@ const ROW_WAIT_S = 1;
 const ROW_HOLD_S = 2;
 /** What a process remembers of the keys, at most: it only saves reads */
 const MAX_REMEMBERED = 10_000;
+/** The groups of a place that a process knows by name: the reads go from one to the next */
+const MAX_KNOWN_GROUPS = 1000;
+/** Above it, a read of so many groups is one walk over the index */
+const MAX_STEPS = 64;
+/** A place with more groups than it knows is asked again after this */
+const LEARN_AGAIN_MS = 30_000;
 /** The group of the jobs without one: after the others (printable ASCII) */
 const NO_GROUP = '\u007F';
 
@@ -56,7 +63,7 @@ const epochUs = column => `TIMESTAMPDIFF(MICROSECOND, '1970-01-01', ${column})`;
  * @returns {string} A limits column of a job as text, null past its maxStalls: its start fails it, without its limits.
  */
 const limitsText = column => `CAST(IF(j.stalls > j.max_stalls, NULL, j.${column}) AS CHAR)`;
-const JOB_COLUMNS = `j.id, ${epochUs('j.run_at')} DIV 1000 AS at, ${limitsText('limit_keys')} AS limit_keys,
+export const JOB_COLUMNS = `j.id, ${epochUs('j.run_at')} DIV 1000 AS at, ${limitsText('limit_keys')} AS limit_keys,
     ${limitsText('limit_maxes')} AS limit_maxes, ${limitsText('rate_limits')} AS rates`;
 const ASCII_TEXT = 'VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin';
 
@@ -92,12 +99,20 @@ const distinct = values => [...new Set(values)];
  * @property {Set<string>} steps Where the walk over the keys goes on: after each home, and after all `name:value`.
  * @property {Map<string, import('../concurrency_keys.js').GlobalLimit | import('../rate_keys.js').GlobalRateLimit>}
  *     limits The limit of a key, by its last job.
- * @property {Map<string, number>} groups The groups of a place, at its last read that saw them all.
+ * @property {Map<string, KnownGroups>} groups Of a place (`placeName`).
+ * @property {Set<string>} toLearn The places of keys with more groups than a turn reads: the next scout learns them.
+ * @property {Map<string, Set<string>>} lanes Of the keys with several lanes: them.
+ */
+
+/**
+ * @typedef {{ names: string[] | null, at: number }} KnownGroups `names`: all groups of the place, sorted; the reads
+ *     keep them right. Null: more than MAX_KNOWN_GROUPS. `at`: when that was seen.
  */
 
 /** @returns {TurnMemory} */
 export const createTurnMemory = () => ({
     homes: new Set(), steps: new Set(['']), limits: new Map(), groups: new Map(),
+    toLearn: new Set(), lanes: new Map(),
 });
 
 /**
@@ -114,13 +129,59 @@ function remember(map, key, value) {
     map.set(key, value);
 }
 
+/** @typedef {{ memory: TurnMemory, sql: TurnSql }} TurnContext */
+
 // ---- The transaction ----
 
-const LIMITS_ON = `/* turn:limits */ SET @sqlane_idle = @@SESSION.wait_timeout, @sqlane_wait = @@SESSION.innodb_lock_wait_timeout,
-    SESSION wait_timeout = ${ROW_HOLD_S}, SESSION innodb_lock_wait_timeout = ${ROW_WAIT_S},
-    @@transaction_isolation = 'READ-COMMITTED'`;
-const LIMITS_OFF = `/* turn:limits_off */ SET SESSION wait_timeout = @sqlane_idle,
-    SESSION innodb_lock_wait_timeout = @sqlane_wait`;
+/**
+ * @param {string} idle The variable that ends a silent session.
+ * @param {string} isolation The variable of the isolation level.
+ * @returns {{ on: string, off: string, isolation: string }} `on`: bounds the waits of the session, and remembers them.
+ *     `isolation`: for `on`, READ COMMITTED for the next transaction only. `off`: gives the values back.
+ */
+export const limitsOfTime = (idle, isolation) => ({
+    on: `/* turn:limits */ SET @sqlane_idle = @@SESSION.${idle}, @sqlane_wait = @@SESSION.innodb_lock_wait_timeout,
+    SESSION ${idle} = ${ROW_HOLD_S}, SESSION innodb_lock_wait_timeout = ${ROW_WAIT_S}`,
+    isolation: `, @@${isolation} = 'READ-COMMITTED'`,
+    off: `/* turn:limits_off */ SET SESSION ${idle} = @sqlane_idle, SESSION innodb_lock_wait_timeout = @sqlane_wait`,
+});
+
+/**
+ * What a place asks of its groups. The conditions name no table; `alias` puts one before each column.
+ * @typedef {object} GroupJobs
+ * @property {number} n
+ * @property {string} groups A SELECT of the groups as `grp`.
+ * @property {readonly unknown[]} groupsParams
+ * @property {string} table `<p>jobs`
+ * @property {string} index
+ * @property {(alias: string) => string} place The condition of the place and of its due jobs.
+ * @property {readonly unknown[]} placeParams
+ * @property {number} depth The most jobs of a group.
+ */
+
+/**
+ * The statements that MySQL and MariaDB write differently (mariadb_turns.js).
+ * @typedef {object} TurnSql
+ * @property {{ on: string, off: string, isolation: string }} limits
+ * @property {(place: GroupJobs) => { sql: string, params: unknown[] }} jobsOfGroups The oldest jobs of each group: `n`,
+ *     `grp`, and JOB_COLUMNS.
+ * @property {string} newRow After the VALUES of an upsert.
+ * @property {(column: string) => string} newValue In its ON DUPLICATE KEY UPDATE.
+ */
+
+/** @type {TurnSql} */
+export const MYSQL = {
+    limits: limitsOfTime('wait_timeout', 'transaction_isolation'),
+    jobsOfGroups: ({ n, groups, groupsParams, table, index, place, placeParams, depth }) => ({
+        sql: `SELECT ${n} AS n, g.grp, d.*, NULL AS s FROM (${groups}) AS g JOIN LATERAL (
+                 SELECT ${JOB_COLUMNS} FROM ${table} j FORCE INDEX (${index})
+                  WHERE ${place('j.')} AND j.fair_group = g.grp ORDER BY j.fair_group, j.run_at, j.id LIMIT ${depth}
+             ) AS d ON TRUE`,
+        params: [...groupsParams, ...placeParams],
+    }),
+    newRow: ' AS new',
+    newValue: column => `new.${column}`,
+};
 
 /**
  * A transaction that holds the rows of keys: a process that stops in it loses them after `ROW_HOLD_S`. The limits are
@@ -131,18 +192,19 @@ const LIMITS_OFF = `/* turn:limits_off */ SET SESSION wait_timeout = @sqlane_idl
  * @param {(executor: Executor) => Promise<T>} func
  * @param {(result: T) => Promise<R>} then At once after the commit, beside the end of the limits: on another
  *     connection, or on this one once it is free.
+ * @param {TurnSql} [sql]
  * @returns {Promise<R>}
  */
-export async function holdingRows(adapter, func, then) {
+export async function holdingRows(adapter, func, then, { limits } = MYSQL) {
     if (adapter.transactionalConnection) {
         // No connection outside a transaction (Prisma): the limits end before its commit
         return then(await adapter.queueTransaction(async (executor) => {
-            await executor.run(LIMITS_ON.replace(/,\s*@@transaction_isolation.*$/s, ''), []);
+            await executor.run(limits.on, []);
 
             try {
                 return await func(executor);
             } finally {
-                await executor.run(LIMITS_OFF, []);
+                await executor.run(limits.off, []);
             }
         }));
     }
@@ -151,7 +213,7 @@ export async function holdingRows(adapter, func, then) {
     let after;
 
     await adapter.withConnection(async (executor) => {
-        await executor.run(LIMITS_ON, []);
+        await executor.run(`${limits.on}${limits.isolation}`, []);
 
         try {
             await executor.run('BEGIN', []);
@@ -169,7 +231,7 @@ export async function holdingRows(adapter, func, then) {
                 throw error;
             }
         } finally {
-            await executor.run(LIMITS_OFF, []).catch(() => {});
+            await executor.run(limits.off, []).catch(() => {});
         }
     });
 
@@ -220,15 +282,9 @@ export async function scoutTurn(executor, p, { lanes, keys, memory }) {
         ...[...memory.steps].map(nextKey),
     ];
     const seen = [...keys, ...homes];
+    const lanesRead = lanesOfKeys(p, seen, memory);
 
-    if (seen.length) {
-        reads.push({
-            // Not DISTINCT with a constant: MySQL then reads the whole range of the key
-            sql: `SELECT 'line', blocked_on, lane FROM ${places} WHERE blocked_on IN (${placeholders(seen.length)})
-                   GROUP BY blocked_on, lane`,
-            params: seen,
-        });
-    }
+    reads.push(...lanesRead.parts);
 
     if (keys.length) {
         reads.push({
@@ -264,7 +320,9 @@ export async function scoutTurn(executor, p, { lanes, keys, memory }) {
     /** @type {string[]} */
     let nextKeys = [];
 
-    for (const row of await run(reads)) {
+    const rows = await run(reads);
+
+    for (const row of rows) {
         const a = String(row.a);
 
         if (row.kind === 'now') {
@@ -279,16 +337,15 @@ export async function scoutTurn(executor, p, { lanes, keys, memory }) {
             }
         } else if (row.kind === 'key') {
             nextKeys.push(a);
-        } else if (row.kind === 'line') {
-            scout.lanesOf.set(a, (scout.lanesOf.get(a) ?? new Set()).add(String(row.b)));
         } else if (row.kind === 'row') {
             scout.rows.add(a);
-        } else {
+        } else if (row.kind === 'held' || row.kind === 'debt') {
             (row.kind === 'held' ? scout.held : scout.debts).set(a, Number(row.b));
         }
     }
 
     scout.blocked = nextKeys.length > 0;
+    scout.lanesOf = await lanesRead.finish(rows, run);
 
     // Each new key shows the next one: to the last home at the first turn, no statement later
     for (let news = noteKeys(memory, nextKeys); news.steps.length; news = noteKeys(memory, nextKeys)) {
@@ -298,6 +355,110 @@ export async function scoutTurn(executor, p, { lanes, keys, memory }) {
     }
 
     return scout;
+}
+
+/** @typedef {{ sql: string, params: unknown[] }} Part A SELECT of `kind`, `a`, `b`, for a UNION ALL. */
+
+/**
+ * The lanes with jobs in the places of keys. Not a GROUP BY: with bad statistics, such as many keys with one job each,
+ * MySQL and MariaDB read every entry of the key for it. The first and the last entry of a key are enough if they are of
+ * one lane. Else a step from lane to lane, from those known.
+ * @param {string} p
+ * @param {readonly string[]} keys
+ * @param {TurnMemory} memory
+ * @returns {{ parts: Part[], finish: (rows: readonly Record<string, unknown>[],
+ *     run: (parts: Part[]) => Promise<readonly Record<string, unknown>[]>) => Promise<Map<string, Set<string>>> }}
+ *     `finish` takes the rows of the parts, and reads what is missing.
+ */
+function lanesOfKeys(p, keys, memory) {
+    const places = `${p}jobs o FORCE INDEX (${p}jobs_places)`;
+    const several = keys.filter(key => memory.lanes.has(key));
+    const others = keys.filter(key => !memory.lanes.has(key));
+    const end = (/** @type {string} */ order) => `(SELECT o.lane FROM ${places} WHERE o.blocked_on = k.k
+        ORDER BY ${['blocked_on', 'lane', 'fair_group', 'run_at', 'id'].map(column => `o.${column}${order}`).join(', ')} LIMIT 1)`;
+    const step = (/** @type {string} */ key, /** @type {string} */ after) => ({
+        sql: `SELECT 'lane' AS kind, o.blocked_on AS a, o.lane AS b FROM ${places}
+               WHERE o.blocked_on = ? AND o.lane > ? ORDER BY o.blocked_on, o.lane LIMIT 1`,
+        params: [key, after],
+    });
+
+    return {
+        parts: [
+            ...others.length
+                ? [{
+                        sql: `SELECT 'ends' AS kind, k.k AS a, CONCAT(${end('')}, ' ', ${end(' DESC')}) AS b
+                                FROM JSON_TABLE(?, '$[*]' COLUMNS (k ${ASCII_TEXT} PATH '$')) AS k`,
+                        params: [JSON.stringify(others)],
+                    }]
+                : [],
+            ...several.flatMap(key => ['', ...memory.lanes.get(key) ?? []].map(lane => step(key, lane))),
+        ],
+        finish: async (rows, run) => {
+            /** @type {Map<string, Set<string>>} */
+            const lanes = new Map();
+            const known = new Map(several.map(key => [key, new Set(memory.lanes.get(key))]));
+            /** @type {Part[]} */
+            let steps = [];
+            let found = rows.filter(({ kind }) => kind === 'lane');
+
+            for (const row of rows.filter(({ kind, b }) => kind === 'ends' && b !== null)) {
+                const key = String(row.a);
+                const [first, last] = String(row.b).split(' ');
+
+                if (first === last) {
+                    lanes.set(key, new Set([first]));
+                } else {
+                    known.set(key, new Set());
+                    steps.push(step(key, ''));
+                }
+            }
+
+            do {
+                for (const row of found) {
+                    const key = String(row.a);
+                    const lane = String(row.b);
+
+                    lanes.set(key, (lanes.get(key) ?? new Set()).add(lane));
+
+                    if (!known.get(key)?.has(lane)) {
+                        known.get(key)?.add(lane);
+                        steps.push(step(key, lane));
+                    }
+                }
+
+                // oxlint-disable-next-line no-await-in-loop -- a step after the other
+                found = steps.length ? [...await run(steps)] : [];
+                steps = [];
+            } while (found.length);
+
+            for (const key of known.keys()) {
+                const now = lanes.get(key);
+
+                if (now && now.size > 1) {
+                    remember(memory.lanes, key, now);
+                } else {
+                    memory.lanes.delete(key);
+                }
+            }
+
+            return lanes;
+        },
+    };
+}
+
+/**
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly string[]} keys
+ * @param {TurnMemory} memory
+ * @returns {Promise<{ key: string, lane: string }[]>} The lanes of the lines of the keys.
+ */
+async function readLanes(executor, p, keys, memory) {
+    const { parts, finish } = lanesOfKeys(p, keys, memory);
+    const run = (/** @type {Part[]} */ some) => executor.query(
+        `/* turn:beside */ ${some.map(({ sql }) => `(${sql})`).join(' UNION ALL ')}`, some.flatMap(({ params }) => params));
+
+    return [...await finish(await run(parts), run)].flatMap(([key, lanes]) => [...lanes].map(lane => ({ key, lane })));
 }
 
 /**
@@ -335,34 +496,35 @@ function noteKeys({ homes, steps }, keys) {
  * @param {string} p
  * @param {{ n: number, status: 'pending' | 'blocked', lane: string, key: string, after: string, need: number,
  *     depth: number }} place
+ * @param {TurnSql} sql
  * @returns {{ sql: string, params: unknown[] }} `n`, `grp`, and the columns of the job.
  */
-function placeJobs(p, { n, status, lane, key, after, need, depth }) {
+function placeJobs(p, { n, status, lane, key, after, need, depth }, { jobsOfGroups }) {
     const isReady = status === 'pending';
+    const table = `${p}jobs`;
     const index = isReady ? `${p}jobs_status_lane_group` : `${p}jobs_places`;
-    const first = isReady ? 'status' : 'blocked_on';
     const where = `${isReady ? 'status = \'pending\'' : 'blocked_on = ?'} AND lane = ?`;
     const placeParams = isReady ? [lane] : [key, lane];
     // A job is blocked only once it is due
-    const due = isReady ? ` AND j.run_at <= ${NOW}` : ' AND j.status = \'blocked\'';
-    const groups = (/** @type {string} */ range) => `(SELECT fair_group AS grp FROM ${p}jobs FORCE INDEX (${index})
-        WHERE ${where} AND fair_group ${range} GROUP BY ${first}, lane, fair_group${isReady ? ` HAVING MIN(run_at) <= ${NOW}` : ''} LIMIT ${need})`;
-    const ofGroup = (/** @type {string} */ group, /** @type {string} */ order) => `
-        SELECT ${JOB_COLUMNS} FROM ${p}jobs j FORCE INDEX (${index})
-         WHERE ${where.replace(first, `j.${first}`).replace('lane', 'j.lane')} AND j.fair_group ${group}${due}
-         ORDER BY ${order} LIMIT ${depth}`;
+    const place = (/** @type {string} */ alias) => (isReady
+        ? `${alias}status = 'pending' AND ${alias}lane = ? AND ${alias}run_at <= ${NOW}`
+        : `${alias}blocked_on = ? AND ${alias}lane = ? AND ${alias}status = 'blocked'`);
+    const groups = (/** @type {string} */ range) => `(SELECT fair_group AS grp FROM ${table} FORCE INDEX (${index})
+        WHERE ${where} AND fair_group ${range}
+        GROUP BY ${isReady ? 'status' : 'blocked_on'}, lane, fair_group${isReady ? ` HAVING MIN(run_at) <= ${NOW}` : ''} LIMIT ${need})`;
     const both = after !== '' && after !== NO_GROUP;
+    const ofGroups = jobsOfGroups({
+        n, table, index, place, placeParams, depth,
+        groups: `SELECT grp FROM (${groups('> ?')}${both ? ` UNION ALL ${groups('<= ?')}` : ''}) AS u LIMIT ${need}`,
+        groupsParams: [...placeParams, both ? after : '', ...both ? [...placeParams, after] : []],
+    });
 
     return {
-        sql: `(SELECT ${n} AS n, g.grp, d.* FROM (
-                 SELECT grp FROM (${groups('> ?')}${both ? ` UNION ALL ${groups('<= ?')}` : ''}) AS u LIMIT ${need}
-             ) AS g JOIN LATERAL (${ofGroup('= g.grp', 'j.fair_group, j.run_at, j.id')}) AS d ON TRUE)
-             UNION ALL
-             (SELECT ${n}, NULL, d.* FROM (${ofGroup('IS NULL', 'j.run_at, j.id')}) AS d)`,
-        params: [
-            ...placeParams, both ? after : '', ...both ? [...placeParams, after] : [],
-            ...placeParams, ...placeParams,
-        ],
+        sql: `(${ofGroups.sql}) UNION ALL (SELECT ${n}, NULL, d.*, NULL FROM (
+                 SELECT ${JOB_COLUMNS} FROM ${table} j FORCE INDEX (${index})
+                  WHERE ${place('j.')} AND j.fair_group IS NULL ORDER BY j.run_at, j.id LIMIT ${depth}
+             ) AS d)`,
+        params: [...ofGroups.params, ...placeParams],
     };
 }
 
@@ -402,10 +564,10 @@ export function endTogether(reads) {
     /** @type {Map<string, string>} The last group in turn that is read of all lanes, by key */
     const ends = new Map();
 
-    for (const { request, groups, need } of reads.values()) {
+    for (const { request, groups, isShort } of reads.values()) {
         const last = groups.at(-1);
 
-        if (last !== undefined && groups.length >= need) {
+        if (last !== undefined && isShort) {
             const end = turnOf(last, request.after ?? '');
 
             ends.set(request.key, end < (ends.get(request.key) ?? '2') ? end : /** @type {string} */ (ends.get(request.key)));
@@ -425,14 +587,88 @@ export function endTogether(reads) {
 }
 
 /**
+ * @param {{ lane: string, key: string }} place
+ * @returns {string}
+ */
+const placeName = ({ lane, key }) => `${lane}\n${key}`;
+
+/**
+ * Where the reads of a place start: after the pointer, then after each known group in turn. The groups that came
+ * meanwhile show up between them.
+ * @param {readonly string[]} names All its known groups, sorted.
+ * @param {string} after
+ * @param {number} need The most groups.
+ * @returns {{ starts: string[], isAll: boolean }}
+ */
+export function startsOf(names, after, need) {
+    const at = names.findIndex(name => name > after);
+    const later = at === -1 ? [] : names.slice(at);
+    const sooner = at === -1 ? names : names.slice(0, at);
+    const inTurn = [after, ...later, ...after === '' ? [] : ['', ...sooner.filter(name => name !== after)]];
+    const starts = inTurn.slice(0, need + 1);
+
+    return { starts, isAll: starts.length === inTurn.length };
+}
+
+/**
+ * Corrects the known groups by what a read found after each start.
+ * @param {string[]} names Changed.
+ * @param {ReadonlyMap<string, string | null>} nextOf The next group after each start. Null: none.
+ * @returns {boolean} A group is new: others may come right after it.
+ */
+export function correctGroups(names, nextOf) {
+    let isNew = false;
+
+    for (const [start, next] of nextOf) {
+        const from = names.findIndex(name => name > start);
+
+        if (from !== -1) {
+            const to = next === null ? -1 : names.findIndex(name => name >= next);
+
+            names.splice(from, (to === -1 ? names.length : to) - from);
+        }
+
+        if (next !== null && !names.includes(next)) {
+            const at = names.findIndex(name => name > next);
+
+            names.splice(at === -1 ? names.length : at, 0, next);
+            isNew = true;
+        }
+    }
+
+    return isNew;
+}
+
+/**
+ * The next entries of the place of a key after each start: the next group and its oldest jobs. By the order of the
+ * index alone, whatever the statistics say.
+ * @param {string} p
+ * @param {{ n: number, lane: string, key: string, starts: readonly string[], depth: number }} place
+ * @returns {{ sql: string, params: unknown[] }} `n`, `grp`, the columns of the job, and `s`: the start.
+ */
+function stepsOf(p, { n, lane, key, starts, depth }) {
+    // Short, as there is one for each group: the ids from the index, then all their rows
+    const read = (/** @type {number} */ at, /** @type {string} */ group, /** @type {string} */ order) => `(SELECT ${at} AS s, id
+        FROM ${p}jobs FORCE INDEX (${p}jobs_places) WHERE blocked_on = ? AND lane = ? AND fair_group ${group} ORDER BY ${order} LIMIT ${depth})`;
+    const inOrder = 'blocked_on, lane, fair_group, run_at, id';
+
+    return {
+        sql: `(SELECT ${n} AS n, j.fair_group AS grp, ${JOB_COLUMNS}, u.s FROM (
+                 ${[...starts.map((_, at) => read(at, '> ?', inOrder)), read(-1, 'IS NULL', 'run_at, id')].join(' UNION ALL ')}
+             ) AS u STRAIGHT_JOIN ${p}jobs j FORCE INDEX (PRIMARY) ON j.id = u.id WHERE j.status = 'blocked')`,
+        params: [...starts.flatMap(start => [key, lane, start]), key, lane],
+    };
+}
+
+/**
  * @param {Executor} executor
  * @param {string} p
  * @param {readonly { request: PlaceRequest, need: number, room: number }[]} wanted `need`: groups. `room`: jobs. Of the
  *     key, for all its lanes together.
- * @param {TurnMemory} memory
+ * @param {TurnContext} context
  * @returns {Promise<Map<PlaceRequest, PlaceRead>>}
  */
-async function readPlaces(executor, p, wanted, memory) {
+export async function readPlaces(executor, p, wanted, { memory, sql: dialectSql }) {
     /** @type {Map<PlaceRequest, PlaceRead>} */
     const reads = new Map();
 
@@ -444,14 +680,18 @@ async function readPlaces(executor, p, wanted, memory) {
     const places = wanted.map(({ request, need: needOfKey, room }, n) => {
         const lanes = lanesOfKey(request.key);
         const need = lanes === 1 || needOfKey === 1 ? needOfKey : Math.ceil(needOfKey / lanes) + EXTRA_BESIDE;
-        const groups = Math.min(memory.groups.get(`${request.lane}\n${request.key}`) ?? need, need);
+        const names = memory.groups.get(placeName(request))?.names ?? null;
+        const groups = Math.min(names?.length ?? need, need);
         // One of each, if there are groups enough. Else two more than its part: others may have some
         const part = groups >= need ? 1 : Math.min(Math.ceil(room / Math.max(groups, 1)) + 2, JOBS_PER_GROUP);
         const depth = room > 0 ? part : 1;
+        const after = request.after ?? '';
+        const isStepped = request.status === 'blocked' && names !== null && need <= MAX_STEPS;
 
-        return { ...request, n, after: request.after ?? '', need, depth };
+        return { ...request, n, after, need, depth, ...isStepped && startsOf(names, after, need) };
     });
-    const parts = places.map(place => placeJobs(p, place));
+    const parts = places.map(({ starts, ...place }) => (
+        starts ? stepsOf(p, { ...place, starts }) : placeJobs(p, place, dialectSql)));
     const rows = await executor.query(`/* turn:places */ ${parts.map(({ sql }) => sql).join(' UNION ALL ')}`,
         parts.flatMap(({ params }) => params));
     /** @type {Map<number, Record<string, unknown>[]>} */
@@ -462,20 +702,19 @@ async function readPlaces(executor, p, wanted, memory) {
     }
 
     for (const [n, { request }] of wanted.entries()) {
-        const { after, need, depth } = places[n];
-        const found = rowsOf.get(n) ?? [];
-        const all = distinct(found.map(row => textOrNull(row.grp) ?? NO_GROUP)).toSorted((a, b) => (a < b ? -1 : 1));
-        const from = all.findIndex(group => group > after);
-        const inTurn = from === -1 ? all : [...all.slice(from), ...all.slice(0, from)];
+        const { after, need, depth, starts, isAll } = places[n];
+        // Two reads may find the same job
+        const found = [...new Map((rowsOf.get(n) ?? []).map(row => [String(row.id), row])).values()];
+        const all = distinct(found.map(row => textOrNull(row.grp) ?? NO_GROUP));
+        const inTurn = all.toSorted((a, b) => (turnOf(a, after) < turnOf(b, after) ? -1 : 1));
         const groups = inTurn.slice(0, need);
         const taken = new Set(groups);
-
-        if (inTurn.length < need) {
-            remember(memory.groups, `${request.lane}\n${request.key}`, inTurn.length);
-        }
+        const isShort = noteGroups(memory, request, {
+            starts, isAll, groups: inTurn, rows: rowsOf.get(n) ?? [], hasEnough: inTurn.length >= need,
+        });
 
         reads.set(request, {
-            request, groups, need, depth, isShort: groups.length >= need,
+            request, groups, need, depth, isShort,
             jobs: found.filter(row => taken.has(textOrNull(row.grp) ?? NO_GROUP))
                 .map(row => Object.assign(limitsOf(row), {
                     id: String(row.id),
@@ -496,6 +735,88 @@ async function readPlaces(executor, p, wanted, memory) {
     }
 
     return reads;
+}
+
+/**
+ * Remembers the groups of a place after its read.
+ * @param {TurnMemory} memory
+ * @param {PlaceRequest} request
+ * @param {{ starts?: string[], isAll?: boolean, groups: readonly string[],
+ *     rows: readonly Record<string, unknown>[], hasEnough: boolean }} read `starts`: of a read by steps.
+ * @returns {boolean} The place has more groups than these.
+ */
+function noteGroups(memory, request, { starts, isAll = false, groups, rows, hasEnough }) {
+    const name = placeName(request);
+    const known = memory.groups.get(name);
+
+    if (request.status === 'pending' && hasEnough) {
+        memory.groups.delete(name);
+    } else if (!starts || !known?.names) {
+        if (!hasEnough) {
+            remember(memory.groups, name, {
+                names: groups.filter(group => group !== NO_GROUP).toSorted((a, b) => (a < b ? -1 : 1)), at: Date.now(),
+            });
+        } else if (request.status === 'blocked' && (!known || Date.now() - known.at > LEARN_AGAIN_MS)) {
+            memory.toLearn.add(name);
+        }
+    }
+
+    if (!starts || !known?.names) {
+        return hasEnough;
+    }
+
+    /** @type {Map<string, string | null>} */
+    const nextOf = new Map(starts.map(start => [start, null]));
+
+    for (const row of rows) {
+        const start = starts[Number(row.s)];
+
+        const next = start === undefined ? null : nextOf.get(start) ?? null;
+
+        if (start !== undefined && (next === null || String(row.grp) < next)) {
+            nextOf.set(start, String(row.grp));
+        }
+    }
+
+    const isNew = correctGroups(known.names, nextOf);
+
+    if (known.names.length > MAX_KNOWN_GROUPS) {
+        memory.groups.delete(name);
+    }
+
+    return !isAll || isNew || hasEnough;
+}
+
+/**
+ * Learns the groups of the places that have more than a turn reads. Without a row held: with bad statistics, this reads
+ * the whole place, once.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {TurnMemory} memory
+ * @returns {Promise<void>}
+ */
+async function learnGroups(executor, p, memory) {
+    const names = [...memory.toLearn].slice(0, MAX_HOMES);
+
+    memory.toLearn.clear();
+
+    if (!names.length) {
+        return;
+    }
+
+    const rows = await executor.query(`/* turn:learn */ ${names.map((_, n) => `(
+        SELECT ${n} AS n, fair_group AS grp FROM ${p}jobs FORCE INDEX (${p}jobs_places)
+         WHERE blocked_on = ? AND lane = ? AND fair_group > '' GROUP BY blocked_on, lane, fair_group LIMIT ${MAX_KNOWN_GROUPS + 1}
+    )`).join(' UNION ALL ')}`, names.flatMap(name => name.split('\n').toReversed()));
+
+    for (const [n, name] of names.entries()) {
+        const groups = rows.filter(row => Number(row.n) === n).map(row => String(row.grp));
+
+        remember(memory.groups, name, {
+            names: groups.length > MAX_KNOWN_GROUPS ? null : groups.toSorted((a, b) => (a < b ? -1 : 1)),
+            at: Date.now(),
+        });
+    }
 }
 
 /**
@@ -524,15 +845,15 @@ function roomOf(key, { limits }, { held, debtUs }) {
  * The ready jobs of the lanes. Before the rows are held: a ready job that needs one goes to its home first.
  * @param {Executor} executor
  * @param {string} p
- * @param {{ lanes: readonly string[], after: string, want: number, wide: boolean, memory: TurnMemory }} params
+ * @param {{ lanes: readonly string[], after: string, want: number, wide: boolean, context: TurnContext }} params
  * @returns {Promise<Map<string, PlaceRead>>} By lane.
  */
-export async function readReady(executor, p, { lanes, after, want, wide, memory }) {
+export async function readReady(executor, p, { lanes, after, want, wide, context }) {
     const reads = await readPlaces(executor, p, lanes.map(lane => ({
         request: { status: /** @type {const} */ ('pending'), lane, key: '', after },
         room: want,
         need: want + EXTRA_READY + (wide ? WIDE : 0),
-    })), memory);
+    })), context);
 
     return new Map([...reads.values()].map(read => [read.request.lane, read]));
 }
@@ -545,9 +866,12 @@ export async function readReady(executor, p, { lanes, after, want, wide, memory 
  */
 
 /**
- * Holds the rows of the keys, in their order, and reads them with the slots and the waiting lanes of the keys. One
- * statement: the derived table takes all the locks before the subqueries open the read view. Its LIMIT keeps it one.
- * And the rows of the rate keys, which the claims of other lanes hold too: a locking read sees their last version.
+ * Holds the rows of the keys, in their order, then those of the rate keys, which the claims of other lanes hold too.
+ * And reads them with the slots and the waiting lanes of the keys. One statement: the derived table takes all the locks
+ * before the subqueries open the read view. So they see what committed during its waits, and no lock meets a row that
+ * is newer than an open view (an error 1020 on MariaDB). A SELECT for each key: of a list of them, MySQL reads all rows
+ * of a small table, and waits for those of other keys. Both databases read a row by its key as a constant, in the
+ * order of the statement.
  * @param {Executor} executor In a transaction.
  * @param {string} p
  * @param {readonly string[]} keys Sorted.
@@ -557,31 +881,27 @@ export async function readReady(executor, p, { lanes, after, want, wide, memory 
  *     earlier one would put more starts into a window than the quota.
  */
 export async function lockTurns(executor, p, keys, rateKeys) {
+    const locks = [
+        ...keys.map(() => `(SELECT 'key' AS kind, limit_key, last_group, kept_until AS at FROM ${p}limit_turns
+            WHERE limit_key = ? FOR UPDATE)`),
+        ...rateKeys.map(() => `(SELECT 'rate' AS kind, limit_key, NULL AS last_group, tat AS at FROM ${p}rate_limits
+            WHERE limit_key = ? FOR UPDATE)`),
+    ];
     // UTC_TIMESTAMP is the start of the statement, before its waits: what passed since then comes on top
-    const nowSql = `${epochUs(NOW_US)} + TIMESTAMPDIFF(MICROSECOND, NOW(6), SYSDATE(6))`;
-    const ofKeys = `
-        SELECT 'key' AS kind, t.limit_key, t.last_group, ${epochUs('t.kept_until')} AS at_us, ${nowSql} AS now_us,
-               (SELECT JSON_ARRAYAGG(JSON_ARRAY(s.slot, ${HELD})) FROM ${p}concurrency_slots s WHERE s.limit_key = t.limit_key) AS slots,
-               (SELECT JSON_ARRAYAGG(JSON_ARRAY(l.lane, ${epochUs('l.waits_since')}, ${epochUs('l.seen_at')}))
-                  FROM ${p}limit_lanes l WHERE l.limit_key = t.limit_key) AS lanes
-          FROM (
-              SELECT limit_key, last_group, kept_until FROM ${p}limit_turns
-               WHERE limit_key IN (${placeholders(keys.length)}) ORDER BY limit_key LIMIT 1000 FOR UPDATE
-          ) AS t`;
-    const ofRates = `
-        SELECT 'rate' AS kind, r.limit_key, NULL AS last_group, ${epochUs('r.tat')} AS at_us, ${nowSql} AS now_us, NULL AS slots, NULL AS lanes
-          FROM (
-              SELECT limit_key, tat FROM ${p}rate_limits
-               WHERE limit_key IN (${placeholders(rateKeys.length)}) ORDER BY limit_key LIMIT 1000 FOR UPDATE
-          ) AS r`;
-    const parts = [...keys.length ? [ofKeys] : [], ...rateKeys.length ? [ofRates] : []];
-    const all = await executor.query(`/* turn:lock */ ${parts.map(part => (parts.length > 1 ? `(${part})` : part)).join(' UNION ALL ')}`,
-        [...keys, ...rateKeys]);
+    const all = await executor.query(`/* turn:lock */
+        SELECT t.kind, t.limit_key, t.last_group, ${epochUs('t.at')} AS at_us,
+               ${epochUs(NOW_US)} + TIMESTAMPDIFF(MICROSECOND, NOW(6), SYSDATE(6)) AS now_us,
+               IF(t.kind = 'key', (SELECT JSON_ARRAYAGG(JSON_ARRAY(s.slot, ${HELD}))
+                  FROM ${p}concurrency_slots s WHERE s.limit_key = t.limit_key), NULL) AS slots,
+               IF(t.kind = 'key', (
+                   SELECT JSON_ARRAYAGG(JSON_ARRAY(l.lane, ${epochUs('l.waits_since')}, ${epochUs('l.seen_at')}))
+                  FROM ${p}limit_lanes l WHERE l.limit_key = t.limit_key), NULL) AS lanes
+          FROM (${locks.join(' UNION ALL ')}) AS t
+    `, [...keys, ...rateKeys]);
     const rows = all.filter(({ kind }) => kind === 'key');
     const last = all.at(-1);
 
     return {
-        // The last one was locked last
         nowMs: last ? Math.floor(Number(last.now_us) / 1000) : null,
         debts: new Map(all.filter(({ kind }) => kind === 'rate').map(row => [
             String(row.limit_key), Math.max(0, Number(row.at_us) - Number(row.now_us)),
@@ -678,11 +998,13 @@ async function readOtherKeys(executor, p, { lanes, reads, held }) {
     }
 
     if (lineKeys.length) {
+        // A lookup for each lane and key, not a GROUP BY (`lanesOfKeys`)
+        const hasLine = `(SELECT 1 FROM ${places} WHERE o.blocked_on = k.k AND o.lane = ? LIMIT 1) IS NOT NULL`;
+
         parts.push({
-            sql: `SELECT 'line' AS kind, blocked_on AS a, lane AS b, NULL AS c FROM ${p}jobs FORCE INDEX (${p}jobs_places)
-                   WHERE blocked_on IN (${placeholders(lineKeys.length)}) AND lane IN (${placeholders(lanes.length)})
-                   GROUP BY blocked_on, lane`,
-            params: [...lineKeys, ...lanes],
+            sql: `SELECT 'line' AS kind, k.k AS a, NULL AS b, NULL AS c
+                    FROM JSON_TABLE(?, '$[*]' COLUMNS (k ${ASCII_TEXT} PATH '$')) AS k WHERE ${lanes.map(() => hasLine).join(' OR ')}`,
+            params: [JSON.stringify(lineKeys), ...lanes],
         });
     }
 
@@ -737,9 +1059,10 @@ async function readOtherKeys(executor, p, { lanes, reads, held }) {
  * @param {Executor} executor
  * @param {string} p
  * @param {readonly import('../limit_turns.js').LaneWait[]} waits
+ * @param {TurnSql} sql
  * @returns {Promise<void>}
  */
-async function writeWaits(executor, p, waits) {
+async function writeWaits(executor, p, waits, { newRow, newValue }) {
     const sorted = waits.toSorted((a, b) => (`${a.key}\n${a.lane}` < `${b.key}\n${b.lane}` ? -1 : 1));
     const kept = sorted.filter(({ wait }) => wait === 'keep');
     const keeps = kept.length ? `(l.limit_key, l.lane) IN (${placeholders(kept.length, '(?, ?)')})` : 'FALSE';
@@ -747,11 +1070,11 @@ async function writeWaits(executor, p, waits) {
 
     await executor.run(`/* turn:waits */
         INSERT INTO ${table} (limit_key, lane, waits_since, seen_at)
-        VALUES ${sorted.map(({ wait }) => `(?, ?, ${wait === 'none' ? 'NULL' : NOW_US}, ${NOW})`).join(', ')} AS new
+        VALUES ${sorted.map(({ wait }) => `(?, ?, ${wait === 'none' ? 'NULL' : NOW_US}, ${NOW})`).join(', ')}${newRow}
         ON DUPLICATE KEY UPDATE
-            waits_since = IF(new.waits_since IS NOT NULL AND ${keeps.replaceAll('l.', `${table}.`)},
-                             COALESCE(${table}.waits_since, new.waits_since), new.waits_since),
-            seen_at = new.seen_at
+            waits_since = IF(${newValue('waits_since')} IS NOT NULL AND ${keeps.replaceAll('l.', `${table}.`)},
+                             COALESCE(${table}.waits_since, ${newValue('waits_since')}), ${newValue('waits_since')}),
+            seen_at = ${newValue('seen_at')}
     `, [...sorted.flatMap(({ key, lane }) => [key, lane]), ...kept.flatMap(({ key, lane }) => [key, lane])]);
 }
 
@@ -916,15 +1239,20 @@ async function keepWhole(executor, p, { ids, holds, lockToken }) {
  * The started jobs with their payloads: after the commit, they are this turn's alone.
  * @param {Executor} executor
  * @param {string} p
- * @param {{ ids: readonly string[], chosen: readonly TurnJob[], lockToken: string }} params
- * @returns {Promise<StartableJob[]>} The oldest first.
+ * @param {{ ids: readonly string[], choice: TurnChoice, lockToken: string }} params
+ * @returns {Promise<StartableJob[]>} The oldest first. Their limits name their slots: the completion deletes these by
+ *     primary key.
  */
-async function readStarted(executor, p, { ids, chosen, lockToken }) {
+async function readStarted(executor, p, { ids, choice, lockToken }) {
     if (!ids.length) {
         return [];
     }
 
-    const limits = new Map(chosen.map(job => [job.id, job]));
+    const slots = new Map(choice.holds.map(({ key, slot, id }) => [`${id}\n${key}`, slot]));
+    const limits = new Map(choice.chosen.map(job => [job.id, {
+        limits: job.limits.map(limit => ({ ...limit, slot: slots.get(`${job.id}\n${limit.key}`) })),
+        rateLimits: job.rateLimits,
+    }]));
     const rows = await executor.query(`/* turn:payloads */
         SELECT j.id, j.lane, j.attempts, j.max_attempts, j.stalls, j.max_stalls, ${epochUs('j.created_at')} DIV 1000 AS created_at_ms,
                ${epochUs('j.run_at')} DIV 1000 AS run_at_ms, ${epochUs('j.started_at')} DIV 1000 AS started_at_ms, j.reply_lane,
@@ -1063,16 +1391,22 @@ async function roomsOf(executor, p, keys, lanes = []) {
  * @param {Executor} executor
  * @param {string} p
  * @param {string} after
- * @param {readonly string[]} [lanes] Only the lines of these lanes, if they are not paused: a turn starts no other.
- *     None: of all lanes, for a process without turns.
+ * @param {{ lanes: readonly string[], homes: Iterable<string> }} [turns] Only the lines of these lanes, if they are
+ *     not paused: a turn starts no other. Without the homes: each turn looks at them, and their lines can be long.
+ *     None: all lines, for a process without turns.
  * @returns {Promise<{ room: string[], last: string | null, any: boolean }>}
  */
-export async function lookAtLines(executor, p, after, lanes = []) {
+export async function lookAtLines(executor, p, after, turns) {
+    const lanes = turns?.lanes ?? [];
+    const skipped = [...turns?.homes ?? []].filter(home => home > after).toSorted((a, b) => (a < b ? -1 : 1));
+    // Between two homes each: a range of the index, where NOT IN would read them
+    const ranges = [after, ...skipped]
+        .map((_, at) => `(blocked_on > ?${at < skipped.length ? ' AND blocked_on < ?' : ''})`);
     const rows = await executor.query(`/* turn:look */
         SELECT blocked_on, lane FROM ${p}jobs FORCE INDEX (${p}jobs_places)
-         WHERE blocked_on > ?${lanes.length ? ` AND lane IN (${placeholders(lanes.length)})` : ''}
+         WHERE (${ranges.join(' OR ')})${lanes.length ? ` AND lane IN (${placeholders(lanes.length)})` : ''}
          GROUP BY blocked_on, lane HAVING lane NOT IN (SELECT lane FROM ${p}paused_lanes) LIMIT ${LOOK_KEYS}
-    `, [after, ...lanes]);
+    `, [after, ...skipped.flatMap(home => [home, home]), ...lanes]);
     const keys = distinct(rows.map(row => String(row.blocked_on)));
 
     return {
@@ -1099,18 +1433,17 @@ export async function openLines(executor, p, lines) {
  * @param {Executor} executor
  * @param {string} p
  * @param {readonly string[]} keys
- * @param {readonly string[]} turnLanes
+ * @param {{ turnLanes: readonly string[], memory: TurnMemory }} options
  * @returns {Promise<string[]>}
  */
-export async function keysBeside(executor, p, keys, turnLanes) {
+export async function keysBeside(executor, p, keys, { turnLanes, memory }) {
     if (!turnLanes.length || !keys.length) {
         return [...keys];
     }
 
-    return distinct((await executor.query(`/* turn:beside */
-        SELECT blocked_on, lane FROM ${p}jobs FORCE INDEX (${p}jobs_places) WHERE blocked_on IN (${placeholders(keys.length)})
-         GROUP BY blocked_on, lane
-    `, keys)).filter(row => !turnLanes.includes(String(row.lane))).map(row => String(row.blocked_on)));
+    const lines = await readLanes(executor, p, keys, memory);
+
+    return distinct(lines.filter(({ lane }) => !turnLanes.includes(lane)).map(({ key }) => key));
 }
 
 /**
@@ -1119,14 +1452,12 @@ export async function keysBeside(executor, p, keys, turnLanes) {
  * @param {Executor} executor
  * @param {string} p
  * @param {readonly string[]} keys
- * @param {{ turnLanes: readonly string[],
+ * @param {{ turnLanes: readonly string[], memory: TurnMemory,
  *     inTransaction: (func: (executor: Executor) => Promise<string[]>) => Promise<string[]> }} options
  * @returns {Promise<string[]>} The lanes of the jobs that it made pending.
  */
-export async function unblockBeside(executor, p, keys, { turnLanes, inTransaction }) {
-    const lines = (await executor.query(`/* turn:beside */
-        SELECT DISTINCT blocked_on, lane FROM ${p}jobs FORCE INDEX (${p}jobs_places) WHERE blocked_on IN (${placeholders(keys.length)})
-    `, keys)).map(row => ({ key: String(row.blocked_on), lane: String(row.lane) })).filter(({ lane }) => !turnLanes.includes(lane));
+export async function unblockBeside(executor, p, keys, { turnLanes, memory, inTransaction }) {
+    const lines = (await readLanes(executor, p, keys, memory)).filter(({ lane }) => !turnLanes.includes(lane));
 
     if (!lines.length) {
         return [];
@@ -1169,7 +1500,7 @@ export async function unblockBeside(executor, p, keys, { turnLanes, inTransactio
 
         if (locked.length) {
             await transaction.run(`
-                UPDATE ${p}jobs SET status = 'pending', blocked_on = NULL, updated_at = ${NOW}
+                UPDATE ${p}jobs FORCE INDEX (PRIMARY) SET status = 'pending', blocked_on = NULL, updated_at = ${NOW}
                  WHERE id IN (${placeholders(locked.length)}) AND status = 'blocked'
             `, locked.map(row => String(row.id)));
         }
@@ -1193,17 +1524,20 @@ class NothingToWriteError extends Error {
  * @param {import('../types.js').Adapter<any>} adapter
  * @param {string} p
  * @param {import('./store.js').TakeTurnParams} params
- * @param {{ memory: TurnMemory, release: (ids: readonly string[], lockToken: string) => Promise<void> }} context
+ * @param {{ memory: TurnMemory, sql?: TurnSql,
+ *     release: (ids: readonly string[], lockToken: string) => Promise<void> }} context `sql`: of MySQL by default.
  *     `release` puts started jobs back whose payloads could not be read.
  * @returns {Promise<import('./store.js').TurnTaken>}
  */
-export async function takeTurn(adapter, p, params, { memory, release }) {
+export async function takeTurn(adapter, p, params, { memory, release, sql = MYSQL }) {
+    const context = { memory, sql };
     const { lanes, keys, create, want, wide, placesOf, choose, start, ...owner } = params;
     // One request per lane, as the choice of the places wants it: its pointer
     const readyAfter = placesOf(new Map()).find(({ key }) => key === '')?.after ?? '';
     const [scout, ready] = await Promise.all([
         scoutTurn(adapter.queue, p, { lanes, keys, memory }),
-        readReady(adapter.queue, p, { lanes, after: readyAfter, want, wide, memory }),
+        readReady(adapter.queue, p, { lanes, after: readyAfter, want, wide, context }),
+        learnGroups(adapter.queue, p, memory),
     ]);
     const missing = create.filter(key => !scout.rows.has(key));
 
@@ -1236,7 +1570,7 @@ export async function takeTurn(adapter, p, params, { memory, release }) {
         const held = new Map([...rows].map(([key, { slots }]) => [key, slots]));
         const requests = placesOf(new Map([...rows].map(([key, { row }]) => [key, row])));
 
-        view = await readView(executor, p, { lanes, keys, want, wide, requests, scout, ready, held, debts, memory });
+        view = await readView(executor, p, { lanes, keys, want, wide, requests, scout, ready, held, debts, context });
         view.lanes = [...rows.values()].flatMap(row => row.lanes);
 
         const { choice: chose, waits } = choose(view);
@@ -1250,7 +1584,7 @@ export async function takeTurn(adapter, p, params, { memory, release }) {
         /** @type {Awaited<ReturnType<typeof turn>>} */ { waits, chose, held, nowMs, rows },
     ) => {
         if (waits.length) {
-            await writeWaits(executor, p, waits);
+            await writeWaits(executor, p, waits, sql);
         }
 
         if (chose.chosen.length) {
@@ -1282,7 +1616,7 @@ export async function takeTurn(adapter, p, params, { memory, release }) {
     const started = async () => {
         try {
             return await readStarted(adapter.queue, p, {
-                ids, chosen: /** @type {TurnChoice} */ (choice).chosen, lockToken: owner.lockToken,
+                ids, choice: /** @type {TurnChoice} */ (choice), lockToken: owner.lockToken,
             });
         } catch (error) {
             await release(ids, owner.lockToken);
@@ -1292,7 +1626,8 @@ export async function takeTurn(adapter, p, params, { memory, release }) {
 
     try {
         if (!isFull && (rowKeys.length || rateKeys.length)) {
-            jobs = await holdingRows(adapter, async executor => write(executor, await turn(executor, true)), started);
+            jobs = await holdingRows(adapter, async executor => (
+                write(executor, await turn(executor, true))), started, sql);
         } else {
             // Full keys: their rows are not held, so no job of them starts
             const result = await turn(adapter.queue, false);
@@ -1338,10 +1673,11 @@ function isFullFor(key, { lanes, scout, memory }) {
  * @param {string} p
  * @param {{ lanes: readonly string[], keys: readonly string[], want: number, wide: boolean,
  *     requests: readonly PlaceRequest[], scout: Scout, ready: Map<string, PlaceRead>,
- *     held: Map<string, Map<number, boolean>>, debts: Map<string, number>, memory: TurnMemory }} params
+ *     held: Map<string, Map<number, boolean>>, debts: Map<string, number>, context: TurnContext }} params
  * @returns {Promise<TurnView>}
  */
-async function readView(executor, p, { lanes, keys, want, wide, requests, scout, ready, held, debts, memory }) {
+async function readView(executor, p, { lanes, keys, want, wide, requests, scout, ready, held, debts, context }) {
+    const { memory } = context;
     const heldOf = (/** @type {string} */ key) => [...held.get(key)?.values() ?? []].filter(Boolean).length;
     const stateOf = (/** @type {string} */ key) => ({
         held: held.has(key) ? heldOf(key) : scout.held.get(key) ?? 0,
@@ -1355,7 +1691,7 @@ async function readView(executor, p, { lanes, keys, want, wide, requests, scout,
 
         // Full, by the last job seen: its first job alone tells whether the max has changed
         return { request, room, need: room > 0 ? room + EXTRA_OF_KEY + (wide ? WIDE : 0) : 1 };
-    }), memory);
+    }), context);
     const readyReads = lanes.filter(lane => !scout.paused.has(lane)).flatMap(lane => ready.get(lane) ?? []);
     const lines = await readOtherKeys(executor, p, { lanes, reads: [...reads.values(), ...readyReads], held });
     /** @type {number[]} */

@@ -466,6 +466,34 @@ export function mariadbMigrations(p) {
                 },
             ],
         },
+        {
+            // The turns of lanes with fair groups and global limits (store/mysql_turns.js), as on MySQL: a row per key
+            // that several groups share, the lanes that take turns on it, and the index of the waiting jobs by key,
+            // lane and group. In place, the table stays writable.
+            id: '0015_limit_turns',
+            version: '12.5.0',
+            statements: [
+                `CREATE TABLE IF NOT EXISTS ${p}limit_turns (
+                    limit_key VARCHAR(255) ${ASCII} NOT NULL,
+                    last_group VARCHAR(255) ${ASCII} NULL,
+                    kept_until DATETIME(6) NULL,
+                    PRIMARY KEY (limit_key)
+                ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin`,
+                `CREATE TABLE IF NOT EXISTS ${p}limit_lanes (
+                    limit_key VARCHAR(255) ${ASCII} NOT NULL,
+                    lane VARCHAR(128) ${ASCII} NOT NULL,
+                    waits_since DATETIME(6) NULL,
+                    seen_at DATETIME(3) NOT NULL,
+                    PRIMARY KEY (limit_key, lane)
+                ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin`,
+                `ALTER TABLE ${p}jobs ADD KEY IF NOT EXISTS ${p}jobs_places (blocked_on, lane, fair_group, run_at, id)`,
+            ],
+            down: [
+                `ALTER TABLE ${p}jobs DROP KEY IF EXISTS ${p}jobs_places`,
+                `DROP TABLE IF EXISTS ${p}limit_lanes`,
+                `DROP TABLE IF EXISTS ${p}limit_turns`,
+            ],
+        },
     ];
 }
 
