@@ -3,6 +3,12 @@
 import { SchemaNotReadyError } from './errors.js';
 import { isMissingColumnError, isMissingIndexError, isMissingTableError } from './transient_error.js';
 
+/** The migration of the lanes with fair groups and global limits */
+export const LIMIT_TURNS = '0015_limit_turns';
+/** The end of the message of an error of such a lane without it */
+export const NEEDS_LIMIT_TURNS = `a lane with fairGroup and global limits needs the migration ${LIMIT_TURNS}: `
+    + 'run schema.migrate()';
+
 /**
  * @param {string} where
  * @param {unknown} error

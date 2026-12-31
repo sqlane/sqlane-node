@@ -3,6 +3,7 @@ import { parseDuration } from './duration.js';
 import { InvalidParamsError } from './errors.js';
 import { MAX_LIMIT_KEY_LENGTH, normalizeGlobalLimits } from './concurrency_keys.js';
 import { normalizeGlobalRateLimits } from './rate_keys.js';
+import { takesTurns } from './limit_turns.js';
 import { serializePayload } from './payload.js';
 import { checkReplyTo } from './reply_to.js';
 import { runNowDedupeKeyOf, SCHEDULE_DEDUPE_PREFIX, scheduledDedupeKeyOf } from './schedule_ids.js';
@@ -224,8 +225,6 @@ export function buildNewJob({
     const rawLimits = options.globalConcurrencyLimits ?? definition.globalConcurrencyLimits?.(contextOf()) ?? [];
     const rawRateLimits = options.globalRateLimits ?? definition.globalRateLimits?.(contextOf()) ?? [];
     const limits = normalizeGlobalLimits(rawLimits, where);
-    const takesTurns = Boolean(definition.fairGroup
-        && (definition.globalConcurrencyLimits || definition.globalRateLimits));
     const id = dedupeKey === undefined ? ulid() : `${lane}:${dedupeKey}`;
 
     return {
@@ -238,7 +237,7 @@ export function buildNewJob({
         ...resolveJobSettings(definition, defaults, options),
         ...getSchedule(options, where),
         fairGroup,
-        ...takesTurns && { takesTurns },
+        ...takesTurns(definition) && { takesTurns: true },
         reply: replyTo && {
             lane: replyTo.lane.name,
             correlationJson: replyTo.correlationJson,

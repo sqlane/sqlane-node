@@ -44,6 +44,7 @@ export type MaintenanceTimings = {
  *     never recovered here.
  * @param {MaintenanceTimings} params.timings
  * @param {boolean} params.cleanup
+ * @param {() => boolean} [params.hasLimitTurns] The migration `0015_limit_turns` is applied.
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {(func: () => void, delayMs: number) => NodeJS.Timeout} params.setTimer An unref'd timer.
  * @param {(event: import('./internal_types.js').EmittedEvent) => void} params.emit
@@ -53,11 +54,12 @@ export type MaintenanceTimings = {
  * @param {import('./hint_channel.js').HintChannel} params.hintChannel
  * @returns {Maintenance}
  */
-export declare function createMaintenance({ store, running, timings: t, cleanup, state, setTimer, emit, reportError, armRateWake, wake, hintChannel, }: {
+export declare function createMaintenance({ store, running, timings: t, cleanup, hasLimitTurns, state, setTimer, emit, reportError, armRateWake, wake, hintChannel, }: {
     store: import('./store/store.js').Store;
     running: ReadonlyMap<string, import('./job_runs.js').RunningJob>;
     timings: MaintenanceTimings;
     cleanup: boolean;
+    hasLimitTurns?: () => boolean;
     state: () => import('./runner.js').RunnerState;
     setTimer: (func: () => void, delayMs: number) => NodeJS.Timeout;
     emit: (event: import('./internal_types.js').EmittedEvent) => void;

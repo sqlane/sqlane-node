@@ -5,6 +5,13 @@
  */
 export declare const homeAtEnqueue: (job: import('../new_job.js').NewJob) => string | null;
 /**
+ * The subquery gives nothing and names a table of `0015_limit_turns`: without it nothing would start the jobs of lanes
+ * with fair groups and global limits, so the insert fails.
+ * @param {string} p
+ * @returns {string} The value of the home of the first job of such an insert, a parameter.
+ */
+export declare const homeSql: (p: string) => string;
+/**
  * Inserts the jobs, their payloads and their reply addresses. Call it in a transaction.
  * @param {import('../types.js').Executor} executor
  * @param {string} p The table prefix.

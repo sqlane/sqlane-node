@@ -84,6 +84,12 @@ export const LANE_USED_MS = 3_600_000;
 const LANE_SEEN_MS = 300;
 
 /**
+ * @param {Partial<import('./types.js').LaneDefinition>} [lane]
+ * @returns {boolean} It has fair groups and global limits: its jobs start in turns, not by the claims of other lanes.
+ */
+export const takesTurns = lane => Boolean(lane?.fairGroup && (lane.globalConcurrencyLimits || lane.globalRateLimits));
+
+/**
  * @param {string} key
  * @returns {boolean} The limit has no value: many groups share it, and its jobs are at home there from their enqueue.
  */

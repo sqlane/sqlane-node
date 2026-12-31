@@ -133,3 +133,12 @@ export declare function openLines(executor: Executor, p: string, lines: readonly
  * @returns {Promise<string[]>}
  */
 export declare function keysOfOthers(executor: Executor, p: string, keys: readonly string[], lanes: readonly string[]): Promise<string[]>;
+/**
+ * Deletes a batch of the rows of keys and lanes that no turn used for a day. SKIP LOCKED: a turn holds the row of its
+ * keys. One that comes back creates its row again, and begins with the first group.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {number} limit
+ * @returns {Promise<number>} The deleted rows.
+ */
+export declare function deleteIdleTurns(executor: Executor, p: string, limit: number): Promise<number>;

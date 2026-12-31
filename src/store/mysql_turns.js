@@ -929,7 +929,7 @@ export async function lockTurns(executor, p, keys, rateKeys) {
  * @returns {Promise<void>}
  */
 export async function createTurns(executor, p, keys) {
-    await executor.run(`INSERT IGNORE INTO ${p}limit_turns (limit_key) VALUES ${placeholders(keys.length, '(?)')}`, keys);
+    await executor.run(`INSERT IGNORE INTO ${p}limit_turns (limit_key, used_at) VALUES ${placeholders(keys.length, `(?, ${NOW})`)}`, keys);
 }
 
 /**
@@ -1160,7 +1160,7 @@ async function startJobs(executor, p, { choice, held, rows, nowMs, lockToken, lo
             ? [{
                     from: `${p}limit_turns t FORCE INDEX (PRIMARY)`,
                     set: `t.last_group = ${pointers.length ? `CASE t.limit_key ${pointers.map(() => 'WHEN ? THEN ?').join(' ')} ELSE t.last_group END` : 't.last_group'},
-                  t.kept_until = ${keptUntil('t.', used.length, kept.length)}`,
+                  t.used_at = ${NOW}, t.kept_until = ${keptUntil('t.', used.length, kept.length)}`,
                     setParams: [...pointers.flat(), ...used, ...kept],
                     where: `t.limit_key IN (${placeholders(written.length)})`,
                     params: written,
@@ -1512,6 +1512,35 @@ export async function unblockBeside(executor, p, keys, { turnLanes, memory, inTr
 
         return distinct(locked.map(row => String(row.lane)));
     });
+}
+
+/**
+ * Deletes a batch of the rows of keys and lanes that no turn used for a day. SKIP LOCKED: a turn holds the row of its
+ * keys. One that comes back creates its row again, and begins with the first group.
+ * @param {Executor} executor In a transaction.
+ * @param {string} p
+ * @param {number} limit
+ * @returns {Promise<number>} The deleted rows.
+ */
+export async function deleteIdleTurns(executor, p, limit) {
+    let deleted = 0;
+
+    for (const [table, time, columns] of [['limit_lanes', 'seen_at', ['limit_key', 'lane']], ['limit_turns', 'used_at', ['limit_key']]]) {
+        // oxlint-disable-next-line no-await-in-loop -- one table after the other
+        const rows = await executor.query(`
+            SELECT ${String(columns)} FROM ${p}${table} WHERE ${time} < ${NOW} - INTERVAL 1 DAY LIMIT ? FOR UPDATE SKIP LOCKED
+        `, [limit]);
+
+        if (rows.length) {
+            // oxlint-disable-next-line no-await-in-loop -- the same
+            deleted += await executor.run(`
+                DELETE t FROM ${p}${table} t FORCE INDEX (PRIMARY)
+                 WHERE ${rows.map(() => `(${[...columns].map(column => `t.${column} = ?`).join(' AND ')})`).join(' OR ')}
+            `, rows.flatMap(row => [...columns].map(column => row[column])));
+        }
+    }
+
+    return deleted;
 }
 
 // ---- The turn ----

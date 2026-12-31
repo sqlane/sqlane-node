@@ -31,6 +31,7 @@ const FOLD_BATCH = 100;
  *     never recovered here.
  * @param {MaintenanceTimings} params.timings
  * @param {boolean} params.cleanup
+ * @param {() => boolean} [params.hasLimitTurns] The migration `0015_limit_turns` is applied.
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {(func: () => void, delayMs: number) => NodeJS.Timeout} params.setTimer An unref'd timer.
  * @param {(event: import('./internal_types.js').EmittedEvent) => void} params.emit
@@ -45,6 +46,7 @@ export function createMaintenance({
     running,
     timings: t,
     cleanup,
+    hasLimitTurns = () => false,
     state,
     setTimer,
     emit,
@@ -201,6 +203,10 @@ export function createMaintenance({
         for (let deleted = BATCH; deleted >= BATCH && state() === 'started';) {
             // oxlint-disable-next-line no-await-in-loop -- batches one after the other
             deleted = await store.deleteExpiredJobs(BATCH);
+        }
+
+        if (hasLimitTurns() && state() === 'started') {
+            await store.deleteIdleTurns(BATCH);
         }
     }
 

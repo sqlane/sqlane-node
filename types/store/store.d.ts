@@ -506,6 +506,11 @@ export type StoreMethods = {
      */
     sweepSlots: (limit: number, parts?: SweepParts) => Promise<SweepResult>;
     /**
+     * Deletes a batch of rows of keys and lanes that no turn
+     * used for a day. Needs `0015_limit_turns`.
+     */
+    deleteIdleTurns: (limit: number) => Promise<number>;
+    /**
      * Deletes a batch of rows of rate keys whose tat
      * passed: the same as no row. SKIP LOCKED.
      */
@@ -712,20 +717,6 @@ export type SweepResult = {
      */
     rateWaits: RateWait[];
 };
-/**
- * The work of a stall recovery, as one read found it.
- * @typedef {SweepParts & { stale: { id: string, lane: string, fairGroup: string | null }[], idleRateKeys: boolean,
- *     jobEnds: boolean }} RecoveryWork stale: the running jobs whose lease ended, the oldest first. idleRateKeys: rows
- *     of rate keys whose tat passed. jobEnds: ends of jobs of scheduled times stored for the sweep.
- */
-/**
- * @typedef {object} SweepResult
- * @property {number} lingers
- * @property {number} orphans
- * @property {number} unblocked The lanes of the jobs that it unblocked.
- * @property {RateWait[]} rateWaits The rate keys whose due jobs it unblocked, and that have blocked jobs left: their
- *     timer was lost (a process stopped), so the sweeping process takes it over.
- */
 /**
  * @param {import('../types.js').Adapter<any>} adapter
  * @param {string} tablePrefix Checked.

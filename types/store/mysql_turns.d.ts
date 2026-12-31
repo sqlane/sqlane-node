@@ -389,6 +389,15 @@ export declare function unblockBeside(executor: Executor, p: string, keys: reado
     inTransaction: (func: (executor: Executor) => Promise<string[]>) => Promise<string[]>;
 }): Promise<string[]>;
 /**
+ * Deletes a batch of the rows of keys and lanes that no turn used for a day. SKIP LOCKED: a turn holds the row of its
+ * keys. One that comes back creates its row again, and begins with the first group.
+ * @param {Executor} executor In a transaction.
+ * @param {string} p
+ * @param {number} limit
+ * @returns {Promise<number>} The deleted rows.
+ */
+export declare function deleteIdleTurns(executor: Executor, p: string, limit: number): Promise<number>;
+/**
  * A turn (store.js, `takeTurn`).
  * @param {import('../types.js').Adapter<any>} adapter
  * @param {string} p

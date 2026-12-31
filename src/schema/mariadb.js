@@ -477,6 +477,7 @@ export function mariadbMigrations(p) {
                     limit_key VARCHAR(255) ${ASCII} NOT NULL,
                     last_group VARCHAR(255) ${ASCII} NULL,
                     kept_until DATETIME(6) NULL,
+                    used_at DATETIME(3) NOT NULL,
                     PRIMARY KEY (limit_key)
                 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin`,
                 `CREATE TABLE IF NOT EXISTS ${p}limit_lanes (

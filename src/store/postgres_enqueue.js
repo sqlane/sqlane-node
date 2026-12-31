@@ -138,10 +138,16 @@ function notifySql(jobs) {
 }
 
 /**
+ * What an insert adds for jobs of lanes with fair groups and global limits: the key of their home. The join gives no
+ * row and names a table of `0015_limit_turns`: without it nothing would start these jobs, so the insert fails.
+ * @param {string} p
  * @param {readonly import('../new_job.js').NewJob[]} jobs
- * @returns {string} The column of the homes, if a job has one.
+ * @returns {{ home: string, turns: string }} `home`: a column. `turns`: a join for the input. Empty without
+ *     such a job.
  */
-export const homeColumn = jobs => (jobs.some(job => job.takesTurns && homeOf(job) !== null) ? ', blocked_on' : '');
+export const turnsSql = (p, jobs) => (jobs.some(job => job.takesTurns)
+    ? { home: ', blocked_on', turns: ` LEFT JOIN (SELECT 1 FROM ${p}limit_turns LIMIT 0) AS turns ON true` }
+    : { home: '', turns: '' });
 
 /**
  * Inserts the jobs, their payloads and their reply addresses. With a notify channel, a NOTIFY of each lane that got a
@@ -155,7 +161,7 @@ export const homeColumn = jobs => (jobs.some(job => job.takesTurns && homeOf(job
 export async function insertJobsPostgres(executor, p, jobs, { enqueueToken, notifyChannel = null }) {
     const input = jobs.map(toJobInput);
     const group = fairGroupColumn(jobs);
-    const home = homeColumn(jobs);
+    const { home, turns } = turnsSql(p, jobs);
     const reply = replySql(p, jobs);
     const notify = notifySql(jobs);
     const rows = await executor.query(`
@@ -174,7 +180,7 @@ export async function insertJobsPostgres(executor, p, jobs, { enqueueToken, noti
                    COALESCE(run_at, date_trunc('milliseconds', clock_timestamp() + delay_ms * interval '1 millisecond')),
                    max_attempts, max_stalls, limit_keys, limit_maxes, rate_limits, $2, completed_retention_ms,
                    failed_retention_ms, clock_timestamp(), clock_timestamp()${group}${home}${reply.jobColumn}
-              FROM input ORDER BY id
+              FROM input${turns} ORDER BY id
             ON CONFLICT (id) DO NOTHING
             RETURNING id${reply.returning}${notify.returning}
         ),${reply.cte}

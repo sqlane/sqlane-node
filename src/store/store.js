@@ -24,7 +24,9 @@ import * as postgresTurns from './postgres_turns.js';
 import * as postgresWorker from './postgres_worker.js';
 import { createPauseStore } from './pauses.js';
 import { isRateKey } from '../rate_keys.js';
-import { isQuickRetryError, isUnknownSystemVariableError } from '../transient_error.js';
+import { SchemaNotReadyError } from '../errors.js';
+import { NEEDS_LIMIT_TURNS } from '../schema_error.js';
+import { isMissingIndexError, isMissingTableError, isQuickRetryError, isUnknownSystemVariableError } from '../transient_error.js';
 
 /**
  * A sweep of the slots that fails with a deadlock-like error runs again at once this many times, after 5 to 30 ms, as a
@@ -451,6 +453,8 @@ class NothingToWriteError extends Error {
  *     the orphan slots, then unblocks the jobs blocked on keys with room, and on rate keys whose next start is due:
  *     the `parts` only (default: all). No part: no transaction. A deadlock, a serialization failure or a 1020 runs it
  *     again at once, up to 3 times.
+ * @property {(limit: number) => Promise<number>} deleteIdleTurns Deletes a batch of rows of keys and lanes that no turn
+ *     used for a day. Needs `0015_limit_turns`.
  * @property {(limit: number) => Promise<number>} deleteIdleRateKeys Deletes a batch of rows of rate keys whose tat
  *     passed: the same as no row. SKIP LOCKED.
  * @property {(limit: number) => Promise<number>} deleteExpiredJobs
@@ -559,6 +563,22 @@ function laneScopes(lanes, since) {
  * @property {RateWait[]} rateWaits The rate keys whose due jobs it unblocked, and that have blocked jobs left: their
  *     timer was lost (a process stopped), so the sweeping process takes it over.
  */
+
+/**
+ * A lane mounted after the start, whose check it missed.
+ * @template T
+ * @param {() => Promise<T>} func
+ * @returns {Promise<T>} Without `0015_limit_turns`: a `SchemaNotReadyError` that names it.
+ */
+async function withTurnTables(func) {
+    try {
+        return await func();
+    } catch (error) {
+        throw isMissingTableError(error) || isMissingIndexError(error)
+            ? new SchemaNotReadyError(NEEDS_LIMIT_TURNS, { reason: 'missing_migrations', cause: error })
+            : error;
+    }
+}
 
 /**
  * @param {import('../types.js').Adapter<any>} adapter
@@ -840,7 +860,7 @@ export function createStore(adapter, tablePrefix, logger, {
                 ? postgresWorker.claimDue(jobsQueue, p, unique)
                 : claimDueInQueue(unique);
         },
-        takeTurn: async (params) => {
+        takeTurn: params => withTurnTables(async () => {
             const { lanes, keys, create, want, wide, passed, homesAfter, placesOf, choose, ...owner } = params;
 
             if (adapter.dialect !== 'postgres') {
@@ -938,7 +958,7 @@ export function createStore(adapter, tablePrefix, logger, {
 
             // Without rows, the start of the jobs is a statement of its own: they run before the other slots go
             return { view, jobs, lost, partial: keys.length ? [] : lost };
-        },
+        }),
         moveJobs: async (moves) => {
             const { moveJobs, openLines } = adapter.dialect === 'postgres'
                 ? {
@@ -1066,6 +1086,8 @@ export function createStore(adapter, tablePrefix, logger, {
             return { lanes, waits: waits.map(({ key, delayMs, debtUs, left }) => ({ key, delayMs, debtUs, left })) };
         },
         sweepSlots: (limit, parts = ALL_SWEEP_PARTS) => sweepSlots(limit, parts),
+        deleteIdleTurns: limit => inQueue(executor => (
+            adapter.dialect === 'postgres' ? postgresTurns : mysqlTurns).deleteIdleTurns(executor, p, limit)),
         deleteIdleRateKeys: limit => inQueue(executor => final.deleteIdleRateKeys(executor, p, limit)),
         deleteExpiredJobs: limit => inJobsQueue(executor => final.deleteExpiredJobs(executor, p, limit)),
         foldEnds: (limit, after) => inQueue(executor => foldEnds({ executor, family, p }, { limit, after })),

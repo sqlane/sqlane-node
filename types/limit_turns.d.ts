@@ -176,6 +176,11 @@ export declare const KEEP_PAUSES_AFTER_USE = true;
 /** A lane that was not seen for so long does not use the key any more. One that does says so more often */
 export declare const LANE_USED_MS = 3600000;
 /**
+ * @param {Partial<import('./types.js').LaneDefinition>} [lane]
+ * @returns {boolean} It has fair groups and global limits: its jobs start in turns, not by the claims of other lanes.
+ */
+export declare const takesTurns: (lane?: Partial<import('./types.js').LaneDefinition>) => boolean;
+/**
  * @param {string} key
  * @returns {boolean} The limit has no value: many groups share it, and its jobs are at home there from their enqueue.
  */

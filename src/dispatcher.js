@@ -11,6 +11,7 @@ import { incrementUs, waitUs } from './gcra.js';
 import { ANY_LANE } from './hint_channel.js';
 import { limitsRoom, localLimitsOf, roomOf, shareLanesOf } from './local_limits.js';
 import { nowUs } from './local_rates.js';
+import { takesTurns as hasTurns } from './limit_turns.js';
 import { isRateKey } from './rate_keys.js';
 import { isLockTimeoutError, isQuickRetryError } from './transient_error.js';
 import { createTurns } from './turns.js';
@@ -411,9 +412,7 @@ export function createDispatcher({
      * @returns {boolean}
      */
     function takesTurns(lane) {
-        const definition = registry.getEntry(lane)?.definition;
-
-        return Boolean(definition?.fairGroup && (definition.globalConcurrencyLimits || definition.globalRateLimits));
+        return hasTurns(registry.getEntry(lane)?.definition);
     }
 
     /** @returns {string[]} The lanes of the turns: handled, not paused. */

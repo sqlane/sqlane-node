@@ -68,6 +68,10 @@ export type RunnerParams = {
      */
     maxProgressBytes?: number;
     cleanup: boolean;
+    /**
+     * The migration `0015_limit_turns` is applied. Default: no.
+     */
+    hasLimitTurns?: () => boolean;
     logger: import('./types.js').Logger | undefined;
     onEvent: ((event: import('./types.js').SqlaneEvent) => void) | undefined;
     hintChannel: import('./hint_channel.js').HintChannel;
@@ -180,6 +184,7 @@ export type Runner = {
  * @property {number} [maxProgressBytes] Of the instance: the largest progress value. Default: 4 KiB, or
  *     `maxPayloadBytes` when smaller.
  * @property {boolean} cleanup
+ * @property {() => boolean} [hasLimitTurns] The migration `0015_limit_turns` is applied. Default: no.
  * @property {import('./types.js').Logger | undefined} logger
  * @property {((event: import('./types.js').SqlaneEvent) => void) | undefined} onEvent
  * @property {import('./hint_channel.js').HintChannel} hintChannel
@@ -226,4 +231,4 @@ export type Runner = {
  * @param {RunnerParams} params
  * @returns {Runner}
  */
-export declare function createRunner({ store, registry, localMaxConcurrency, defaults, maxPayloadBytes, maxProgressBytes, cleanup, logger, onEvent, hintChannel, hintsAfterCommit, onScheduleHint, timings, random, }: RunnerParams): Runner;
+export declare function createRunner({ store, registry, localMaxConcurrency, defaults, maxPayloadBytes, maxProgressBytes, cleanup, hasLimitTurns, logger, onEvent, hintChannel, hintsAfterCommit, onScheduleHint, timings, random, }: RunnerParams): Runner;

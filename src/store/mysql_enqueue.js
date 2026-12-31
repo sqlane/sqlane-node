@@ -32,6 +32,14 @@ function runAtSql(job) {
 export const homeAtEnqueue = job => (job.takesTurns && !job.runAt && job.delayMs <= 0 ? homeOf(job) : null);
 
 /**
+ * The subquery gives nothing and names a table of `0015_limit_turns`: without it nothing would start the jobs of lanes
+ * with fair groups and global limits, so the insert fails.
+ * @param {string} p
+ * @returns {string} The value of the home of the first job of such an insert, a parameter.
+ */
+export const homeSql = p => `COALESCE(?, (SELECT limit_key FROM ${p}limit_turns LIMIT 0))`;
+
+/**
  * @param {import('../types.js').Executor} executor
  * @param {string} p
  * @param {import('../new_job.js').NewJob[]} jobs
@@ -44,9 +52,9 @@ async function insertChunk(executor, p, jobs, enqueueToken) {
     const withGroups = jobs.some(job => job.fairGroup !== null);
     // The column of the reply address only when a job has one: the statements without addresses stay unchanged
     const withReplies = jobs.some(job => job.reply);
-    const withHomes = jobs.some(job => homeAtEnqueue(job) !== null);
-    const values = jobs.map(job => `(?, ?, '${homeAtEnqueue(job) === null ? 'pending' : 'blocked'}', ${runAtSql(job).sql}, ?, ?, ?, ?, ?, ?, ?, ?, `
-        + `UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)${withGroups ? ', ?' : ''}${withReplies ? ', ?' : ''}${withHomes ? ', ?' : ''})`);
+    const withHomes = jobs.some(job => job.takesTurns);
+    const values = jobs.map((job, at) => `(?, ?, '${homeAtEnqueue(job) === null ? 'pending' : 'blocked'}', ${runAtSql(job).sql}, ?, ?, ?, ?, ?, ?, ?, ?, `
+        + `UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)${withGroups ? ', ?' : ''}${withReplies ? ', ?' : ''}${withHomes ? `, ${at === 0 ? homeSql(p) : '?'}` : ''})`);
     const params = jobs.flatMap((job) => {
         const row = [
             job.id,

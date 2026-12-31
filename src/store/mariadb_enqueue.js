@@ -1,7 +1,7 @@
 // Enqueue on MariaDB: in the caller's transaction. The rows of this call are the rows with its enqueue token. A copy of
 // the MySQL version, changed where MariaDB differs: keep the two in step.
 
-import { homeAtEnqueue } from './mysql_enqueue.js';
+import { homeAtEnqueue, homeSql } from './mysql_enqueue.js';
 
 /** Rows per INSERT: 13 placeholders a row stay far below the 65,535 of MariaDB. */
 const CHUNK_SIZE = 500;
@@ -37,9 +37,9 @@ async function insertChunk(executor, p, jobs, enqueueToken) {
     const withGroups = jobs.some(job => job.fairGroup !== null);
     // The column of the reply address only when a job has one: the statements without addresses stay unchanged
     const withReplies = jobs.some(job => job.reply);
-    const withHomes = jobs.some(job => homeAtEnqueue(job) !== null);
-    const values = jobs.map(job => `(?, ?, '${homeAtEnqueue(job) === null ? 'pending' : 'blocked'}', ${runAtSql(job).sql}, ?, ?, ?, ?, ?, ?, ?, ?, `
-        + `UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)${withGroups ? ', ?' : ''}${withReplies ? ', ?' : ''}${withHomes ? ', ?' : ''})`);
+    const withHomes = jobs.some(job => job.takesTurns);
+    const values = jobs.map((job, at) => `(?, ?, '${homeAtEnqueue(job) === null ? 'pending' : 'blocked'}', ${runAtSql(job).sql}, ?, ?, ?, ?, ?, ?, ?, ?, `
+        + `UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)${withGroups ? ', ?' : ''}${withReplies ? ', ?' : ''}${withHomes ? `, ${at === 0 ? homeSql(p) : '?'}` : ''})`);
     const params = jobs.flatMap((job) => {
         const row = [
             job.id,

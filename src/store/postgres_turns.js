@@ -105,8 +105,8 @@ export async function lockTurns(executor, p, keys, create) {
  */
 export async function createTurns(executor, p, keys) {
     await executor.run(`
-        INSERT INTO ${p}limit_turns (limit_key)
-        SELECT k.key FROM unnest(${arrayParam(1, 'text')}) AS k(key) ORDER BY k.key COLLATE "C"
+        INSERT INTO ${p}limit_turns (limit_key, used_at)
+        SELECT k.key, clock_timestamp() FROM unnest(${arrayParam(1, 'text')}) AS k(key) ORDER BY k.key COLLATE "C"
         ON CONFLICT (limit_key) DO NOTHING
     `, [keys]);
 }
@@ -526,7 +526,7 @@ export async function startTurn(executor, p, { choice, lockToken, lockedBy, leas
         ),
         turn AS (
             UPDATE ${p}limit_turns r
-               SET last_group = u.last_group,
+               SET last_group = u.last_group, used_at = clock_timestamp(),
                    -- Past: the pause begins. Null: another slot may be kept at once
                    kept_until = CASE WHEN r.limit_key = ANY($13::text[])
                                      THEN ${KEEP_PAUSES_AFTER_USE ? 'clock_timestamp()' : 'NULL'} ELSE r.kept_until END
@@ -720,4 +720,28 @@ export async function keysOfOthers(executor, p, keys, lanes) {
     `, [keys, lanes]);
 
     return rows.map(row => String(row.key));
+}
+
+/**
+ * Deletes a batch of the rows of keys and lanes that no turn used for a day. SKIP LOCKED: a turn holds the row of its
+ * keys. One that comes back creates its row again, and begins with the first group.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {number} limit
+ * @returns {Promise<number>} The deleted rows.
+ */
+export async function deleteIdleTurns(executor, p, limit) {
+    const lanes = await executor.run(`
+        DELETE FROM ${p}limit_lanes WHERE (limit_key, lane) IN (
+            SELECT limit_key, lane FROM ${p}limit_lanes WHERE seen_at < clock_timestamp() - interval '1 day'
+             LIMIT $1 FOR UPDATE SKIP LOCKED
+        )
+    `, [limit]);
+
+    return lanes + await executor.run(`
+        DELETE FROM ${p}limit_turns WHERE limit_key IN (
+            SELECT limit_key FROM ${p}limit_turns WHERE used_at < clock_timestamp() - interval '1 day'
+             LIMIT $1 FOR UPDATE SKIP LOCKED
+        )
+    `, [limit]);
 }
