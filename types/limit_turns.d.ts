@@ -162,62 +162,6 @@ export type TurnChoice = {
      */
     more: boolean;
 };
-/**
- * A place to read. `ready`: pending, key ''. The home of a key: pending. The line of a key: blocked.
- * @typedef {{ status: 'pending' | 'blocked', lane: string, key: string, after: string | null }} PlaceRequest
- * @typedef {{ id: string, lane: string, group: string, runAtMs: number,
- *     behind: string[],
- *     limits: import('./concurrency_keys.js').GlobalLimit[],
- *     rateLimits: import('./rate_keys.js').GlobalRateLimit[] }} TurnJob `group`: chr(127) for none, after the others.
- *     `behind`: the
- *     keys for which an older job of the group waits in another place.
- * @typedef {PlaceRequest & { exists: boolean, room: number, cut: boolean, depth: number,
- *     jobs: TurnJob[] }} Place `exists`: it has jobs. `cut`: it has more groups than the read ones. `depth`: the most
- *     jobs read of a group.
- * @typedef {{ lastGroup: string | null, keptMs: number | null }} KeyRow The held row of a key. `keptMs`: a slot stays
- *     free for a job with two homes, for so long still. Negative: since when no more.
- * @typedef {{ key: string, lane: string, since: number | null, seenMs: number }} LaneRow `since`: the lane waits
- *     for the key since then. `seenMs`: ago, its last sign of life.
- * @typedef {{ key: string, lane: string, wait: 'none' | 'keep' | 'back' }} LaneWait `keep`: it waits on, in its place.
- *     `back`: it took a slot and waits for more, behind the other lanes.
- */
-/**
- * @typedef {object} TurnView What a turn read.
- * @property {Place[]} places
- * @property {Map<string, Set<number>>} held The held slots of the keys.
- * @property {Map<string, number>} debts Of the held rate keys, in µs.
- * @property {Set<string>} lines The keys of the jobs with a line of these lanes.
- * @property {string[]} openHomes The other homes of these lanes with room.
- * @property {boolean} fullHomes There are homes without room.
- * @property {string | null} [lastHome] There are more homes after this one that were not read.
- * @property {number | null} waitMs Until a rate key without quota has some.
- * @property {{ key: string, lane: string }[]} others The lanes of other processes with a line of a key that was read.
- * @property {LaneRow[]} lanes The lanes that take turns on the held keys.
- * @property {boolean} blocked There are blocked jobs, of any lane.
- * @property {number | null} nextDelayMs Until the next future job of the lanes.
- */
-/**
- * @typedef {object} TurnChoice
- * @property {TurnJob[]} chosen
- * @property {{ key: string, slot: number, id: string }[]} holds Their slots, in the order of (key, slot).
- * @property {Map<string, string>} homes Of the chosen jobs with a home: its key.
- * @property {Map<string, string>} lastGroups Of the held keys that the chosen jobs carry: the last group.
- * @property {string | null} lastReady The last group that started from the ready jobs.
- * @property {{ status: 'pending' | 'blocked', lane: string, place: string, group: string, key: string,
- *     home: boolean, most: number }[]} moves The groups whose oldest jobs go to the key that they wait for, at most
- *     `most` of each.
- * @property {Set<string>} rows The keys whose rows are missing for a job that could start.
- * @property {Set<string>} reads The places of these jobs.
- * @property {Set<string>} idle The keys whose places have room and jobs, though none could start or has to move.
- * @property {Map<string, Set<string>>} waiting Of the held keys: the lanes with jobs that wait for it still.
- * @property {number | null} rateWaitMs Until the first group in turn has its quota.
- * @property {Set<string>} keeps The keys that keep a slot from now on, for a job with two homes.
- * @property {number | null} keptForMs Until a kept slot is free for all.
- * @property {Set<string>} left The keys whose places have room and jobs still, for want of a slot or of a read: the
- *     next turn reads them again.
- * @property {Set<string>} usedKeeps The keys whose kept slot a job with two homes took.
- * @property {boolean} more A place with room has jobs that were not read.
- */
 /** A slot of a key stays free for so long for a job that needs a slot of another home too */
 export declare const KEEP_MS = 100;
 /**
@@ -283,7 +227,7 @@ export type Queue = {
         key: string;
     }>;
     more: boolean;
-    pending: boolean;
+    skipped: boolean;
 };
 /**
  * @param {TurnView} view

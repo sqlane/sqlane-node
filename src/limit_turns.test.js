@@ -87,12 +87,24 @@ describe('the choice of a turn', () => {
             { ...params, rows: new Set(['shared', '@api:a']) }))).toStrictEqual(['a1']);
     });
 
-    test('a job whose second row is missing keeps its turn: the groups after it do not take the slot', () => {
-        const jobs = [job('a1', 'a', [SHARED, { key: 'other', max: 1 }]), job('b1', 'b')];
+    test('a job whose second row is missing keeps its turn and its slot: the groups after it start with what is left', () => {
+        const jobs = [job('a1', 'a', [SHARED, { key: 'other', max: 1 }]), job('b1', 'b'), job('c1', 'c'), job('d1', 'd')];
+        const read = (/** @type {number[]} */ held) => view([place('shared', jobs)], { shared: held });
+        const choice = chooseTurn(read([]), params);
+
+        expect(ids(choice)).toStrictEqual(['b1', 'c1']);
+        // The next turn begins with a
+        expect(choice.lastGroups.get('shared')).toBeUndefined();
+        expect([...choice.rows].toSorted()).toStrictEqual(['other', 'shared']);
+        expect(ids(chooseTurn(read([0, 1]), params))).toStrictEqual([]);
+        expect(ids(chooseTurn(read([]), { ...params, want: 1 }))).toStrictEqual([]);
+        expect(ids(chooseTurn(read([]), { ...params, rows: new Set(['shared', 'other']) }))).toStrictEqual(['a1', 'b1', 'c1']);
+    });
+
+    test('the oldest job of a group waits for a row: the younger ones do not pass it', () => {
+        const jobs = [job('a1', 'a', [SHARED, { key: 'other', max: 1 }]), job('a2', 'a')];
 
         expect(ids(chooseTurn(view([place('shared', jobs)]), params))).toStrictEqual([]);
-        expect(ids(chooseTurn(view([place('shared', jobs)]), { ...params, rows: new Set(['shared', 'other']) })))
-            .toStrictEqual(['a1', 'b1']);
     });
 
     test('each group has a rate key of its own: the turn asks for the rows of all the groups that it could start', () => {

@@ -64,6 +64,8 @@ import { isRateKey } from './rate_keys.js';
  * @property {boolean} more A place with room has jobs that were not read.
  */
 
+/** A job waits for the rows of its keys: no key has this name */
+const ROWS = '\n';
 /** A slot of a key stays free for so long for a job that needs a slot of another home too */
 export const KEEP_MS = 100;
 /** And not again before this: a key whose other key never frees loses little */
@@ -185,7 +187,7 @@ function isStale(row, wait) {
  * The jobs of the places of one key, by group. Several lanes with the same key and group share a line.
  * @typedef {{ key: string, places: Place[], groups: string[], jobsOf: Map<string, TurnJob[]>, at: number,
  *     started: number, waiting: Map<string, { job: TurnJob, key: string }>, more: boolean,
- *     pending: boolean }} Queue
+ *     skipped: boolean }} Queue `skipped`: a group kept its turn for the next turn, which holds the rows of its job.
  */
 
 /**
@@ -222,13 +224,19 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
     };
     /** @type {Set<string>} */
     const startedIds = new Set();
+    /** @type {Set<string>} The jobs that start in the next turn, which holds their rows: their slots stay free */
+    const reserved = new Set();
+    /** @type {Map<string, number>} Their slots, by key */
+    const reservedSlots = new Map();
     const placeOf = new Map(view.places.flatMap(place => place.jobs.map(job => [job.id, place])));
     const queues = queuesOf(view.places);
     const start = first % Math.max(1, queues.length);
     const active = [...queues.slice(start), ...queues.slice(0, start)];
 
-    while (active.length && choice.chosen.length < want) {
-        for (let at = 0; at < active.length && choice.chosen.length < want;) {
+    const isDone = () => choice.chosen.length + reserved.size >= want;
+
+    while (active.length && !isDone()) {
+        for (let at = 0; at < active.length && !isDone();) {
             if (startNext(active[at])) {
                 at++;
             } else {
@@ -250,13 +258,13 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
      * @returns {boolean} False: none of its groups can start a job.
      */
     function startNext(queue) {
-        while (queue.groups.length) {
+        while (queue.groups.length && !isDone()) {
             queue.at %= queue.groups.length;
 
             const group = queue.groups[queue.at];
-            const job = startableOf(queue, group);
+            const { job, isSkipped } = nextOf(queue, group);
 
-            if (job) {
+            if (job && !isSkipped) {
                 const jobs = /** @type {TurnJob[]} */ (queue.jobsOf.get(group));
                 const { depth } = /** @type {Place} */ (placeOf.get(job.id));
 
@@ -274,12 +282,11 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
                 return true;
             }
 
-            if (queue.pending) {
-                // Its turn waits for a row that the next turn holds: the groups after it do not take its slot
-                needRowsAfter(queue);
-                queue.groups = [];
-
-                return false;
+            // Not of the ready jobs: they have no turn that others could take
+            if (job && queue.key !== '') {
+                // The groups after it start what is left beside its slot
+                reserve(job);
+                queue.skipped = true;
             }
 
             queue.groups.splice(queue.at, 1);
@@ -288,41 +295,42 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
         return false;
     }
 
-    /**
-     * The next turn holds the rows of the groups after this one too. Else a turn starts one job, if each group has a
-     * rate key of its own.
-     * @param {Queue} queue
-     */
-    function needRowsAfter({ groups, at, jobsOf }) {
-        const others = [...groups.slice(at + 1), ...groups.slice(0, at)];
+    /** @param {TurnJob} job */
+    function reserve(job) {
+        if (reserved.has(job.id)) {
+            return;
+        }
 
-        for (const group of others.slice(0, want - choice.chosen.length - 1)) {
-            const job = jobsOf.get(group)?.find(({ id }) => !startedIds.has(id));
+        reserved.add(job.id);
 
-            for (const key of job ? rowsOf(job) : []) {
-                choice.rows.add(key);
-            }
+        for (const { key } of job.limits) {
+            reservedSlots.set(key, (reservedSlots.get(key) ?? 0) + 1);
+        }
+
+        for (const limit of job.rateLimits) {
+            used.set(limit.key, (used.get(limit.key) ?? 0) + incrementUs(limit));
         }
     }
 
     /**
      * @param {Queue} queue
      * @param {string} group
-     * @returns {TurnJob | null} Its oldest job that may start.
+     * @returns {{ job: TurnJob | null, isSkipped: boolean }} Its oldest job that may start. `isSkipped`: in the next
+     *     turn, as this one does not hold the rows of all its keys.
      */
-    function startableOf(queue, group) {
+    function nextOf(queue, group) {
         /** @type {Set<string>} The keys that older jobs wait for */
         const waits = new Set();
 
         for (const job of (queue.jobsOf.get(group) ?? []).filter(each => !startedIds.has(each.id))) {
-            const rowsBefore = choice.rows.size;
             const key = waitKeyOf(job, queue.key, waits);
 
-            // Not of the ready jobs: they have no turn that others could take
-            queue.pending ||= key === '' && choice.rows.size > rowsBefore && queue.key !== '';
-
             if (key === null) {
-                return job;
+                return { job, isSkipped: false };
+            }
+
+            if (key === ROWS) {
+                return { job, isSkipped: true };
             }
 
             if (key !== '') {
@@ -334,15 +342,15 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
             }
         }
 
-        return null;
+        return { job: null, isSkipped: false };
     }
 
     /**
      * @param {TurnJob} job
      * @param {string} place The key of its place.
      * @param {ReadonlySet<string>} waits
-     * @returns {string | null} The key that it waits for; '' for another reason (a slot of its lane, the rows of its
-     *     keys); null: it may start.
+     * @returns {string | null} The key that it waits for; '' for a slot of its lane; ROWS for the rows of its keys;
+     *     null: it may start.
      */
     function waitKeyOf(job, place, waits) {
         const home = homeOf(job);
@@ -360,7 +368,8 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
         const homes = keys.filter(isHome);
         const twoHomes = homes.length > 1;
         const full = job.limits.find(({ key, max }) => (taken.get(key)?.size ?? 0)
-            + kept.filter(each => each.key === key).length + Number(!twoHomes && isKept(key)) >= max);
+            + (reservedSlots.get(key) ?? 0) + kept.filter(each => each.key === key).length
+            + Number(!twoHomes && isKept(key)) >= max);
 
         if (twoHomes && full && full.key !== place && isHome(full.key)) {
             keepSlots(homes);
@@ -384,7 +393,7 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
                 choice.reads.add(place);
             }
 
-            return '';
+            return ROWS;
         }
 
         if (!twoHomes && job.rateLimits.some(({ key }) => isKept(key))) {
@@ -508,13 +517,14 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
         // are before it: each start of a big group out of its line would send the turn back to the groups after it
         for (const key of new Set([queue.key, ...homes])) {
             const other = key === queue.key ? null : queues.find(each => each.key === key);
-            const isNext = other?.groups[other.at % Math.max(1, other.groups.length)] === job.group;
+            const isNext = !other?.skipped && other?.groups[other.at % Math.max(1, other.groups.length)] === job.group;
 
             if (other && isNext) {
                 other.at++;
             }
 
-            if (key !== '' && rows.has(key) && (key === queue.key || isNext)) {
+            // A group that was skipped is the next one in the next turn too
+            if (key !== '' && rows.has(key) && (key === queue.key ? !queue.skipped : isNext)) {
                 choice.lastGroups.set(key, job.group);
             }
         }
@@ -548,7 +558,7 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
             const hides = !isPending(place) || cut
                 || place.jobs.filter(({ group }) => group === job.group).length >= place.depth;
 
-            if ((!queue.started && hides) || (key === '' && waitsFor === homeOf(job))) {
+            if ((!queue.started && !queue.skipped && hides) || (key === '' && waitsFor === homeOf(job))) {
                 choice.moves.push({
                     status: place.status,
                     lane: job.lane,
@@ -627,7 +637,7 @@ function queuesOf(places) {
             started: 0,
             waiting: new Map(),
             more: false,
-            pending: false,
+            skipped: false,
         };
 
         queues.set(place.key, queue);
