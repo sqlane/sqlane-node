@@ -9,6 +9,7 @@ import { isTransientDbError } from '../transient_error.js';
 import { STALLED_ERROR } from '../error_json.js';
 import { stallDelay } from '../lease_timings.js';
 import { notPaused, pausedFilter } from './pauses.js';
+import { shownCounts } from './shown_status.js';
 import { createMonotonicUlid } from '../ulid.js';
 import { insertJobsMariadb } from './mariadb_enqueue.js';
 import { insertReplyJobs, lockAddresses, moveAddress } from './mariadb_replies.js';
@@ -939,17 +940,10 @@ export async function makeDue(executor, p, lanes) {
  */
 export async function getStats(executor, p) {
     const rows = await executor.query(`
-        SELECT lane,
-               SUM(status = 'pending') AS pending,
-               SUM(status = 'blocked') AS blocked,
-               SUM(status = 'pending' AND run_at <= ${NOW}) AS due,
-               SUM(status = 'running') AS running,
-               SUM(status = 'running' AND timed_out_at IS NOT NULL) AS stuck,
-               SUM(status = 'failed') AS failed,
-               SUM(status = 'completed') AS completed,
-               TIMESTAMPDIFF(MICROSECOND, MIN(IF(status = 'pending' AND run_at <= ${NOW}, run_at, NULL)), ${NOW})
-                   DIV 1000 AS oldest_due_age_ms
-          FROM ${p}jobs
+        SELECT lane, SUM(pending) AS pending, SUM(blocked) AS blocked, SUM(due) AS due, SUM(running) AS running,
+               SUM(stuck) AS stuck, SUM(failed) AS failed, SUM(completed) AS completed,
+               TIMESTAMPDIFF(MICROSECOND, MIN(oldest_due), ${NOW}) DIV 1000 AS oldest_due_age_ms
+          FROM (${shownCounts('mysql', p, 'lane')}) AS counts
          GROUP BY lane
          ORDER BY lane
     `, []);

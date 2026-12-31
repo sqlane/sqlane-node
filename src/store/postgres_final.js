@@ -8,6 +8,7 @@ import { STALLED_ERROR } from '../error_json.js';
 import { stallDelay } from '../lease_timings.js';
 import { createMonotonicUlid } from '../ulid.js';
 import { notPaused, rowNotPaused } from './pauses.js';
+import { shownCounts } from './shown_status.js';
 import { insertJobsPostgres } from './postgres_enqueue.js';
 import { insertReplyJobs, lockAddresses, moveAddress } from './postgres_replies.js';
 import { addReplies, completeWithReplies, forwardWithAddress, jobEndsOf } from '../reply_payload.js';
@@ -971,17 +972,10 @@ export async function makeDue(executor, p, lanes) {
  */
 export async function getStats(executor, p) {
     const rows = await executor.query(`
-        SELECT lane,
-               count(*) FILTER (WHERE status = 'pending') AS pending,
-               count(*) FILTER (WHERE status = 'blocked') AS blocked,
-               count(*) FILTER (WHERE status = 'pending' AND run_at <= ${NOW}) AS due,
-               count(*) FILTER (WHERE status = 'running') AS running,
-               count(*) FILTER (WHERE status = 'running' AND timed_out_at IS NOT NULL) AS stuck,
-               count(*) FILTER (WHERE status = 'failed') AS failed,
-               count(*) FILTER (WHERE status = 'completed') AS completed,
-               (EXTRACT(EPOCH FROM ${NOW} - min(run_at) FILTER (WHERE status = 'pending' AND run_at <= ${NOW}))
-                   * 1000)::bigint AS oldest_due_age_ms
-          FROM ${p}jobs
+        SELECT lane, SUM(pending) AS pending, SUM(blocked) AS blocked, SUM(due) AS due, SUM(running) AS running,
+               SUM(stuck) AS stuck, SUM(failed) AS failed, SUM(completed) AS completed,
+               (EXTRACT(EPOCH FROM ${NOW} - MIN(oldest_due)) * 1000)::bigint AS oldest_due_age_ms
+          FROM (${shownCounts('postgres', p, 'lane')}) AS counts
          GROUP BY lane
          ORDER BY lane
     `, []);

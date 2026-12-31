@@ -1,0 +1,158 @@
+// The status that a user sees of the waiting jobs of a lane with fair groups and global limits (store/shown_status.js):
+// the same on each database, though they store it differently
+import { afterEach, beforeEach, describe, expect, inject, test } from 'vitest';
+import { createSqlane, defineConcurrencyLimit, defineLane, defineRateLimit } from '../../src/index.js';
+import { createTestAdapter } from './helpers/test_adapter.js';
+import { connectTestDatabase } from '../support/test_database.js';
+
+const isPostgres = inject('databaseDialect') === 'postgres';
+const NOW = isPostgres ? 'clock_timestamp()' : 'UTC_TIMESTAMP(3)';
+const customer = defineConcurrencyLimit({ name: 'customer', max: 2 });
+const shared = defineConcurrencyLimit({ name: 'shared', max: 3 });
+const api = defineRateLimit({ name: 'api', max: 10, per: '1s', burst: 5 });
+const lane = defineLane({
+    name: 'turns',
+    fairGroup: ({ payload }) => payload.g,
+    globalConcurrencyLimits: ({ payload: { rated, g } }) => (rated ? [] : [...g ? [customer.key(g)] : [], shared]),
+    globalRateLimits: ({ payload }) => (payload.rated ? [api] : []),
+});
+const limitsOnly = defineLane({ name: 'limits_only', globalConcurrencyLimits: () => [shared] });
+
+/** @type {import('../support/test_database.js').TestDatabaseConnection} */
+let database;
+/** @type {import('./helpers/test_adapter.js').TestAdapter} */
+let testAdapter;
+/** @type {any} */
+let sqlane;
+let p = '';
+
+beforeEach(async () => {
+    database = await connectTestDatabase();
+    testAdapter = createTestAdapter();
+    p = database.tablePrefix;
+    sqlane = createSqlane({ adapter: testAdapter.adapter, tablePrefix: p });
+    await sqlane.schema.migrate();
+});
+
+afterEach(async () => {
+    await sqlane.close({ deadline: 0 });
+    await testAdapter.close();
+    await database.close();
+});
+
+const add = async (/** @type {any} */ payload, options = {}, to = lane) => (
+    await sqlane.enqueue({ connection: testAdapter.pool, lane: to, payload, ...options })).id;
+const hold = (/** @type {string} */ key, /** @type {number} */ slots) => database.query(`INSERT INTO ${p}concurrency_slots
+        (limit_key, slot, job_id, lock_token, created_at)
+    VALUES ${Array.from({ length: slots }, (_, slot) => `('${key}', ${slot}, 'other', 'other', ${NOW})`).join(', ')}`);
+// The debt of the rate limit, in ms
+const setDebt = (/** @type {number} */ ms) => database.query(isPostgres
+    ? `INSERT INTO ${p}rate_limits (limit_key, tat) VALUES ('@api', ${NOW} + ${ms} * interval '1 millisecond')
+       ON CONFLICT (limit_key) DO UPDATE SET tat = EXCLUDED.tat`
+    : `REPLACE INTO ${p}rate_limits (limit_key, tat) VALUES ('@api', UTC_TIMESTAMP(6) + INTERVAL ${ms} * 1000 MICROSECOND)`);
+const A_SECOND_LATER = isPostgres ? 'created_at + interval \'1 second\'' : 'created_at + INTERVAL 1 SECOND';
+const statusOf = async (/** @type {string} */ jobId) => {
+    const { status, blockedOn } = await sqlane.jobs.get({ jobId });
+
+    return blockedOn ? [status, blockedOn.limit, blockedOn.key] : [status];
+};
+const listed = async (/** @type {any} */ status) => (
+    await sqlane.jobs.list({ filter: { lane, status } })
+).jobs.map((/** @type {{ id: string }} */ { id }) => id).toSorted();
+const countsOf = async (/** @type {string} */ name) => {
+    const { lanes } = await sqlane.lanes.stats();
+    const { pending, due, blocked, oldestDueAgeMs } = lanes.find(
+        (/** @type {{ lane: string }} */ each) => each.lane === name);
+
+    return { pending, due, blocked, hasOldest: oldestDueAgeMs !== null };
+};
+
+describe('the waiting jobs of a lane with fair groups and limits', () => {
+    test('no limit is full: pending, they wait for a worker, whatever is stored', async () => {
+        const ids = [await add({ g: 'a' }), await add({ g: null }), await add({ rated: true, g: 'a' })];
+
+        await expect(Promise.all(ids.map(statusOf))).resolves.toStrictEqual([['pending'], ['pending'], ['pending']]);
+        await expect(listed('pending')).resolves.toStrictEqual(ids.toSorted());
+        await expect(listed('blocked')).resolves.toStrictEqual([]);
+        await expect(countsOf('turns')).resolves.toStrictEqual({ pending: 3, due: 3, blocked: 0, hasOldest: true });
+    });
+
+    test('one customer is at its limit: only its jobs are blocked, on that limit', async () => {
+        const [a, b, none] = [await add({ g: 'a' }), await add({ g: 'b' }), await add({ g: null })];
+
+        await hold('customer:a', 2);
+        await expect(statusOf(a)).resolves.toStrictEqual(['blocked', 'customer', 'a']);
+        await expect(Promise.all([b, none].map(statusOf))).resolves.toStrictEqual([['pending'], ['pending']]);
+        await expect(listed('blocked')).resolves.toStrictEqual([a]);
+        await expect(listed(['pending', 'failed'])).resolves.toStrictEqual([b, none].toSorted());
+        await expect(listed(['pending', 'blocked'])).resolves.toStrictEqual([a, b, none].toSorted());
+        await expect(countsOf('turns')).resolves.toStrictEqual({ pending: 2, due: 2, blocked: 1, hasOldest: true });
+
+        const { fairGroups } = await sqlane.lanes.fairGroupStats({ lane });
+
+        expect(fairGroups).toMatchObject([
+            { fairGroup: 'b', pending: 1, due: 1, blocked: 0 }, { fairGroup: null, pending: 1, due: 1, blocked: 0 },
+            { fairGroup: 'a', pending: 0, due: 0, blocked: 1, oldestDueAgeMs: null }]);
+    });
+
+    test('the shared limit is full: all are blocked; a delayed job stays pending', async () => {
+        const [a, none, later] = [await add({ g: 'a' }), await add({ g: null }), await add({ g: 'a' }, { delay: '1h' })];
+
+        await hold('shared', 3);
+        await expect(statusOf(a)).resolves.toStrictEqual(['blocked', 'shared', null]);
+        await expect(statusOf(none)).resolves.toStrictEqual(['blocked', 'shared', null]);
+        await expect(statusOf(later)).resolves.toStrictEqual(['pending']);
+        await expect(countsOf('turns')).resolves.toStrictEqual({ pending: 1, due: 0, blocked: 2, hasOldest: false });
+    });
+
+    test('a rate limit without quota: blocked on it, until time gives some', async () => {
+        const id = await add({ rated: true, g: 'a' });
+
+        // A burst of 5 at 10 per second: a debt over 400 ms lets no job start
+        await setDebt(60_000);
+        await expect(statusOf(id)).resolves.toStrictEqual(['blocked', 'api', null]);
+        await expect(listed('blocked')).resolves.toStrictEqual([id]);
+        await expect(countsOf('turns')).resolves.toMatchObject({ pending: 0, blocked: 1 });
+        await setDebt(200);
+        await expect(statusOf(id)).resolves.toStrictEqual(['pending']);
+    });
+
+    test.each([
+        ['cancel', 'atomic'], ['cancel', 'batches'], ['remove', 'atomic'], ['remove', 'batches'],
+    ])('jobs.%s (%s) by status takes the jobs that show it', async (operation, mode) => {
+        const how = { atomic: { connection: testAdapter.pool }, batches: { mode } }[mode];
+        const [a, b, none] = [await add({ g: 'a' }), await add({ g: 'b' }), await add({ g: null })];
+        const run = (/** @type {string} */ status) => sqlane.jobs[operation]({
+            matching: { lane, status }, includeAffectedJobIds: true, ...how,
+        });
+
+        await hold('customer:a', 2);
+        await expect(run('blocked')).resolves.toMatchObject({ affectedJobIds: [a] });
+        await expect(listed(['pending', 'blocked'])).resolves.toStrictEqual([b, none].toSorted());
+
+        const { affectedJobIds } = await run('pending');
+
+        expect(affectedJobIds.toSorted()).toStrictEqual([b, none].toSorted());
+    });
+
+    test('an ignored job is reported with the status that it shows', async () => {
+        const id = await add({ g: 'a' });
+
+        await hold('customer:a', 2);
+        await expect(sqlane.jobs.retry({ connection: testAdapter.pool, jobIds: [id] }))
+            .resolves.toMatchObject({ ignoredJobs: [{ jobId: id, status: 'blocked' }] });
+    });
+
+    test('a lane with limits only shows the stored status, as before', async () => {
+        const id = await add({}, {}, limitsOnly);
+
+        await hold('shared', 3);
+        await expect(statusOf(id)).resolves.toStrictEqual(['pending']);
+        // As a claim blocks it, with a new updated_at
+        await database.query(`UPDATE ${p}jobs SET status = 'blocked', blocked_on = 'shared', updated_at = ${
+            A_SECOND_LATER}`);
+        await database.query(`DELETE FROM ${p}concurrency_slots`);
+        await expect(statusOf(id)).resolves.toStrictEqual(['blocked', 'shared', null]);
+        await expect(countsOf('limits_only')).resolves.toMatchObject({ pending: 0, blocked: 1 });
+    });
+});

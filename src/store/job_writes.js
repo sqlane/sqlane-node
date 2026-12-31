@@ -14,6 +14,7 @@ import * as mariadbReplies from './mariadb_replies.js';
 import * as mysqlReplies from './mysql_replies.js';
 import * as postgresReplies from './postgres_replies.js';
 import { arrayParam } from './postgres_worker.js';
+import { hasShownStatus, isComputed, shownStatusOf, splitsWaiting, statusColumns, WAITING } from './shown_status.js';
 import { storeEnds } from './schedule_ends.js';
 import { deleteEndedUnfinished, insertUnfinished } from './schedule_unfinished.js';
 
@@ -34,8 +35,6 @@ import { deleteEndedUnfinished, insertUnfinished } from './schedule_unfinished.j
 
 /** The ids of one MySQL statement */
 const CHUNK_SIZE = 500;
-/** The statuses of the jobs that reply to a cancel or a remove: those that wait */
-const WAITING = /** @type {readonly JobStatus[]} */ (['pending', 'blocked']);
 /** The statuses in which a job of a schedule has a row of an unfinished job */
 const UNFINISHED_STATUSES = new Set(['pending', 'blocked', 'running']);
 /** The reply store of each dialect */
@@ -47,7 +46,7 @@ const enqueueToken = createMonotonicUlid();
  * A job read before its lock.
  * @typedef {object} ReadJob
  * @property {string} id
- * @property {JobStatus} status
+ * @property {JobStatus} status As it is shown.
  * @property {boolean} found Its payload exists.
  */
 
@@ -55,7 +54,7 @@ const enqueueToken = createMonotonicUlid();
  * A job under its lock, in an accepted status.
  * @typedef {object} LockedJob
  * @property {string} id
- * @property {JobStatus} status
+ * @property {JobStatus} status As it is stored.
  * @property {number} attempts
  * @property {string[]} keys The keys of its global limits, as stored.
  * @property {string} lane
@@ -143,8 +142,8 @@ async function byChunks(executor, ids, statementOf) {
  * @returns {Promise<ReadJob[]>}
  */
 export async function readByIds({ executor, family, p }, ids) {
-    const select = `SELECT j.id AS id, j.status AS status, pl.id IS NOT NULL AS found FROM ${p}jobs j LEFT JOIN ${
-        p}payloads pl ON pl.id = j.id`;
+    const select = `SELECT j.id AS id, ${statusColumns(family, p)}, pl.id IS NOT NULL AS found
+        FROM ${p}jobs j LEFT JOIN ${p}payloads pl ON pl.id = j.id`;
     const rows = family === 'postgres'
         ? await executor.query(`${select} WHERE j.id = ANY(${arrayParam(1, 'text')})`, [ids])
         : (await byChunks(executor, ids, (chunkMarks, chunk) => ({
@@ -154,7 +153,7 @@ export async function readByIds({ executor, family, p }, ids) {
 
     return rows.map(row => ({
         id: String(row.id),
-        status: /** @type {JobStatus} */ (row.status),
+        status: shownStatusOf(row).status,
         found: foundOf(row),
     }));
 }
@@ -237,17 +236,15 @@ function filterTables({ family, p }, { lane, replyLane }, param, ordered) {
 }
 
 /**
- * @param {'mysql' | 'postgres'} family
+ * @param {Db} db
  * @param {Params} bind
  * @param {readonly JobStatus[]} statuses
- * @returns {string} The condition on the status of `j`: on PostgreSQL one array parameter.
+ * @returns {string} The condition on the shown status of `j`: on PostgreSQL one array parameter.
  */
-function statusIn(family, { param, arrayParamOf }, statuses) {
-    if (family === 'postgres') {
-        return `j.status = ANY(${arrayParamOf(statuses, 'text')})`;
-    }
-
-    return `j.status IN (${statuses.map(status => param(status)).join(', ')})`;
+function statusIn({ family, p }, { param, arrayParamOf }, statuses) {
+    return hasShownStatus(family, p, statuses, family === 'postgres'
+        ? `j.status = ANY(${arrayParamOf(statuses, 'text')})`
+        : `j.status IN (${statuses.map(status => param(status)).join(', ')})`);
 }
 
 /**
@@ -262,7 +259,7 @@ export async function readByFilter(db, filter) {
     const { params, param } = bind;
     const { from, where } = filterTables(db, filter, param, false);
     const rows = await executor.query(`SELECT j.id AS id, pl.id IS NOT NULL AS found FROM ${from} LEFT JOIN ${
-        p}payloads pl ON pl.id = j.id WHERE ${where} AND ${statusIn(family, bind, filter.statuses)}`, params);
+        p}payloads pl ON pl.id = j.id WHERE ${where} AND ${statusIn(db, bind, filter.statuses)}`, params);
 
     return rows.map(row => ({ id: String(row.id), found: foundOf(row) }));
 }
@@ -279,7 +276,7 @@ export async function readBatch(db, { after, limit, ...filter }) {
     const bind = paramsOf(family);
     const { params, param } = bind;
     const { from, where, walk } = filterTables(db, filter, param, true);
-    const statuses = statusIn(family, bind, filter.statuses);
+    const statuses = statusIn(db, bind, filter.statuses);
 
     if (family === 'postgres') {
         const keyset = after
@@ -315,22 +312,24 @@ export async function readBatch(db, { after, limit, ...filter }) {
 
 /**
  * Locks the jobs of the ids that are in the statuses, by primary key, in id order (the ids are sorted). In READ
- * COMMITTED, a row changed meanwhile is checked again; a row in another status is not locked.
+ * COMMITTED, a row changed meanwhile is checked again; a row in another status is not locked. A job whose shown status
+ * is computed: if it waits, as the read before chose it by that one.
  * @param {Db} db
  * @param {{ ids: readonly string[], statuses: readonly JobStatus[] }} target `ids` sorted.
  * @returns {Promise<LockedJob[]>}
  */
 export async function lockJobs({ executor, family, p }, { ids, statuses }) {
+    const orWaits = splitsWaiting(statuses) ? ` OR ${isComputed(family)}` : '';
     const limits = family === 'postgres' ? 'array_to_json(j.limit_keys)::text' : 'CAST(j.limit_keys AS CHAR)';
     const columns = `j.id AS id, j.status AS status, j.attempts AS attempts, ${limits} AS limits, j.lane AS lane, `
         + 'j.reply_lane AS replylane, j.fair_group AS fairgroup, '
         + `EXISTS (SELECT 1 FROM ${p}payloads pl WHERE pl.id = j.id) AS found`;
     const rows = family === 'postgres'
         ? await executor.query(`SELECT ${columns} FROM ${p}jobs j WHERE j.id = ANY(${arrayParam(1, 'text')
-            }) AND j.status = ANY(${arrayParam(2, 'text')}) ORDER BY j.id FOR UPDATE`, [ids, statuses])
+            }) AND (j.status = ANY(${arrayParam(2, 'text')})${orWaits}) ORDER BY j.id FOR UPDATE`, [ids, statuses])
         : (await byChunks(executor, ids, (chunkMarks, chunk) => ({
                 sql: `SELECT ${columns} FROM ${p}jobs j FORCE INDEX (PRIMARY) WHERE j.id IN (${chunkMarks
-                }) AND j.status IN (${marks(statuses.length)}) ORDER BY j.id FOR UPDATE`,
+                }) AND (j.status IN (${marks(statuses.length)})${orWaits}) ORDER BY j.id FOR UPDATE`,
                 params: [...chunk, ...statuses],
             }))).rows;
 
