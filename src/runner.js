@@ -54,6 +54,11 @@ export const DEFAULT_TIMINGS = {
 };
 
 const RELEASE_EXTRA_DELAY_MS = 2000;
+/**
+ * If jobs of turns wait, drain() ends so long after the last start or end of a job: by then, the looks of the turns
+ * have seen each one that can start
+ */
+const DRAIN_LOOKS_MS = 1000;
 
 /** @typedef {'idle' | 'started' | 'draining' | 'closing' | 'closed'} RunnerState */
 
@@ -565,6 +570,9 @@ export function createRunner({
         const deadline = Date.now() + timeoutMs;
 
         let quietRounds = 0;
+        const looksMs = Math.min(DRAIN_LOOKS_MS, timeoutMs / 2);
+        // The last start or end of a job
+        let activeAt = Date.now();
 
         try {
             while (Date.now() < deadline) {
@@ -574,6 +582,8 @@ export function createRunner({
                 let claimed = 0;
                 let blocked = false;
                 let lostRace = false;
+                let turnsWait = false;
+                let rateMs = Infinity;
                 /** @type {string[]} */
                 let due = [];
                 // Each round: a pause during drain() holds from the next round
@@ -591,10 +601,14 @@ export function createRunner({
                         ? (await store.probe(lanes)).filter(row => row.delayMs <= 0).map(row => row.name)
                         : [];
 
-                    ({ claimed, blocked } = due.length || dispatcher.turnLanes().length
+                    if (due.length || dispatcher.turnLanes().length) {
                         // oxlint-disable-next-line no-await-in-loop -- one round after the other
-                        ? await dispatcher.claimAndStart(due)
-                        : { claimed: 0, blocked: false });
+                        const result = await dispatcher.claimAndStart(due);
+
+                        ({ claimed, blocked } = result);
+                        turnsWait = result.turned.waits;
+                        rateMs = result.turned.rateMs ?? Infinity;
+                    }
                 } catch (error) {
                     if (!isTransientDbError(error)) {
                         throw error;
@@ -612,7 +626,14 @@ export function createRunner({
                 // A rate key that this process unblocks, now or before the deadline, or a local rate limit that admits
                 // a due job before it: its jobs are still to run. After blocked jobs, the due ones behind them are
                 const quiet = !claimed && !blocked && !lostRace && !running.size && finishedCount === finishedBefore
-                    && !unblocks.busy() && !unblocks.dueBefore(deadline) && !ratesAdmitBefore(registry, due, deadline);
+                    && !unblocks.busy() && !unblocks.dueBefore(deadline)
+                    && !ratesAdmitBefore(registry, turnsWait ? [...due, ...dispatcher.turnLanes()] : due, deadline)
+                    // A turn does not read every key: jobs that wait may still start after the next looks
+                    && !(turnsWait && (Date.now() + rateMs < deadline || Date.now() < activeAt + looksMs));
+
+                if (claimed || running.size || finishedCount !== finishedBefore) {
+                    activeAt = Date.now();
+                }
 
                 quietRounds = quiet ? quietRounds + 1 : 0;
 

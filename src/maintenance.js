@@ -205,8 +205,10 @@ export function createMaintenance({
             deleted = await store.deleteExpiredJobs(BATCH);
         }
 
-        if (hasLimitTurns() && state() === 'started') {
-            await store.deleteIdleTurns(BATCH);
+        // oxlint-disable-next-line no-unmodified-loop-condition -- the same
+        for (let deleted = hasLimitTurns() ? BATCH : 0; deleted >= BATCH && state() === 'started';) {
+            // oxlint-disable-next-line no-await-in-loop -- the same
+            deleted = await store.deleteIdleTurns(BATCH);
         }
     }
 

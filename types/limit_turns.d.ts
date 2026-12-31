@@ -168,11 +168,6 @@ export type TurnChoice = {
 };
 /** A slot of a key stays free for so long for a job that needs a slot of another home too */
 export declare const KEEP_MS = 100;
-/**
- * Also after a job took it: once per 1.1 s at most, as agreed. False: only after nobody took it. Then such jobs start
- * more often (47 instead of 7 per second), and a stream of them keeps a slot of the key nearly always.
- */
-export declare const KEEP_PAUSES_AFTER_USE = true;
 /** A lane that was not seen for so long does not use the key any more. One that does says so more often */
 export declare const LANE_USED_MS = 3600000;
 /**

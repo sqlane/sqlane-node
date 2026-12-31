@@ -36,10 +36,10 @@ const MAX_MOVE = 1000;
 /**
  * @typedef {{ at: number, after: string | null, tries: number, create: boolean }} Entry When the key is read, after
  *     which group if its row has none. `tries`: its reads in a row that gave nothing. `create`: its row is created.
- * @typedef {{ jobs: import('./store/store.js').StartableJob[], again: boolean, lost: boolean, rate: boolean,
- *     delayMs: number | null, hungry: string[] }} TurnResult `hungry`: the lanes with jobs that could start with more
- *     slots. `rate`: jobs wait for quota. `again`: the next turn at once. `lost`: others
- *     took chosen jobs. `delayMs`: else look again then.
+ * @typedef {{ jobs: import('./store/store.js').StartableJob[], again: boolean, lost: boolean, waits: boolean,
+ *     rateMs: number | null, delayMs: number | null, hungry: string[] }} TurnResult `again`: the next turn at once.
+ *     `lost`: others took chosen jobs. `waits`: due jobs are left. `rateMs`: until the first of them has its quota.
+ *     `delayMs`: look again then. `hungry`: the lanes with jobs that could start with more slots.
  */
 
 /**
@@ -188,14 +188,15 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         const again = moved > 0 || held
             || (left && (isDue || looked.found || homesAfter !== '' || (!outrun && chose.more)));
         const waits = view.places.some(place => place.exists) || view.fullHomes || view.blocked;
+        const rateMs = Math.min(chose.rateWaitMs ?? Infinity, view.waitMs ?? Infinity);
         const delayMs = Math.min(view.nextDelayMs ?? Infinity, waits ? LOOK_AGAIN_MS : Infinity, looked.lookMs,
-            chose.keptForMs ?? Infinity, chose.rateWaitMs ?? Infinity, view.waitMs ?? Infinity,
+            chose.keptForMs ?? Infinity, rateMs,
             // No read shows these jobs meanwhile: they may be the only ones
             ...[...passed.values()].map(until => Math.max(1, until - now)),
             ...[...agenda.values()].map(({ at }) => Math.max(0, at - now)));
 
         return {
-            jobs, again, lost: outrun, rate: chose.rateWaitMs !== null || view.waitMs !== null,
+            jobs, again, lost: outrun, waits, rateMs: rateMs === Infinity ? null : rateMs,
             delayMs: delayMs === Infinity ? null : delayMs,
             hungry: lanes.filter(lane => !left && view.places.some(
                 place => place.lane === lane && place.room > 0 && (place.cut || place.jobs.length > 0))),

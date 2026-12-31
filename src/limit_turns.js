@@ -69,13 +69,11 @@ import { isRateKey } from './rate_keys.js';
 const ROWS = '\n';
 /** A slot of a key stays free for so long for a job that needs a slot of another home too */
 export const KEEP_MS = 100;
-/** And not again before this: a key whose other key never frees loses little */
-const KEEP_PAUSE_MS = 1000;
 /**
- * Also after a job took it: once per 1.1 s at most, as agreed. False: only after nobody took it. Then such jobs start
- * more often (47 instead of 7 per second), and a stream of them keeps a slot of the key nearly always.
+ * And not again before this, also when a job took it: a key whose other key never frees loses little, and a stream of
+ * such jobs does not keep a slot free nearly always
  */
-export const KEEP_PAUSES_AFTER_USE = true;
+const KEEP_PAUSE_MS = 1000;
 /** A waiting lane without a sign of life for so long keeps no slot free: its processes stopped, or paused it */
 const LANE_GONE_MS = 800;
 /** A lane that was not seen for so long does not use the key any more. One that does says so more often */

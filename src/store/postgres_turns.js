@@ -5,7 +5,7 @@
 // The rows of the keys (`<p>limit_turns`, `<p>rate_limits`) are held from the read of the slots until the commit.
 import { incrementUs } from '../gcra.js';
 import { isRateKey } from '../rate_keys.js';
-import { KEEP_MS, KEEP_PAUSES_AFTER_USE } from '../limit_turns.js';
+import { KEEP_MS } from '../limit_turns.js';
 import { LINE_GROUP } from '../schema/postgres.js';
 import { notPaused } from './pauses.js';
 import {
@@ -527,9 +527,8 @@ export async function startTurn(executor, p, { choice, lockToken, lockedBy, leas
         turn AS (
             UPDATE ${p}limit_turns r
                SET last_group = u.last_group, used_at = clock_timestamp(),
-                   -- Past: the pause begins. Null: another slot may be kept at once
-                   kept_until = CASE WHEN r.limit_key = ANY($13::text[])
-                                     THEN ${KEEP_PAUSES_AFTER_USE ? 'clock_timestamp()' : 'NULL'} ELSE r.kept_until END
+                   -- The kept slot was taken: its pause begins now
+                   kept_until = CASE WHEN r.limit_key = ANY($13::text[]) THEN clock_timestamp() ELSE r.kept_until END
               FROM unnest(${arrayParam(8, 'text')}, ${arrayParam(9, 'text')}) AS u(limit_key, last_group)
              WHERE r.limit_key = u.limit_key
         ),
@@ -723,25 +722,20 @@ export async function keysOfOthers(executor, p, keys, lanes) {
 }
 
 /**
- * Deletes a batch of the rows of keys and lanes that no turn used for a day. SKIP LOCKED: a turn holds the row of its
- * keys. One that comes back creates its row again, and begins with the first group.
+ * Deletes a batch of the rows of keys and lanes that no turn used for a day: a key that comes back gets a new row, and
+ * begins with the first group. SKIP LOCKED: a turn holds the rows of its keys.
  * @param {Executor} executor
  * @param {string} p
  * @param {number} limit
  * @returns {Promise<number>} The deleted rows.
  */
 export async function deleteIdleTurns(executor, p, limit) {
-    const lanes = await executor.run(`
-        DELETE FROM ${p}limit_lanes WHERE (limit_key, lane) IN (
-            SELECT limit_key, lane FROM ${p}limit_lanes WHERE seen_at < clock_timestamp() - interval '1 day'
+    const deleteIdle = (/** @type {string} */ table, /** @type {string} */ used) => executor.run(`
+        DELETE FROM ${p}${table} WHERE ctid = ANY(ARRAY(
+            SELECT ctid FROM ${p}${table} WHERE ${used} < clock_timestamp() - interval '1 day'
              LIMIT $1 FOR UPDATE SKIP LOCKED
-        )
+        ))
     `, [limit]);
 
-    return lanes + await executor.run(`
-        DELETE FROM ${p}limit_turns WHERE limit_key IN (
-            SELECT limit_key FROM ${p}limit_turns WHERE used_at < clock_timestamp() - interval '1 day'
-             LIMIT $1 FOR UPDATE SKIP LOCKED
-        )
-    `, [limit]);
+    return await deleteIdle('limit_lanes', 'seen_at') + await deleteIdle('limit_turns', 'used_at');
 }

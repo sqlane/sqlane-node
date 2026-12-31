@@ -9,7 +9,7 @@
 // The rows of the keys (`<p>limit_turns`, `<p>rate_limits`) are held from their read until the commit. MySQL has no
 // statement that does it all, so what needs no row is read before: the ready jobs, the homes, the lanes beside.
 import { incrementsOf, waitUs } from '../gcra.js';
-import { homeOf, isHome, KEEP_MS, KEEP_PAUSES_AFTER_USE } from '../limit_turns.js';
+import { homeOf, isHome, KEEP_MS } from '../limit_turns.js';
 import { isRateKey } from '../rate_keys.js';
 import { notPaused } from './pauses.js';
 
@@ -1198,7 +1198,7 @@ async function startJobs(executor, p, { choice, held, rows, nowMs, lockToken, lo
  */
 function keptUntil(t, used, kept) {
     const cases = [
-        ...used ? [`WHEN ${t}limit_key IN (${placeholders(used)}) THEN ${KEEP_PAUSES_AFTER_USE ? NOW_US : 'NULL'}`] : [],
+        ...used ? [`WHEN ${t}limit_key IN (${placeholders(used)}) THEN ${NOW_US}`] : [],
         ...kept ? [`WHEN ${t}limit_key IN (${placeholders(kept)}) THEN ${NOW_US} + INTERVAL ${KEEP_MS * 1000} MICROSECOND`] : [],
     ];
 
@@ -1515,32 +1515,46 @@ export async function unblockBeside(executor, p, keys, { turnLanes, memory, inTr
 }
 
 /**
- * Deletes a batch of the rows of keys and lanes that no turn used for a day. SKIP LOCKED: a turn holds the row of its
- * keys. One that comes back creates its row again, and begins with the first group.
+ * Deletes a batch of the rows of keys and lanes that no turn used for a day: a key that comes back gets a new row, and
+ * begins with the first group. Read without locks, then locked by the primary key: a scan with locks would stop the
+ * turns of the keys in use.
  * @param {Executor} executor In a transaction.
  * @param {string} p
  * @param {number} limit
  * @returns {Promise<number>} The deleted rows.
  */
 export async function deleteIdleTurns(executor, p, limit) {
-    let deleted = 0;
+    const lanes = { table: `${p}limit_lanes`, columns: ['limit_key', 'lane'], used: 'seen_at', limit };
+    const keys = { table: `${p}limit_turns`, columns: ['limit_key'], used: 'used_at', limit };
 
-    for (const [table, time, columns] of [['limit_lanes', 'seen_at', ['limit_key', 'lane']], ['limit_turns', 'used_at', ['limit_key']]]) {
-        // oxlint-disable-next-line no-await-in-loop -- one table after the other
-        const rows = await executor.query(`
-            SELECT ${String(columns)} FROM ${p}${table} WHERE ${time} < ${NOW} - INTERVAL 1 DAY LIMIT ? FOR UPDATE SKIP LOCKED
-        `, [limit]);
+    return await deleteIdleRows(executor, lanes) + await deleteIdleRows(executor, keys);
+}
 
-        if (rows.length) {
-            // oxlint-disable-next-line no-await-in-loop -- the same
-            deleted += await executor.run(`
-                DELETE t FROM ${p}${table} t FORCE INDEX (PRIMARY)
-                 WHERE ${rows.map(() => `(${[...columns].map(column => `t.${column} = ?`).join(' AND ')})`).join(' OR ')}
-            `, rows.flatMap(row => [...columns].map(column => row[column])));
-        }
+/**
+ * @param {Executor} executor
+ * @param {{ table: string, columns: string[], used: string, limit: number }} params `columns`: the primary key.
+ *     `used`: the column with the time of the last use.
+ * @returns {Promise<number>} The deleted rows.
+ */
+async function deleteIdleRows(executor, { table, columns, used, limit }) {
+    const idle = `${used} < ${NOW} - INTERVAL 1 DAY`;
+    const rowIs = `(${columns.map(column => `${column} = ?`).join(' AND ')})`;
+    const keysOf = (/** @type {readonly Record<string, unknown>[]} */ rows) => rows.flatMap(
+        row => columns.map(column => row[column]));
+    const found = await executor.query(`SELECT ${columns.join(', ')} FROM ${table} WHERE ${idle} LIMIT ?`, [limit]);
+
+    if (!found.length) {
+        return 0;
     }
 
-    return deleted;
+    const locked = await executor.query(`
+        SELECT ${columns.join(', ')} FROM ${table} FORCE INDEX (PRIMARY)
+         WHERE (${found.map(() => rowIs).join(' OR ')}) AND ${idle} FOR UPDATE SKIP LOCKED
+    `, keysOf(found));
+
+    return locked.length
+        ? executor.run(`DELETE FROM ${table} WHERE ${locked.map(() => rowIs).join(' OR ')}`, keysOf(locked))
+        : 0;
 }
 
 // ---- The turn ----

@@ -389,8 +389,9 @@ export declare function unblockBeside(executor: Executor, p: string, keys: reado
     inTransaction: (func: (executor: Executor) => Promise<string[]>) => Promise<string[]>;
 }): Promise<string[]>;
 /**
- * Deletes a batch of the rows of keys and lanes that no turn used for a day. SKIP LOCKED: a turn holds the row of its
- * keys. One that comes back creates its row again, and begins with the first group.
+ * Deletes a batch of the rows of keys and lanes that no turn used for a day: a key that comes back gets a new row, and
+ * begins with the first group. Read without locks, then locked by the primary key: a scan with locks would stop the
+ * turns of the keys in use.
  * @param {Executor} executor In a transaction.
  * @param {string} p
  * @param {number} limit

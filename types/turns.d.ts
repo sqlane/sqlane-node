@@ -8,7 +8,8 @@ export type TurnResult = {
     jobs: import('./store/store.js').StartableJob[];
     again: boolean;
     lost: boolean;
-    rate: boolean;
+    waits: boolean;
+    rateMs: number | null;
     delayMs: number | null;
     hungry: string[];
 };
