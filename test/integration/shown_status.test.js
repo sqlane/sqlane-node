@@ -2,6 +2,7 @@
 // the same on each database, though they store it differently
 import { afterEach, beforeEach, describe, expect, inject, test } from 'vitest';
 import { createSqlane, defineConcurrencyLimit, defineLane, defineRateLimit } from '../../src/index.js';
+import { recordingAdapter } from './helpers/statements.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
 
@@ -154,5 +155,79 @@ describe('the waiting jobs of a lane with fair groups and limits', () => {
         await database.query(`DELETE FROM ${p}concurrency_slots`);
         await expect(statusOf(id)).resolves.toStrictEqual(['blocked', 'shared', null]);
         await expect(countsOf('limits_only')).resolves.toMatchObject({ pending: 0, blocked: 1 });
+    });
+});
+
+const fairOnly = defineLane({ name: 'fair_only', fairGroup: ({ payload }) => payload.g });
+const plain = defineLane({ name: 'plain' });
+const addMany = (/** @type {any} */ to, /** @type {any[]} */ payloads) => sqlane.enqueueMany({
+    connection: testAdapter.pool, lane: to, jobs: payloads.map(payload => ({ payload })),
+});
+
+describe('which lanes the reads compute for', () => {
+    test('lanes that use one of the two options or none: a look at some jobs, then the read by the stored status', async () => {
+        /** @type {import('./helpers/statements.js').Statement[]} */
+        const statements = [];
+        const recorded = createSqlane({ adapter: recordingAdapter(testAdapter.adapter, statements), tablePrefix: p });
+
+        await addMany(limitsOnly, Array.from({ length: 300 }, () => ({})));
+        await addMany(fairOnly, Array.from({ length: 300 }, (_, n) => ({ g: `g${n % 3}` })));
+        await addMany(plain, [{}, {}]);
+        await expect(recorded.lanes.stats()).resolves.toMatchObject({ lanes: [
+            { lane: 'fair_only', pending: 300, due: 300 }, { lane: 'limits_only', pending: 300, due: 300 },
+            { lane: 'plain', pending: 2, due: 2 },
+        ] });
+
+        for (const one of [limitsOnly, fairOnly, plain]) {
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            await recorded.lanes.fairGroupStats({ lane: one });
+            // oxlint-disable-next-line no-await-in-loop -- the same
+            await recorded.jobs.list({ filter: { lane: one, status: 'blocked' } });
+        }
+
+        // Which jobs a read takes, without its columns: a list computes the status of the jobs of its page
+        const reads = statements.map(({ sql }) => sql.slice(sql.lastIndexOf(' FROM '))).filter(sql => sql.includes(`${p}jobs`));
+
+        expect(statements.filter(({ sql }) => sql.includes('of_turns'))).toHaveLength(7);
+        expect(reads.filter(sql => sql.includes('concurrency_slots'))).toStrictEqual([]);
+        await recorded.close({ deadline: 0 });
+    });
+
+    const old = defineLane({ name: 'turns', fairGroup: ({ payload }) => payload.g });
+
+    test.each([
+        ['newest', [[old, 300], [lane, 5]]], ['oldest', [[lane, 5], [old, 300]]],
+    ])('only the %s jobs of a lane have limits, as around a deploy: they are computed', async (_name, added) => {
+        for (const [to, count] of added) {
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            await addMany(to, Array.from({ length: Number(count) }, () => ({ g: 'a' })));
+        }
+
+        await hold('customer:a', 2);
+        await expect(countsOf('turns')).resolves.toMatchObject({ pending: 300, due: 300, blocked: 5 });
+        await expect(sqlane.lanes.fairGroupStats({ lane })).resolves.toMatchObject({
+            fairGroups: [{ fairGroup: 'a', pending: 300, due: 300, blocked: 5 }] });
+        await expect(listed('blocked')).resolves.toHaveLength(5);
+    });
+
+    test('more lanes than one statement asks for: the one with both options is found', async () => {
+        for (let n = 0; n < 130; n++) {
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            await add({}, {}, defineLane({ name: `a${n}` }));
+        }
+
+        await add({ g: 'a' });
+        await hold('shared', 3);
+        await expect(countsOf('turns')).resolves.toStrictEqual({ pending: 0, due: 0, blocked: 1, hasOldest: false });
+        await expect(countsOf('a129')).resolves.toStrictEqual({ pending: 1, due: 1, blocked: 0, hasOldest: true });
+    });
+
+    test('lanes.stats() on a schema without the fair groups works, as before', async () => {
+        const older = createSqlane({ adapter: testAdapter.adapter, tablePrefix: `${p}old_` });
+
+        await older.schema.migrate({ targetVersion: '10.1.0' });
+        await older.enqueue({ connection: testAdapter.pool, lane: plain, payload: {} });
+        await expect(older.lanes.stats()).resolves.toMatchObject({ lanes: [{ lane: 'plain', pending: 1, due: 1 }] });
+        await older.close({ deadline: 0 });
     });
 });

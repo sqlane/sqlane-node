@@ -7,7 +7,7 @@ import { splitConcurrencyKey } from '../concurrency_keys.js';
 import { parseRateKey } from '../rate_limit_shape.js';
 import { isRateKey } from '../rate_keys.js';
 import { jobScheduleOf } from '../schedule_ids.js';
-import { hasShownStatus, shownStatusOf, statusColumns } from './shown_status.js';
+import { hasShownStatus, lanesInTurns, shownStatusOf, splitsWaiting, statusColumns } from './shown_status.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('../types.js').JobRecord} JobRecord */
@@ -285,8 +285,12 @@ export async function listJobs(executor, family, p, {
     const conditions = [lane === null ? `r.reply_lane = ${param(replyLane)}` : `j.lane = ${param(lane)}`];
 
     if (statuses) {
-        conditions.push(hasShownStatus(family, p, statuses,
-            `j.status IN (${statuses.map(status => param(status)).join(', ')})`));
+        const stored = `j.status IN (${statuses.map(status => param(status)).join(', ')})`;
+        // The stored status has an index, the shown one has none: only for a lane that needs it
+        const isComputed = splitsWaiting(statuses)
+            && (lane === null || (await lanesInTurns(executor, family, p, [lane])).length > 0);
+
+        conditions.push(isComputed ? hasShownStatus(family, p, statuses, stored) : stored);
     }
 
     if (scheduleKey !== null) {

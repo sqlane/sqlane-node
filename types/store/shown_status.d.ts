@@ -1,7 +1,11 @@
 export type Family = 'mysql' | 'postgres';
 export type JobStatus = import('../types.js').JobStatus;
+export type Executor = import('../types.js').Executor;
+export type LaneCounts = import('./store.js').LaneCounts;
 /** @typedef {'mysql' | 'postgres'} Family */
 /** @typedef {import('../types.js').JobStatus} JobStatus */
+/** @typedef {import('../types.js').Executor} Executor */
+/** @typedef {import('./store.js').LaneCounts} LaneCounts */
 /** The stored statuses of a waiting job */
 export declare const WAITING: readonly JobStatus[];
 export type FamilySql = {
@@ -11,6 +15,11 @@ export type FamilySql = {
      * one: a claim blocks a job later, which changes its `updated_at`.
      */
     atHome: string;
+    /**
+     * The stored status of such a job.
+     */
+    homeStatus: JobStatus;
+    useIndex: (index: string) => string;
     /**
      * The concurrency limits of the job, a FROM item: `l`.
      */
@@ -39,10 +48,9 @@ export type FamilySql = {
 };
 /**
  * @param {Family} family
- * @returns {string} The condition of the due waiting jobs `j` whose status is computed. A job with a group and limits
- *     is of a lane with both; one without a group shows it by its place.
+ * @returns {string} The condition of the due waiting jobs `j` whose status is computed.
  */
-export declare function isComputed(family: Family): string;
+export declare const isComputed: (family: Family) => string;
 /**
  * The columns that `shownStatusOf` reads, of the job `j`. One word each: no driver renames them.
  * @param {Family} family
@@ -62,17 +70,43 @@ export declare function shownStatusOf(row: Record<string, unknown>, keys?: reado
     blockedOn: string | null;
 };
 /**
- * The counts of the jobs by their shown status. Two scans: one costs as much as counting the stored status, and only
- * the other one computes. In one scan, PostgreSQL expects the computing for each row, and compiles the statement (JIT)
- * from some thousand jobs on, also without such a job.
+ * The lanes whose jobs may show a computed status. Nothing tells it by the name, and a look at each waiting job costs
+ * other lanes more than their read. So a few jobs of the lane tell it: the oldest, the newest, and those that wait
+ * where the jobs of a shared limit do. If none of them has a group and a limit, though others do, the lane shows its
+ * stored statuses.
+ * @param {Executor} executor
  * @param {Family} family
  * @param {string} p
- * @param {'lane' | 'fair_group'} by
- * @param {string} [filter] A condition on `j`.
- * @returns {string} A query with two rows at most for each value of `by`, to be added up: `pending`, `due`, `blocked`,
- *     `running`, `stuck`, `failed`, `completed`, and `oldest_due`, the first `run_at` of a due pending job.
+ * @param {readonly string[]} lanes
+ * @returns {Promise<string[]>}
  */
-export declare function shownCounts(family: Family, p: string, by: 'lane' | 'fair_group', filter?: string): string;
+export declare function lanesInTurns(executor: Executor, family: Family, p: string, lanes: readonly string[]): Promise<string[]>;
+/**
+ * The jobs with the status that they show, for a statement that reads `<p>jobs` else.
+ * @param {Family} family
+ * @param {string} p
+ * @param {string} filter A condition on `j`.
+ * @returns {string} A FROM item. PostgreSQL: the computed jobs apart. In one read, it expects the computing for each
+ *     row, and compiles the statement (JIT) from some thousand jobs on.
+ */
+export declare function shownJobs(family: Family, p: string, filter: string): string;
+/**
+ * The counts of the lanes by the status that their jobs show.
+ * @param {Executor} executor
+ * @param {Family} family
+ * @param {string} p
+ * @param {(source?: string, params?: unknown[]) => Promise<LaneCounts[]>} read The counts by the status of a source.
+ * @returns {Promise<LaneCounts[]>}
+ */
+export declare function shownLaneCounts(executor: Executor, family: Family, p: string, read: (source?: string, params?: unknown[]) => Promise<LaneCounts[]>): Promise<LaneCounts[]>;
+/**
+ * Some jobs may have started between the two reads: the number of the waiting jobs is that of the first, so that each
+ * job is counted once. The second splits them.
+ * @param {LaneCounts} row The stored counts of the lane.
+ * @param {LaneCounts} [shown] Of its waiting jobs.
+ * @returns {LaneCounts}
+ */
+export declare function withShown(row: LaneCounts, shown?: LaneCounts): LaneCounts;
 /**
  * @param {readonly JobStatus[]} statuses
  * @returns {boolean} It has one of the two statuses of a waiting job: their stored status does not tell which.

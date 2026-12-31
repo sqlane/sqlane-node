@@ -2,14 +2,24 @@
 // limits is full, else `pending`, as it waits for a worker. Its stored status only names its place (limit_turns.js):
 // on MySQL and MariaDB it is `blocked` from its enqueue, also while its limit has room; on PostgreSQL `pending`, also
 // while it is full. So the reads compute it, the same on each database. The other jobs show their stored status.
+import { isMissingColumnError, isMissingIndexError } from '../transient_error.js';
 import { rateLimitsTable } from './mysql_worker.js';
-import { HELD, rateLimitsOf } from './postgres_worker.js';
+import { arrayParam, HELD, rateLimitsOf } from './postgres_worker.js';
 
 /** @typedef {'mysql' | 'postgres'} Family */
 /** @typedef {import('../types.js').JobStatus} JobStatus */
+/** @typedef {import('../types.js').Executor} Executor */
+/** @typedef {import('./store.js').LaneCounts} LaneCounts */
 
 /** The stored statuses of a waiting job */
 export const WAITING = /** @type {readonly JobStatus[]} */ (['pending', 'blocked']);
+
+/** The jobs of each sample of `lanesInTurns`: of one lane, of one of very many, and of all lanes together */
+const MAX_SAMPLE = 100;
+const MIN_SAMPLE = 5;
+const ALL_SAMPLES = 1000;
+/** The lanes of one statement of it */
+const LANES_PER_READ = 100;
 
 /**
  * What differs between the families, of the job `j`. `k`: a key, `max`: its max in the job, `n`: its place among them.
@@ -17,6 +27,8 @@ export const WAITING = /** @type {readonly JobStatus[]} */ (['pending', 'blocked
  * @property {string} now
  * @property {string} atHome The job waits since its enqueue at a shared limit, where a lane with limits only never puts
  *     one: a claim blocks a job later, which changes its `updated_at`.
+ * @property {JobStatus} homeStatus The stored status of such a job.
+ * @property {(index: string) => string} useIndex
  * @property {string} limits The concurrency limits of the job, a FROM item: `l`.
  * @property {string} max Of `l`.
  * @property {(p: string) => string} held The held slots of the key of `l`.
@@ -31,6 +43,8 @@ const SQL = {
     postgres: {
         now: 'clock_timestamp()',
         atHome: 'j.status = \'pending\' AND j.blocked_on IS NOT NULL',
+        homeStatus: 'pending',
+        useIndex: () => '',
         limits: 'unnest(j.limit_keys, j.limit_maxes) WITH ORDINALITY AS l(k, max, n)',
         max: 'l.max',
         held: p => `(SELECT count(*) FROM ${p}concurrency_slots s WHERE s.limit_key = l.k AND ${HELD})`,
@@ -46,6 +60,8 @@ const SQL = {
     mysql: {
         now: 'UTC_TIMESTAMP(3)',
         atHome: 'j.status = \'blocked\' AND j.updated_at = j.created_at',
+        homeStatus: 'blocked',
+        useIndex: index => ` FORCE INDEX (${index})`,
         limits: `JSON_TABLE(j.limit_keys, '$[*]' COLUMNS (
             n FOR ORDINALITY, k VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin PATH '$')) AS l`,
         max: 'JSON_EXTRACT(j.limit_maxes, CONCAT(\'$[\', l.n - 1, \']\'))',
@@ -72,15 +88,18 @@ function heldOnMysql(p) {
 
 /**
  * @param {Family} family
- * @returns {string} The condition of the due waiting jobs `j` whose status is computed. A job with a group and limits
- *     is of a lane with both; one without a group shows it by its place.
+ * @returns {string} The condition of the jobs `j` that only a lane with fair groups and global limits has. One of them
+ *     without a group shows it by its place.
  */
-export function isComputed(family) {
-    const { now, atHome } = SQL[family];
+const isOfTurns = family => `(j.limit_keys IS NOT NULL OR j.rate_limits IS NOT NULL)
+        AND (j.fair_group IS NOT NULL OR (${SQL[family].atHome}))`;
 
-    return `(j.status IN ('pending', 'blocked') AND (j.limit_keys IS NOT NULL OR j.rate_limits IS NOT NULL)
-        AND (j.fair_group IS NOT NULL OR (${atHome})) AND j.run_at <= ${now})`;
-}
+/**
+ * @param {Family} family
+ * @returns {string} The condition of the due waiting jobs `j` whose status is computed.
+ */
+export const isComputed = family => (
+    `(j.status IN ('pending', 'blocked') AND ${isOfTurns(family)} AND j.run_at <= ${SQL[family].now})`);
 
 /**
  * EXISTS, not the first full key: MariaDB gives a subquery with a LIMIT over JSON_TABLE the value of another row.
@@ -131,44 +150,134 @@ export function shownStatusOf(row, keys = []) {
 }
 
 /**
- * @param {string} condition
- * @returns {string} The number of the rows for which it holds.
- */
-const count = condition => `COUNT(CASE WHEN ${condition} THEN 1 END)`;
-
-/**
- * The counts of the jobs by their shown status. Two scans: one costs as much as counting the stored status, and only
- * the other one computes. In one scan, PostgreSQL expects the computing for each row, and compiles the statement (JIT)
- * from some thousand jobs on, also without such a job.
+ * The lanes whose jobs may show a computed status. Nothing tells it by the name, and a look at each waiting job costs
+ * other lanes more than their read. So a few jobs of the lane tell it: the oldest, the newest, and those that wait
+ * where the jobs of a shared limit do. If none of them has a group and a limit, though others do, the lane shows its
+ * stored statuses.
+ * @param {Executor} executor
  * @param {Family} family
  * @param {string} p
- * @param {'lane' | 'fair_group'} by
- * @param {string} [filter] A condition on `j`.
- * @returns {string} A query with two rows at most for each value of `by`, to be added up: `pending`, `due`, `blocked`,
- *     `running`, `stuck`, `failed`, `completed`, and `oldest_due`, the first `run_at` of a due pending job.
+ * @param {readonly string[]} lanes
+ * @returns {Promise<string[]>}
  */
-export function shownCounts(family, p, by, filter = 'TRUE') {
-    const { now } = SQL[family];
-    const computed = isComputed(family);
-    const isPending = `j.status = 'pending' AND NOT ${computed}`;
+export async function lanesInTurns(executor, family, p, lanes) {
+    const { useIndex, homeStatus } = SQL[family];
+    const most = Math.max(MIN_SAMPLE, Math.min(MAX_SAMPLE, Math.floor(ALL_SAMPLES / Math.max(lanes.length, 1))));
+    /** @type {string[]} */
+    const found = [];
 
-    return `
-        SELECT j.${by}, ${count(isPending)} AS pending, ${count(`${isPending} AND j.run_at <= ${now}`)} AS due,
-               ${count(`j.status = 'blocked' AND NOT ${computed}`)} AS blocked,
-               ${count('j.status = \'running\'')} AS running,
-               ${count('j.status = \'running\' AND j.timed_out_at IS NOT NULL')} AS stuck,
-               ${count('j.status = \'failed\'')} AS failed, ${count('j.status = \'completed\'')} AS completed,
-               MIN(CASE WHEN ${isPending} AND j.run_at <= ${now} THEN j.run_at END) AS oldest_due
-          FROM ${p}jobs j WHERE ${filter} GROUP BY j.${by}
-        UNION ALL
-        SELECT ${by}, ${count('is_full = 0')}, ${count('is_full = 0')}, ${count('is_full = 1')}, 0, 0, 0, 0,
-               MIN(CASE WHEN is_full = 0 THEN run_at END)
-          FROM (
-              SELECT j.${by}, j.run_at, CASE WHEN ${isFull(family, p)} THEN 1 ELSE 0 END AS is_full
-                FROM ${p}jobs j WHERE ${filter} AND ${computed}
-               -- Cuts nothing: without it, each count above would compute the status again
-               LIMIT 1000000000
-          ) AS computed GROUP BY ${by}`;
+    for (let start = 0; start < lanes.length; start += LANES_PER_READ) {
+        const some = lanes.slice(start, start + LANES_PER_READ);
+        /** @type {string[]} */
+        const params = [];
+        const sample = (
+            /** @type {string} */ lane, /** @type {string} */ index, /** @type {string} */ filter,
+            /** @type {string} */ order,
+        ) => {
+            params.push(lane);
+
+            return `(SELECT j.lane, CASE WHEN ${isOfTurns(family)} THEN 1 ELSE 0 END AS of_turns
+                       FROM ${p}jobs j${useIndex(`${p}${index}`)}
+                      WHERE ${filter}j.lane = ${family === 'postgres' ? `$${params.length}` : '?'}
+                      ORDER BY ${order} LIMIT ${most})`;
+        };
+        const samples = some.flatMap(lane => [
+            sample(lane, 'jobs_list', '', 'j.created_at, j.id'),
+            sample(lane, 'jobs_list', '', 'j.created_at DESC, j.id DESC'),
+            sample(lane, 'jobs_status_lane_run_at', `j.status = '${homeStatus}' AND `, 'j.run_at'),
+        ]);
+
+        try {
+            // oxlint-disable-next-line no-await-in-loop -- some lanes after the others
+            const rows = await executor.query(`
+                SELECT DISTINCT lane FROM (${samples.join(' UNION ALL ')}) AS jobs WHERE of_turns = 1
+            `, params);
+
+            found.push(...rows.map(row => String(row.lane)));
+        } catch (error) {
+            // Before the migration of the fair groups: no such lane
+            if (isMissingColumnError(error) || isMissingIndexError(error)) {
+                return [];
+            }
+
+            throw error;
+        }
+    }
+
+    return found;
+}
+
+/**
+ * The jobs with the status that they show, for a statement that reads `<p>jobs` else.
+ * @param {Family} family
+ * @param {string} p
+ * @param {string} filter A condition on `j`.
+ * @returns {string} A FROM item. PostgreSQL: the computed jobs apart. In one read, it expects the computing for each
+ *     row, and compiles the statement (JIT) from some thousand jobs on.
+ */
+export function shownJobs(family, p, filter) {
+    const columns = 'j.lane, j.fair_group, j.run_at, j.timed_out_at';
+    const shown = `CASE WHEN ${isFull(family, p)} THEN 'blocked' ELSE 'pending' END`;
+    const computed = isComputed(family);
+    // The limit cuts nothing: without it, each count of the statement would compute the status again
+    const read = (/** @type {string} */ status, /** @type {string} */ more) => `
+        SELECT ${columns}, ${status} AS status FROM ${p}jobs j WHERE ${filter}${more} LIMIT 1000000000`;
+
+    return family === 'postgres'
+        ? `((${read('j.status', ` AND NOT ${computed}`)}) UNION ALL (${read(shown, ` AND ${computed}`)})) AS jobs`
+        : `(${read(`CASE WHEN ${computed} THEN ${shown} ELSE j.status END`, '')}) AS jobs`;
+}
+
+/**
+ * The counts of the lanes by the status that their jobs show.
+ * @param {Executor} executor
+ * @param {Family} family
+ * @param {string} p
+ * @param {(source?: string, params?: unknown[]) => Promise<LaneCounts[]>} read The counts by the status of a source.
+ * @returns {Promise<LaneCounts[]>}
+ */
+export async function shownLaneCounts(executor, family, p, read) {
+    const stats = await read();
+    const lanes = await lanesInTurns(executor, family, p,
+        stats.filter(({ due, blocked }) => due + blocked > 0).map(({ lane }) => lane));
+
+    if (!lanes.length) {
+        return stats;
+    }
+
+    const isPostgres = family === 'postgres';
+    const inLanes = isPostgres
+        ? `j.lane = ANY(${arrayParam(1, 'text')})`
+        : `j.lane IN (${lanes.map(() => '?').join(', ')})`;
+    const source = shownJobs(family, p, `${inLanes} AND j.status IN ('pending', 'blocked')`);
+    const shown = await read(source, isPostgres ? [lanes] : lanes);
+    const shownOf = new Map(shown.map(row => [row.lane, row]));
+
+    return stats.map(row => withShown(row, shownOf.get(row.lane)));
+}
+
+/**
+ * Some jobs may have started between the two reads: the number of the waiting jobs is that of the first, so that each
+ * job is counted once. The second splits them.
+ * @param {LaneCounts} row The stored counts of the lane.
+ * @param {LaneCounts} [shown] Of its waiting jobs.
+ * @returns {LaneCounts}
+ */
+export function withShown(row, shown) {
+    if (!shown || shown.due + shown.blocked === 0) {
+        return row;
+    }
+
+    const waiting = row.due + row.blocked;
+    const due = shown.due ? Math.max(0, waiting - shown.blocked) : 0;
+
+    return {
+        ...row,
+        pending: row.pending - row.due + due,
+        due,
+        blocked: waiting - due,
+        oldestDueAgeMs: due ? shown.oldestDueAgeMs : null,
+    };
 }
 
 /**
