@@ -142,8 +142,8 @@ async function byChunks(executor, ids, statementOf) {
  * @returns {Promise<ReadJob[]>}
  */
 export async function readByIds({ executor, family, p }, ids) {
-    const select = `SELECT j.id AS id, ${statusColumns(family, p)}, pl.id IS NOT NULL AS found
-        FROM ${p}jobs j LEFT JOIN ${p}payloads pl ON pl.id = j.id`;
+    const select = `SELECT j.id AS id, ${statusColumns(family, p)},
+        pl.id IS NOT NULL AS found FROM ${p}jobs j LEFT JOIN ${p}payloads pl ON pl.id = j.id`;
     const rows = family === 'postgres'
         ? await executor.query(`${select} WHERE j.id = ANY(${arrayParam(1, 'text')})`, [ids])
         : (await byChunks(executor, ids, (chunkMarks, chunk) => ({
