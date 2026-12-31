@@ -69,7 +69,7 @@ const CLAIM_LANES_PER_SLOT = 4;
  * @property {(entry: HandlerEntry, now?: number) => number} freeSlots The jobs of the lane that can start now (or at
  *     `now`, in µs, for its local rate limits): under its local limits and the runner's cap.
  * @property {() => boolean} claiming A claim runs: it may have counted the free slots before a job ended.
- * @property {(lane: string) => boolean} takesTurns The lane has fair groups and global concurrency limits (turns.js).
+ * @property {(lane: string) => boolean} takesTurns The lane has fair groups and global limits (turns.js).
  * @property {() => string[]} limitLanes The other handled lanes with global limits.
  * @property {() => string[]} turnLanes The handled ones.
  * @property {(keys: readonly string[], group: string | null) => void} ended A job with these keys ended here: a turn.
@@ -83,12 +83,6 @@ const NO_TURN = { claimed: 0, again: false, lost: false, waits: false, rateMs: n
 const BEHIND_TURNS_MS = 100;
 /** Beside turns, without NOTIFY: from one look at the other lanes to the next */
 const PROBE_BESIDE_MS = 250;
-
-/**
- * @param {any} error
- * @returns {boolean} A turn waited too long for the row of a key.
- */
-const isRowBusy = isLockTimeoutError;
 
 /**
  * MySQL and MariaDB: the groups of each grouped lane with a locked row that the claim did not take.
@@ -223,7 +217,7 @@ export function createDispatcher({
     let turnsWait = false;
     /**
      * `now`: a turn left the free slots to the other lanes, and waits until their loop has looked at them. `done`: it
-     * has
+     * has looked
      * @type {'none' | 'now' | 'done'}
      */
     let othersGo = 'none';
@@ -444,23 +438,30 @@ export function createDispatcher({
     }
 
     /**
-     * The slots of the lanes of the turns by the share of all lanes with due jobs, as `fill()` gives them.
+     * @param {number} free
+     * @param {readonly string[]} lanes With jobs enough.
+     * @returns {string[]} The lane of each free slot, by the shares of the lanes.
+     */
+    function lanesOfSlots(free, lanes) {
+        return fill({
+            lanes: shareLanesOf(lanes.flatMap(lane => runnableEntry(lane) ?? [])),
+            free,
+            // Equal shares: another lane first each time
+            base: shareNumber++ % tieSpan(),
+            size: tieSpan(),
+            take: lane => lane.name,
+        }).chosen;
+    }
+
+    /**
+     * The slots of the lanes of the turns by the share of all lanes with due jobs.
      * @param {number} free With those of a turn or a claim that runs.
      * @param {readonly string[]} lanes Of the turns.
      * @param {readonly string[]} others
      * @returns {number}
      */
     function shareOfTurns(free, lanes, others) {
-        const { chosen } = fill({
-            lanes: shareLanesOf([...lanes, ...others].flatMap(lane => runnableEntry(lane) ?? [])),
-            free,
-            // Equal shares: another lane first each time
-            base: shareNumber++ % tieSpan(),
-            size: tieSpan(),
-            take: lane => lane.name,
-        });
-
-        return chosen.filter(takesTurns).length;
+        return lanesOfSlots(free, [...lanes, ...others]).filter(takesTurns).length;
     }
 
     /**
@@ -512,15 +513,9 @@ export function createDispatcher({
             return new Map();
         }
 
-        const { chosen } = fill({
-            lanes: shareLanesOf(hungry.flatMap(lane => runnableEntry(lane) ?? [])),
-            free: want,
-            base: shareNumber++ % tieSpan(),
-            size: tieSpan(),
-            take: lane => lane.name,
-        });
+        const slots = lanesOfSlots(want, hungry);
 
-        return new Map(hungry.map(lane => [lane, chosen.filter(name => name === lane).length]));
+        return new Map(hungry.map(lane => [lane, slots.filter(name => name === lane).length]));
     }
 
     /**
@@ -648,8 +643,8 @@ export function createDispatcher({
 
                 delayMs = lost ? lostMs * (0.5 + Math.random()) : Math.min(next ?? Infinity, t.pollIntervalMs);
             } catch (error) {
-                if (isRowBusy(error)) {
-                    // Another process holds a row for long
+                if (isLockTimeoutError(error)) {
+                    // Another process holds the row of a key for long
                     delayMs = 50 + (Math.random() * 50);
                 } else if (isQuickRetryError(error) && retries < MAX_TRANSIENT_DISPATCH_RETRIES) {
                     retries++;

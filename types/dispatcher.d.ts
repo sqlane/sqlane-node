@@ -65,7 +65,7 @@ export type Dispatcher = {
      */
     claiming: () => boolean;
     /**
-     * The lane has fair groups and global concurrency limits (turns.js).
+     * The lane has fair groups and global limits (turns.js).
      */
     takesTurns: (lane: string) => boolean;
     /**

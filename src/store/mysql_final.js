@@ -814,10 +814,9 @@ async function admitLocked(executor, p, keys, filter) {
  * @param {Executor} executor
  * @param {string} p
  * @param {number} limit
- * @param {import('./store.js').SweepParts & { unblockBeside?: UnblockBeside }} parts The parts to
- *     run: those that the read of the recovery
- *     found work for (readRecoveryWork). A part left out counts 0. `unblockBeside`: in a process with turns, unblocks
- *     only the lanes without them (mysql_turns.js).
+ * @param {import('./store.js').SweepParts & { unblockBeside?: UnblockBeside }} parts The parts to run:
+ *     those that the read of the recovery found work for (readRecoveryWork). A part left out counts 0.
+ *     `unblockBeside`: in a process with turns, unblocks only the lanes without them (mysql_turns.js).
  * @returns {Promise<import('./store.js').SweepResult>}
  */
 export async function sweepSlots(executor, p, limit, parts) {

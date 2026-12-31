@@ -1,19 +1,21 @@
-// The choice of a turn (turns.js). It goes round the places with room, and in each from group to group, after the last
-// one that started. A job starts when all its keys have room. It waits behind the line of a key that it carries, and a
-// younger job of its group passes it only without the key that it waits for: oldest first within a group and a limit.
-// A place with room where nothing could start is clogged: its jobs move to the keys that they wait for.
+// The choice of a turn (turns.js). Each waiting job is in one place:
+// - ready: no key is known to stop it;
+// - at home: it carries a key without a value (`name`), which all groups share, and waits there from its enqueue;
+// - in the line of a key: it waits for this key, such as `name:value`.
+// The turn goes round the places with room, and in each from group to group, after the last one that started. A job
+// starts when all its keys have room. It waits behind the line of a key that it carries, and a younger job of its group
+// passes it only without the key that it waits for: oldest first within a group and a limit. A place with room where
+// nothing could start is clogged: its jobs move to the keys that they wait for.
 import { incrementUs, waitMsOf, waitUs } from './gcra.js';
 import { isRateKey } from './rate_keys.js';
 
 /**
  * A place to read. `ready`: pending, key ''. The home of a key: pending. The line of a key: blocked.
  * @typedef {{ status: 'pending' | 'blocked', lane: string, key: string, after: string | null }} PlaceRequest
- * @typedef {{ id: string, lane: string, group: string, runAtMs: number,
- *     behind: string[],
+ * @typedef {{ id: string, lane: string, group: string, runAtMs: number, behind: string[],
  *     limits: import('./concurrency_keys.js').GlobalLimit[],
  *     rateLimits: import('./rate_keys.js').GlobalRateLimit[] }} TurnJob `group`: chr(127) for none, after the others.
- *     `behind`: the
- *     keys for which an older job of the group waits in another place.
+ *     `behind`: the keys for which an older job of the group waits in another place.
  * @typedef {PlaceRequest & { exists: boolean, room: number, cut: boolean, depth: number,
  *     jobs: TurnJob[] }} Place `exists`: it has jobs. `cut`: it has more groups than the read ones. `depth`: the most
  *     jobs read of a group.
@@ -127,8 +129,7 @@ const isWaiting = row => row.since !== null && row.seenMs >= 0 && row.seenMs < L
 
 /**
  * The lanes of other processes that wait for a key take turns too: a turn leaves a free slot for each that waits
- * longer.
- * The order is total and decided with the row of the key held: the lane that waits longest is never held back.
+ * longer. The order is total and decided with the row of the key held: the lane that waits longest is never held back.
  * @param {readonly LaneRow[]} rows
  * @param {readonly string[]} own The lanes of this process.
  * @returns {{ key: string, lane: string }[]} The lanes before the own ones.
@@ -452,8 +453,7 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
 
     /**
      * The first group in turn that has no quota keeps it: time alone frees it, so a job of a high cost is not passed
-     * over
-     * by cheap ones for ever.
+     * over by cheap ones for ever.
      * @param {TurnJob} job
      * @returns {string | null}
      */

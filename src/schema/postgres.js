@@ -440,8 +440,9 @@ export function postgresMigrations(p) {
             ],
         },
         {
-            // The turns of lanes with fair groups and global concurrency limits: a row per key that several groups
-            // share, locked by a claim while it decides. Only claims write it. Its down drops it: the turns start anew.
+            // The turns of lanes with fair groups and global limits (store/postgres_turns.js): a row per key that
+            // several groups share, held by a turn while it decides, and the lanes that take turns on it. Its down
+            // drops both: the turns start anew.
             id: '0015_limit_turns',
             version: '12.5.0',
             statements: [

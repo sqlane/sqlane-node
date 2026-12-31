@@ -236,9 +236,7 @@ export type TakeTurnParams = {
      */
     homesAfter?: string;
     /**
-     * The
-     * places
-     * to read, by the last groups of the held keys.
+     * The places to read, by the last groups of the held keys.
      */
     placesOf: (rows: Map<string, import('../limit_turns.js').KeyRow>) => import('../limit_turns.js').PlaceRequest[];
     choose: (view: import('../limit_turns.js').TurnView) => {
@@ -419,7 +417,8 @@ export type StoreMethods = {
      */
     freePartial: (ids: readonly string[], lockToken: string) => Promise<void>;
     /**
-     *     PostgreSQL: the next keys with blocked jobs after a key, those with room. Others: none.
+     * The next keys with blocked jobs of
+     * these lanes, after a key: those with room.
      */
     lookAtLines: (after: string, lanes: readonly string[]) => Promise<{
         room: string[];
@@ -434,8 +433,8 @@ export type StoreMethods = {
     claimDue: (params: ClaimDueParams) => Promise<ClaimDueResult>;
     /**
      * Makes the jobs blocked on the
-     * concurrency keys pending
-     * again, the oldest first, as many as each key has room for: their lanes. It leaves the rate keys.
+     * concurrency keys pending again, the oldest first, as many as each key has room for: their lanes. It leaves the
+     * rate keys, and the jobs of `turnLanes`.
      */
     unblock: (keys: string[], turnLanes?: string[]) => Promise<string[]>;
     /**

@@ -1,8 +1,7 @@
-// The statements of a turn on MySQL and MariaDB (turns.js, limit_turns.js; PostgreSQL: postgres_turns.js; what MariaDB
-// writes differently: mariadb_turns.js). A waiting job is in one
-// place: `ready` (pending), or the place of the key that it waits for (`blocked`, `blocked_on` = the key). The home of
-// a key and its line are one place here: a job with a home is `blocked` from its enqueue. So `ready` is exactly the
-// pending jobs of the lane, on the index of the fair groups, and one new index serves all the keys:
+// The statements of a turn on MySQL and MariaDB (turns.js; what MariaDB writes differently: mariadb_turns.js). The
+// places (limit_turns.js) by the columns of the job: ready is pending; at home and in a line are one place, `blocked`
+// with `blocked_on` = the key, at home from its enqueue. So the ready jobs are exactly the pending ones of the lane, on
+// the index of the fair groups, and one index serves all the keys:
 // `<p>jobs_places (blocked_on, lane, fair_group, run_at, id)`. It has no status: a job that never waits for a key adds
 // its entry at the enqueue, and no change of its status moves it.
 //
@@ -206,7 +205,7 @@ export const MYSQL = {
  * @param {TurnSql} [sql]
  * @returns {Promise<R>}
  */
-export async function holdingRows(adapter, func, then, { limits } = MYSQL) {
+async function holdingRows(adapter, func, then, { limits } = MYSQL) {
     if (adapter.transactionalConnection) {
         // No connection outside a transaction (Prisma): the limits end before its commit
         return then(await adapter.queueTransaction(async (executor) => {
@@ -270,7 +269,7 @@ export async function holdingRows(adapter, func, then, { limits } = MYSQL) {
  * @param {{ lanes: readonly string[], keys: readonly string[], memory: TurnMemory }} params
  * @returns {Promise<Scout>}
  */
-export async function scoutTurn(executor, p, { lanes, keys, memory }) {
+async function scoutTurn(executor, p, { lanes, keys, memory }) {
     const places = `${p}jobs FORCE INDEX (${p}jobs_places)`;
     const homes = [...memory.homes].filter(key => !keys.includes(key));
     const nextKey = (/** @type {string} */ step) => ({
@@ -663,7 +662,7 @@ function stepsOf(p, { n, lane, key, starts, depth }, passed) {
  * @param {TurnContext} context
  * @returns {Promise<Map<PlaceRequest, PlaceRead>>}
  */
-export async function readPlaces(executor, p, wanted, { memory, passed = [], sql: dialectSql }) {
+async function readPlaces(executor, p, wanted, { memory, passed = [], sql: dialectSql }) {
     /** @type {Map<PlaceRequest, PlaceRead>} */
     const reads = new Map();
 
@@ -841,7 +840,7 @@ function roomOf(key, { limits, maxes }, { held, debtUs }) {
  * @param {{ lanes: readonly string[], after: string, want: number, wide: boolean, context: TurnContext }} params
  * @returns {Promise<Map<string, PlaceRead>>} By lane.
  */
-export async function readReady(executor, p, { lanes, after, want, wide, context }) {
+async function readReady(executor, p, { lanes, after, want, wide, context }) {
     const reads = await readPlaces(executor, p, lanes.map(lane => ({
         request: { status: /** @type {const} */ ('pending'), lane, key: '', after },
         room: want,
@@ -1160,7 +1159,7 @@ async function startJobs(executor, p, { choice, held, rows, nowMs, lockToken, lo
             ? [{
                     from: `${p}limit_turns t FORCE INDEX (PRIMARY)`,
                     set: `t.last_group = ${pointers.length ? `CASE t.limit_key ${pointers.map(() => 'WHEN ? THEN ?').join(' ')} ELSE t.last_group END` : 't.last_group'},
-                  t.used_at = ${NOW}, t.kept_until = ${keptUntil('t.', used.length, kept.length)}`,
+                  t.used_at = ${NOW}, t.kept_until = ${keptUntil(used.length, kept.length)}`,
                     setParams: [...pointers.flat(), ...used, ...kept],
                     where: `t.limit_key IN (${placeholders(written.length)})`,
                     params: written,
@@ -1191,18 +1190,17 @@ async function startJobs(executor, p, { choice, held, rows, nowMs, lockToken, lo
 }
 
 /**
- * @param {string} t The alias of `<p>limit_turns`, with its dot, or nothing.
  * @param {number} used The keys whose kept slot was taken, as parameters.
  * @param {number} kept Then the keys that keep one from now on.
- * @returns {string} The new `kept_until` of a key. In the past: the pause begins.
+ * @returns {string} The new `kept_until` of a key, of `<p>limit_turns t`. In the past: the pause begins.
  */
-function keptUntil(t, used, kept) {
+function keptUntil(used, kept) {
     const cases = [
-        ...used ? [`WHEN ${t}limit_key IN (${placeholders(used)}) THEN ${NOW_US}`] : [],
-        ...kept ? [`WHEN ${t}limit_key IN (${placeholders(kept)}) THEN ${NOW_US} + INTERVAL ${KEEP_MS * 1000} MICROSECOND`] : [],
+        ...used ? [`WHEN t.limit_key IN (${placeholders(used)}) THEN ${NOW_US}`] : [],
+        ...kept ? [`WHEN t.limit_key IN (${placeholders(kept)}) THEN ${NOW_US} + INTERVAL ${KEEP_MS * 1000} MICROSECOND`] : [],
     ];
 
-    return cases.length ? `CASE ${cases.join(' ')} ELSE ${t}kept_until END` : `${t}kept_until`;
+    return cases.length ? `CASE ${cases.join(' ')} ELSE t.kept_until END` : 't.kept_until';
 }
 
 /**

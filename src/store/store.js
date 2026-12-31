@@ -272,9 +272,7 @@ class NothingToWriteError extends Error {
  * @property {readonly string[]} passed Jobs that another transaction holds: read those after them.
  * @property {string} [homesAfter] PostgreSQL: the walk over the homes goes on after this one.
  * @property {(rows: Map<string, import('../limit_turns.js').KeyRow>) =>
- *     import('../limit_turns.js').PlaceRequest[]} placesOf The
- *     places
- *     to read, by the last groups of the held keys.
+ *     import('../limit_turns.js').PlaceRequest[]} placesOf The places to read, by the last groups of the held keys.
  * @property {(view: import('../limit_turns.js').TurnView) => { choice: import('../limit_turns.js').TurnChoice,
  *     waits: import('../limit_turns.js').LaneWait[] }} choose
  * @property {string} lockToken
@@ -411,14 +409,14 @@ class NothingToWriteError extends Error {
  * @property {(ids: readonly string[], lockToken: string) => Promise<void>} freePartial PostgreSQL: after a turn, frees
  *     the slots of chosen jobs that did not start.
  * @property {(after: string, lanes: readonly string[]) =>
- *     Promise<{ room: string[], last: string | null, any: boolean }>} lookAtLines
- *     PostgreSQL: the next keys with blocked jobs after a key, those with room. Others: none.
+ *     Promise<{ room: string[], last: string | null, any: boolean }>} lookAtLines The next keys with blocked jobs of
+ *     these lanes, after a key: those with room.
  * @property {(params: ClaimDueParams) => Promise<ClaimDueResult>} claimDue Finds, chooses by share, claims and reads
  *     the due jobs of lanes without global limits, at once: one statement on PostgreSQL. It leaves the rows with
  *     limits. A lane requested more than once counts once, by its first request.
  * @property {(keys: string[], turnLanes?: string[]) => Promise<string[]>} unblock Makes the jobs blocked on the
- *     concurrency keys pending
- *     again, the oldest first, as many as each key has room for: their lanes. It leaves the rate keys.
+ *     concurrency keys pending again, the oldest first, as many as each key has room for: their lanes. It leaves the
+ *     rate keys, and the jobs of `turnLanes`.
  * @property {(keys: string[], floors?: Map<string, number>)
  *     => Promise<{ lanes: string[], waits: RateUnblockWait[] }>} unblockRates Makes the jobs blocked on the rate keys
  *     pending again, the oldest first, as many as the quota of each key allows now (at most 500), after the debt of

@@ -1,7 +1,6 @@
-// The statements of a turn on PostgreSQL (turns.js). A job of a lane with fair groups and global limits is in one
-// place,
-// named by the key that it waits for: `ready` (pending, no key), the home of a key (pending, `blocked_on` = the key,
-// from its enqueue), or the line of a key (blocked). Each place is read by group, after the last group that started.
+// The statements of a turn on PostgreSQL (turns.js). The places (limit_turns.js) by the columns of the job: ready is
+// pending without `blocked_on`; at home is pending with `blocked_on` = the key, from its enqueue; in a line is blocked.
+// Each place is read by group, after the last group that started.
 // The rows of the keys (`<p>limit_turns`, `<p>rate_limits`) are held from the read of the slots until the commit.
 import { incrementUs } from '../gcra.js';
 import { isRateKey } from '../rate_keys.js';
@@ -229,10 +228,9 @@ const json = (text, none) => JSON.parse(String(text ?? 'null')) ?? none;
  * @param {Executor} executor
  * @param {string} p
  * @param {{ lanes: readonly string[], places: readonly PlaceRequest[], held: readonly string[], want: number,
- *     wide: boolean, passed?: readonly string[], homesAfter?: string,
- *     maxes?: Record<string, number> }} params `wide`: many groups, the last turn only
- *     moved jobs. `passed`: jobs to pass over. `homesAfter`: where the walk over the homes begins.
- *     `held`: the keys whose rows are held.
+ *     wide: boolean, passed?: readonly string[], homesAfter?: string, maxes?: Record<string, number> }} params
+ *     `held`: the keys whose rows are held. `wide`: many groups, the last turn only moved jobs. `passed`: jobs to pass
+ *     over. `homesAfter`: where the walk over the homes begins. `maxes`: the greatest max seen of each key.
  * @returns {Promise<TurnView>}
  */
 export async function readTurn(executor, p, {
@@ -474,9 +472,8 @@ export async function keepSlots(executor, p, keys) {
 
 /**
  * Starts the chosen jobs that nobody took and that get all their slots, straight from their places, moves the last
- * group
- * of the held keys, and reads the payloads: one statement. The order of the locks: the jobs (a locked one is skipped),
- * then the slots by key. A started job names its home again: a retry goes back there.
+ * group of the held keys, and reads the payloads: one statement. The order of the locks: the jobs (a locked one is
+ * skipped), then the slots by key. A started job names its home again: a retry goes back there.
  * @param {Executor} executor
  * @param {string} p
  * @param {{ choice: TurnChoice, lockToken: string, lockedBy: string, leaseMs: number }} params

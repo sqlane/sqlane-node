@@ -28,10 +28,9 @@ export declare function createTurns(executor: Executor, p: string, keys: readonl
  * @param {Executor} executor
  * @param {string} p
  * @param {{ lanes: readonly string[], places: readonly PlaceRequest[], held: readonly string[], want: number,
- *     wide: boolean, passed?: readonly string[], homesAfter?: string,
- *     maxes?: Record<string, number> }} params `wide`: many groups, the last turn only
- *     moved jobs. `passed`: jobs to pass over. `homesAfter`: where the walk over the homes begins.
- *     `held`: the keys whose rows are held.
+ *     wide: boolean, passed?: readonly string[], homesAfter?: string, maxes?: Record<string, number> }} params
+ *     `held`: the keys whose rows are held. `wide`: many groups, the last turn only moved jobs. `passed`: jobs to pass
+ *     over. `homesAfter`: where the walk over the homes begins. `maxes`: the greatest max seen of each key.
  * @returns {Promise<TurnView>}
  */
 export declare function readTurn(executor: Executor, p: string, { lanes, places, held, want, wide, passed, homesAfter, maxes, }: {
@@ -62,9 +61,8 @@ export declare function writeWaits(executor: Executor, p: string, waits: readonl
 export declare function keepSlots(executor: Executor, p: string, keys: readonly string[]): Promise<void>;
 /**
  * Starts the chosen jobs that nobody took and that get all their slots, straight from their places, moves the last
- * group
- * of the held keys, and reads the payloads: one statement. The order of the locks: the jobs (a locked one is skipped),
- * then the slots by key. A started job names its home again: a retry goes back there.
+ * group of the held keys, and reads the payloads: one statement. The order of the locks: the jobs (a locked one is
+ * skipped), then the slots by key. A started job names its home again: a retry goes back there.
  * @param {Executor} executor
  * @param {string} p
  * @param {{ choice: TurnChoice, lockToken: string, lockedBy: string, leaseMs: number }} params

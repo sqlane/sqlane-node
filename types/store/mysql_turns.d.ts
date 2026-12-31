@@ -148,19 +148,6 @@ export type TurnSql = {
  */
 /** @type {TurnSql} */
 export declare const MYSQL: TurnSql;
-/**
- * A transaction that holds the rows of keys: a process that stops in it loses them after `ROW_HOLD_S`. The limits are
- * session variables: they get their values back after the commit, on the same connection. A connection that cannot
- * take them back is broken, and its pool drops it. The isolation is that of the next transaction only.
- * @template T, R
- * @param {import('../types.js').Adapter<any>} adapter
- * @param {(executor: Executor) => Promise<T>} func
- * @param {(result: T) => Promise<R>} then At once after the commit, beside the end of the limits: on another
- *     connection, or on this one once it is free.
- * @param {TurnSql} [sql]
- * @returns {Promise<R>}
- */
-export declare function holdingRows<T, R>(adapter: import('../types.js').Adapter<any>, func: (executor: Executor) => Promise<T>, then: (result: T) => Promise<R>, { limits }?: TurnSql): Promise<R>;
 export type Scout = {
     /**
      * Of the lanes.
@@ -199,29 +186,6 @@ export type Scout = {
      */
     nowMs: () => number;
 };
-/**
- * @typedef {object} Scout What a turn reads before it holds the rows.
- * @property {Set<string>} paused Of the lanes.
- * @property {boolean} blocked There are blocked jobs, of any lane.
- * @property {Map<string, Set<string>>} lanesOf The lanes with jobs in the place of a key: of the asked keys, the homes.
- * @property {Map<string, number>} held The held slots of the homes, counted.
- * @property {Map<string, number>} debts Of the rate keys among the homes.
- * @property {Set<string>} rows The asked keys that have a row.
- * @property {number | null} nextDelayMs Until the next future job of the lanes.
- * @property {ReadonlySet<string>} newHomes Homes that no turn here had seen: their lanes and slots were not read.
- * @property {() => number} nowMs The time of the database.
- */
-/**
- * @param {Executor} executor
- * @param {string} p
- * @param {{ lanes: readonly string[], keys: readonly string[], memory: TurnMemory }} params
- * @returns {Promise<Scout>}
- */
-export declare function scoutTurn(executor: Executor, p: string, { lanes, keys, memory }: {
-    lanes: readonly string[];
-    keys: readonly string[];
-    memory: TurnMemory;
-}): Promise<Scout>;
 export type Part = {
     sql: string;
     params: unknown[];
@@ -264,33 +228,6 @@ export declare function startsOf(names: readonly string[], after: string, need: 
  * @returns {boolean} A group is new: others may come right after it.
  */
 export declare function correctGroups(names: string[], nextOf: ReadonlyMap<string, string | null>): boolean;
-/**
- * @param {Executor} executor
- * @param {string} p
- * @param {readonly { request: PlaceRequest, need: number, room: number }[]} wanted `need`: groups. `room`: jobs. Of the
- *     key, for all its lanes together.
- * @param {TurnContext} context
- * @returns {Promise<Map<PlaceRequest, PlaceRead>>}
- */
-export declare function readPlaces(executor: Executor, p: string, wanted: readonly {
-    request: PlaceRequest;
-    need: number;
-    room: number;
-}[], { memory, passed, sql: dialectSql }: TurnContext): Promise<Map<PlaceRequest, PlaceRead>>;
-/**
- * The ready jobs of the lanes. Before the rows are held: a ready job that needs one goes to its home first.
- * @param {Executor} executor
- * @param {string} p
- * @param {{ lanes: readonly string[], after: string, want: number, wide: boolean, context: TurnContext }} params
- * @returns {Promise<Map<string, PlaceRead>>} By lane.
- */
-export declare function readReady(executor: Executor, p: string, { lanes, after, want, wide, context }: {
-    lanes: readonly string[];
-    after: string;
-    want: number;
-    wide: boolean;
-    context: TurnContext;
-}): Promise<Map<string, PlaceRead>>;
 export type HeldKey = {
     row: import('../limit_turns.js').KeyRow;
     slots: Map<number, boolean>;

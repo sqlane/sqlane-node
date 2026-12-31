@@ -200,8 +200,7 @@ export declare const homeOf: ({ limits, rateLimits }: {
 export declare function inTurn(groups: readonly string[], after: string | null): string[];
 /**
  * The lanes of other processes that wait for a key take turns too: a turn leaves a free slot for each that waits
- * longer.
- * The order is total and decided with the row of the key held: the lane that waits longest is never held back.
+ * longer. The order is total and decided with the row of the key held: the lane that waits longest is never held back.
  * @param {readonly LaneRow[]} rows
  * @param {readonly string[]} own The lanes of this process.
  * @returns {{ key: string, lane: string }[]} The lanes before the own ones.
