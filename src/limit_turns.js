@@ -33,6 +33,7 @@ import { isRateKey } from './rate_keys.js';
  * @property {Set<string>} lines The keys of the jobs with a line of these lanes.
  * @property {string[]} openHomes The other homes of these lanes with room.
  * @property {boolean} fullHomes There are homes without room.
+ * @property {string | null} [lastHome] There are more homes after this one that were not read.
  * @property {number | null} waitMs Until a rate key without quota has some.
  * @property {{ key: string, lane: string }[]} others The lanes of other processes with a line of a key that was read.
  * @property {LaneRow[]} lanes The lanes that take turns on the held keys.
@@ -48,15 +49,17 @@ import { isRateKey } from './rate_keys.js';
  * @property {Map<string, string>} lastGroups Of the held keys that the chosen jobs carry: the last group.
  * @property {string | null} lastReady The last group that started from the ready jobs.
  * @property {{ status: 'pending' | 'blocked', lane: string, place: string, group: string, key: string,
- *     home: boolean }[]} moves The groups whose oldest jobs go to the key that they wait for.
+ *     home: boolean, most: number }[]} moves The groups whose oldest jobs go to the key that they wait for, at most
+ *     `most` of each.
  * @property {Set<string>} rows The keys whose rows are missing for a job that could start.
  * @property {Set<string>} reads The places of these jobs.
- * @property {Set<string>} idle The keys whose places have room, and gave neither a start nor a move.
+ * @property {Set<string>} idle The keys whose places have room and jobs, though none could start or has to move.
  * @property {Map<string, Set<string>>} waiting Of the held keys: the lanes with jobs that wait for it still.
  * @property {number | null} rateWaitMs Until the first group in turn has its quota.
  * @property {Set<string>} keeps The keys that keep a slot from now on, for a job with two homes.
  * @property {number | null} keptForMs Until a kept slot is free for all.
- * @property {Set<string>} left The keys whose lines have room and jobs still: the next turn reads them again.
+ * @property {Set<string>} left The keys whose places have room and jobs still, for want of a slot or of a read: the
+ *     next turn reads them again.
  * @property {Set<string>} usedKeeps The keys whose kept slot a job with two homes took.
  * @property {boolean} more A place with room has jobs that were not read.
  */
@@ -65,6 +68,11 @@ import { isRateKey } from './rate_keys.js';
 export const KEEP_MS = 100;
 /** And not again before this: a key whose other key never frees loses little */
 const KEEP_PAUSE_MS = 1000;
+/**
+ * Also after a job took it: once per 1.1 s at most, as agreed. False: only after nobody took it. Then such jobs start
+ * more often (47 instead of 7 per second), and a stream of them keeps a slot of the key nearly always.
+ */
+export const KEEP_PAUSES_AFTER_USE = true;
 /** A waiting lane without a sign of life for so long keeps no slot free: its processes stopped, or paused it */
 const LANE_GONE_MS = 800;
 /** A lane that was not seen for so long does not use the key any more. One that does says so more often */
@@ -172,6 +180,12 @@ function isStale(row, wait) {
  *     started: number, waiting: Map<string, { job: TurnJob, key: string }>, more: boolean,
  *     pending: boolean }} Queue
  */
+
+/**
+ * @param {PlaceRequest} place
+ * @returns {boolean} Ready, or a home. Else a line.
+ */
+const isPending = ({ status, key }) => status === 'pending' || isHome(key);
 
 /**
  * @param {TurnView} view
@@ -456,8 +470,7 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
 
         const homes = [...job.limits, ...job.rateLimits].map(each => each.key).filter(isHome);
 
-        for (const key of homes.length > 1 ? homes : []) {
-            // It was of use: the next such job may have it at once
+        for (const key of homes.length > 1 ? homes.filter(isKept) : []) {
             choice.usedKeeps.add(key);
             choice.keeps.delete(key);
         }
@@ -497,8 +510,12 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
                 continue;
             }
 
-            // Clogged; or a ready job that belongs to a home
-            if (!queue.started || (key === '' && waitsFor === homeOf(job))) {
+            // Clogged, and other jobs are behind these: more groups, or more jobs of the group. Else they wait well
+            // where they are, and each move is a write. Or a ready job that belongs to a home
+            const hides = !isPending(place) || cut
+                || place.jobs.filter(({ group }) => group === job.group).length >= place.depth;
+
+            if ((!queue.started && hides) || (key === '' && waitsFor === homeOf(job))) {
                 choice.moves.push({
                     status: place.status,
                     lane: job.lane,
@@ -506,18 +523,18 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
                     group: job.group,
                     key: waitsFor,
                     home: isHome(waitsFor),
+                    // Out of a line only as many as its key has room for: the others wait well there
+                    most: isPending(place) ? Infinity : Math.max(1, place.room),
                 });
             }
         }
 
-        if (isOpen && !queue.started && !choice.moves.some(move => move.place === key)) {
-            choice.idle.add(key);
-        }
+        const hasJobs = cut || [...queue.jobsOf.values()].flat().some(job => !startedIds.has(job.id));
 
-        if (places.some(place => place.room > queue.started) && key !== '' && !isHome(key) && (cut || [...queue.jobsOf.values()].flat().some(
-            job => !startedIds.has(job.id))) && !choice.moves.some(move => move.place === key)) {
-            // No slot was left for it, or its job needs another row: nobody else tells of its room
-            choice.left.add(key);
+        if (key !== '' && hasJobs && places.some(place => place.room > queue.started)
+            && !choice.moves.some(move => move.place === key)) {
+            // With a start, or no slot left for one: the next turn goes on. Else the same read would give nothing again
+            (queue.started || choice.chosen.length >= want ? choice.left : choice.idle).add(key);
         }
 
         choice.more ||= isOpen && cut && queue.started > 0;
@@ -532,12 +549,40 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
 }
 
 /**
+ * Several lanes at the same key, each read as far as its part: the turn goes no further than the shortest read. A group
+ * behind its end may have older jobs there, or its turn before the others.
+ * @param {readonly Place[]} places Of one key.
+ */
+function endTogether(places) {
+    const turnOf = (/** @type {string} */ group) => `${group > (places[0].after ?? '') ? 0 : 1}${group}`;
+    const ends = places.filter(place => place.cut && place.jobs.length).map(
+        place => /** @type {string} */ (place.jobs.map(({ group }) => turnOf(group)).toSorted().at(-1)));
+
+    if (places.length < 2 || !ends.length) {
+        return;
+    }
+
+    const [end] = ends.toSorted();
+
+    for (const place of places) {
+        const jobs = place.jobs.filter(({ group }) => turnOf(group) <= end);
+
+        place.cut ||= jobs.length < place.jobs.length;
+        place.jobs = jobs;
+    }
+}
+
+/**
  * @param {readonly Place[]} places
  * @returns {Queue[]} One per key.
  */
 function queuesOf(places) {
     /** @type {Map<string, Queue>} */
     const queues = new Map();
+
+    for (const key of new Set(places.map(place => place.key))) {
+        endTogether(places.filter(place => place.key === key));
+    }
 
     for (const place of places) {
         const queue = queues.get(place.key) ?? {

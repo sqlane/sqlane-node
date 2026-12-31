@@ -239,6 +239,8 @@ function sizeBandedPlans(p, checkMs) {
  *     ones (in the order of run_at), by share. PostgreSQL makes the same choice in SQL.
  */
 
+/** PostgreSQL: the keys with several maxes that a process remembers */
+const MAX_MAXES_SEEN = 100;
 /** MySQL and MariaDB: the lanes of a turn stand for so long. An idle process looks at least that often, or polls */
 const TURN_LANES_SEEN_MS = 60_000;
 
@@ -251,8 +253,11 @@ class NothingToWriteError extends Error {
 }
 
 /**
- * @typedef {{ view: import('../limit_turns.js').TurnView, jobs: StartableJob[], moved: number,
- *     open: string[] }} TurnTaken `open`: of the lines that got jobs, those whose key has room now.
+ * @typedef {{ view: import('../limit_turns.js').TurnView, jobs: StartableJob[], lost?: string[],
+ *     partial?: string[], moved?: number, open?: string[] }} TurnTaken `lost`: the chosen
+ *     jobs whose slot another claim took. The others that did not
+ *     start are held by a transaction. None: the store cannot tell. `partial`: those that hold some of their slots
+ *     still, for `freePartial`. `moved`, `open`: not read any more.
  */
 
 /**
@@ -262,6 +267,8 @@ class NothingToWriteError extends Error {
  * @property {string[]} create Of them: those whose missing row is created.
  * @property {number} want The jobs that may start.
  * @property {boolean} wide The last turn only moved jobs: read many groups.
+ * @property {readonly string[]} passed Jobs that another transaction holds: read those after them.
+ * @property {string} [homesAfter] PostgreSQL: the walk over the homes goes on after this one.
  * @property {(rows: Map<string, import('../limit_turns.js').KeyRow>) =>
  *     import('../limit_turns.js').PlaceRequest[]} placesOf The
  *     places
@@ -396,9 +403,15 @@ class NothingToWriteError extends Error {
  *     Of lanes with global limits: their oldest due jobs, at most 500 per lane. `ratedLanes`: the lanes that may have
  *     jobs with rate keys (`findCandidates` below); none: each search has the rate keys.
  * @property {(params: ClaimParams) => Promise<ClaimResult>} claim In a queue transaction of its own.
- * @property {(params: TakeTurnParams) => Promise<TurnTaken>} takeTurn PostgreSQL: a turn of the lanes with fair groups
- *     and global limits. With `keys`, in a transaction that holds their rows. Then it moves the jobs that wait.
- * @property {(after: string) => Promise<{ room: string[], last: string | null, any: boolean }>} lookAtLines
+ * @property {(params: TakeTurnParams) => Promise<TurnTaken>} takeTurn A turn of the lanes with fair groups and global
+ *     limits. With `keys`, in a transaction that holds their rows.
+ * @property {(moves: import('../limit_turns.js').TurnChoice['moves']) => Promise<{ moved: number, open: string[] }>
+ *     } moveJobs After a turn and the start of its jobs: moves the jobs that wait. `open`: of the lines that got jobs,
+ *     those whose key has room now.
+ * @property {(ids: readonly string[], lockToken: string) => Promise<void>} freePartial PostgreSQL: after a turn, frees
+ *     the slots of chosen jobs that did not start.
+ * @property {(after: string, lanes: readonly string[]) =>
+ *     Promise<{ room: string[], last: string | null, any: boolean }>} lookAtLines
  *     PostgreSQL: the next keys with blocked jobs after a key, those with room. Others: none.
  * @property {(params: ClaimDueParams) => Promise<ClaimDueResult>} claimDue Finds, chooses by share, claims and reads
  *     the due jobs of lanes without global limits, at once: one statement on PostgreSQL. It leaves the rows with
@@ -599,6 +612,32 @@ export function createStore(adapter, tablePrefix, logger, {
      */
     let pausedSeen = null;
     let pausedSeenAt = 0;
+    /**
+     * PostgreSQL: of keys whose jobs have several maxes, the greatest one that a turn saw. The room of a key is read by
+     * its first job, which may be from before a deploy that raised the max. Too great: a read that gives nothing.
+     * @type {Map<string, number>}
+     */
+    const maxesSeen = new Map();
+    const noteMaxes = (
+        /** @type {import('../limit_turns.js').TurnView} */ view,
+        /** @type {import('../limit_turns.js').TurnChoice} */ choice,
+    ) => {
+        for (const { key, jobs } of view.places) {
+            const maxes = jobs.flatMap(job => job.limits.filter(limit => limit.key === key).map(({ max }) => max));
+
+            if (choice.idle.has(key)) {
+                // Perhaps the max was lowered
+                maxesSeen.delete(key);
+            } else if (new Set(maxes).size > 1) {
+                maxesSeen.delete(key);
+                maxesSeen.set(key, Math.max(...maxes));
+            }
+        }
+
+        for (const key of [...maxesSeen.keys()].slice(0, Math.max(0, maxesSeen.size - MAX_MAXES_SEEN))) {
+            maxesSeen.delete(key);
+        }
+    };
     /** MySQL and MariaDB: what the turns saw of the keys (mysql_turns.js) */
     const turnMemory = mysqlTurns.createTurnMemory();
     /**
@@ -761,13 +800,21 @@ export function createStore(adapter, tablePrefix, logger, {
                 : claimDueInQueue(unique);
         },
         takeTurn: async (params) => {
-            const { lanes, keys, create, want, wide, placesOf, choose, ...owner } = params;
+            const { lanes, keys, create, want, wide, passed, homesAfter, placesOf, choose, ...owner } = params;
 
             if (adapter.dialect !== 'postgres') {
                 turnLanesSeen = lanes;
                 turnLanesSeenAt = Date.now();
 
-                return mysqlTurns.takeTurn(adapter, p, params, {
+                return mysqlTurns.takeTurn(adapter, p, {
+                    ...params,
+                    // They come after the start of the jobs (turns.js)
+                    choose: (view) => {
+                        const chose = choose(view);
+
+                        return { ...chose, choice: { ...chose.choice, moves: [] } };
+                    },
+                }, {
                     memory: turnMemory,
                     // As after a claim whose payloads could not be read
                     release: async (ids, lockToken) => {
@@ -780,8 +827,12 @@ export function createStore(adapter, tablePrefix, logger, {
 
             const turn = async (/** @type {import('../types.js').Executor} */ executor, rows = new Map()) => {
                 const places = placesOf(rows);
-                const view = await postgresTurns.readTurn(executor, p, { lanes, places, held: keys, want, wide });
+                const view = await postgresTurns.readTurn(executor, p, {
+                    lanes, places, held: keys, want, wide, passed, homesAfter, maxes: Object.fromEntries(maxesSeen),
+                });
                 const { choice, waits } = choose(view);
+
+                noteMaxes(view, choice);
 
                 if (waits.length) {
                     await postgresTurns.writeWaits(executor, p, waits);
@@ -793,9 +844,15 @@ export function createStore(adapter, tablePrefix, logger, {
 
                 const wrote = waits.length + choice.chosen.length + choice.keeps.size > 0;
 
-                return { view, choice, wrote, jobs: choice.chosen.length
+                const { jobs, lost } = choice.chosen.length
                     ? await postgresTurns.startTurn(executor, p, { choice, ...owner })
-                    : [] };
+                    : { jobs: [], lost: [] };
+
+                if (keys.length && lost.length) {
+                    await postgresTurns.freePartial(executor, p, lost, owner.lockToken);
+                }
+
+                return { view, wrote, jobs, lost };
             };
             /** @type {Awaited<ReturnType<typeof turn>> | undefined} */
             let result;
@@ -834,18 +891,26 @@ export function createStore(adapter, tablePrefix, logger, {
                 result = await turn(jobsQueue);
             }
 
-            const { view, jobs, choice } = /** @type {Awaited<ReturnType<typeof turn>>} */ (result);
-            // After the commit: the rows are not held
-            const moved = choice.moves.length ? await postgresTurns.moveJobs(jobsQueue, p, choice.moves) : 0;
+            const { view, jobs, lost } = /** @type {Awaited<ReturnType<typeof turn>>} */ (result);
 
-            const lines = moved ? choice.moves.filter(move => !move.home) : [];
-
-            return {
-                view, jobs, moved, open: lines.length ? await postgresTurns.openLines(jobsQueue, p, lines) : [],
-            };
+            // Without rows, the start of the jobs is a statement of its own: they run before the other slots go
+            return { view, jobs, lost, partial: keys.length ? [] : lost };
         },
-        lookAtLines: async after => (adapter.dialect === 'postgres'
-            ? postgresTurns.lookAtLines(jobsQueue, p, after)
+        moveJobs: async (moves) => {
+            const { moveJobs, openLines } = adapter.dialect === 'postgres'
+                ? {
+                        moveJobs: () => postgresTurns.moveJobs(jobsQueue, p, moves),
+                        openLines: postgresTurns.openLines,
+                    }
+                : { moveJobs: () => mysqlTurns.moveJobs(adapter, p, moves), openLines: mysqlTurns.openLines };
+            const moved = await moveJobs();
+            const lines = moved ? moves.filter(move => !move.home) : [];
+
+            return { moved, open: lines.length ? await openLines(jobsQueue, p, lines) : [] };
+        },
+        freePartial: (ids, lockToken) => postgresTurns.freePartial(jobsQueue, p, ids, lockToken),
+        lookAtLines: async (after, lanes) => (adapter.dialect === 'postgres'
+            ? postgresTurns.lookAtLines(jobsQueue, p, after, lanes)
             : mysqlTurns.lookAtLines(adapter.queue, p, after)),
         readPayloads: ids => sql.readPayloads(jobsQueue, tablePrefix, ids),
         renewLeases: (jobs, leaseMs) => inJobsQueue(executor => final.renewLeases(executor, p, jobs, leaseMs)),

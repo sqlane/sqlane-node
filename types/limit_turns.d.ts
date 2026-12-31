@@ -58,6 +58,10 @@ export type TurnView = {
      */
     fullHomes: boolean;
     /**
+     * There are more homes after this one that were not read.
+     */
+    lastHome?: string | null;
+    /**
      * Until a rate key without quota has some.
      */
     waitMs: number | null;
@@ -104,7 +108,8 @@ export type TurnChoice = {
      */
     lastReady: string | null;
     /**
-     * The groups whose oldest jobs go to the key that they wait for.
+     * The groups whose oldest jobs go to the key that they wait for, at most
+     * `most` of each.
      */
     moves: {
         status: 'pending' | 'blocked';
@@ -113,6 +118,7 @@ export type TurnChoice = {
         group: string;
         key: string;
         home: boolean;
+        most: number;
     }[];
     /**
      * The keys whose rows are missing for a job that could start.
@@ -123,7 +129,7 @@ export type TurnChoice = {
      */
     reads: Set<string>;
     /**
-     * The keys whose places have room, and gave neither a start nor a move.
+     * The keys whose places have room and jobs, though none could start or has to move.
      */
     idle: Set<string>;
     /**
@@ -143,7 +149,8 @@ export type TurnChoice = {
      */
     keptForMs: number | null;
     /**
-     * The keys whose lines have room and jobs still: the next turn reads them again.
+     * The keys whose places have room and jobs still, for want of a slot or of a read: the
+     * next turn reads them again.
      */
     left: Set<string>;
     /**
@@ -182,6 +189,7 @@ export type TurnChoice = {
  * @property {Set<string>} lines The keys of the jobs with a line of these lanes.
  * @property {string[]} openHomes The other homes of these lanes with room.
  * @property {boolean} fullHomes There are homes without room.
+ * @property {string | null} [lastHome] There are more homes after this one that were not read.
  * @property {number | null} waitMs Until a rate key without quota has some.
  * @property {{ key: string, lane: string }[]} others The lanes of other processes with a line of a key that was read.
  * @property {LaneRow[]} lanes The lanes that take turns on the held keys.
@@ -196,20 +204,27 @@ export type TurnChoice = {
  * @property {Map<string, string>} lastGroups Of the held keys that the chosen jobs carry: the last group.
  * @property {string | null} lastReady The last group that started from the ready jobs.
  * @property {{ status: 'pending' | 'blocked', lane: string, place: string, group: string, key: string,
- *     home: boolean }[]} moves The groups whose oldest jobs go to the key that they wait for.
+ *     home: boolean, most: number }[]} moves The groups whose oldest jobs go to the key that they wait for, at most
+ *     `most` of each.
  * @property {Set<string>} rows The keys whose rows are missing for a job that could start.
  * @property {Set<string>} reads The places of these jobs.
- * @property {Set<string>} idle The keys whose places have room, and gave neither a start nor a move.
+ * @property {Set<string>} idle The keys whose places have room and jobs, though none could start or has to move.
  * @property {Map<string, Set<string>>} waiting Of the held keys: the lanes with jobs that wait for it still.
  * @property {number | null} rateWaitMs Until the first group in turn has its quota.
  * @property {Set<string>} keeps The keys that keep a slot from now on, for a job with two homes.
  * @property {number | null} keptForMs Until a kept slot is free for all.
- * @property {Set<string>} left The keys whose lines have room and jobs still: the next turn reads them again.
+ * @property {Set<string>} left The keys whose places have room and jobs still, for want of a slot or of a read: the
+ *     next turn reads them again.
  * @property {Set<string>} usedKeeps The keys whose kept slot a job with two homes took.
  * @property {boolean} more A place with room has jobs that were not read.
  */
 /** A slot of a key stays free for so long for a job that needs a slot of another home too */
 export declare const KEEP_MS = 100;
+/**
+ * Also after a job took it: once per 1.1 s at most, as agreed. False: only after nobody took it. Then such jobs start
+ * more often (47 instead of 7 per second), and a stream of them keeps a slot of the key nearly always.
+ */
+export declare const KEEP_PAUSES_AFTER_USE = true;
 /** A lane that was not seen for so long does not use the key any more. One that does says so more often */
 export declare const LANE_USED_MS = 3600000;
 /**
@@ -270,12 +285,6 @@ export type Queue = {
     more: boolean;
     pending: boolean;
 };
-/**
- * The jobs of the places of one key, by group. Several lanes with the same key and group share a line.
- * @typedef {{ key: string, places: Place[], groups: string[], jobsOf: Map<string, TurnJob[]>, at: number,
- *     started: number, waiting: Map<string, { job: TurnJob, key: string }>, more: boolean,
- *     pending: boolean }} Queue
- */
 /**
  * @param {TurnView} view
  * @param {object} params

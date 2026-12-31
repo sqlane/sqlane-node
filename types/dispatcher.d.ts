@@ -63,6 +63,10 @@ export type Dispatcher = {
      */
     takesTurns: (lane: string) => boolean;
     /**
+     * The other handled lanes with global limits.
+     */
+    limitLanes: () => string[];
+    /**
      * The handled ones.
      */
     turnLanes: () => string[];

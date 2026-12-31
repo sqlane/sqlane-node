@@ -28,16 +28,21 @@ export declare function createTurns(executor: Executor, p: string, keys: readonl
  * @param {Executor} executor
  * @param {string} p
  * @param {{ lanes: readonly string[], places: readonly PlaceRequest[], held: readonly string[], want: number,
- *     wide: boolean }} params `wide`: many groups, the last turn only moved jobs.
+ *     wide: boolean, passed?: readonly string[], homesAfter?: string,
+ *     maxes?: Record<string, number> }} params `wide`: many groups, the last turn only
+ *     moved jobs. `passed`: jobs to pass over. `homesAfter`: where the walk over the homes begins.
  *     `held`: the keys whose rows are held.
  * @returns {Promise<TurnView>}
  */
-export declare function readTurn(executor: Executor, p: string, { lanes, places, held, want, wide }: {
+export declare function readTurn(executor: Executor, p: string, { lanes, places, held, want, wide, passed, homesAfter, maxes, }: {
     lanes: readonly string[];
     places: readonly PlaceRequest[];
     held: readonly string[];
     want: number;
     wide: boolean;
+    passed?: readonly string[];
+    homesAfter?: string;
+    maxes?: Record<string, number>;
 }): Promise<TurnView>;
 /**
  * Writes how the lanes of this process wait for the keys, with their rows held.
@@ -63,14 +68,26 @@ export declare function keepSlots(executor: Executor, p: string, keys: readonly 
  * @param {Executor} executor
  * @param {string} p
  * @param {{ choice: TurnChoice, lockToken: string, lockedBy: string, leaseMs: number }} params
- * @returns {Promise<import('./store.js').StartableJob[]>}
+ * @returns {Promise<{ jobs: import('./store.js').StartableJob[], lost: string[] }>} `lost`: the jobs that did
+ *     not get all their slots. They may hold some (`freePartial`).
  */
 export declare function startTurn(executor: Executor, p: string, { choice, lockToken, lockedBy, leaseMs }: {
     choice: TurnChoice;
     lockToken: string;
     lockedBy: string;
     leaseMs: number;
-}): Promise<import('./store.js').StartableJob[]>;
+}): Promise<{
+    jobs: import('./store.js').StartableJob[];
+    lost: string[];
+}>;
+/**
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly string[]} ids
+ * @param {string} lockToken
+ * @returns {Promise<void>}
+ */
+export declare function freePartial(executor: Executor, p: string, ids: readonly string[], lockToken: string): Promise<void>;
 /**
  * Moves the oldest due jobs of groups to the key that they wait for: to its home (pending), or its line (blocked). The
  * jobs of the group with other keys stay, and are its oldest ones now.
@@ -81,15 +98,16 @@ export declare function startTurn(executor: Executor, p: string, { choice, lockT
  */
 export declare function moveJobs(executor: Executor, p: string, moves: TurnChoice['moves']): Promise<number>;
 /**
- * The next keys with lines, and those of them with room: nobody took their jobs (a process that stopped, jobs that the
- * app held for a while), or their slots ended by time.
+ * The next keys with lines of some lanes, and those of them with room: nobody took their jobs (a process that stopped,
+ * jobs that the app held for a while), or their slots ended by time. A paused lane has none: nobody may take them.
  * @param {Executor} executor
  * @param {string} p
  * @param {string} after
+ * @param {readonly string[]} lanes
  * @returns {Promise<{ room: string[], last: string | null, any: boolean }>} `last`: null after the last key. `any`: a
- *     key has a line.
+ *     key has a line of these lanes.
  */
-export declare function lookAtLines(executor: Executor, p: string, after: string): Promise<{
+export declare function lookAtLines(executor: Executor, p: string, after: string, lanes: readonly string[]): Promise<{
     room: string[];
     last: string | null;
     any: boolean;

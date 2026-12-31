@@ -48,7 +48,7 @@ describe('the choice of a turn', () => {
 
     test('a place with room where nothing starts is clogged: its jobs go to the key that they wait for', () => {
         const jobs = [job('a1', 'a', [token('dead')]), job('b1', 'b', [token('dead')])];
-        const choice = chooseTurn(view([place('', jobs)], { 'token:dead': [0] }), params);
+        const choice = chooseTurn(view([place('', jobs, { cut: true })], { 'token:dead': [0] }), params);
 
         expect(choice.moves.map(({ group, key, home }) => [group, key, home])).toStrictEqual([
             ['a', 'token:dead', false], ['b', 'token:dead', false],
@@ -98,8 +98,9 @@ describe('the choice of a turn', () => {
 
         expect(ids(choose(null, { other: [0] }))).toStrictEqual([]);
         expect([...choose(null, { other: [0] }).keeps]).toStrictEqual(['other', 'shared']);
-        // Taken: the next such job may have it at once
-        expect([...choose(null).keeps, ...choose(null).usedKeeps]).toStrictEqual(['other', 'shared']);
+        // Without a kept slot, none was used: the pause does not begin
+        expect([...choose(null).keeps, ...choose(null).usedKeeps]).toStrictEqual([]);
+        expect([...choose(40).usedKeeps]).toStrictEqual(['shared']);
         expect(ids(choose(40, { other: [0] }))).toStrictEqual([]);
         expect(ids(choose(-500, { other: [0] }))).toStrictEqual(['b1']);
         expect(ids(choose(40))).toStrictEqual(['a1']);
@@ -112,6 +113,27 @@ describe('the choice of a turn', () => {
 
         expect(ids(choice)).toStrictEqual(['a1']);
         expect([...choice.left]).toStrictEqual(['token:b']);
+    });
+
+    test('jobs that wait and hide no others stay: each move is a write', () => {
+        const wait = (/** @type {object} */ more) => chooseTurn(view(
+            [place('shared', [job('a1', 'a', [SHARED, token('x')]), job('b1', 'b', [SHARED, token('x')])], more)],
+            { 'token:x': [0] }), params).moves.map(({ group, most }) => [group, most]);
+
+        expect(wait({})).toStrictEqual([]);
+        expect(wait({ cut: true })).toStrictEqual([['a', Infinity], ['b', Infinity]]);
+        expect(wait({ depth: 1 })).toStrictEqual([['a', Infinity], ['b', Infinity]]);
+        // Out of a line, only as many as its key has room for
+        expect(chooseTurn(view([place('token:y', [job('a1', 'a', [token('y', 9), token('x')])],
+            { status: 'blocked', room: 2 })], { 'token:x': [0] }), params).moves).toMatchObject([{ most: 2 }]);
+    });
+
+    test('lanes that were read less far: the turn ends where the shortest read ends', () => {
+        const short = place('shared', [job('la', 'a'), job('lb', 'b')], { cut: true });
+        const long = place('shared', ['b', 'c'].map(group => job(`m${group}`, group, [SHARED], { lane: 'm' })), { lane: 'm' });
+
+        expect(ids(chooseTurn(view([short, long]), params)))
+            .toStrictEqual(['la', 'lb', 'mb']);
     });
 
     test('a job of an old worker goes home from the ready ones', () => {

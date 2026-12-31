@@ -43,6 +43,8 @@ const DRAIN_PASSES = 50;
  * @param {object} params
  * @param {import('./store/store.js').Store} params.store
  * @param {() => string[]} [params.turnLanes] The lanes whose turns read their blocked jobs themselves.
+ * @param {() => string[]} [params.limitLanes] The other lanes here with limits: a look finds those
+ *     of their blocked jobs that an unblock skipped.
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {(func: () => void, delayMs: number) => NodeJS.Timeout} params.setTimer An unref'd timer.
  * @param {(timer: NodeJS.Timeout) => void} params.clearTimer
@@ -52,7 +54,7 @@ const DRAIN_PASSES = 50;
  * @returns {KeyUnblocks}
  */
 export function createKeyUnblocks({
-    store, turnLanes = () => [], state, setTimer, clearTimer, wake, hintChannel, reportError,
+    store, turnLanes = () => [], limitLanes = () => [], state, setTimer, clearTimer, wake, hintChannel, reportError,
 }) {
     /** The unblocks of rate keys that run: their keys left the timer, their jobs are not pending yet */
     let rateUnblocks = 0;
@@ -139,8 +141,7 @@ export function createKeyUnblocks({
 
     /** An unblock skips the jobs that another transaction holds: a look later, while there are blocked jobs. */
     function lookLater() {
-        // With turns here, they look (turns.js)
-        if (looking || state() !== 'started' || turnLanes().length) {
+        if (looking || state() !== 'started' || !limitLanes().length) {
             return;
         }
 
@@ -153,7 +154,7 @@ export function createKeyUnblocks({
             }
 
             try {
-                const { room, last, any } = await store.lookAtLines(lookAfter);
+                const { room, last, any } = await store.lookAtLines(lookAfter, limitLanes());
 
                 lookAfter = last ?? '';
 

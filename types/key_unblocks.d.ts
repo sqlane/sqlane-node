@@ -78,6 +78,8 @@ export type KeyUnblocks = {
  * @param {object} params
  * @param {import('./store/store.js').Store} params.store
  * @param {() => string[]} [params.turnLanes] The lanes whose turns read their blocked jobs themselves.
+ * @param {() => string[]} [params.limitLanes] The other lanes here with limits: a look finds those
+ *     of their blocked jobs that an unblock skipped.
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {(func: () => void, delayMs: number) => NodeJS.Timeout} params.setTimer An unref'd timer.
  * @param {(timer: NodeJS.Timeout) => void} params.clearTimer
@@ -86,9 +88,10 @@ export type KeyUnblocks = {
  * @param {(operation: import('./types.js').ErrorOperation, error: unknown) => void} params.reportError
  * @returns {KeyUnblocks}
  */
-export declare function createKeyUnblocks({ store, turnLanes, state, setTimer, clearTimer, wake, hintChannel, reportError, }: {
+export declare function createKeyUnblocks({ store, turnLanes, limitLanes, state, setTimer, clearTimer, wake, hintChannel, reportError, }: {
     store: import('./store/store.js').Store;
     turnLanes?: () => string[];
+    limitLanes?: () => string[];
     state: () => import('./runner.js').RunnerState;
     setTimer: (func: () => void, delayMs: number) => NodeJS.Timeout;
     clearTimer: (timer: NodeJS.Timeout) => void;

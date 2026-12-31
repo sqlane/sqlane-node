@@ -3,9 +3,9 @@
 // named by the key that it waits for: `ready` (pending, no key), the home of a key (pending, `blocked_on` = the key,
 // from its enqueue), or the line of a key (blocked). Each place is read by group, after the last group that started.
 // The rows of the keys (`<p>limit_turns`, `<p>rate_limits`) are held from the read of the slots until the commit.
-import { incrementsOf } from '../gcra.js';
+import { incrementUs } from '../gcra.js';
 import { isRateKey } from '../rate_keys.js';
-import { KEEP_MS } from '../limit_turns.js';
+import { KEEP_MS, KEEP_PAUSES_AFTER_USE } from '../limit_turns.js';
 import { LINE_GROUP } from '../schema/postgres.js';
 import { notPaused } from './pauses.js';
 import {
@@ -27,10 +27,12 @@ const EXTRA_READY = 16;
 const EXTRA_OF_KEY = 8;
 /** The groups that it reads of a place after a turn that only moved jobs: a crowd leaves in few turns */
 const WIDE = 256;
+/** And of each lane, when several share a key */
+const EXTRA_BESIDE = 4;
+/** The lanes of a key that a turn finds */
+const MAX_LANES = 256;
 /** The homes of a lane that a turn checks */
 const MAX_HOMES = 64;
-/** The jobs that one statement moves to the keys that they wait for */
-const MOVE_BATCH = 1000;
 /** The keys with lines that one look checks */
 const LOOK_KEYS = 2000;
 /** The rows of the keys: how long a turn waits for them, and how long a silent process holds them at most */
@@ -64,7 +66,7 @@ const inPlace = (status, lane, key) => (status === 'pending'
 export async function lockTurns(executor, p, keys, create) {
     const rows = await executor.query(`
         WITH s AS MATERIALIZED (
-            SELECT set_config('lock_timeout', '${ROW_WAIT_MS}', true),
+            SELECT set_config('lock_timeout', '${ROW_WAIT_MS}', true), set_config('jit', 'off', true),
                    set_config('idle_in_transaction_session_timeout', '${ROW_HOLD_MS}', true)
         )
         SELECT r.limit_key, r.last_group, (EXTRACT(EPOCH FROM r.kept_until - clock_timestamp()) * 1000)::bigint AS kept_ms
@@ -113,10 +115,12 @@ export async function createTurns(executor, p, keys) {
  * The next due groups of a place, one index lookup each, and their oldest due jobs.
  * @param {string} p
  * @param {'pending' | 'blocked'} status
+ * @param {string | null} passed The SQL of the jobs to pass over.
  * @returns {string} The query of a LATERAL after a FROM item `open` (`lane`, `key`, `after`, `need`).
  */
-function placeJobs(p, status) {
+function placeJobs(p, status, passed) {
     const place = inPlace(status, 'open.lane', 'open.key');
+    const notPassed = passed ? ` AND j.id <> ALL(${passed})` : '';
     const walk = (/** @type {string} */ name, /** @type {string} */ after, /** @type {string} */ to) => `${name} AS (
                  SELECT ${after} COLLATE "C" AS grp, NULL::timestamptz AS run_at, true AS is_last, 0 AS step
                  UNION ALL
@@ -125,7 +129,7 @@ function placeJobs(p, status) {
                       SELECT head.grp, head.run_at, lead(head.grp) OVER (ORDER BY head.grp) IS NULL AS is_last FROM (
                           SELECT DISTINCT ON (entry.grp) entry.grp, entry.run_at FROM ${oldestFirst(`
                               SELECT (${LINE_GROUP})::text COLLATE "C" AS grp, j.run_at FROM ${p}jobs j
-                               WHERE ${place} AND ${LINE_GROUP} > ${name}.grp AND ${LINE_GROUP} <= ${to}
+                               WHERE ${place} AND ${LINE_GROUP} > ${name}.grp AND ${LINE_GROUP} <= ${to}${notPassed}
                                ORDER BY ${LINE_GROUP}, j.run_at, j.id LIMIT ${SPARSE_STEP}
                           `, `CASE WHEN ${name}.step < open.need THEN 1 ELSE ${SPARSE_STEP} END`)} AS entry
                            ORDER BY entry.grp, entry.run_at
@@ -149,7 +153,7 @@ function placeJobs(p, status) {
                  SELECT j.id, ${LINE_GROUP} AS grp, j.run_at, ${unlessStalledOut('j.limit_keys')} AS limit_keys,
                         ${unlessStalledOut('j.limit_maxes')} AS limit_maxes, ${unlessStalledOut('j.rate_limits')} AS rates
                    FROM ${p}jobs j
-                  WHERE ${place} AND ${LINE_GROUP} = grps.grp AND j.run_at <= clock_timestamp()
+                  WHERE ${place} AND ${LINE_GROUP} = grps.grp AND j.run_at <= clock_timestamp()${notPassed}
                   ORDER BY ${LINE_GROUP}, j.run_at, j.id LIMIT ${JOBS_PER_GROUP}
              `, 'size.depth')} AS d`;
 }
@@ -165,15 +169,34 @@ const olderIn = (p, status) => `
        AND (j.run_at, j.id) < (due.run_at, due.id) LIMIT 1`;
 
 /**
+ * @param {string} p
+ * @param {string} key SQL
+ * @returns {string} A query: the lanes (`lane`) with a line of the key, a step each.
+ */
+const lanesOf = (p, key) => `
+                 WITH RECURSIVE walk AS (
+                     SELECT '' COLLATE "C" AS lane, 0 AS n
+                     UNION ALL
+                     SELECT next.lane, walk.n + 1 FROM walk CROSS JOIN LATERAL (
+                         SELECT j.lane::text COLLATE "C" AS lane FROM ${p}jobs j
+                          WHERE (j.status || '') = 'blocked' AND j.blocked_on = ${key} AND j.lane > walk.lane
+                          ORDER BY j.blocked_on, j.lane LIMIT 1
+                     ) AS next WHERE walk.n < ${MAX_LANES}
+                 )
+                 SELECT walk.lane FROM walk WHERE walk.n > 0`;
+
+/**
  * The room of a key by its first job in a place: null without a job, `max` − held of a slot key, 1 or 0 of a rate key.
  * @param {string} p
  * @param {'pending' | 'blocked'} status
  * @param {string} from The FROM item with `lane` and `key`.
+ * @param {string | null} [maxes] The SQL of the greatest maxes that the process saw, by key: after a deploy raised one,
+ *     the first job may be from before.
  * @returns {string} A FROM item with `room` and `wait_us` (of a rate key).
  */
-const roomOf = (p, status, from) => `LATERAL (
+const roomOf = (p, status, from, maxes = null) => `LATERAL (
             SELECT COALESCE(
-                       head.max - (SELECT count(*) FROM ${p}concurrency_slots s WHERE s.limit_key = ${from}.key AND ${HELD}),
+                       ${maxes ? `GREATEST(head.max, (${maxes} ->> ${from}.key)::integer)` : 'head.max'} - (SELECT count(*) FROM ${p}concurrency_slots s WHERE s.limit_key = ${from}.key AND ${HELD}),
                        CASE WHEN head.wait_us > 0 THEN 0 ELSE 1000 END
                    ) AS room, head.wait_us
               FROM (
@@ -202,48 +225,27 @@ const json = (text, none) => JSON.parse(String(text ?? 'null')) ?? none;
  * @param {Executor} executor
  * @param {string} p
  * @param {{ lanes: readonly string[], places: readonly PlaceRequest[], held: readonly string[], want: number,
- *     wide: boolean }} params `wide`: many groups, the last turn only moved jobs.
+ *     wide: boolean, passed?: readonly string[], homesAfter?: string,
+ *     maxes?: Record<string, number> }} params `wide`: many groups, the last turn only
+ *     moved jobs. `passed`: jobs to pass over. `homesAfter`: where the walk over the homes begins.
  *     `held`: the keys whose rows are held.
  * @returns {Promise<TurnView>}
  */
-export async function readTurn(executor, p, { lanes, places, held, want, wide }) {
+export async function readTurn(executor, p, {
+    lanes, places, held, want, wide, passed = [], homesAfter = '', maxes = {},
+}) {
+    // Seldom: another plan then
+    const skip = passed.length ? arrayParam(11, 'text') : null;
+    const maxesSql = '(SELECT $10::jsonb)';
     const [row] = await executor.query(`
         WITH lane AS MATERIALIZED (
             SELECT l.name FROM unnest(${arrayParam(1, 'text')}) AS l(name) WHERE ${notPaused(p, 'l.name')}
-        ),
-        place AS MATERIALIZED (
-            SELECT r.* FROM unnest(
-                       ${arrayParam(2, 'text')}, ${arrayParam(3, 'text')}, ${arrayParam(4, 'text')}, ${arrayParam(5, 'text')}
-                   ) WITH ORDINALITY AS r(status, lane, key, after, n)
-             WHERE r.lane IN (SELECT name FROM lane)
-        ),
-        rooms AS MATERIALIZED (
-            SELECT place.*, $6::bigint AS room, NULL::bigint AS wait_us FROM place WHERE key = ''
-            UNION ALL
-            SELECT place.*, r.room, r.wait_us FROM place CROSS JOIN ${roomOf(p, 'pending', 'place')} AS r
-             WHERE key <> '' AND status = 'pending'
-            UNION ALL
-            SELECT place.*, r.room, r.wait_us FROM place CROSS JOIN ${roomOf(p, 'blocked', 'place')} AS r
-             WHERE status = 'blocked'
-        ),
-        open AS MATERIALIZED (
-            SELECT *, LEAST(room, $6::bigint) + CASE WHEN key = '' THEN ${EXTRA_READY} ELSE ${EXTRA_OF_KEY} END
-                      + CASE WHEN $8::boolean THEN ${WIDE} ELSE 0 END AS need
-              FROM rooms WHERE room > 0
-        ),
-        due AS MATERIALIZED (
-            SELECT open.n, d.* FROM open CROSS JOIN LATERAL (${placeJobs(p, 'pending')}) AS d WHERE open.status = 'pending'
-            UNION ALL
-            SELECT open.n, d.* FROM open CROSS JOIN LATERAL (${placeJobs(p, 'blocked')}) AS d WHERE open.status = 'blocked'
-        ),
-        keys AS MATERIALIZED (
-            SELECT unnest(limit_keys) AS key FROM due UNION SELECT unnest(${arrayParam(7, 'text')})
         ),
         -- The homes of the lanes: a step each
         homes AS MATERIALIZED (
             SELECT lane.name AS lane, h.key FROM lane CROSS JOIN LATERAL (
                 WITH RECURSIVE walk AS (
-                    SELECT '' COLLATE "C" AS key, 0 AS n
+                    SELECT $9::text COLLATE "C" AS key, 0 AS n
                     UNION ALL
                     SELECT next.key, walk.n + 1 FROM walk CROSS JOIN LATERAL (
                         SELECT COALESCE(j.blocked_on, '')::text COLLATE "C" AS key FROM ${p}jobs j
@@ -254,25 +256,51 @@ export async function readTurn(executor, p, { lanes, places, held, want, wide })
                 SELECT walk.key FROM walk WHERE walk.n > 0
             ) AS h
         ),
-        home_rooms AS MATERIALIZED (
-            SELECT homes.key, r.room, r.wait_us FROM homes CROSS JOIN ${roomOf(p, 'pending', 'homes')} AS r
-             WHERE homes.key <> ALL(${arrayParam(7, 'text')})
+        -- The lanes with a line of an asked key: a step each
+        key_lanes AS MATERIALIZED (
+            SELECT k.key, o.lane FROM unnest(${arrayParam(7, 'text')}) AS k(key) CROSS JOIN LATERAL (${lanesOf(p, 'k.key')}) AS o
         ),
-        -- The other lanes with a line of a key that was asked for: their processes are told
-        others AS MATERIALIZED (
-            SELECT DISTINCT k.key, o.lane FROM (SELECT DISTINCT key FROM place WHERE status = 'blocked') AS k
-             CROSS JOIN LATERAL (
-                 WITH RECURSIVE walk AS (
-                     SELECT '' COLLATE "C" AS lane, 0 AS n
-                     UNION ALL
-                     SELECT next.lane, walk.n + 1 FROM walk CROSS JOIN LATERAL (
-                         SELECT j.lane::text COLLATE "C" AS lane FROM ${p}jobs j
-                          WHERE (j.status || '') = 'blocked' AND j.blocked_on = k.key AND j.lane > walk.lane
-                          ORDER BY j.blocked_on, j.lane LIMIT 1
-                     ) AS next WHERE walk.n < 16
-                 )
-                 SELECT walk.lane FROM walk WHERE walk.n > 0 AND walk.lane NOT IN (SELECT name FROM lane)
-             ) AS o
+        -- Only the places that there are: a key is asked for each lane
+        place AS MATERIALIZED (
+            SELECT r.*, count(*) OVER (PARTITION BY r.key) AS beside
+              FROM unnest(
+                       ${arrayParam(2, 'text')}, ${arrayParam(3, 'text')}, ${arrayParam(4, 'text')}, ${arrayParam(5, 'text')}
+                   ) WITH ORDINALITY AS r(status, lane, key, after, n)
+             WHERE r.lane IN (SELECT name FROM lane) AND CASE
+                       WHEN r.key = '' THEN true
+                       WHEN r.status = 'blocked' THEN (r.key, r.lane) IN (SELECT key, lane FROM key_lanes)
+                       -- A walk that began later, or stopped, does not know all homes
+                       ELSE $9 <> '' OR (r.key, r.lane) IN (SELECT key, lane FROM homes)
+                         OR r.lane IN (SELECT lane FROM homes GROUP BY lane HAVING count(*) >= ${MAX_HOMES})
+                   END
+        ),
+        rooms AS MATERIALIZED (
+            SELECT place.*, $6::bigint AS room, NULL::bigint AS wait_us FROM place WHERE key = ''
+            UNION ALL
+            SELECT place.*, r.room, r.wait_us FROM place CROSS JOIN ${roomOf(p, 'pending', 'place', maxesSql)} AS r
+             WHERE key <> '' AND status = 'pending'
+            UNION ALL
+            SELECT place.*, r.room, r.wait_us FROM place CROSS JOIN ${roomOf(p, 'blocked', 'place', maxesSql)} AS r
+             WHERE status = 'blocked'
+        ),
+        open AS MATERIALIZED (
+            -- Lanes with the same key share the groups that the turn wants: a few more of each, as one may have less
+            SELECT *, ceil((LEAST(room, $6::bigint) + CASE WHEN key = '' THEN ${EXTRA_READY} ELSE ${EXTRA_OF_KEY} END
+                      + CASE WHEN $8::boolean THEN ${WIDE} ELSE 0 END) / beside::numeric)::bigint
+                      + CASE WHEN beside > 1 THEN ${EXTRA_BESIDE} ELSE 0 END AS need
+              FROM rooms WHERE room > 0
+        ),
+        due AS MATERIALIZED (
+            SELECT open.n, d.* FROM open CROSS JOIN LATERAL (${placeJobs(p, 'pending', skip)}) AS d WHERE open.status = 'pending'
+            UNION ALL
+            SELECT open.n, d.* FROM open CROSS JOIN LATERAL (${placeJobs(p, 'blocked', skip)}) AS d WHERE open.status = 'blocked'
+        ),
+        keys AS MATERIALIZED (
+            SELECT unnest(limit_keys) AS key FROM due UNION SELECT unnest(${arrayParam(7, 'text')})
+        ),
+        home_rooms AS MATERIALIZED (
+            SELECT homes.key, r.room, r.wait_us FROM homes CROSS JOIN ${roomOf(p, 'pending', 'homes', maxesSql)} AS r
+             WHERE homes.key <> ALL(${arrayParam(7, 'text')})
         )
         SELECT (
                    SELECT json_agg(json_build_object('n', n, 'room', room, 'waitUs', wait_us, 'need', need)) FROM (
@@ -301,23 +329,32 @@ export async function readTurn(executor, p, { lanes, places, held, want, wide })
                        SELECT json_agg(s.slot) AS slots FROM ${p}concurrency_slots s WHERE s.limit_key = keys.key AND ${HELD}
                    ) AS h WHERE h.slots IS NOT NULL
                )::text AS held,
-               -- The keys of these jobs with a line of these lanes: a job that comes later goes behind it
+               -- The keys of the ready jobs with a line of these lanes: a job that comes later goes behind it
                (
                    SELECT json_agg(k.key) FROM (
-                       SELECT key FROM keys UNION
-                       SELECT e.key FROM due CROSS JOIN LATERAL jsonb_to_recordset(due.rates) AS e(key text)
+                       SELECT u.key FROM (
+                           SELECT unnest(due.limit_keys) FROM due JOIN place USING (n) WHERE place.key = '' UNION
+                           SELECT e.key FROM due JOIN place USING (n)
+                            CROSS JOIN LATERAL jsonb_to_recordset(due.rates) AS e(key text) WHERE place.key = ''
+                       -- Cuts nothing: the planner expects a tenth of the rows. Else its cost has the read compiled (JIT)
+                       ) AS u(key) LIMIT (SELECT 100000)
                    ) AS k CROSS JOIN LATERAL (
-                       SELECT 1 FROM lane CROSS JOIN LATERAL (
-                           SELECT 1 FROM ${p}jobs j WHERE ${inPlace('blocked', 'lane.name', 'k.key')} LIMIT 1
-                       ) AS one LIMIT 1
+                       SELECT 1 FROM (${lanesOf(p, 'k.key')}) AS o WHERE o.lane IN (SELECT name FROM lane) LIMIT 1
                    ) AS line
                )::text AS lines,
                (SELECT json_agg(DISTINCT key) FROM home_rooms WHERE room > 0)::text AS open_homes,
                (SELECT count(*) FROM home_rooms WHERE room <= 0)::integer AS full_homes,
+               -- Where the walks over the homes stopped: the next turn goes on there
+               (SELECT min(w.last) FROM (
+                   SELECT max(key) AS last FROM homes GROUP BY lane HAVING count(*) >= ${MAX_HOMES}
+               ) AS w) AS last_home,
                (SELECT min(wait_us) FROM (
                    SELECT wait_us FROM home_rooms UNION ALL SELECT wait_us FROM rooms
                ) AS w WHERE wait_us > 0)::bigint AS wait_us,
-               (SELECT json_agg(json_build_array(key, lane)) FROM others)::text AS others,
+               -- The other lanes with a line of an asked key: their processes are told
+               (
+                   SELECT json_agg(json_build_array(key, lane)) FROM key_lanes WHERE lane NOT IN (SELECT name FROM lane)
+               )::text AS others,
                (
                    SELECT json_agg(json_build_object(
                               'key', l.limit_key, 'lane', l.lane, 'since', EXTRACT(EPOCH FROM l.waits_since),
@@ -344,7 +381,9 @@ export async function readTurn(executor, p, { lanes, places, held, want, wide })
                ) AS next_delay_ms
     `, [
         lanes, places.map(place => place.status), places.map(place => place.lane), places.map(place => place.key),
-        places.map(place => place.after ?? ''), want, held, wide,
+        places.map(place => place.after ?? ''), want, held, wide, homesAfter,
+        JSON.stringify(maxes),
+        ...skip ? [passed] : [],
     ]);
     /** @type {Map<number, { room: number, waitUs: number | null, need: number | null }>} */
     const rooms = new Map(json(row?.rooms, []).map((/** @type {any} */ each) => [each.n, each]));
@@ -383,6 +422,7 @@ export async function readTurn(executor, p, { lanes, places, held, want, wide })
         lines: new Set(json(row?.lines, [])),
         openHomes: json(row?.open_homes, []),
         fullHomes: Number(row?.full_homes ?? 0) > 0,
+        lastHome: (row?.last_home ?? null) === null ? null : String(row?.last_home),
         waitMs: (row?.wait_us ?? null) === null ? null : Math.ceil(Number(row?.wait_us) / 1000),
         others: json(row?.others, []).map((/** @type {[string, string]} */ [key, lane]) => ({ key, lane })),
         lanes: json(row?.lanes, []),
@@ -436,11 +476,13 @@ export async function keepSlots(executor, p, keys) {
  * @param {Executor} executor
  * @param {string} p
  * @param {{ choice: TurnChoice, lockToken: string, lockedBy: string, leaseMs: number }} params
- * @returns {Promise<import('./store.js').StartableJob[]>}
+ * @returns {Promise<{ jobs: import('./store.js').StartableJob[], lost: string[] }>} `lost`: the jobs that did
+ *     not get all their slots. They may hold some (`freePartial`).
  */
 export async function startTurn(executor, p, { choice, lockToken, lockedBy, leaseMs }) {
     const { chosen, holds, lastGroups, homes, usedKeeps } = choice;
-    const increments = incrementsOf(chosen);
+    const quota = chosen.flatMap(({ id, rateLimits }) => rateLimits.map(limit => (
+        { id, key: limit.key, inc: incrementUs(limit) })));
     const [row] = await executor.query(`
         WITH t AS MATERIALIZED (
             SELECT clock_timestamp() AS now
@@ -481,16 +523,23 @@ export async function startTurn(executor, p, { choice, lockToken, lockedBy, leas
         turn AS (
             UPDATE ${p}limit_turns r
                SET last_group = u.last_group,
-                   kept_until = CASE WHEN r.limit_key = ANY($13::text[]) THEN NULL ELSE r.kept_until END
+                   -- Past: the pause begins. Null: another slot may be kept at once
+                   kept_until = CASE WHEN r.limit_key = ANY($13::text[])
+                                     THEN ${KEEP_PAUSES_AFTER_USE ? 'clock_timestamp()' : 'NULL'} ELSE r.kept_until END
               FROM unnest(${arrayParam(8, 'text')}, ${arrayParam(9, 'text')}) AS u(limit_key, last_group)
              WHERE r.limit_key = u.limit_key
         ),
         tat AS (
             UPDATE ${p}rate_limits r SET tat = GREATEST(r.tat, clock_timestamp()) + u.inc * interval '1 microsecond'
-              FROM unnest(${arrayParam(10, 'text')}, ${arrayParam(11, 'bigint')}) AS u(limit_key, inc)
+              FROM (
+                  SELECT i.limit_key, sum(i.inc) AS inc
+                    FROM unnest(${arrayParam(10, 'text')}, ${arrayParam(11, 'bigint')}, ${arrayParam(14, 'text')})
+                         AS i(limit_key, inc, job_id)
+                   WHERE i.job_id IN (SELECT id FROM claimed) GROUP BY i.limit_key
+              ) AS u
              WHERE r.limit_key = u.limit_key
         )
-        SELECT ${claimedJobsJson(p)} AS jobs, (SELECT count(*) FROM lost)::integer AS lost
+        SELECT ${claimedJobsJson(p)} AS jobs, (SELECT json_agg(job_id) FROM lost)::text AS lost
     `, [
         chosen.map(job => job.id),
         holds.map(hold => hold.key),
@@ -501,11 +550,12 @@ export async function startTurn(executor, p, { choice, lockToken, lockedBy, leas
         leaseMs,
         [...lastGroups.keys()],
         [...lastGroups.values()],
-        // Of the chosen jobs: one that another process took in between costs its quota too
-        [...increments.keys()],
-        [...increments.values()],
+        // Of the jobs that start only
+        quota.map(each => each.key),
+        quota.map(each => each.inc),
         JSON.stringify(Object.fromEntries(homes)),
         [...usedKeeps],
+        quota.map(each => each.id),
     ]);
     const jobs = parseClaimedJobs(row?.jobs, lockToken);
     const chosenById = new Map(chosen.map(job => [job.id, job]));
@@ -515,14 +565,21 @@ export async function startTurn(executor, p, { choice, lockToken, lockedBy, leas
         job.rateLimits = chosenById.get(job.id)?.rateLimits ?? [];
     }
 
-    if (Number(row?.lost ?? 0)) {
-        // Another claim, without the row of the key, took a slot first: the job started nothing, its other slots go
-        await executor.run(`
-            DELETE FROM ${p}concurrency_slots s WHERE s.lock_token = $1 AND s.job_id = ANY(${arrayParam(2, 'text')})
-        `, [lockToken, chosen.map(job => job.id).filter(id => !jobs.some(job => job.id === id))]);
-    }
+    // Another claim, without the row of the key, took a slot first: the job started nothing, its other slots go
+    return { jobs, lost: json(row?.lost, []) };
+}
 
-    return jobs;
+/**
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly string[]} ids
+ * @param {string} lockToken
+ * @returns {Promise<void>}
+ */
+export async function freePartial(executor, p, ids, lockToken) {
+    await executor.run(`
+        DELETE FROM ${p}concurrency_slots s WHERE s.lock_token = $1 AND s.job_id = ANY(${arrayParam(2, 'text')})
+    `, [lockToken, ids]);
 }
 
 /**
@@ -534,12 +591,11 @@ export async function startTurn(executor, p, { choice, lockToken, lockedBy, leas
  * @returns {Promise<number>} The moved jobs.
  */
 export async function moveJobs(executor, p, moves) {
-    const most = Math.max(1, Math.floor(MOVE_BATCH / moves.length));
     const oldest = (/** @type {'pending' | 'blocked'} */ status) => `
             SELECT m.home, m.key, d.id FROM m CROSS JOIN LATERAL (
                 SELECT j.id, j.limit_keys, j.rate_limits FROM ${p}jobs j
                  WHERE ${inPlace(status, 'm.lane', 'm.place')} AND ${LINE_GROUP} = m.grp AND j.run_at <= clock_timestamp()
-                 ORDER BY ${LINE_GROUP}, j.run_at, j.id LIMIT ${most}
+                 ORDER BY ${LINE_GROUP}, j.run_at, j.id LIMIT m.most
             ) AS d
              WHERE m.status = '${status}' AND (m.key = ANY(d.limit_keys)
                 OR d.rate_limits @> jsonb_build_array(jsonb_build_object('key', m.key)))`;
@@ -548,8 +604,8 @@ export async function moveJobs(executor, p, moves) {
         WITH m AS MATERIALIZED (
             SELECT * FROM unnest(
                        ${arrayParam(1, 'text')}, ${arrayParam(2, 'text')}, ${arrayParam(3, 'text')}, ${arrayParam(4, 'text')},
-                       ${arrayParam(5, 'text')}, (SELECT $6::boolean[])::boolean[]
-                   ) AS r(status, lane, place, grp, key, home)
+                       ${arrayParam(5, 'text')}, (SELECT $6::boolean[])::boolean[], ${arrayParam(7, 'integer')}
+                   ) AS r(status, lane, place, grp, key, home, most)
         ),
         picked AS MATERIALIZED (
             SELECT DISTINCT ON (id) id, key, home FROM (${oldest('pending')} UNION ALL ${oldest('blocked')}) AS o ORDER BY id, key
@@ -565,43 +621,51 @@ export async function moveJobs(executor, p, moves) {
     `, [
         moves.map(move => move.status), moves.map(move => move.lane), moves.map(move => move.place),
         moves.map(move => move.group), moves.map(move => move.key), moves.map(move => move.home),
+        moves.map(move => move.most),
     ]);
 }
 
 /**
- * The next keys with lines, and those of them with room: nobody took their jobs (a process that stopped, jobs that the
- * app held for a while), or their slots ended by time.
+ * The next keys with lines of some lanes, and those of them with room: nobody took their jobs (a process that stopped,
+ * jobs that the app held for a while), or their slots ended by time. A paused lane has none: nobody may take them.
  * @param {Executor} executor
  * @param {string} p
  * @param {string} after
+ * @param {readonly string[]} lanes
  * @returns {Promise<{ room: string[], last: string | null, any: boolean }>} `last`: null after the last key. `any`: a
- *     key has a line.
+ *     key has a line of these lanes.
  */
-export async function lookAtLines(executor, p, after) {
+export async function lookAtLines(executor, p, after, lanes) {
     const [row] = await executor.query(`
         WITH RECURSIVE walk AS (
             (
-                SELECT j.blocked_on::text COLLATE "C" AS key, j.lane::text AS lane FROM ${p}jobs j
+                SELECT j.blocked_on::text COLLATE "C" AS key, j.lane::text COLLATE "C" AS lane FROM ${p}jobs j
                  WHERE (j.status || '') = 'blocked' AND j.blocked_on > $1 ORDER BY j.blocked_on, j.lane LIMIT 1
             )
             UNION ALL
             SELECT next.key, next.lane FROM walk CROSS JOIN LATERAL (
-                SELECT j.blocked_on::text COLLATE "C" AS key, j.lane::text AS lane FROM ${p}jobs j
-                 WHERE (j.status || '') = 'blocked' AND j.blocked_on > walk.key ORDER BY j.blocked_on, j.lane LIMIT 1
+                SELECT j.blocked_on::text COLLATE "C" AS key, j.lane::text COLLATE "C" AS lane FROM ${p}jobs j
+                 WHERE (j.status || '') = 'blocked' AND (j.blocked_on, j.lane) > (walk.key, walk.lane)
+                 ORDER BY j.blocked_on, j.lane LIMIT 1
             ) AS next
         ),
         look AS MATERIALIZED (
             SELECT key, lane FROM walk LIMIT ${LOOK_KEYS}
+        ),
+        own AS MATERIALIZED (
+            SELECT look.key, look.lane FROM look
+             WHERE look.lane IN (
+                 SELECT l.name FROM unnest(${arrayParam(2, 'text')}) AS l(name) WHERE ${notPaused(p, 'l.name')})
         )
         SELECT (
-                   SELECT json_agg(look.key) FROM look CROSS JOIN ${roomOf(p, 'blocked', 'look')} AS r WHERE r.room > 0
+                   SELECT json_agg(DISTINCT own.key) FROM own CROSS JOIN ${roomOf(p, 'blocked', 'own')} AS r WHERE r.room > 0
                )::text AS room,
                (SELECT CASE WHEN count(*) = ${LOOK_KEYS} THEN max(key) END FROM look) AS last,
-               (SELECT count(*) FROM look)::integer AS keys
-    `, [after]);
+               (SELECT count(*) FROM own)::integer AS keys
+    `, [after, lanes]);
 
     return {
-        room: JSON.parse(String(row?.room ?? '[]')),
+        room: json(row?.room, []),
         last: (row?.last ?? null) === null ? null : String(row?.last),
         any: Number(row?.keys ?? 0) > 0,
     };

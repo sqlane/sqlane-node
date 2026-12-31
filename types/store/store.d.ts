@@ -206,8 +206,10 @@ export type ClaimDueParams = {
 export type TurnTaken = {
     view: import('../limit_turns.js').TurnView;
     jobs: StartableJob[];
-    moved: number;
-    open: string[];
+    lost?: string[];
+    partial?: string[];
+    moved?: number;
+    open?: string[];
 };
 export type TakeTurnParams = {
     lanes: readonly string[];
@@ -227,6 +229,14 @@ export type TakeTurnParams = {
      * The last turn only moved jobs: read many groups.
      */
     wide: boolean;
+    /**
+     * Jobs that another transaction holds: read those after them.
+     */
+    passed: readonly string[];
+    /**
+     * PostgreSQL: the walk over the homes goes on after this one.
+     */
+    homesAfter?: string;
     /**
      * The
      * places
@@ -398,14 +408,27 @@ export type StoreMethods = {
      */
     claim: (params: ClaimParams) => Promise<ClaimResult>;
     /**
-     * PostgreSQL: a turn of the lanes with fair groups
-     * and global limits. With `keys`, in a transaction that holds their rows. Then it moves the jobs that wait.
+     * A turn of the lanes with fair groups and global
+     * limits. With `keys`, in a transaction that holds their rows.
      */
     takeTurn: (params: TakeTurnParams) => Promise<TurnTaken>;
     /**
+     * After a turn and the start of its jobs: moves the jobs that wait. `open`: of the lines that got jobs,
+     * those whose key has room now.
+     */
+    moveJobs: (moves: import('../limit_turns.js').TurnChoice['moves']) => Promise<{
+        moved: number;
+        open: string[];
+    }>;
+    /**
+     * PostgreSQL: after a turn, frees
+     * the slots of chosen jobs that did not start.
+     */
+    freePartial: (ids: readonly string[], lockToken: string) => Promise<void>;
+    /**
      *     PostgreSQL: the next keys with blocked jobs after a key, those with room. Others: none.
      */
-    lookAtLines: (after: string) => Promise<{
+    lookAtLines: (after: string, lanes: readonly string[]) => Promise<{
         room: string[];
         last: string | null;
         any: boolean;

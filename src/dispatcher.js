@@ -67,6 +67,7 @@ const CLAIM_LANES_PER_SLOT = 4;
  *     `now`, in µs, for its local rate limits): under its local limits and the runner's cap.
  * @property {() => boolean} claiming A claim runs: it may have counted the free slots before a job ended.
  * @property {(lane: string) => boolean} takesTurns The lane has fair groups and global concurrency limits (turns.js).
+ * @property {() => string[]} limitLanes The other handled lanes with global limits.
  * @property {() => string[]} turnLanes The handled ones.
  * @property {(keys: readonly string[], group: string | null) => void} ended A job with these keys ended here: a turn.
  * @property {(lane: string) => boolean} claimsByGroup The lane is claimed by fair group now: its handler's definition
@@ -196,6 +197,7 @@ export function createDispatcher({
     const turns = createTurns({
         store,
         random,
+        reportError: error => reportError('dispatch', error),
         tellLanes: (lanes) => {
             for (const lane of lanes) {
                 publishHint(lane);
@@ -204,6 +206,14 @@ export function createDispatcher({
     });
     /** The slots that a turn may fill: the other lanes leave them */
     let slotsOfTurn = 0;
+    /** The slots that a claim of the other lanes may fill: a turn beside it leaves them */
+    let slotsOfClaim = 0;
+    /** The slots that a claim of the other lanes leaves to the lanes of the turns: their part */
+    let slotsForTurns = 0;
+    /** @type {Set<string>} The lanes of the turns that had more jobs to start than slots, at the last turn */
+    let hungryLanes = new Set();
+    /** A turn found no slot, as a claim of the other lanes had them */
+    let turnWaits = false;
     let turnWakes = 0;
     /** @type {(() => void) | null} */
     let endTurnSleep = null;
@@ -232,6 +242,7 @@ export function createDispatcher({
             turns.told();
         }
 
+        turns.woken();
         wakeCount++;
         endSleep?.();
         wakeTurns();
@@ -342,7 +353,7 @@ export function createDispatcher({
 
     /** @returns {number} */
     function freeProcessSlots() {
-        return localMaxConcurrency - running.size - slotsOfTurn;
+        return localMaxConcurrency - running.size - slotsOfTurn - slotsForTurns;
     }
 
     /**
@@ -410,21 +421,44 @@ export function createDispatcher({
     }
 
     /**
-     * The slots of a turn: beside other lanes, their part if they have due jobs, and always one less if there are more.
-     * @param {number} lanesOfTurn
+     * The slots of the lanes of the turns by the share of all lanes with due jobs, as `fill()` gives them.
+     * @param {number} free
+     * @param {readonly string[]} lanes Of the turns.
      * @returns {number}
      */
-    function roomOfTurn(lanesOfTurn) {
-        const free = freeProcessSlots();
-        const others = registry.entries().length - registry.entries().filter(entry => takesTurns(entry.name)).length;
+    function shareOfTurns(free, lanes) {
+        const others = [...backlog].filter(lane => !takesTurns(lane));
+        const entries = [...lanes, ...others].flatMap(lane => runnableEntry(lane) ?? []);
+        const { chosen } = fill({
+            lanes: shareLanesOf(entries),
+            free,
+            base: tiePointer,
+            size: tieSpan(),
+            take: lane => lane.name,
+        });
 
-        if (!others || free <= 1) {
+        return chosen.filter(takesTurns).length;
+    }
+
+    /**
+     * The slots of a turn: all, or beside other lanes with due jobs its share. Always one less if there are other
+     * lanes: a job of theirs that comes during the turn finds a slot.
+     * @param {readonly string[]} lanes
+     * @returns {number}
+     */
+    function roomOfTurn(lanes) {
+        const free = localMaxConcurrency - running.size - slotsOfClaim;
+        const hasOthers = registry.entries().some(entry => !takesTurns(entry.name));
+
+        turnWaits = free <= 0 && slotsOfClaim > 0;
+
+        if (!hasOthers || free <= 1) {
             return free;
         }
 
-        const due = [...backlog].filter(lane => !takesTurns(lane)).length;
+        const areDue = [...backlog].some(lane => !takesTurns(lane));
 
-        return Math.min(free - 1, Math.ceil(free * lanesOfTurn / (lanesOfTurn + due)));
+        return Math.min(free - 1, areDue ? Math.max(1, shareOfTurns(free, lanes)) : free);
     }
 
     /**
@@ -432,15 +466,23 @@ export function createDispatcher({
      * @returns {Promise<{ claimed: number, again: boolean, lost: boolean, rate: boolean, delayMs: number | null }>}
      */
     async function takeTurn() {
-        const lanes = turnLanes();
-        const want = lanes.length ? roomOfTurn(lanes.length) : 0;
+        const handled = turnLanes();
+        const want = handled.length ? roomOfTurn(handled) : 0;
 
         if (want <= 0) {
             return { claimed: 0, again: false, lost: false, rate: false, delayMs: null };
         }
 
-        const captured = new Map(lanes.map(lane => [lane, /** @type {HandlerEntry} */ (registry.getEntry(lane))]));
-        const rooms = new Map([...captured].map(([lane, entry]) => [lane, Math.min(want, freeSlots(entry))]));
+        const captured = new Map(handled.map(lane => [lane, /** @type {HandlerEntry} */ (registry.getEntry(lane))]));
+        const rooms = new Map([...captured].map(([lane, entry]) => [
+            lane, Math.min(want, entry.limits.length || entry.rates.length ? limitsRoom(entry) : want),
+        ]));
+        // A lane at a local limit: its next end is a turn again
+        const lanes = handled.filter(lane => (rooms.get(lane) ?? 0) > 0);
+
+        if (!lanes.length) {
+            return { claimed: 0, again: false, lost: false, rate: false, delayMs: null };
+        }
 
         slotsOfTurn = want;
         claimsInFlight++;
@@ -457,12 +499,18 @@ export function createDispatcher({
         };
 
         try {
-            const { jobs, ...result } = await turns.take(lanes, want, lane => rooms.get(lane) ?? 0, {
+            const { jobs, hungry, ...result } = await turns.take({
+                lanes,
+                fullLanes: lanes.length < handled.length,
+                want,
+                freeOf: lane => rooms.get(lane) ?? 0,
+            }, {
                 lockToken: lockToken(), lockedBy, leaseMs: t.leaseMs, start,
             });
 
             // Those that the store did not hand over at the commit
             start(jobs);
+            hungryLanes = new Set(hungry);
 
             return { claimed: jobs.length, ...result };
         } finally {
@@ -470,8 +518,9 @@ export function createDispatcher({
             claimsInFlight--;
 
             if ([...backlog].some(lane => !takesTurns(lane))) {
-                // They may take the slots that it left
-                wake([]);
+                // They may take the slots that it left. Not a wake of the turns: they would wake themselves for ever
+                wakeCount++;
+                endSleep?.();
             } else if (!notified) {
                 probeBeside();
             }
@@ -554,8 +603,6 @@ export function createDispatcher({
                 });
                 endTurnSleep = null;
             }
-
-            turns.fresh();
         }
     }
 
@@ -722,6 +769,12 @@ export function createDispatcher({
     async function claimAndStart(dueLanes) {
         claimsInFlight++;
 
+        const hungry = turnLanes().filter(lane => hungryLanes.has(lane));
+
+        slotsForTurns = 0;
+        slotsForTurns = hungry.length && state() === 'started' ? shareOfTurns(freeProcessSlots(), hungry) : 0;
+        slotsOfClaim = Math.max(0, freeProcessSlots());
+
         try {
             // drain() only: else the loop of the turns takes their jobs
             const turned = state() === 'draining'
@@ -762,7 +815,15 @@ export function createDispatcher({
                 blocked: withKeys.blocked || turned.again || turned.lost || turned.rate,
             };
         } finally {
+            const isTheirs = turnWaits || slotsForTurns > 0;
+
             claimsInFlight--;
+            slotsForTurns = 0;
+            slotsOfClaim = 0;
+
+            if (isTheirs) {
+                wakeTurns();
+            }
         }
     }
 
@@ -1515,6 +1576,7 @@ export function createDispatcher({
         claiming: () => claimsInFlight > 0,
         claimsByGroup,
         takesTurns,
+        limitLanes: () => [...lanesWithLimits].filter(lane => registry.getEntry(lane) && !takesTurns(lane)),
         turnLanes: () => registry.entries().map(entry => entry.name).filter(takesTurns),
         ended: (keys, group) => {
             turns.ended(keys, group);

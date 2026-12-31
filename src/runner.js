@@ -194,6 +194,8 @@ export function createRunner({
         store,
         // oxlint-disable-next-line no-use-before-define -- called after start()
         turnLanes: () => dispatcher.turnLanes(),
+        // oxlint-disable-next-line no-use-before-define -- called after start()
+        limitLanes: () => dispatcher.limitLanes(),
         state: () => state,
         setTimer,
         clearTimer,
@@ -390,7 +392,9 @@ export function createRunner({
                 reportError('run_job', error);
             } finally {
                 const keys = claimed.limits.map(limit => limit.key);
-                const inTurns = keys.length > 0 && dispatcher.turnLanes().length > 0;
+                // Also without keys that free a slot: a turn has its slot of the process
+                const inTurns = dispatcher.turnLanes().length > 0
+                    && (keys.length > 0 || dispatcher.takesTurns(claimed.lane));
 
                 if (inTurns && !unblocks.seesBlocked()) {
                     // No job was blocked lately: the next turn need not wait for the unblock

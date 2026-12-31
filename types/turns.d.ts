@@ -1,36 +1,44 @@
+export type Entry = {
+    at: number;
+    after: string | null;
+    tries: number;
+    create: boolean;
+};
 export type TurnResult = {
     jobs: import('./store/store.js').StartableJob[];
     again: boolean;
     lost: boolean;
     rate: boolean;
     delayMs: number | null;
+    hungry: string[];
 };
-/**
- * @typedef {{ jobs: import('./store/store.js').StartableJob[], again: boolean, lost: boolean, rate: boolean,
- *     delayMs: number | null }}
- *     TurnResult `rate`: jobs wait for quota. `again`: the next turn at once. `lost`: others took chosen jobs.
- *     `delayMs`: else look again then.
- */
 /**
  * @param {object} params
  * @param {import('./store/store.js').Store} params.store
  * @param {(lanes: string[]) => void} params.tellLanes Wakes lanes of other processes.
+ * @param {(error: unknown) => void} params.reportError An error after the commit of a turn: its jobs run.
  * @param {() => number} params.random
- * @returns {{ take: typeof take, ended: (keys: readonly string[], group: string | null) => void,
- *     told: () => void, fresh: () => void }}
+ * @returns {{ take: typeof take, ended: (keys: readonly string[], group: string | null) => void, woken: () => void,
+ *     told: () => void }}
  */
-export declare function createTurns({ store, tellLanes, random }: {
+export declare function createTurns({ store, tellLanes, reportError, random }: {
     store: import('./store/store.js').Store;
     tellLanes: (lanes: string[]) => void;
+    reportError: (error: unknown) => void;
     random: () => number;
 }): {
-    take: (lanes: readonly string[], want: number, freeOf: (lane: string) => number, owner: {
+    take: ({ lanes, fullLanes, want, freeOf }: {
+        lanes: readonly string[];
+        fullLanes: boolean;
+        want: number;
+        freeOf: (lane: string) => number;
+    }, owner: {
         lockToken: string;
         lockedBy: string;
         leaseMs: number;
-        start?: (jobs: readonly import('./store/store.js').StartableJob[]) => void;
+        start: (jobs: readonly import('./store/store.js').StartableJob[]) => void;
     }) => Promise<TurnResult>;
     ended: (keys: readonly string[], group: string | null) => void;
+    woken: () => void;
     told: () => void;
-    fresh: () => void;
 };

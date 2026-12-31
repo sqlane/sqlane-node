@@ -1,0 +1,181 @@
+import { describe, expect, test, vi } from 'vitest';
+import { createTurns } from './turns.js';
+
+/** @typedef {import('./limit_turns.js').TurnView} TurnView */
+
+const OWNER = { lockToken: 't', lockedBy: 'p', leaseMs: 1000 };
+/** @type {TurnView} */
+const NOTHING = {
+    places: [], held: new Map(), debts: new Map(), lines: new Set(), openHomes: [], fullHomes: false, waitMs: null,
+    others: [], lanes: [], blocked: false, nextDelayMs: null,
+};
+const job = (/** @type {string} */ id, /** @type {any[]} */ limits, more = {}) => (
+    { id, lane: 'l', group: id[0], runAtMs: 0, behind: [], limits, rateLimits: [], ...more });
+
+/**
+ * Turns over a fake store. `read` gives the view of a turn, by its request.
+ * @param {(params: import('./store/store.js').TakeTurnParams) => Partial<TurnView>} read
+ * @param {object} [store] More of the store.
+ * @returns {any}
+ */
+function setup(read, store = {}) {
+    /** @type {string[][]} */
+    const keysOfTurns = [];
+    /** @type {string[]} */
+    const started = [];
+    const reportError = vi.fn();
+    const turns = createTurns({
+        random: () => 0,
+        tellLanes: () => {},
+        reportError,
+        store: /** @type {any} */ ({
+            takeTurn: async (/** @type {import('./store/store.js').TakeTurnParams} */ params) => {
+                keysOfTurns.push([...params.keys]);
+                params.placesOf(new Map(params.keys.map(key => [key, { lastGroup: null, keptMs: null }])));
+
+                const view = { ...NOTHING, ...read(params) };
+                const { choice } = params.choose(view);
+
+                return { view, jobs: choice.chosen, lost: [] };
+            },
+            moveJobs: async () => ({ moved: 0, open: [] }),
+            lookAtLines: async () => ({ room: [], last: null, any: false }),
+            ...store,
+        }),
+    });
+    const take = (slots = {}) => turns.take(
+        { lanes: ['l'], fullLanes: false, want: 10, freeOf: () => 10, ...slots },
+        { ...OWNER, start: jobs => started.push(...jobs.map(({ id }) => id)) },
+    );
+
+    return { turns, take, keysOfTurns, started, reportError };
+}
+
+const isFree = (/** @type {{ id: string }} */ { id }) => id !== 'a1';
+const place = (/** @type {string} */ key, /** @type {any[]} */ jobs, more = {}) => ({
+    status: /** @type {'pending' | 'blocked'} */ (key.includes(':') ? 'blocked' : 'pending'),
+    lane: 'l', key, after: null, exists: true, room: 5, cut: false, depth: 9, jobs, ...more,
+});
+
+describe('what comes after the commit of a turn', () => {
+    test.each(['moveJobs', 'lookAtLines'])('%s fails: the started jobs run, the error is told, the turns go on', async (
+        name,
+    ) => {
+        const { take, started, reportError } = setup(() => ({
+            blocked: true,
+            places: [
+                place('', [job('a1', [{ key: 'token:x', max: 1 }])]),
+                place('token:y', [job('b1', [{ key: 'token:y', max: 5 }, { key: 'token:z', max: 0 }])]),
+            ],
+        }), { [name]: async () => { throw new Error('connection lost'); } });
+
+        await expect(take()).resolves.toMatchObject({ jobs: [{ id: 'a1' }] });
+        expect(started).toStrictEqual(['a1']);
+        expect(reportError).toHaveBeenCalledOnce();
+    });
+});
+
+describe('the agenda', () => {
+    test('a key whose jobs wait for a slot of their lane does not keep the keys of ended jobs waiting', async () => {
+        const lines = Array.from({ length: 100 }, (_, i) => `a:${String(i).padStart(3, '0')}`);
+        const { turns, take, keysOfTurns } = setup(({ keys }) => ({
+            places: keys.map(key => place(key, [job(`a${key}`, [{ key, max: 5 }])])),
+        }));
+
+        turns.ended(lines, 'a');
+
+        for (let i = 0; i < 4; i++) {
+            // oxlint-disable-next-line no-await-in-loop -- one turn after the other
+            await take({ freeOf: () => 0 });
+        }
+
+        turns.ended(['b:1'], 'b');
+        keysOfTurns.length = 0;
+        await take({ freeOf: () => 0 });
+
+        expect(keysOfTurns[0]).toContain('b:1');
+        expect(keysOfTurns[0].length).toBeLessThanOrEqual(32);
+    });
+
+    test('a home that gave nothing is read again after a while, also when the loop never pauses', async () => {
+        vi.useFakeTimers();
+
+        try {
+            // Its only job is not due
+            const { take, turns, keysOfTurns } = setup(({ keys }) => ({
+                openHomes: ['k'].filter(key => !keys.includes(key)),
+                places: keys.map(key => place(key, [], { cut: true })),
+            }));
+            const reads = () => keysOfTurns.filter((/** @type {string[]} */ keys) => keys.includes('k')).length;
+
+            for (let i = 0; i < 20; i++) {
+                // oxlint-disable-next-line no-await-in-loop -- one turn after the other
+                await take();
+            }
+
+            expect(reads()).toBe(1);
+
+            await vi.advanceTimersByTimeAsync(30);
+            await take();
+            expect(reads()).toBe(2);
+
+            // A new job may be there: at once
+            turns.woken();
+            await take();
+            expect(reads()).toBe(3);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    test('without a slot, nothing is forgotten and nothing spins: the key is read by the next turn', async () => {
+        const { turns, take, keysOfTurns } = setup(({ keys }) => ({
+            places: ['a:1', 'a:2'].filter(key => keys.includes(key)).map(key => place(key, [job(key, [{ key, max: 5 }])])),
+        }));
+
+        turns.ended(['a:1', 'a:2'], 'a');
+        await expect(take({ want: 1 })).resolves.toMatchObject({ again: false, jobs: [{ id: 'a:1' }] });
+        await take({ want: 1 });
+        expect(keysOfTurns[1]).toContain('a:2');
+    });
+
+    test('a turn that fails gives its keys back', async () => {
+        const read = vi.fn(() => ({})).mockImplementationOnce(() => {
+            throw new Error('connection lost');
+        });
+        const { turns, take, keysOfTurns } = setup(read);
+
+        turns.ended(['a:1'], 'a');
+        await expect(take()).rejects.toThrow('connection lost');
+        await take();
+        expect(keysOfTurns[1]).toStrictEqual(['a:1']);
+    });
+});
+
+describe('the jobs that others hold', () => {
+    test('a job that the app holds is passed over, the job after it starts; for a lost slot, no job is', async () => {
+        /** @type {(readonly string[])[]} */
+        const passed = [];
+        /** @type {string[]} */
+        let lost = [];
+        const { take, started } = setup(() => ({}), {
+            takeTurn: async (/** @type {import('./store/store.js').TakeTurnParams} */ params) => {
+                passed.push([...params.passed]);
+                params.placesOf(new Map());
+
+                const view = { ...NOTHING, places: [place('', [job('a1', []), job('a2', [])])] };
+                const { choice } = params.choose(view);
+
+                return { view, jobs: choice.chosen.filter(isFree), lost };
+            },
+        });
+
+        lost = ['a1'];
+        await expect(take({ want: 1 })).resolves.toMatchObject({ lost: true });
+        lost = [];
+        await expect(take({ want: 1 })).resolves.toMatchObject({ lost: false, again: true });
+        await take({ want: 1 });
+        expect(started).toStrictEqual(['a2']);
+        expect(passed).toStrictEqual([[], [], ['a1']]);
+    });
+});
