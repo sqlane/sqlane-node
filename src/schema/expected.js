@@ -190,25 +190,6 @@ const MYSQL = {
         columns: [['limit_key', `varchar(255)${ASCII}`, true], ['tat', 'datetime(6)', true]],
         indexes: [['PRIMARY', 'unique (limit_key)'], ['rate_limits_tat', '(tat)']],
     },
-    limit_turns: {
-        migration: LIMIT_TURNS,
-        columns: [
-            ['limit_key', `varchar(255)${ASCII}`, true],
-            ['last_group', `varchar(255)${ASCII}`, false],
-            ['kept_until', 'datetime(6)', false],
-        ],
-        indexes: [['PRIMARY', 'unique (limit_key)']],
-    },
-    limit_lanes: {
-        migration: LIMIT_TURNS,
-        columns: [
-            ['limit_key', `varchar(255)${ASCII}`, true],
-            ['lane', `varchar(128)${ASCII}`, true],
-            ['waits_since', 'datetime(6)', false],
-            ['seen_at', 'datetime(3)', true],
-        ],
-        indexes: [['PRIMARY', 'unique (limit_key, lane)']],
-    },
     paused_lanes: {
         migration: PAUSE,
         columns: [['lane', `varchar(128)${ASCII}`, true], ['paused_at', 'datetime(3)', true]],
@@ -242,6 +223,25 @@ const MYSQL = {
             ['updated_at', 'datetime(3)', true],
         ],
         indexes: [['PRIMARY', 'unique (id)']],
+    },
+    limit_turns: {
+        migration: LIMIT_TURNS,
+        columns: [
+            ['limit_key', `varchar(255)${ASCII}`, true],
+            ['last_group', `varchar(255)${ASCII}`, false],
+            ['kept_until', 'datetime(6)', false],
+        ],
+        indexes: [['PRIMARY', 'unique (limit_key)']],
+    },
+    limit_lanes: {
+        migration: LIMIT_TURNS,
+        columns: [
+            ['limit_key', `varchar(255)${ASCII}`, true],
+            ['lane', `varchar(128)${ASCII}`, true],
+            ['waits_since', 'datetime(6)', false],
+            ['seen_at', 'datetime(3)', true],
+        ],
+        indexes: [['PRIMARY', 'unique (limit_key, lane)']],
     },
 };
 

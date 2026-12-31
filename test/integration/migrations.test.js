@@ -37,11 +37,13 @@ const PAUSE = ['0010_pause'];
 const FAIR_GROUPS = ['0011_fair_groups'];
 const TURN_TABLES = ['limit_turns', 'limit_lanes'];
 const LIMIT_TURNS = ['0015_limit_turns'];
-const REPLIES = ['0012_replies', '0013_progress', '0014_schedules_as_data', ...LIMIT_TURNS];
-/** The migrations of 11.0, in the order of their revert */
-const REPLIES_REVERTED = REPLIES.toReversed();
+const REPLIES = ['0012_replies', '0013_progress', '0014_schedules_as_data'];
+/** The migrations of 11.0 and later */
+const SINCE_11 = [...REPLIES, ...LIMIT_TURNS];
+/** In the order of their revert */
+const REPLIES_REVERTED = SINCE_11.toReversed();
 /** The migrations of 9.0 and later */
-const SINCE_LANES = [...LANES, ...PAUSE, ...FAIR_GROUPS, ...REPLIES];
+const SINCE_LANES = [...LANES, ...PAUSE, ...FAIR_GROUPS, ...SINCE_11];
 /** The migrations of 7.1 and later */
 const SINCE_JOB_LIST = [...JOB_LIST, ...SINCE_LANES];
 // No 0003 on MySQL and MariaDB
@@ -49,7 +51,7 @@ const UP_TO_4X = inject('databaseDialect') === 'postgres'
     ? ['0001_initial', '0002_pending_order', '0003_job_keys', '0004_schedules']
     : ['0001_initial', '0002_job_keys', '0004_schedules'];
 const ALL_MIGRATIONS = [
-    ...UP_TO_4X, ...SIX, ...RATE_LIMITS, ...JOB_LIST, ...LANES, ...PAUSE, ...FAIR_GROUPS, ...REPLIES,
+    ...UP_TO_4X, ...SIX, ...RATE_LIMITS, ...JOB_LIST, ...LANES, ...PAUSE, ...FAIR_GROUPS, ...SINCE_11,
 ];
 
 const isMysqlFamily = inject('databaseDialect') !== 'postgres';
@@ -393,7 +395,7 @@ async function laneRows(tablePrefix) {
 
 const LANE_ROWS = [{ id: 'j1', lane: 'build', failure_lane: 'report' }, { id: 'build:nightly', lane: 'build' }];
 const STATUS_OF_9 = {
-    ok: true, missingRequired: [], missingOptional: [...PAUSE, ...FAIR_GROUPS, ...REPLIES], unknownApplied: [],
+    ok: true, missingRequired: [], missingOptional: [...PAUSE, ...FAIR_GROUPS, ...SINCE_11], unknownApplied: [],
 };
 const NO_PROBLEM = { ok: true, problems: [] };
 const STATUS_OK = { ok: true, missingRequired: [], missingOptional: [], unknownApplied: [] };
@@ -446,6 +448,20 @@ function schedulesProblems(p, required) {
 
 /**
  * @param {string} p
+ * @returns {import('../../src/types.js').SchemaProblem[]} The indexes of 0015 that miss, not required before 12.5.
+ */
+const turnIndexProblems = p => (isMysqlFamily ? ['jobs_places'] : ['jobs_places', 'jobs_lines']).map(index => ({
+    table: `${p}jobs`, index: `${p}${index}`, issue: /** @type {const} */ ('missing_index'), required: false,
+}));
+/**
+ * @param {string} p
+ * @returns {import('../../src/types.js').SchemaProblem[]} The tables of 0015 that miss.
+ */
+const turnTableProblems = p => TURN_TABLES.map(table => (
+    { table: `${p}${table}`, issue: /** @type {const} */ ('missing_table'), required: false }));
+
+/**
+ * @param {string} p
  * @returns {import('../../src/types.js').SchemaProblems} Of a schema of 9.0, under 9.0: 0010 to 0013 missing, not
  *     required.
  */
@@ -458,19 +474,21 @@ const problemsOf9 = p => ({ ok: true, problems: [
         issue: 'missing_index',
         required: false,
     },
+    ...turnIndexProblems(p),
     schedulesProblems(p, false)[0],
     { table: `${p}schedules`, column: 'paused_at', issue: 'missing_column', required: false },
     ...schedulesProblems(p, false).slice(1),
     { table: `${p}paused_lanes`, issue: 'missing_table', required: false },
     { table: `${p}replies`, issue: 'missing_table', required: false },
     { table: `${p}progress`, issue: 'missing_table', required: false },
+    ...turnTableProblems(p),
 ] });
 
 test('a fresh migrate() ends with the columns of the lane', async () => {
     const tablePrefix = nextPrefix();
 
     await sqlaneOf(tablePrefix, '9.0.0').schema.migrate();
-    await expect(laneNames(tablePrefix)).resolves.toStrictEqual(NAMES_OF_9);
+    await expect(laneNames(tablePrefix)).resolves.toStrictEqual([...NAMES_OF_9, 'limit_lanes.lane'].toSorted());
 });
 
 test('a database of 8.0: 0009 renames job_name and failure_job to lane and failure_lane; the rows stay', async () => {
@@ -480,7 +498,7 @@ test('a database of 8.0: 0009 renames job_name and failure_job to lane and failu
     await migrateAllBut(tablePrefix, SINCE_LANES.length, EIGHT_ROWS_SQL[database.family](tablePrefix));
     await expect(laneNames(tablePrefix)).resolves.toStrictEqual(NAMES_OF_8);
     await expect(sqlane.schema.getMigrationStatus()).resolves.toStrictEqual({
-        ok: false, missingRequired: LANES, missingOptional: [...PAUSE, ...FAIR_GROUPS, ...REPLIES], unknownApplied: [],
+        ok: false, missingRequired: LANES, missingOptional: [...PAUSE, ...FAIR_GROUPS, ...SINCE_11], unknownApplied: [],
     });
 
     await expect(sqlane.schema.migrate({ targetVersion: '9.0.0' })).resolves.toStrictEqual({ applied: LANES });
@@ -503,7 +521,7 @@ test('rollback to 8.0.0: job_name and failure_job again, 0009 missing and requir
     await expect(database.query(`SELECT id, job_name, failure_job FROM ${tablePrefix}jobs`))
         .resolves.toStrictEqual([{ id: 'j1', job_name: 'build', failure_job: 'report' }]);
     await expect(sqlane.schema.getMigrationStatus()).resolves.toStrictEqual({
-        ok: false, missingRequired: LANES, missingOptional: [...PAUSE, ...FAIR_GROUPS, ...REPLIES], unknownApplied: [],
+        ok: false, missingRequired: LANES, missingOptional: [...PAUSE, ...FAIR_GROUPS, ...SINCE_11], unknownApplied: [],
     });
     await expect(sqlane.schema.findSchemaProblems()).resolves.toMatchObject({ ok: false });
 
@@ -593,10 +611,10 @@ test('a database of 9.0: 0010 adds the paused lanes and the pause of the schedul
     await sqlane.schema.migrate({ targetVersion: '9.0.0' });
     await expect(pauseParts(tablePrefix)).resolves.toStrictEqual([]);
     await expect(sqlane.schema.getMigrationStatus()).resolves.toStrictEqual({
-        ok: false, missingRequired: PAUSE, missingOptional: [...FAIR_GROUPS, ...REPLIES], unknownApplied: [],
+        ok: false, missingRequired: PAUSE, missingOptional: [...FAIR_GROUPS, ...SINCE_11], unknownApplied: [],
     });
 
-    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: [...PAUSE, ...FAIR_GROUPS, ...REPLIES] });
+    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: [...PAUSE, ...FAIR_GROUPS, ...SINCE_11] });
     await expect(pauseParts(tablePrefix)).resolves.toStrictEqual(PAUSE_COLUMNS);
     await expect(database.query(`SELECT id, lane, paused_at FROM ${tablePrefix}schedules`))
         .resolves.toStrictEqual([{ id: 'build:nightly', lane: 'build', paused_at: null }]);
@@ -620,7 +638,7 @@ test('a database of 10.0 under 11.0: 0011 to 0013 are required; the status and t
 
     await sqlane.schema.migrate({ targetVersion: '10.0.0' });
     await expect(sqlane.schema.getMigrationStatus()).resolves.toStrictEqual({
-        ok: false, missingRequired: [...FAIR_GROUPS, ...REPLIES], missingOptional: [], unknownApplied: [],
+        ok: false, missingRequired: [...FAIR_GROUPS, ...REPLIES], missingOptional: LIMIT_TURNS, unknownApplied: [],
     });
     await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual({ ok: false, problems: [
         { table: `${tablePrefix}jobs`, column: 'fair_group', issue: 'missing_column', required: true },
@@ -631,8 +649,10 @@ test('a database of 10.0 under 11.0: 0011 to 0013 are required; the status and t
             issue: 'missing_index',
             required: true,
         },
+        ...turnIndexProblems(tablePrefix),
         ...schedulesProblems(tablePrefix, true),
         ...replyProblems(tablePrefix),
+        ...turnTableProblems(tablePrefix),
     ] });
 });
 
@@ -736,9 +756,9 @@ test('a database of 11.0 before 0014: the rows of 10.x convert, keyless rows go,
     const tablePrefix = nextPrefix();
     const sqlane = sqlaneOf(tablePrefix, '11.0.0');
 
-    await migrateAllBut(tablePrefix, 1, TEN_X_SCHEDULES_SQL[database.family](tablePrefix));
+    await migrateAllBut(tablePrefix, 2, TEN_X_SCHEDULES_SQL[database.family](tablePrefix));
     await expect(sqlane.schema.getMigrationStatus())
-        .resolves.toMatchObject({ ok: false, missingRequired: ['0014_schedules_as_data', ...LIMIT_TURNS] });
+        .resolves.toMatchObject({ ok: false, missingRequired: ['0014_schedules_as_data'], missingOptional: LIMIT_TURNS });
     await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: ['0014_schedules_as_data', ...LIMIT_TURNS] });
 
     await expect(convertedRows(tablePrefix)).resolves.toStrictEqual(CONVERTED);
@@ -772,7 +792,7 @@ test('a database of 11.0 before 0014: the rows of 10.x convert, keyless rows go,
         { id: 'tick:a:b', spec: 'every 60000' },
     ]);
     await expect(listTables(tablePrefix)).resolves.not.toContain(`${tablePrefix}schedule_coverage`);
-    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: REPLIES });
+    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: SINCE_11 });
     await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual(NO_PROBLEM);
     // Migrated again: no code-defined row in its place
     await expect(sqlane.schedules.get({ schedule: { lane: 'digest', key: 'u1' } })).resolves.toBeNull();
@@ -788,7 +808,7 @@ test.runIf(isMysqlFamily)('0014 cut after each of its steps (no record): migrate
         const done = migrationOf(tablePrefix, '0014_schedules_as_data').statements.slice(0, cut);
 
         // oxlint-disable-next-line no-await-in-loop -- one cut after the other
-        await migrateAllBut(tablePrefix, 1, [
+        await migrateAllBut(tablePrefix, 2, [
             ...TEN_X_SCHEDULES_SQL[database.family](tablePrefix),
             ...done.map(stepSql),
         ]);
@@ -810,15 +830,17 @@ test('a database of 10.1 under 11.0: 0012 and 0013 are required; migrate() adds 
     await sqlane.schema.migrate({ targetVersion: '10.1.0' });
     await sqlane.enqueue({ connection: testAdapter.pool, lane: testLane('build'), payload: {} });
     await expect(sqlane.schema.getMigrationStatus()).resolves.toStrictEqual({
-        ok: false, missingRequired: REPLIES, missingOptional: [], unknownApplied: [],
+        ok: false, missingRequired: REPLIES, missingOptional: LIMIT_TURNS, unknownApplied: [],
     });
     await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual({ ok: false, problems: [
         { table: `${tablePrefix}jobs`, column: 'reply_lane', issue: 'missing_column', required: true },
+        ...turnIndexProblems(tablePrefix),
         ...schedulesProblems(tablePrefix, true),
         ...replyProblems(tablePrefix),
+        ...turnTableProblems(tablePrefix),
     ] });
 
-    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: REPLIES });
+    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: SINCE_11 });
     await expect(database.query(`SELECT lane, reply_lane FROM ${tablePrefix}jobs`))
         .resolves.toStrictEqual([{ lane: 'build', reply_lane: null }]);
     await expect(sqlane.schema.getMigrationStatus()).resolves.toStrictEqual(STATUS_OK);
@@ -858,10 +880,10 @@ test('rollback to 10.1.0: the addresses, reply_lane and the progress are dropped
     await expect(sqlane.schema.rollback({ targetVersion: '10.1.0' }))
         .resolves.toStrictEqual({ reverted: REPLIES_REVERTED });
     await expect(replyParts(tablePrefix)).resolves.toStrictEqual([]);
-    await expect(recordedIds(tablePrefix)).resolves.toStrictEqual(ALL_MIGRATIONS.slice(0, -REPLIES.length).toSorted());
+    await expect(recordedIds(tablePrefix)).resolves.toStrictEqual(ALL_MIGRATIONS.slice(0, -SINCE_11.length).toSorted());
     await expect(sqlane.schema.rollback({ targetVersion: '10.1.0' })).resolves.toStrictEqual({ reverted: [] });
 
-    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: REPLIES });
+    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: SINCE_11 });
     await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: [] });
     await expect(replyParts(tablePrefix)).resolves.toHaveLength(18);
     await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual(NO_PROBLEM);
@@ -875,7 +897,7 @@ test.runIf(isMysqlFamily)('0012 cut after the CREATE TABLE (no column, no record
     await sqlane.schema.migrate({ targetVersion: '10.1.0' });
     await database.query(stepSql(createStep));
 
-    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: REPLIES });
+    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: SINCE_11 });
     await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual(NO_PROBLEM);
 });
 
@@ -918,7 +940,7 @@ test('rollback to 9.0.0: the paused lanes and the pause of the schedules are dro
         ]),
     });
 
-    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: [...PAUSE, ...FAIR_GROUPS, ...REPLIES] });
+    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: [...PAUSE, ...FAIR_GROUPS, ...SINCE_11] });
     await expect(database.query(`SELECT id, paused_at FROM ${tablePrefix}schedules`))
         .resolves.toStrictEqual([{ id: 'build:nightly', paused_at: null }]);
     await expect(database.query(`SELECT lane FROM ${tablePrefix}paused_lanes`)).resolves.toStrictEqual([]);
@@ -931,7 +953,7 @@ test.runIf(isMysqlFamily)('0010 cut after its statements (no record): migrate() 
     await sqlane.schema.migrate({ targetVersion: '9.0.0' });
     await runAll(migrationOf(tablePrefix, '0010_pause').statements.map(stepSql));
 
-    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: [...PAUSE, ...FAIR_GROUPS, ...REPLIES] });
+    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: [...PAUSE, ...FAIR_GROUPS, ...SINCE_11] });
     await expect(pauseParts(tablePrefix)).resolves.toStrictEqual(PAUSE_COLUMNS);
     await expect(sqlane.schema.findSchemaProblems()).resolves.toStrictEqual(NO_PROBLEM);
 });
@@ -1023,7 +1045,7 @@ test('targetVersion: the migrations tagged up to it, then the next ones', async 
     await expect(sqlane.schema.migrate({ targetVersion: '9.0.0' })).resolves.toStrictEqual({ applied: LANES });
     await expect(sqlane.schema.migrate({ targetVersion: '10.0.0' })).resolves.toStrictEqual({ applied: PAUSE });
     await expect(sqlane.schema.migrate({ targetVersion: '10.1.0' })).resolves.toStrictEqual({ applied: FAIR_GROUPS });
-    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: REPLIES });
+    await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: SINCE_11 });
     await expect(sqlane.schema.migrate()).resolves.toStrictEqual({ applied: [] });
 });
 
@@ -1037,20 +1059,20 @@ test('without targetVersion: every known migration, also those tagged above the 
 });
 
 test('a targetVersion above the installed version, up to the highest tag (merged before its release)', async () => {
-    await expect(sqlaneOf(nextPrefix(), '7.0.4').schema.migrate({ targetVersion: '11.0.0' }))
+    await expect(sqlaneOf(nextPrefix(), '7.0.4').schema.migrate({ targetVersion: '12.5.0' }))
         .resolves.toStrictEqual({ applied: ALL_MIGRATIONS });
 });
 
 test('an installed pre-release counts as its base version', async () => {
     await expect(sqlaneOf(nextPrefix(), '10.0.0-rc.1').schema.migrate({ targetVersion: '10.0.0' }))
-        .resolves.toStrictEqual({ applied: ALL_MIGRATIONS.slice(0, -(FAIR_GROUPS.length + REPLIES.length)) });
+        .resolves.toStrictEqual({ applied: ALL_MIGRATIONS.slice(0, -(FAIR_GROUPS.length + SINCE_11.length)) });
 });
 
 test.each([
     { targetVersion: '5.9.0', installed: '7.1.0' },
-    { targetVersion: '11.0.1', installed: '10.0.0' },
-    { targetVersion: '11.0.1', installed: '7.0.4' },
-    { targetVersion: '11.0.1', installed: '10.0.0-rc.1' },
+    { targetVersion: '12.5.1', installed: '10.0.0' },
+    { targetVersion: '12.5.1', installed: '7.0.4' },
+    { targetVersion: '12.5.1', installed: '10.0.0-rc.1' },
     { targetVersion: 'v7.1.0', installed: '7.1.0' },
     { targetVersion: '7.1.0-rc.1', installed: '7.1.0' },
     { targetVersion: null, installed: '7.1.0' },
