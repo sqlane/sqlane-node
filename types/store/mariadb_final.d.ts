@@ -161,11 +161,13 @@ export declare function unblock(executor: Executor, p: string, keys: string[], {
  * @param {string} p
  * @param {string[]} keys
  * @param {Omit<import('./postgres_final.js').RateUnblockOptions, 'inTransaction'> & {
+ *     lines?: import('./mysql_final.js').RateLine[] | null,
  *     inTransaction?: <T>(func: (executor: Executor, options?: LockOptions) => Promise<T>) => Promise<T> }} [options]
  * @returns {Promise<{ lanes: string[], waits: import('./postgres_final.js').RateUnblock[] }>} The lanes of the jobs
  *     that it made pending; the keys on which it found blocked jobs.
  */
 export declare function unblockRates(executor: Executor, p: string, keys: string[], options?: Omit<import('./postgres_final.js').RateUnblockOptions, 'inTransaction'> & {
+    lines?: import('./mysql_final.js').RateLine[] | null;
     inTransaction?: <T>(func: (executor: Executor, options?: LockOptions) => Promise<T>) => Promise<T>;
 }): Promise<{
     lanes: string[];
@@ -178,14 +180,14 @@ export declare function unblockRates(executor: Executor, p: string, keys: string
  * @param {Executor} executor
  * @param {string} p
  * @param {number} limit
- * @param {import('./store.js').SweepParts & LockOptions & { keysBeside?: (keys: string[]) => Promise<string[]> }} parts
- *     The parts to run: those that the read of the recovery found work for (readRecoveryWork). A part left out counts
- *     0. `snapshotIsolationOff`: for its unblocks. `keysBeside`: the keys that are for an unblock, not only for the
- *     turns of this process (mysql_turns.js).
+ * @param {import('./store.js').SweepParts & LockOptions
+ *     & { unblockBeside?: import('./mysql_final.js').UnblockBeside }} parts The parts to run: those that the read of
+ *     the recovery found work for (readRecoveryWork). A part left out counts 0. `snapshotIsolationOff`: for its
+ *     unblocks. `unblockBeside`: in a process with turns, unblocks only the lanes without them (mysql_turns.js).
  * @returns {Promise<import('./store.js').SweepResult>}
  */
 export declare function sweepSlots(executor: Executor, p: string, limit: number, parts: import('./store.js').SweepParts & LockOptions & {
-    keysBeside?: (keys: string[]) => Promise<string[]>;
+    unblockBeside?: import('./mysql_final.js').UnblockBeside;
 }): Promise<import('./store.js').SweepResult>;
 /**
  * Deletes a batch of rows of rate keys whose tat passed: such a key has its full quota, as without a row. SKIP LOCKED:

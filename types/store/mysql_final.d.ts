@@ -152,6 +152,31 @@ export declare function unblock(executor: Executor, p: string, keys: string[], {
     inTransaction?: <T>(func: (executor: Executor) => Promise<T>) => Promise<T>;
     paused?: readonly string[] | null;
 }): Promise<string[]>;
+export type UnblockBeside = (keys: string[]) => Promise<{
+    lanes: string[];
+    waits: import('./postgres_final.js').RateUnblock[];
+}>;
+export type RateLine = {
+    key: string;
+    lane: string | null;
+};
+/**
+ * @typedef {(keys: string[]) => Promise<{ lanes: string[], waits: import('./postgres_final.js').RateUnblock[] }>
+ *     } UnblockBeside
+ */
+/**
+ * The jobs blocked on a rate key, as a read of an unblock takes them: all, or those of one lane without turns. A job of
+ * a lane with turns is blocked from its enqueue, and is often the oldest: its turns start it. MariaDB too.
+ * @typedef {{ key: string, lane: string | null }} RateLine
+ * @param {string} p
+ * @param {RateLine} line
+ * @returns {{ index: string, where: string, params: string[] }} On `j`; its order: `run_at, id`.
+ */
+export declare const rateLine: (p: string, { key, lane }: RateLine) => {
+    index: string;
+    where: string;
+    params: string[];
+};
 /**
  * Makes the jobs blocked on the rate keys pending again, the oldest first: on each key, as many as its quota allows
  * now, each job by its own settings (gcra.js, `admitQueue`), at most RATE_UNBLOCK_BATCH. It does not take the quota:
@@ -164,11 +189,14 @@ export declare function unblock(executor: Executor, p: string, keys: string[], {
  * @param {Executor} executor
  * @param {string} p
  * @param {string[]} keys
- * @param {import('./postgres_final.js').RateUnblockOptions} [options]
+ * @param {import('./postgres_final.js').RateUnblockOptions & { lines?: RateLine[] | null }} [options]
+ *     `lines`: instead of the keys, those of the lanes beside turns.
  * @returns {Promise<{ lanes: string[], waits: import('./postgres_final.js').RateUnblock[] }>} The lanes of the jobs
  *     that it made pending; the keys on which it found blocked jobs.
  */
-export declare function unblockRates(executor: Executor, p: string, keys: string[], options?: import('./postgres_final.js').RateUnblockOptions): Promise<{
+export declare function unblockRates(executor: Executor, p: string, keys: string[], options?: import('./postgres_final.js').RateUnblockOptions & {
+    lines?: RateLine[] | null;
+}): Promise<{
     lanes: string[];
     waits: import('./postgres_final.js').RateUnblock[];
 }>;
@@ -179,14 +207,14 @@ export declare function unblockRates(executor: Executor, p: string, keys: string
  * @param {Executor} executor
  * @param {string} p
  * @param {number} limit
- * @param {import('./store.js').SweepParts & { keysBeside?: (keys: string[]) => Promise<string[]> }} parts The parts to
+ * @param {import('./store.js').SweepParts & { unblockBeside?: UnblockBeside }} parts The parts to
  *     run: those that the read of the recovery
- *     found work for (readRecoveryWork). A part left out counts 0. `keysBeside`: the keys that are for an unblock, not
- *     only for the turns of this process (mysql_turns.js).
+ *     found work for (readRecoveryWork). A part left out counts 0. `unblockBeside`: in a process with turns, unblocks
+ *     only the lanes without them (mysql_turns.js).
  * @returns {Promise<import('./store.js').SweepResult>}
  */
 export declare function sweepSlots(executor: Executor, p: string, limit: number, parts: import('./store.js').SweepParts & {
-    keysBeside?: (keys: string[]) => Promise<string[]>;
+    unblockBeside?: UnblockBeside;
 }): Promise<import('./store.js').SweepResult>;
 /**
  * Deletes a batch of rows of rate keys whose tat passed: such a key has its full quota, as without a row. SKIP LOCKED:

@@ -674,6 +674,40 @@ export function createStore(adapter, tablePrefix, logger, {
     }
 
     /**
+     * MySQL and MariaDB, in a process with turns: the unblocks of the lanes without them.
+     * @param {import('../types.js').Executor} executor
+     * @param {(func: any) => Promise<any>} inTransaction
+     * @param {Map<string, number>} [floors] Of the rate keys (`unblockRates`).
+     * @returns {import('./mysql_final.js').UnblockBeside}
+     */
+    const unblockBesideIn = (executor, inTransaction, floors) => async (keys) => {
+        const turnLanes = turnLanesRecently();
+        const slotKeys = keys.filter(key => !isRateKey(key));
+        const rateKeys = keys.filter(isRateKey);
+        const options = { turnLanes, memory: turnMemory, inTransaction };
+        const lanes = slotKeys.length ? await mysqlTurns.unblockBeside(executor, p, slotKeys, options) : [];
+        const lines = rateKeys.length
+            ? (await mysqlTurns.readLanes(executor, p, rateKeys, turnMemory))
+                    .filter(({ lane }) => !turnLanes.includes(lane))
+            : [];
+
+        if (!lines.length) {
+            return { lanes, waits: [] };
+        }
+
+        const unblockLines = adapter.dialect === 'mariadb' ? mariadbFinal.unblockRates : mysqlFinal.unblockRates;
+        const rates = await unblockLines(executor, p, [], { lines, floors, inTransaction, paused: pausedRecently() });
+        /** @type {Map<string, import('./postgres_final.js').RateUnblock>} One per key: the soonest of its lanes */
+        const waits = new Map();
+
+        for (const wait of rates.waits.toSorted((a, b) => b.delayMs - a.delayMs)) {
+            waits.set(wait.key, wait);
+        }
+
+        return { lanes: lanes.concat(rates.lanes), waits: [...waits.values()] };
+    };
+
+    /**
      * The sweep in a transaction. Its locks meet those of the claims, releases and other sweeps of the same slots, in
      * other orders: a deadlock (or a serialization failure, a 1020) says nothing about the next try, so it runs again
      * at once, as a turn of the dispatcher. Not a lock wait timeout: the lock is likely still held.
@@ -699,15 +733,13 @@ export function createStore(adapter, tablePrefix, logger, {
                     ? lockingMariadb((executor, options) => mariadbFinal.sweepSlots(executor, p, limit, {
                             ...parts,
                             ...options,
-                            keysBeside: keys => mysqlTurns.keysBeside(executor, p, keys, {
-                                turnLanes: turnLanesRecently(), memory: turnMemory,
-                            }),
+                            ...turnLanes.length && {
+                                unblockBeside: unblockBesideIn(executor, func => func(executor, options)),
+                            },
                         }))
                     : inJobsQueue(executor => final.sweepSlots(executor, p, limit, {
                             ...parts,
-                            keysBeside: keys => mysqlTurns.keysBeside(executor, p, keys, {
-                                turnLanes: turnLanesRecently(), memory: turnMemory,
-                            }),
+                            ...turnLanes.length && { unblockBeside: unblockBesideIn(executor, func => func(executor)) },
                         })));
             } catch (error) {
                 if (!isQuickRetryError(error) || retry > MAX_SWEEP_RETRIES) {
@@ -948,12 +980,10 @@ export function createStore(adapter, tablePrefix, logger, {
                         paused: pausedRecently(),
                     });
         },
-        unblockRates: async (allKeys, floors) => {
-            const keys = adapter.dialect === 'postgres'
-                ? allKeys
-                : await mysqlTurns.keysBeside(adapter.queue, p, allKeys, {
-                        turnLanes: turnLanesRecently(), memory: turnMemory,
-                    });
+        unblockRates: async (keys, floors) => {
+            if (adapter.dialect !== 'postgres' && turnLanesRecently().length) {
+                return unblockBesideIn(adapter.queue, inLockingQueue, floors)(keys);
+            }
 
             if (!keys.length) {
                 return { lanes: [], waits: [] };

@@ -458,7 +458,7 @@ function lanesOfKeys(p, keys, memory) {
  * @param {TurnMemory} memory
  * @returns {Promise<{ key: string, lane: string }[]>} The lanes of the lines of the keys.
  */
-async function readLanes(executor, p, keys, memory) {
+export async function readLanes(executor, p, keys, memory) {
     const { parts, finish } = lanesOfKeys(p, keys, memory);
     const run = (/** @type {Part[]} */ some) => executor.query(
         `/* turn:beside */ ${some.map(({ sql }) => `(${sql})`).join(' UNION ALL ')}`, some.flatMap(({ params }) => params));
@@ -1446,25 +1446,6 @@ export async function hasBlockedBeside(executor, p, turnLanes) {
          WHERE status = 'blocked' AND lane > ? ORDER BY status, lane LIMIT 1)`).join(' UNION ALL ')}`, starts);
 
     return rows.some(row => !turnLanes.includes(String(row.lane)));
-}
-
-/**
- * The keys that a lane without turns waits for: only these are for the unblocks. A job at its home is `blocked`: an
- * unblock would make it ready, and the next turn would bring it home again.
- * @param {Executor} executor
- * @param {string} p
- * @param {readonly string[]} keys
- * @param {{ turnLanes: readonly string[], memory: TurnMemory }} options
- * @returns {Promise<string[]>}
- */
-export async function keysBeside(executor, p, keys, { turnLanes, memory }) {
-    if (!turnLanes.length || !keys.length) {
-        return [...keys];
-    }
-
-    const lines = await readLanes(executor, p, keys, memory);
-
-    return distinct(lines.filter(({ lane }) => !turnLanes.includes(lane)).map(({ key }) => key));
 }
 
 /**

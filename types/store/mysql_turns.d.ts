@@ -215,6 +215,17 @@ export type Part = {
     sql: string;
     params: unknown[];
 };
+/**
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly string[]} keys
+ * @param {TurnMemory} memory
+ * @returns {Promise<{ key: string, lane: string }[]>} The lanes of the lines of the keys.
+ */
+export declare function readLanes(executor: Executor, p: string, keys: readonly string[], memory: TurnMemory): Promise<{
+    key: string;
+    lane: string;
+}[]>;
 export type PlaceRead = {
     request: PlaceRequest;
     groups: string[];
@@ -357,19 +368,6 @@ export declare function openLines(executor: Executor, p: string, lines: readonly
  * @returns {Promise<boolean>} A lane without turns has blocked jobs: the sweep has to look at their keys.
  */
 export declare function hasBlockedBeside(executor: Executor, p: string, turnLanes: readonly string[]): Promise<boolean>;
-/**
- * The keys that a lane without turns waits for: only these are for the unblocks. A job at its home is `blocked`: an
- * unblock would make it ready, and the next turn would bring it home again.
- * @param {Executor} executor
- * @param {string} p
- * @param {readonly string[]} keys
- * @param {{ turnLanes: readonly string[], memory: TurnMemory }} options
- * @returns {Promise<string[]>}
- */
-export declare function keysBeside(executor: Executor, p: string, keys: readonly string[], { turnLanes, memory }: {
-    turnLanes: readonly string[];
-    memory: TurnMemory;
-}): Promise<string[]>;
 /**
  * The unblock of the lanes with limits only, in a process with turns: the lines of the turns stay. The jobs without a
  * group of other lanes, each lane by its own range of the index, however long the lines of the turns are.
