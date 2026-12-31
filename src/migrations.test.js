@@ -4,12 +4,12 @@ import { compareVersions, parseVersion } from './version.js';
 
 /**
  * The migrations of 6.0, of the rate limits, of the lists of jobs, of the lanes, of the pauses, of the groups, of the
- * replies and of the progress
+ * replies, of the progress and of the turns
  */
-const LIMIT_TURNS = '0015_limit_turns';
 const SIX = [
     '0005_concurrency_limits', '0006_concurrency_slots', '0007_rate_limits', '0008_job_list', '0009_lanes', '0010_pause',
     '0011_fair_groups', '0012_replies', '0013_progress', '0014_schedules_as_data',
+    '0015_limit_turns',
 ];
 
 /**
@@ -28,9 +28,9 @@ const flatStep = step => (typeof step === 'string'
 
 test.each([
     // No 0003 on MySQL and MariaDB: the ids are matched, never counted
-    { dialect: 'mysql', ids: ['0001_initial', '0002_job_keys', '0004_schedules', ...SIX, LIMIT_TURNS] },
+    { dialect: 'mysql', ids: ['0001_initial', '0002_job_keys', '0004_schedules', ...SIX] },
     { dialect: 'mariadb', ids: ['0001_initial', '0002_job_keys', '0004_schedules', ...SIX] },
-    { dialect: 'postgres', ids: ['0001_initial', '0002_pending_order', '0003_job_keys', '0004_schedules', ...SIX, LIMIT_TURNS] },
+    { dialect: 'postgres', ids: ['0001_initial', '0002_pending_order', '0003_job_keys', '0004_schedules', ...SIX] },
 ])('$dialect: the migrations use the table prefix', ({ dialect, ids }) => {
     const migrations = migrationsOf(/** @type {import('./types.js').Dialect} */ (dialect), 'q_');
 

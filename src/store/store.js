@@ -8,6 +8,7 @@ import { keyStats } from './key_stats.js';
 import * as mariadbFinal from './mariadb_final.js';
 import * as mariadbProgress from './mariadb_progress.js';
 import * as mariadbSchedules from './mariadb_schedules.js';
+import { MARIADB } from './mariadb_turns.js';
 import * as mariadbWorker from './mariadb_worker.js';
 import * as mysqlFinal from './mysql_final.js';
 import * as mysqlProgress from './mysql_progress.js';
@@ -712,14 +713,54 @@ export function createStore(adapter, tablePrefix, logger, {
     }
 
     /**
+     * MySQL and MariaDB, in a process with turns: the unblocks of the lanes without them.
+     * @param {import('../types.js').Executor} executor
+     * @param {(func: any) => Promise<any>} inTransaction
+     * @param {Map<string, number>} [floors] Of the rate keys (`unblockRates`).
+     * @returns {import('./mysql_final.js').UnblockBeside}
+     */
+    const unblockBesideIn = (executor, inTransaction, floors) => async (keys) => {
+        const turnLanes = turnLanesRecently();
+        const slotKeys = keys.filter(key => !isRateKey(key));
+        const rateKeys = keys.filter(isRateKey);
+        const options = { turnLanes, memory: turnMemory, inTransaction };
+        const lanes = slotKeys.length ? await mysqlTurns.unblockBeside(executor, p, slotKeys, options) : [];
+        const lines = rateKeys.length
+            ? (await mysqlTurns.readLanes(executor, p, rateKeys, turnMemory))
+                    .filter(({ lane }) => !turnLanes.includes(lane))
+            : [];
+
+        if (!lines.length) {
+            return { lanes, waits: [] };
+        }
+
+        const unblockLines = adapter.dialect === 'mariadb' ? mariadbFinal.unblockRates : mysqlFinal.unblockRates;
+        const rates = await unblockLines(executor, p, [], { lines, floors, inTransaction, paused: pausedRecently() });
+        /** @type {Map<string, import('./postgres_final.js').RateUnblock>} One per key: the soonest of its lanes */
+        const waits = new Map();
+
+        for (const wait of rates.waits.toSorted((a, b) => b.delayMs - a.delayMs)) {
+            waits.set(wait.key, wait);
+        }
+
+        return { lanes: lanes.concat(rates.lanes), waits: [...waits.values()] };
+    };
+
+    /**
      * The sweep in a transaction. Its locks meet those of the claims, releases and other sweeps of the same slots, in
      * other orders: a deadlock (or a serialization failure, a 1020) says nothing about the next try, so it runs again
      * at once, as a turn of the dispatcher. Not a lock wait timeout: the lock is likely still held.
      * @param {number} limit
-     * @param {SweepParts} parts
+     * @param {SweepParts} found The parts with work.
      * @returns {Promise<SweepResult>}
      */
-    async function sweepSlots(limit, parts) {
+    async function sweepSlots(limit, found) {
+        const turnLanes = turnLanesRecently();
+        // Turns read their lines themselves
+        const parts = adapter.dialect !== 'postgres' && found.blocked && turnLanes.length
+            ? { ...found, blocked: await mysqlTurns.hasBlockedBeside(adapter.queue, p, turnLanes) }
+            : found;
+
         if (!parts.lingers && !parts.orphans && !parts.blocked) {
             return { lingers: 0, orphans: 0, unblocked: 0, rateWaits: [] };
         }
@@ -731,10 +772,13 @@ export function createStore(adapter, tablePrefix, logger, {
                     ? lockingMariadb((executor, options) => mariadbFinal.sweepSlots(executor, p, limit, {
                             ...parts,
                             ...options,
+                            ...turnLanes.length && {
+                                unblockBeside: unblockBesideIn(executor, func => func(executor, options)),
+                            },
                         }))
                     : inJobsQueue(executor => final.sweepSlots(executor, p, limit, {
                             ...parts,
-                            keysBeside: keys => mysqlTurns.keysBeside(executor, p, keys, turnLanesRecently()),
+                            ...turnLanes.length && { unblockBeside: unblockBesideIn(executor, func => func(executor)) },
                         })));
             } catch (error) {
                 if (!isQuickRetryError(error) || retry > MAX_SWEEP_RETRIES) {
@@ -816,6 +860,7 @@ export function createStore(adapter, tablePrefix, logger, {
                     },
                 }, {
                     memory: turnMemory,
+                    ...adapter.dialect === 'mariadb' && { sql: MARIADB },
                     // As after a claim whose payloads could not be read
                     release: async (ids, lockToken) => {
                         await Promise.all(ids.map(id => inQueue(executor => final.releaseJob(executor, p, {
@@ -911,7 +956,11 @@ export function createStore(adapter, tablePrefix, logger, {
         freePartial: (ids, lockToken) => postgresTurns.freePartial(jobsQueue, p, ids, lockToken),
         lookAtLines: async (after, lanes) => (adapter.dialect === 'postgres'
             ? postgresTurns.lookAtLines(jobsQueue, p, after, lanes)
-            : mysqlTurns.lookAtLines(adapter.queue, p, after, lanes)),
+            : mysqlTurns.lookAtLines(adapter.queue, p, after, {
+                    lanes,
+                    // Each turn looks at the homes. Not for lanes that take none
+                    homes: lanes.every(lane => turnLanesRecently().includes(lane)) ? turnMemory.homes : [],
+                })),
         readPayloads: ids => sql.readPayloads(jobsQueue, tablePrefix, ids),
         renewLeases: (jobs, leaseMs) => inJobsQueue(executor => final.renewLeases(executor, p, jobs, leaseMs)),
         markTimedOut: job => final.markTimedOut(jobsQueue, p, job),
@@ -983,7 +1032,7 @@ export function createStore(adapter, tablePrefix, logger, {
             if (adapter.dialect !== 'postgres' && turnLanes.length) {
                 // The places of these lanes are read by their turns
                 return mysqlTurns.unblockBeside(adapter.queue, p, slotKeys, {
-                    turnLanes, inTransaction: inLockingQueue,
+                    turnLanes, memory: turnMemory, inTransaction: inLockingQueue,
                 });
             }
 
@@ -998,10 +1047,10 @@ export function createStore(adapter, tablePrefix, logger, {
                         paused: pausedRecently(),
                     });
         },
-        unblockRates: async (allKeys, floors) => {
-            const keys = adapter.dialect === 'postgres'
-                ? allKeys
-                : await mysqlTurns.keysBeside(adapter.queue, p, allKeys, turnLanesRecently());
+        unblockRates: async (keys, floors) => {
+            if (adapter.dialect !== 'postgres' && turnLanesRecently().length) {
+                return unblockBesideIn(adapter.queue, inLockingQueue, floors)(keys);
+            }
 
             if (!keys.length) {
                 return { lanes: [], waits: [] };

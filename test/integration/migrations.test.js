@@ -35,9 +35,8 @@ const JOB_LIST = ['0008_job_list'];
 const LANES = ['0009_lanes'];
 const PAUSE = ['0010_pause'];
 const FAIR_GROUPS = ['0011_fair_groups'];
-/** Not on MariaDB yet */
-const TURN_TABLES = inject('databaseDialect') === 'mariadb' ? [] : ['limit_turns', 'limit_lanes'];
-const LIMIT_TURNS = inject('databaseDialect') === 'mariadb' ? [] : ['0015_limit_turns'];
+const TURN_TABLES = ['limit_turns', 'limit_lanes'];
+const LIMIT_TURNS = ['0015_limit_turns'];
 const REPLIES = ['0012_replies', '0013_progress', '0014_schedules_as_data', ...LIMIT_TURNS];
 /** The migrations of 11.0, in the order of their revert */
 const REPLIES_REVERTED = REPLIES.toReversed();

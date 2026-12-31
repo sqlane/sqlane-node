@@ -1,4 +1,3 @@
-import { inject } from 'vitest';
 import { defineLane, SchemaNotReadyError, SqlaneError } from '../../../src/index.js';
 
 const notReadyLane = defineLane({ name: 'schema_check' });
@@ -21,18 +20,15 @@ export async function checkSchemaChanges(sqlane, p) {
     return { reverted, applied, status, problems, dropped: dropped.map(table => table.slice(p.length)) };
 }
 
-/** Not on MariaDB yet */
-const LIMIT_TURNS = inject('databaseDialect') === 'mariadb' ? [] : ['0015_limit_turns'];
 /** What `checkSchemaChanges` gives on a migrated prefix */
 export const SCHEMA_CHANGES = {
     reverted: [
-        ...LIMIT_TURNS,
-        '0014_schedules_as_data', '0013_progress', '0012_replies', '0011_fair_groups', '0010_pause', '0009_lanes',
+        '0015_limit_turns', '0014_schedules_as_data', '0013_progress', '0012_replies', '0011_fair_groups', '0010_pause', '0009_lanes',
         '0008_job_list',
     ],
     applied: [
         '0008_job_list', '0009_lanes', '0010_pause', '0011_fair_groups', '0012_replies', '0013_progress',
-        '0014_schedules_as_data', ...LIMIT_TURNS,
+        '0014_schedules_as_data', '0015_limit_turns',
     ],
     status: { ok: true, missingRequired: [], missingOptional: [], unknownApplied: [] },
     problems: { ok: true, problems: [] },
@@ -40,7 +36,7 @@ export const SCHEMA_CHANGES = {
         'jobs', 'payloads', 'schedules', 'schedule_unfinished_jobs', 'schedule_coverage', 'schedule_labels',
         'schedule_job_ends',
         'concurrency_slots', 'rate_limits', 'paused_lanes', 'replies', 'progress',
-        ...LIMIT_TURNS.flatMap(() => ['limit_turns', 'limit_lanes']), 'migrations',
+        'limit_turns', 'limit_lanes', 'migrations',
     ],
 };
 

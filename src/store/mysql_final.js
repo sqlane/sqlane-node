@@ -145,6 +145,49 @@ async function endCompleted(executor, p, ids, changed) {
 }
 
 /**
+ * @param {import('./store.js').FinishedJob} job
+ * @returns {boolean} All its slots are known.
+ */
+const hasKnownSlots = job => Boolean(job.limits?.every(({ slot }) => slot !== undefined));
+
+/**
+ * Deletes the slots of completed jobs. Those that a turn took are known (mysql_turns.js): by primary key, in the order
+ * in which the claims and the turns insert slots, so that neither waits for the other in a circle. The others by the
+ * index of the job: to delete many of the slots, a scan of the table would wait for the slots that others hold.
+ * MariaDB too.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly import('./store.js').FinishedJob[]} jobs
+ * @returns {Promise<void>}
+ */
+export async function deleteSlots(executor, p, jobs) {
+    const withKeys = jobs.filter(job => job.limits?.length);
+    const known = withKeys.filter(hasKnownSlots);
+    const others = withKeys.filter(job => !hasKnownSlots(job));
+
+    if (known.length) {
+        const slots = known.flatMap(job => (job.limits ?? []).map(({ key, slot }) => ({ key, slot: Number(slot) })))
+            .toSorted((a, b) => (a.key === b.key ? a.slot - b.slot : Number(a.key > b.key) - Number(a.key < b.key)));
+        const tokens = [...new Set(known.map(job => job.lockToken))];
+
+        // The tokens: a slot of a lost lease may have another holder
+        await executor.run(`
+            DELETE s FROM ${p}concurrency_slots s FORCE INDEX (PRIMARY)
+             WHERE (s.limit_key, s.slot) IN (${slots.map(() => '(?, ?)').join(', ')})
+               AND s.lock_token IN (${placeholders(tokens.length)})
+        `, [...slots.flatMap(({ key, slot }) => [key, slot]), ...tokens]);
+    }
+
+    if (others.length) {
+        await executor.run(`
+            DELETE s FROM ${p}concurrency_slots s FORCE INDEX (${p}concurrency_slots_job_id)
+             WHERE s.job_id IN (${placeholders(others.length)})
+               AND (s.job_id, s.lock_token) IN (${others.map(() => '(?, ?)').join(', ')})
+        `, [...others.map(job => job.id), ...others.flatMap(job => [job.id, job.lockToken])]);
+    }
+}
+
+/**
  * The jobs are done: completed until their retention ends, with their payloads; their keys are freed.
  * @param {Executor} executor
  * @param {string} p
@@ -169,16 +212,7 @@ async function completeOwned(executor, p, jobs, ends) {
     // A job of a scheduled time: its end, to its schedule's row unless another transaction holds it
     ends.deferred += await endCompleted(executor, p, ids, changed);
 
-    const withKeys = jobs.filter(job => job.limits?.length);
-
-    if (withKeys.length) {
-        // The index: to delete many of the slots, MySQL scans the table, and waits for the slots that others hold
-        await executor.run(`
-            DELETE s FROM ${p}concurrency_slots s FORCE INDEX (${p}concurrency_slots_job_id)
-             WHERE s.job_id IN (${placeholders(withKeys.length)})
-               AND (s.job_id, s.lock_token) IN (${withKeys.map(() => '(?, ?)').join(', ')})
-        `, [...withKeys.map(job => job.id), ...withKeys.flatMap(job => [job.id, job.lockToken])]);
-    }
+    await deleteSlots(executor, p, jobs);
 
     return changed;
 }
@@ -610,6 +644,27 @@ async function unblockRooms(executor, p, rooms, filter) {
 }
 
 /**
+ * @typedef {(keys: string[]) => Promise<{ lanes: string[], waits: import('./postgres_final.js').RateUnblock[] }>
+ *     } UnblockBeside
+ */
+
+/**
+ * The jobs blocked on a rate key, as a read of an unblock takes them: all, or those of one lane without turns. A job of
+ * a lane with turns is blocked from its enqueue, and is often the oldest: its turns start it. MariaDB too.
+ * @typedef {{ key: string, lane: string | null }} RateLine
+ * @param {string} p
+ * @param {RateLine} line
+ * @returns {{ index: string, where: string, params: string[] }} On `j`; its order: `run_at, id`.
+ */
+export const rateLine = (p, { key, lane }) => (lane === null
+    ? { index: `${p}jobs_blocked`, where: 'j.status = \'blocked\' AND j.blocked_on = ?', params: [key] }
+    : {
+            index: `${p}jobs_places`,
+            where: 'j.blocked_on = ? AND j.lane = ? AND j.fair_group IS NULL AND j.status = \'blocked\'',
+            params: [key, lane],
+        });
+
+/**
  * The settings of a rate key in a row of a blocked job.
  * @param {string} key
  * @param {Record<string, unknown>} row
@@ -637,40 +692,41 @@ function rateLimitOf(key, row) {
  * @param {Executor} executor
  * @param {string} p
  * @param {string[]} keys
- * @param {import('./postgres_final.js').RateUnblockOptions} [options]
+ * @param {import('./postgres_final.js').RateUnblockOptions & { lines?: RateLine[] | null }} [options]
+ *     `lines`: instead of the keys, those of the lanes beside turns.
  * @returns {Promise<{ lanes: string[], waits: import('./postgres_final.js').RateUnblock[] }>} The lanes of the jobs
  *     that it made pending; the keys on which it found blocked jobs.
  */
 export async function unblockRates(executor, p, keys, options = {}) {
-    const { inTransaction = func => func(executor), floors = new Map(), paused = null } = options;
+    const { inTransaction = func => func(executor), floors = new Map(), paused = null, lines = null } = options;
     const filter = pausedFilter(p, 'j.lane', paused);
-    const unique = [...new Set(keys)];
-    const heads = (await executor.query(unique.map(() => `(
-        SELECT j.blocked_on AS limit_key, e.max_starts, e.per_us, e.burst, e.cost,
+    const read = (lines ?? [...new Set(keys)].map(key => ({ key, lane: null }))).map(line => rateLine(p, line));
+    const heads = (await executor.query(read.map(({ index, where }, n) => `(
+        SELECT ${n} AS n, j.blocked_on AS limit_key, e.max_starts, e.per_us, e.burst, e.cost,
                COALESCE((
                    SELECT GREATEST(TIMESTAMPDIFF(MICROSECOND, ${NOW_US}, r.tat), 0) FROM ${p}rate_limits r
                     WHERE r.limit_key = j.blocked_on
                ), 0) AS debt_us
-          FROM ${p}jobs j FORCE INDEX (${p}jobs_blocked), ${rateLimitsTable('j.rate_limits')}
-         WHERE j.status = 'blocked' AND j.blocked_on = ? AND e.limit_key = j.blocked_on${filter.sql}
+          FROM ${p}jobs j FORCE INDEX (${index}), ${rateLimitsTable('j.rate_limits')}
+         WHERE ${where} AND e.limit_key = j.blocked_on${filter.sql}
          ORDER BY j.run_at, j.id LIMIT 1
-    )`).join(' UNION ALL '), unique.flatMap(key => [key].concat(filter.params)))).map((row) => {
+    )`).join(' UNION ALL '), read.flatMap(({ params }) => params.concat(filter.params)))).map((row) => {
         const key = String(row.limit_key);
         const head = rateLimitOf(key, row);
         const debtUs = Math.max(Number(row.debt_us), floors.get(key) ?? 0);
         const fit = Math.floor((allowanceUs(head) - debtUs) / incrementUs(head));
 
-        return { key, head, debtUs, most: Math.min(Math.max(fit, 0), RATE_UNBLOCK_BATCH) };
+        return { n: Number(row.n), key, head, debtUs, most: Math.min(Math.max(fit, 0), RATE_UNBLOCK_BATCH) };
     });
-    const open = heads.filter(({ most }) => most > 0);
+    const open = heads.filter(({ most }) => most > 0).map(head => Object.assign(head, { line: read[head.n] }));
     const { lanes, admissions } = open.length
         ? await inTransaction(transaction => admitLocked(transaction, p, open, filter))
         : { lanes: [], admissions: new Map() };
     /** @type {import('./postgres_final.js').RateUnblock[]} */
     const waits = [];
 
-    for (const { key, head, debtUs, most } of heads) {
-        const admitted = most ? admissions.get(key) : admitQueue(debtUs, [head], 0);
+    for (const { n, key, head, debtUs, most } of heads) {
+        const admitted = most ? admissions.get(n) : admitQueue(debtUs, [head], 0);
 
         if (!admitted) {
             // Its jobs locked by another unblock, or no longer blocked: a check in a second
@@ -696,46 +752,46 @@ export async function unblockRates(executor, p, keys, options = {}) {
  * Locks the oldest blocked jobs of the keys, `most + 1` of each, and makes the prefix that fits pending.
  * @param {Executor} executor In a transaction.
  * @param {string} p
- * @param {{ key: string, debtUs: number, most: number }[]} keys
+ * @param {{ n: number, line: ReturnType<typeof rateLine>, key: string, debtUs: number, most: number }[]} keys
  * @param {{ sql: string, params: string[] }} filter Of the paused lanes (`pausedFilter`).
- * @returns {Promise<{ lanes: string[], admissions: Map<string, import('../gcra.js').RateAdmission> }>} The lanes of the
- *     jobs that it made pending; the admission of each key with jobs locked.
+ * @returns {Promise<{ lanes: string[], admissions: Map<number, import('../gcra.js').RateAdmission> }>} The lanes of the
+ *     jobs that it made pending; the admission of each line with jobs locked, by its number.
  */
 async function admitLocked(executor, p, keys, filter) {
     // OF j: MySQL does not lock the rows of a JSON_TABLE (ER_DUPLICATE_TABLE_LOCK)
-    const rows = await executor.query(keys.map(() => `(
-        SELECT j.blocked_on AS limit_key, j.id, j.lane,
+    const rows = await executor.query(keys.map(({ n, line }) => `(
+        SELECT ${n} AS n, j.blocked_on AS limit_key, j.id, j.lane,
                TIMESTAMPDIFF(MICROSECOND, '1970-01-01', j.run_at) AS run_at_us,
                e.max_starts, e.per_us, e.burst, e.cost
-          FROM ${p}jobs j FORCE INDEX (${p}jobs_blocked), ${rateLimitsTable('j.rate_limits')}
-         WHERE j.status = 'blocked' AND j.blocked_on = ? AND e.limit_key = j.blocked_on${filter.sql}
+          FROM ${p}jobs j FORCE INDEX (${line.index}), ${rateLimitsTable('j.rate_limits')}
+         WHERE ${line.where} AND e.limit_key = j.blocked_on${filter.sql}
          ORDER BY j.run_at, j.id LIMIT ?
            FOR UPDATE OF j SKIP LOCKED
-    )`).join(' UNION ALL '), keys.flatMap(({ key, most }) => [key, ...filter.params, most + 1]));
-    /** @type {Map<string, Record<string, unknown>[]>} */
+    )`).join(' UNION ALL '), keys.flatMap(({ line, most }) => [...line.params, ...filter.params, most + 1]));
+    /** @type {Map<number, Record<string, unknown>[]>} */
     const queues = new Map();
 
     for (const row of rows.toSorted((a, b) => Number(a.run_at_us) - Number(b.run_at_us)
         || (String(a.id) < String(b.id) ? -1 : 1))) {
-        const key = String(row.limit_key);
-        const queue = queues.get(key) ?? [];
+        const n = Number(row.n);
+        const queue = queues.get(n) ?? [];
 
         queue.push(row);
-        queues.set(key, queue);
+        queues.set(n, queue);
     }
 
-    /** @type {Map<string, import('../gcra.js').RateAdmission>} */
+    /** @type {Map<number, import('../gcra.js').RateAdmission>} */
     const admissions = new Map();
     /** @type {Record<string, unknown>[]} */
     const picked = [];
 
-    for (const { key, debtUs, most } of keys) {
-        const queue = queues.get(key) ?? [];
+    for (const { n, key, debtUs, most } of keys) {
+        const queue = queues.get(n) ?? [];
 
         if (queue.length) {
             const admitted = admitQueue(debtUs, queue.map(row => rateLimitOf(key, row)), most);
 
-            admissions.set(key, admitted);
+            admissions.set(n, admitted);
             picked.push(...queue.slice(0, admitted.count));
         }
     }
@@ -757,10 +813,10 @@ async function admitLocked(executor, p, keys, filter) {
  * @param {Executor} executor
  * @param {string} p
  * @param {number} limit
- * @param {import('./store.js').SweepParts & { keysBeside?: (keys: string[]) => Promise<string[]> }} parts The parts to
+ * @param {import('./store.js').SweepParts & { unblockBeside?: UnblockBeside }} parts The parts to
  *     run: those that the read of the recovery
- *     found work for (readRecoveryWork). A part left out counts 0. `keysBeside`: the keys that are for an unblock, not
- *     only for the turns of this process (mysql_turns.js).
+ *     found work for (readRecoveryWork). A part left out counts 0. `unblockBeside`: in a process with turns, unblocks
+ *     only the lanes without them (mysql_turns.js).
  * @returns {Promise<import('./store.js').SweepResult>}
  */
 export async function sweepSlots(executor, p, limit, parts) {
@@ -817,9 +873,12 @@ export async function sweepSlots(executor, p, limit, parts) {
         }
 
         // oxlint-disable-next-line no-await-in-loop -- batches one after the other
-        const beside = parts.keysBeside ? await parts.keysBeside(keys) : keys;
-        const rateKeys = beside.filter(isRateKey);
-        const slotKeys = beside.filter(key => !isRateKey(key));
+        const beside = await parts.unblockBeside?.(keys);
+        const rateKeys = beside ? [] : keys.filter(isRateKey);
+        const slotKeys = beside ? [] : keys.filter(key => !isRateKey(key));
+
+        unblocked += beside?.lanes.length ?? 0;
+        rateWaits.push(...beside?.waits.filter(wait => wait.unblocked > 0) ?? []);
 
         // oxlint-disable-next-line no-await-in-loop -- batches one after the other
         unblocked += slotKeys.length ? (await unblock(executor, p, slotKeys)).length : 0;
