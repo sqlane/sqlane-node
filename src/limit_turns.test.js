@@ -170,11 +170,12 @@ describe('the choice of a turn', () => {
         expect(chooseBoth(kept('a1', -1010)).keeps.size).toBe(2);
     });
 
-    test('a kept slot is twice as long each time that the job did not start, up to 10 s, then short again', () => {
+    test('a kept slot is twice as long as the last one was needed, up to 10 s', () => {
         expect(lengthOf(kept('a1', -1e6, { ms: 800 }))).toBe(1600);
         expect(lengthOf(kept('a1', -1e6, { ms: 9000 }))).toBe(10_000);
-        // A job that took it
-        expect(lengthOf(kept(null, -1e6, { ms: 800 }))).toBe(100);
+        // A job took the last one after 300 ms, or after 30
+        expect(lengthOf(kept(null, -1e6, { ms: 300 }))).toBe(600);
+        expect(lengthOf(kept(null, -1e6, { ms: 30 }))).toBe(100);
         // The pause of a long one
         expect(lengthOf(kept('a1', -7900, { ms: 800 }))).toBeUndefined();
     });

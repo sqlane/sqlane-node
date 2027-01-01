@@ -11,8 +11,8 @@
 // - a claim (LaneRow): a lane of another process waits for the key, and that process has a free slot for it. It ends
 //   with a start, or when its process looks and cannot use the slot: then it has none for a second;
 // - a kept slot (KeyRow): a job needs this key and another one that is full. All its keys keep one, for 100 ms, then
-//   not for ten times as long. If the job did not start, the next time is twice as long, up to 10 s: it has to outlast
-//   the jobs at the full key. The row names the job: the slot is free at once when the job does not wait any more.
+//   not for ten times as long. The next one is twice as long as this one was needed, up to 10 s: it has to outlast the
+//   jobs at the full key. The row names the job: the slot is free at once when the job does not wait any more.
 // Both are written with the row of the key held, and end by themselves: whatever a process believes, it costs the
 // others a part of the time at most. Each simpler rule before left a lane, a group or a key standing still
 // (turns_model.test.js).
@@ -83,8 +83,7 @@ import { isRateKey } from './rate_keys.js';
  * @property {Set<string>} seenKeeps Of them: those whose sign of life is old.
  * @property {Set<string>} left The keys whose places have room and jobs still, for want of a slot or of a read: the
  *     next turn reads them again.
- * @property {Set<string>} usedKeeps The keys where a job with several limits started: the next slot is kept there
- *     for a short time again.
+ * @property {Set<string>} usedKeeps The keys where a job with several limits started: the kept slot ends there.
  * @property {Set<string>} served The keys of the places that started a job; '' for the ready jobs.
  * @property {boolean} more A place with room has jobs that were not read.
  */
@@ -93,7 +92,7 @@ import { isRateKey } from './rate_keys.js';
 const ROWS = '\n';
 /**
  * A slot of each of its keys stays free for a job that needs several limits, while it waits for the last one. First for
- * so long. Each time that it did not start, the next one is twice as long: about a tenth of the time that it tries
+ * so long. The next one is twice as long as it was needed: about a tenth of the time that the job tries
  */
 const KEEP_MS = 100;
 const KEEP_MAX_MS = 10_000;
@@ -601,11 +600,7 @@ export function chooseTurn(view, {
         const keys = [...job.limits, ...job.rateLimits].map(({ key }) => key);
         const isFull = (/** @type {string} */ key) => job.limits.some(
             limit => limit.key === key && (taken.get(key)?.size ?? 0) >= limit.max);
-        const ms = Math.max(KEEP_MS, ...keys.map((key) => {
-            const keep = keyRows.get(key)?.keep;
-
-            return keep && keep.id !== null ? Math.min(keep.ms * 2, KEEP_MAX_MS) : KEEP_MS;
-        }));
+        const ms = Math.min(KEEP_MAX_MS, Math.max(KEEP_MS, ...keys.map(key => (keyRows.get(key)?.keep?.ms ?? 0) * 2)));
         const mayKeep = ownerOf(keys[0]) !== job.id && keys.every((key) => {
             const { keep = null, usedMs = 0 } = keyRows.get(key) ?? {};
 

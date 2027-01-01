@@ -191,8 +191,7 @@ export type TurnChoice = {
      */
     left: Set<string>;
     /**
-     * The keys where a job with several limits started: the next slot is kept there
-     * for a short time again.
+     * The keys where a job with several limits started: the kept slot ends there.
      */
     usedKeeps: Set<string>;
     /**
