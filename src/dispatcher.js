@@ -181,6 +181,9 @@ export function createDispatcher({
     let lanesWithRates = new Set();
     /** @type {HandlerEntry[]} The handled lanes with local rate limits, set by start() and the mounts */
     let entriesWithLocalRates = [];
+    /** @type {string[]} The handled lanes of the turns, set as those: read at the end of each job */
+    let lanesOfTurns = [];
+    let hasOtherLanes = false;
     /** @type {Set<string>} The lanes paused in this process */
     const paused = new Set();
     /** The time of the next probe of all lanes: the poll */
@@ -228,6 +231,15 @@ export function createDispatcher({
     let besideAt = 0;
     /** A wake of the turns comes, for all the jobs that end together */
     let endsGathered = false;
+
+    /** The handled lanes changed. */
+    function noteEntries() {
+        const entries = registry.entries();
+
+        entriesWithLocalRates = entries.filter(entry => entry.rates.length);
+        lanesOfTurns = entries.filter(entry => hasTurns(entry.definition)).map(entry => entry.name);
+        hasOtherLanes = lanesOfTurns.length < entries.length;
+    }
 
     // ---- wakes ----
 
@@ -417,7 +429,7 @@ export function createDispatcher({
 
     /** @returns {string[]} The lanes of the turns: handled, not paused. */
     function turnLanes() {
-        return registry.entries().map(entry => entry.name).filter(lane => takesTurns(lane) && !paused.has(lane));
+        return lanesOfTurns.filter(lane => !paused.has(lane));
     }
 
     /** Ends the sleep of the loop of the other lanes. Not that of the turns: they would wake themselves for ever. */
@@ -485,7 +497,7 @@ export function createDispatcher({
         }
 
         if (!others.length) {
-            return registry.entries().some(entry => !takesTurns(entry.name)) ? Math.max(1, free - 1) : free;
+            return hasOtherLanes ? Math.max(1, free - 1) : free;
         }
 
         const share = Math.min(free, shareOfTurns(free + slotsOfClaim, lanes, others));
@@ -538,9 +550,13 @@ export function createDispatcher({
         const rooms = new Map([...captured].map(([lane, entry]) => [
             lane, Math.min(want, entry.limits.length || entry.rates.length ? limitsRoom(entry) : want),
         ]));
-        // A lane at a local limit: its next end is a turn again
+        // A lane at a local limit: its next end is a turn again, or the time of its rate limit
         const lanes = handled.filter(lane => (rooms.get(lane) ?? 0) > 0);
         const shares = sharesOfLanes(want, lanes);
+
+        for (const entry of captured.values()) {
+            wakeAfterRates(entry);
+        }
 
         if (!lanes.length) {
             return { ...NO_TURN, waits: turnsWait };
@@ -576,13 +592,13 @@ export function createDispatcher({
 
             turnsWait = result.waits || (turnsWait && lanes.length < handled.length);
 
-            return {
-                claimed: jobs.length,
-                ...result,
-                waits: turnsWait,
-                // Without their jobs, the slots of a share are for all: the next turn has no shares
-                again: result.again || (shares.size > 0 && jobs.length < want),
-            };
+            // Without their jobs, the slots of a share are for all: the next turn has no shares
+            const wasShort = shares.size > 0 && jobs.length < want;
+            // The slot that was left for a job of the other lanes: none came
+            const isLeft = hungry.length > 0 && localMaxConcurrency - running.size - slotsOfClaim > 0
+                && !othersDue().length;
+
+            return { claimed: jobs.length, ...result, waits: turnsWait, again: result.again || wasShort || isLeft };
         } finally {
             slotsOfTurn = 0;
             claimsInFlight--;
@@ -1612,7 +1628,7 @@ export function createDispatcher({
         prepare: () => {
             lanesWithLimits = new Set([...registry.lanesWithLimits(), ...learnedLimits]);
             lanesWithRates = new Set(registry.lanesWithRateLimits());
-            entriesWithLocalRates = registry.entries().filter(entry => entry.rates.length);
+            noteEntries();
             tiePointer = Math.floor(random() * tieSpan());
         },
         added: (entries) => {
@@ -1626,7 +1642,7 @@ export function createDispatcher({
                 }
             }
 
-            entriesWithLocalRates = registry.entries().filter(entry => entry.rates.length);
+            noteEntries();
         },
         removed: (entries) => {
             for (const { name } of entries) {
@@ -1642,7 +1658,7 @@ export function createDispatcher({
                 }
             }
 
-            entriesWithLocalRates = registry.entries().filter(entry => entry.rates.length);
+            noteEntries();
         },
         setPaused: (lane, isPaused) => {
             if (isPaused) {
@@ -1660,7 +1676,7 @@ export function createDispatcher({
         claimsByGroup,
         takesTurns,
         limitLanes: () => [...lanesWithLimits].filter(lane => registry.getEntry(lane) && !takesTurns(lane)),
-        turnLanes: () => registry.entries().map(entry => entry.name).filter(takesTurns),
+        turnLanes: () => lanesOfTurns,
         ended: (keys, group) => {
             turns.ended(keys, group);
 
