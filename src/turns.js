@@ -29,10 +29,11 @@ const FRUITLESS_HOME_MAX_MS = 800;
 const TOGETHER_MS = 5000;
 /**
  * The process leaves one of its own slots free for the lane that waits longest for a full key that other lanes use too:
- * with other work, it would hardly ever have one just when the key has room. For this long, or this part of the time
- * that the lane waits; then not for so many times as long
+ * with other work, it would hardly ever have one just when the key has room. For a part of the time that the lane
+ * waits, within these two; then not for so many times as long. Not longer, or the other work stands still
  */
 const HAND_MS = 100;
+const HAND_MAX_MS = 1000;
 const HAND_PART = 0.1;
 const HAND_PAUSE = 10;
 /** A line whose lane has no free slot is read again so often, then a look finds it */
@@ -95,21 +96,24 @@ export function createTurns({ store, tellLanes, reportError, random }) {
     let readySince = 0;
     /** The turns in a row that only moved jobs */
     let moveTurns = 0;
+    /** @type {Set<string>} The claims that this process made, by key and lane (`waitsOf`) */
+    const claims = new Set();
     let lookAt = 0;
     let behindAt = 0;
     let lookAfter = String.fromCodePoint(33 + Math.floor(random() * 90));
     let besideMs = LOOK_BESIDE_MS;
 
     /**
-     * @param {{ lanes: readonly string[], fullLanes: boolean, want: number, freeOf: (lane: string) => number }} slots
+     * @param {{ lanes: readonly string[], fullLanes: boolean, want: number, freeOf: (lane: string) => number,
+     *     hasHand?: boolean }} slots
      *     `lanes`: those with a free slot. `fullLanes`: there are others. `want`: the jobs that may start. `freeOf`: of
-     *     them, of a lane.
+     *     them, of a lane. `hasHand`: one may stay free for a lane that waits.
      * @param {{ lockToken: string, lockedBy: string, leaseMs: number,
      *     start: (jobs: readonly import('./store/store.js').StartableJob[]) => void }} params `start` gets the jobs
      *     right after the commit: whatever fails later, they run.
      * @returns {Promise<TurnResult>}
      */
-    async function take({ lanes, fullLanes, want, freeOf }, { start, ...owner }) {
+    async function take({ lanes, fullLanes, want, freeOf, hasHand = true }, { start, ...owner }) {
         const asked = dueKeys();
         const keys = [...new Set([...asked.keys(), ...[...asked.keys()].flatMap(othersOf)])].toSorted();
         const create = keys.filter(key => isHome(key) || asked.get(key)?.create);
@@ -157,7 +161,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                     }
 
                     before = lanesBefore(view, lanes);
-                    isHeld = mayHold(longestWaiting(view, lanes));
+                    isHeld = hasHand && mayHold(longestWaiting(view, lanes));
                     choice = chooseTurn(view, {
                         want: isHeld ? want - 1 : want, freeOf, rows, kept: before, keyRows: rowsOfKeys,
                         isDeep: key => Date.now() >= (deepAt.get(key) ?? 0),
@@ -173,7 +177,13 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                     const canStart = (/** @type {string} */ lane) => chosen.length < want
                         && chosen.filter(job => job.lane === lane).length < freeOf(lane);
 
-                    return { choice, waits: waitsOf(view, lanes, { choice, before, isHere: canStart }) };
+                    const waits = waitsOf(view, lanes, {
+                        choice, before, isHere: canStart, isMine: (key, lane) => claims.has(`${key}\n${lane}`),
+                    });
+
+                    noteClaims(waits.filter(({ lane }) => lanes.includes(lane)));
+
+                    return { choice, waits };
                 },
                 ...owner,
             });
@@ -582,6 +592,22 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         }
     }
 
+    /** @param {readonly import('./limit_turns.js').LaneWait[]} waits Of the lanes of this process. */
+    function noteClaims(waits) {
+        if (claims.size > MAX_PASSED) {
+            // One that is not taken back ends by itself
+            claims.clear();
+        }
+
+        for (const { key, lane, sinceMs, seenMs } of waits) {
+            if (sinceMs !== null && seenMs >= 0) {
+                claims.add(`${key}\n${lane}`);
+            } else {
+                claims.delete(`${key}\n${lane}`);
+            }
+        }
+    }
+
     // ---- the slot in hand ----
 
     /**
@@ -595,7 +621,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
             return false;
         }
 
-        handMs = Math.max(HAND_MS, longest.waitedMs * HAND_PART);
+        handMs = Math.min(Math.max(HAND_MS, longest.waitedMs * HAND_PART), HAND_MAX_MS);
 
         return handSince === null || now - handSince < handMs;
     }

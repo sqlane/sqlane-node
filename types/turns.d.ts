@@ -29,11 +29,12 @@ export declare function createTurns({ store, tellLanes, reportError, random }: {
     reportError: (error: unknown) => void;
     random: () => number;
 }): {
-    take: ({ lanes, fullLanes, want, freeOf }: {
+    take: ({ lanes, fullLanes, want, freeOf, hasHand }: {
         lanes: readonly string[];
         fullLanes: boolean;
         want: number;
         freeOf: (lane: string) => number;
+        hasHand?: boolean;
     }, { start, ...owner }: {
         lockToken: string;
         lockedBy: string;

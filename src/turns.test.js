@@ -284,12 +284,14 @@ describe('a lane that waits for a full key, in a process with other work', () =>
         return results;
     };
 
-    test('a slot of the process stays free for it, for 100 ms or a tenth of its wait, then not for ten times as long', async () => {
+    test('a slot of the process stays free for it, 100 ms to 1 s by its wait, then not for ten times as long', async () => {
         const beside = claimOf('elsewhere', 50);
 
         await expect(turnsAt([0, 90, 110, 900, 1120], [beside, claimOf('l', 0)])).resolves.toStrictEqual(
             [[0, 1], [0, 1], [1, 0], [1, 0], [0, 1]]);
         await expect(turnsAt([0, 400, 510], [beside, claimOf('l', 5000)])).resolves.toStrictEqual([[0, 1], [0, 1], [1, 0]]);
+        // However long: the other work goes on
+        await expect(turnsAt([0, 900, 1010], [beside, claimOf('l', 600_000)])).resolves.toStrictEqual([[0, 1], [0, 1], [1, 0]]);
     });
 
     test('alone at the key, or after a slot that it did not take, it has none', async () => {

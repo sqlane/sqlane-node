@@ -23,8 +23,8 @@ const row = (/** @type {string} */ lane, /** @type {number | null} */ since, see
 
 // What a turn of lane l writes: it took a slot and waits for more
 const BACK = { key: 'shared', lane: 'l', keep: false, sinceMs: 0, seenMs: 0 };
-const claimsOf = (/** @type {any[]} */ rows, /** @type {any} */ choice, isHere = true) => waitsOf(
-    view([], {}, { lanes: rows }), ['l'], { choice, before: [], isHere: () => isHere });
+const claimsOf = (/** @type {any[]} */ rows, /** @type {any} */ choice, isHere = true, isMine = true) => waitsOf(
+    view([], {}, { lanes: rows }), ['l'], { choice, before: [], isHere: () => isHere, isMine: () => isMine });
 
 // The line of the customer of group b, beside the home of all groups
 const chooseBesideLine = (/** @type {string} */ after, /** @type {number} */ want) => chooseTurn(view([
@@ -262,6 +262,23 @@ describe('the choice of a turn', () => {
         expect(choose(1, { kept: [{ key: 'shared' }] })).toStrictEqual(new Set(['l']));
     });
 
+    test('a process without a free slot takes back its own claim, not that of a free one with the same lane', () => {
+        const full = chooseTurn(view([place('shared', [], { room: 0 })], { shared: [0, 1, 2] }), params);
+        const rows = [row('b', 1), row('l', 1)];
+
+        expect(claimsOf(rows, full, false)).toStrictEqual([{ ...BACK, keep: true, seenMs: -800 }]);
+        expect(claimsOf(rows, full, false, false)).toStrictEqual([]);
+    });
+
+    test('a slot that a lane did not take, though it started at another key: no claim either', () => {
+        const places = [place('shared', [job('a1', 'a', [SHARED, token('dead')])], { room: 3 }), place('', [job('b1', 'b', [])])];
+        const choice = chooseTurn(view(places, { 'token:dead': [0] }), {
+            ...params, keyRows: new Map([['shared', { lastGroup: null, keptMs: -500, usedMs: 0 }]]) });
+
+        expect(ids(choice)).toStrictEqual(['b1']);
+        expect(choice.unused.get('shared')).toStrictEqual(new Set(['l']));
+    });
+
     test('a slot that a lane did not take: no claim for a second, and the pause is not made longer', () => {
         const choice = chooseTurn(view([place('shared', [job('a1', 'a', [SHARED, token('dead')])], { room: 3 })],
             { 'token:dead': [0] }), { ...params, keyRows: new Map([['shared', { lastGroup: null, keptMs: -500, usedMs: 0 }]]) });
@@ -284,7 +301,7 @@ describe('the choice of a turn', () => {
         expect(before([{ ...row('m', null), key }])).toStrictEqual(silent);
         expect(before([{ ...row('m', 1, 5000), key }])).toStrictEqual([]);
         expect(before([{ ...row('m', 1, 9000), key }])).toStrictEqual(silent);
-        expect(waitsOf(view([]), ['l'], { choice: chooseTurn(view([]), params), before: before([]), isHere: () => true }))
+        expect(waitsOf(view([]), ['l'], { choice: chooseTurn(view([]), params), before: before([]), isHere: () => true, isMine: () => true }))
             .toStrictEqual([{ key, lane: 'm', keep: true, sinceMs: -100, seenMs: 0 }]);
     });
 

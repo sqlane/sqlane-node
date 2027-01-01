@@ -240,14 +240,16 @@ export declare function lanesBefore({ lanes: rows, others, places }: TurnView, o
  * cannot come.
  * @param {TurnView} view
  * @param {readonly string[]} own
- * @param {{ choice: TurnChoice, before: ReturnType<typeof lanesBefore>, isHere: (lane: string) => boolean }} turn
- *     `isHere`: the lane has a free slot of its process after the turn.
+ * @param {{ choice: TurnChoice, before: ReturnType<typeof lanesBefore>, isHere: (lane: string) => boolean,
+ *     isMine: (key: string, lane: string) => boolean }} turn `isHere`: the lane has a free slot of its process after
+ *     the turn. `isMine`: this process made the claim. Without a free slot, it takes back no claim of another one.
  * @returns {LaneWait[]}
  */
-export declare function waitsOf({ lanes: rows }: TurnView, own: readonly string[], { choice: { waiting, unused, chosen }, before, isHere }: {
+export declare function waitsOf({ lanes: rows }: TurnView, own: readonly string[], { choice: { waiting, unused, chosen }, before, isHere, isMine }: {
     choice: TurnChoice;
     before: ReturnType<typeof lanesBefore>;
     isHere: (lane: string) => boolean;
+    isMine: (key: string, lane: string) => boolean;
 }): LaneWait[];
 export type Queue = {
     key: string;

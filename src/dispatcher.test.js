@@ -48,10 +48,11 @@ const jobOf = (/** @type {string} */ lane, /** @type {number} */ n) => ({
 /**
  * A runner of both lanes. The store gives the jobs that are due, up to the slots that it is asked for.
  * @param {{ slots: number, claimDelayMs?: number, beside?: import('./types.js').LaneDefinition,
- *     turnEnds?: () => Promise<unknown> }} options `beside`: the lane without turns. `turnEnds`: a turn waits for it.
+ *     turnEnds?: () => Promise<unknown>, view?: object }} options `beside`: the lane without turns. `turnEnds`: a turn
+ *     waits for it. `view`: what the turns read.
  * @returns {any}
  */
-function setup({ slots, claimDelayMs = 0, beside = plain, turnEnds = () => sleep(claimDelayMs) }) {
+function setup({ slots, claimDelayMs = 0, beside = plain, turnEnds = () => sleep(claimDelayMs), view = EMPTY_VIEW }) {
     const due = { in_turns: /** @type {any[]} */ ([]), plain: /** @type {any[]} */ ([]) };
     /** @type {{ lane: string, end: () => void }[]} */
     const running = [];
@@ -68,9 +69,9 @@ function setup({ slots, claimDelayMs = 0, beside = plain, turnEnds = () => sleep
         takeTurn: async (/** @type {any} */ params) => {
             params.placesOf(new Map());
             await turnEnds();
-            params.choose({ ...EMPTY_VIEW });
+            params.choose({ ...EMPTY_VIEW, ...view });
 
-            return { view: EMPTY_VIEW, jobs: due.in_turns.splice(0, params.want), lost: [] };
+            return { view: { ...EMPTY_VIEW, ...view }, jobs: due.in_turns.splice(0, params.want), lost: [] };
         },
         // Null: all lanes
         probe: async (/** @type {string[] | null} */ asked) => {
@@ -224,6 +225,57 @@ describe('a lane with turns beside a plain lane', () => {
         endOne('in_turns');
         await sleep(50);
         expect(entriesOf).not.toHaveBeenCalled();
+    });
+});
+
+describe('a slot of the process that stays free for a lane with turns, whose key is full', () => {
+    const place = { status: 'blocked', lane: 'in_turns', key: 'shared', after: null, exists: true, room: 0, cut: false, depth: 9, jobs: [] };
+    // The lane waits for ten minutes, and a lane of another process uses the key
+    const view = {
+        places: [place], held: new Map([['shared', new Set([0])]]), blocked: true,
+        lanes: [['in_turns', 600_000], ['elsewhere', 0]].map(
+            ([lane, waitedMs]) => ({ key: 'shared', lane, since: 1, waitedMs, seenMs: 0 })),
+    };
+
+    test.each(['unmounted', 'paused'])('the lane is %s meanwhile: the slot is for the others again', async (how) => {
+        const turnEnds = vi.fn(() => sleep(1));
+        const { runner, due, countOf, endOne, registry, entries } = setup({ slots: 1, view, turnEnds });
+        const leave = {
+            unmounted: () => {
+                registry.remove([entries[0]]);
+                runner.removed([entries[0]]);
+            },
+            paused: () => runner.pauseLocally('in_turns'),
+        }[how];
+
+        due.plain.push(...[0, 1].map(n => jobOf('plain', n)));
+        await runner.start();
+        await waitFor(() => countOf('plain') === 1);
+
+        const turns = turnEnds.mock.calls.length;
+
+        endOne('plain');
+        // The slot is in hand
+        await waitFor(() => turnEnds.mock.calls.length > turns + 1);
+        leave?.();
+        await waitFor(() => countOf('plain') === 1);
+        expect(due.plain).toStrictEqual([]);
+    });
+
+    test('drain() runs all the jobs of the other lanes', async () => {
+        const { runner, due, countOf, endOne } = setup({ slots: 1, view });
+        let done = 0;
+        const ending = setInterval(() => {
+            while (countOf('plain')) {
+                endOne('plain');
+                done++;
+            }
+        }, 5);
+
+        ends.push(async () => clearInterval(ending));
+        due.plain.push(...Array.from({ length: 10 }, (_, n) => jobOf('plain', n)));
+        await runner.drain({ timeout: '8s' });
+        expect(done).toBe(10);
     });
 });
 

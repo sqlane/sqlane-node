@@ -189,11 +189,12 @@ export function lanesBefore({ lanes: rows, others, places }, own) {
  * cannot come.
  * @param {TurnView} view
  * @param {readonly string[]} own
- * @param {{ choice: TurnChoice, before: ReturnType<typeof lanesBefore>, isHere: (lane: string) => boolean }} turn
- *     `isHere`: the lane has a free slot of its process after the turn.
+ * @param {{ choice: TurnChoice, before: ReturnType<typeof lanesBefore>, isHere: (lane: string) => boolean,
+ *     isMine: (key: string, lane: string) => boolean }} turn `isHere`: the lane has a free slot of its process after
+ *     the turn. `isMine`: this process made the claim. Without a free slot, it takes back no claim of another one.
  * @returns {LaneWait[]}
  */
-export function waitsOf({ lanes: rows }, own, { choice: { waiting, unused, chosen }, before, isHere }) {
+export function waitsOf({ lanes: rows }, own, { choice: { waiting, unused, chosen }, before, isHere, isMine }) {
     /** @type {LaneWait[]} */
     const waits = before.filter(({ isSilent }) => isSilent).map(
         ({ key, lane }) => ({ key, lane, keep: true, sinceMs: -LANE_TURN_MS, seenMs: 0 }));
@@ -213,7 +214,9 @@ export function waitsOf({ lanes: rows }, own, { choice: { waiting, unused, chose
                 next.sinceMs = CLAIM_PAUSE_MS;
             }
 
-            if (row ? isStale(row, next) : started || lanes.has(lane)) {
+            const isOfOthers = next.seenMs < 0 && !started && !isMine(key, lane);
+
+            if (!isOfOthers && (row ? isStale(row, next) : started || lanes.has(lane))) {
                 waits.push(next);
             }
         }
@@ -310,7 +313,7 @@ export function chooseTurn(view, {
     for (const queue of queues) {
         finish(queue);
 
-        for (const job of leftOf(queue).filter(each => needsOnly(each, null))) {
+        for (const job of leftOf(queue).filter(isReady)) {
             choice.hungry.add(job.lane);
         }
     }
@@ -633,13 +636,11 @@ export function chooseTurn(view, {
 
     /**
      * @param {TurnJob} job
-     * @param {string | null} key
-     * @returns {boolean} No other key than this one stops the job.
+     * @returns {boolean} No key stops it.
      */
-    function needsOnly({ limits, rateLimits, behind }, key) {
-        return limits.every(limit => limit.key === key || (taken.get(limit.key)?.size ?? 0) < limit.max)
-            && rateLimits.every(limit => limit.key === key || waitUs(used.get(limit.key) ?? 0, limit) <= 0)
-            && behind.every(other => other === key);
+    function isReady({ limits, rateLimits, behind }) {
+        return !behind.length && limits.every(({ key, max }) => (taken.get(key)?.size ?? 0) < max)
+            && rateLimits.every(limit => waitUs(used.get(limit.key) ?? 0, limit) <= 0);
     }
 
     /** @param {Queue} queue */
@@ -708,8 +709,10 @@ export function chooseTurn(view, {
 
             // Or a slot is kept for a job, or the next turn holds its rows
             const goesOn = isDone() || isKept(key) || choice.reads.has(key);
-            const waits = own.filter(place => place.room <= gone || goesOn);
-            const unused = own.filter(place => !waits.includes(place) && !startedOf.has(place.lane));
+            const waits = own.filter(({ room, lane }) => room <= gone || goesOn
+                || (startedOf.get(lane) ?? 0) >= freeOf(lane));
+            const unused = own.filter(place => !waits.includes(place) && !choice.chosen.some(
+                job => job.lane === place.lane && job.limits.some(limit => limit.key === key)));
 
             choice.waiting.set(key, new Set(waits.map(({ lane }) => lane)));
             choice.unused.set(key, new Set(unused.map(({ lane }) => lane)));

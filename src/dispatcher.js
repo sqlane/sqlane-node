@@ -531,6 +531,14 @@ export function createDispatcher({
         return new Map(hungry.map(lane => [lane, slots.filter(name => name === lane).length]));
     }
 
+    /** No lane takes a turn here now: nobody needs the slot in hand. */
+    function dropHand() {
+        if (slotInHand) {
+            slotInHand = 0;
+            wakeOthers();
+        }
+    }
+
     /**
      * A turn of all the lanes with fair groups and global limits.
      * @returns {Promise<TurnCounts>}
@@ -538,6 +546,10 @@ export function createDispatcher({
     async function takeTurn() {
         const handled = turnLanes();
         const want = handled.length ? roomOfTurn(handled) : 0;
+
+        if (!handled.length) {
+            dropHand();
+        }
 
         if (want <= 0) {
             if (othersGo === 'now' && !slotsOfClaim) {
@@ -562,10 +574,14 @@ export function createDispatcher({
         }
 
         if (!lanes.length) {
+            dropHand();
+
             return { ...NO_TURN, waits: turnsWait };
         }
 
         slotsOfTurn = want;
+        // This turn decides anew
+        slotInHand = 0;
         claimsInFlight++;
 
         /** @type {Set<string>} */
@@ -584,6 +600,8 @@ export function createDispatcher({
                 lanes,
                 fullLanes: lanes.length < handled.length,
                 want,
+                // drain() ends when nothing starts for a while
+                hasHand: state() === 'started',
                 freeOf: lane => Math.min(rooms.get(lane) ?? 0, shares.get(lane) ?? Infinity),
             }, {
                 lockToken: lockToken(), lockedBy, leaseMs: t.leaseMs, start,

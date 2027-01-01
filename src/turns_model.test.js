@@ -60,6 +60,10 @@ const CASES = [
     ['short jobs: a change of the lane costs more than a job', {
         lanes: [lane('a', ['k'], 5), lane('b', ['k'], 5)], processes: each('a', 'b'),
     }, { a: 700, b: 700 }],
+    ['the same lane in a full process and in a free one', {
+        lanes: [lane('a', ['k'], 200), lane('b', ['k'], 200), lane('d', ['m'], 30)],
+        processes: [{ slots: 1, lanes: ['a', 'd'] }, ...each('a', 'b')],
+    }, { a: 40, b: 40, d: 300 }],
 ];
 
 beforeEach(() => {
@@ -109,6 +113,30 @@ test.each(CASES)('each lane has its part: %s', async (_name, { lanes, processes 
     }
 
     expect(Math.max(...rounds.map(({ mostIdleMs }) => mostIdleMs))).toBeLessThan(2500);
+});
+
+test('a job of five minutes holds the key of a waiting lane: the other work of its process goes on', async () => {
+    const [{ starts, gaps }] = await playAll([1], () => ({
+        limits: LIMITS, mostMs: 310_000, random: randomOf(7919),
+        lanes: [lane('b', ['k'], 300_000), lane('a', ['k'], 20), lane('d', ['m'], 2000)],
+        processes: [...each('b'), { slots: 1, lanes: ['a', 'd'], from: 100 }],
+    }));
+
+    // The job before it, and a second with the slot in hand
+    expect(gaps.d).toBeLessThan(5000);
+    expect(starts.d).toBeGreaterThan(100);
+});
+
+test('turns that fail, jobs that the app holds, kills, pauses, retries, new jobs: no limit is exceeded, no job stays', async () => {
+    const rounds = await playAll(Array.from({ length: 30 }, (_, i) => 500 + i), seed => ({
+        ...randomRound(seed), mostMs: 60_000,
+        trouble: [
+            { fail: 0.05, retry: 0.15 }, { held: 0.05, lost: 0.05, otherMax: 0.4 }, { killMs: 4000, pauseMs: 1500 },
+        ][seed % 3],
+    }));
+
+    expect(rounds.filter(({ over }) => over > 0)).toStrictEqual([]);
+    expect(rounds.filter(({ left }) => left > 0)).toStrictEqual([]);
 });
 
 test('all of that at one key: each lane and each hidden job has its part, and the groups of a lane the same', async () => {
