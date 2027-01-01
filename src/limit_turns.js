@@ -555,7 +555,7 @@ export function chooseTurn(view, {
             && [...keyRows.keys()].some(key => ownerOf(key) === id))) {
             const keys = [...job.limits, ...job.rateLimits].map(({ key }) => key);
 
-            if (waitKeyOf(job, job.place, new Set()) === null) {
+            if (!isDone() && waitKeyOf(job, job.place, new Set()) === null) {
                 const queue = queues.find(({ key }) => key === job.place);
 
                 // Out of turn: the pointers stay

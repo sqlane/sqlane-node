@@ -52,6 +52,9 @@ const keepsOfRated = (/** @type {number} */ waitMs) => chooseTurn(view(
     { other: [0] }, { debts: new Map([['@api', waitMs * 1000]]) },
 ), { ...params, rows: new Set(['shared', 'other', '@api']) }).keeps.size;
 
+const ownerOf = (/** @type {string} */ id, /** @type {string} */ lane) => (
+    { ...job(id, id, [token(id)], { lane }), place: `token:${id}` });
+
 describe('the choice of a turn', () => {
     test('a home is a key without a value; the jobs without a group come last', () => {
         expect(homeOf({ limits: [{ key: 'customer:a' }, { key: 'shared' }], rateLimits: [] })).toBe('shared');
@@ -206,6 +209,17 @@ describe('the choice of a turn', () => {
         expect([...choose([0]).seenKeeps]).toStrictEqual(['other', 'shared']);
         // Without a free slot for it, it does not
         expect([...choose([0], () => 0).seenKeeps]).toStrictEqual([]);
+    });
+
+    test('two jobs for which slots are kept, and one free slot of the process: one starts', () => {
+        const owners = [ownerOf('a1', 'l'), ownerOf('b1', 'm')];
+        const keyRows = new Map(owners.map(
+            ({ id, place: key }) => [key, { lastGroup: null, usedMs: 0, keep: kept(id, 50) }]));
+        const startsOf = (/** @type {number} */ want) => ids(chooseTurn(
+            view([], {}, { owners }), { ...params, want, rows: new Set(keyRows.keys()), keyRows }));
+
+        expect(startsOf(2)).toStrictEqual(['a1', 'b1']);
+        expect(startsOf(1)).toStrictEqual(['a1']);
     });
 
     test('no slot is kept for a job whose quota comes later than its end', () => {
