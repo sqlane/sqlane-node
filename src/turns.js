@@ -326,13 +326,20 @@ export function createTurns({ store, tellLanes, reportError, random }) {
             put(key, { create: isCreated(key) });
         }
 
-        for (const key of view.openHomes) {
-            if (!agenda.has(key)) {
-                put(key, { create: true });
-            }
+        for (const key of view.openHomes.filter(isForgotten)) {
+            put(key, { create: true });
         }
 
         return beside;
+    }
+
+    /**
+     * @param {string} key The database says that it has room.
+     * @returns {boolean} No read of it is near. A late one waits for a quota, and that was of another key, or is there
+     *     by now: what a process remembers never outlives what the database says.
+     */
+    function isForgotten(key) {
+        return (agenda.get(key)?.at ?? Infinity) > Date.now() + FRUITLESS_HOME_MAX_MS;
     }
 
     /** The homes that gave nothing may give some now. */
@@ -420,7 +427,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         }
 
         const { room, last } = await store.lookAtLines(lookAfter, lanes);
-        const found = room.filter(key => !agenda.has(key));
+        const found = room.filter(isForgotten);
         // From the middle to the end: the keys before it at once
         const isHalf = last === null && lookAfter !== '';
 

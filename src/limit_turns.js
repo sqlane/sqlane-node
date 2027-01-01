@@ -58,8 +58,8 @@ import { isRateKey } from './rate_keys.js';
  * @property {Set<string>} idle The keys whose places have room and jobs, though none could start or has to move.
  * @property {Map<string, Set<string>>} waiting Of the held keys: the lanes with jobs left that could start with a slot
  *     of it: not those that wait for another key.
- * @property {{ key: string, lane: string, others: string[] }[]} stuck The lanes whose jobs at a held key with room all
- *     wait for other keys (`others`).
+ * @property {{ key: string, lane: string, others: string[] }[]} stuck The lanes that started nothing at a held key with
+ *     a slot for them. `others`: the other keys of their jobs.
  * @property {Set<string>} hungry The lanes with jobs left that could start with more slots of the process.
  * @property {number | null} rateWaitMs Until the first group in turn has its quota.
  * @property {Set<string>} keeps The keys that keep a slot from now on, for a job with two homes.
@@ -629,19 +629,24 @@ export function chooseTurn(view, {
         choice.more ||= isOpen && cut && queue.started > 0;
 
         if (rows.has(key)) {
-            const isCut = (/** @type {Place} */ place) => place.cut || queue.more.has(place.lane);
-            const unread = places.filter(place => place.exists
-                && (isCut(place) || (place.room <= 0 && !isStuck(place.lane, key)))).map(place => place.lane);
             const left = leftOf(queue);
-            const waiting = new Set([...unread, ...left.filter(job => needsOnly(job, key)).map(job => job.lane)]);
+            // Had the key a slot for the lane that it did not take, something else stops the lane, whatever it is: it
+            // does not wait for this key. So no claim outlives a turn of its lane that finds a free slot, and lanes
+            // that are first at two keys cannot wait for each other. The slots left to others are none for it
+            const gone = choice.chosen.filter(job => job.limits.some(limit => limit.key === key)).length
+                + (reservedSlots.get(key) ?? 0) + kept.filter(each => each.key === key).length + Number(isKept(key));
+            const hasMore = (/** @type {Place} */ { lane, cut: isCut }) => isCut || queue.more.has(lane)
+                || left.some(job => job.lane === lane && needsOnly(job, key));
+            const waiting = new Set(places.filter(place => place.exists && place.room <= gone
+                && (place.room <= 0 ? !isStuck(place.lane, key) : hasMore(place))).map(({ lane }) => lane));
 
             choice.waiting.set(key, waiting);
 
-            for (const { lane } of places.filter(place => place.room > 0 && place.jobs.length > 0)) {
+            for (const { lane } of places.filter(place => place.room > 0 && !waiting.has(place.lane))) {
                 const others = left.filter(job => job.lane === lane).flatMap(({ limits, rateLimits }) => (
                     [...limits, ...rateLimits].map(limit => limit.key).filter(other => other !== key)));
 
-                if (others.length && !waiting.has(lane)) {
+                if (others.length && !isDone() && !startedOf.has(lane)) {
                     choice.stuck.push({ key, lane, others: [...new Set(others)] });
                 }
             }

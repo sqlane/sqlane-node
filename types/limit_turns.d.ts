@@ -138,8 +138,8 @@ export type TurnChoice = {
      */
     waiting: Map<string, Set<string>>;
     /**
-     * The lanes whose jobs at a held key with room all
-     * wait for other keys (`others`).
+     * The lanes that started nothing at a held key with
+     * a slot for them. `others`: the other keys of their jobs.
      */
     stuck: {
         key: string;
