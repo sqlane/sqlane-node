@@ -7,9 +7,24 @@ import { recordingAdapter, rowsReadBy } from './helpers/statements.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
 
+/**
+ * @param {number} count
+ * @returns {string} A SELECT of the numbers from 0, as `d`.
+ */
+function digits(count) {
+    return Array.from({ length: count }, (_, n) => `SELECT ${n} AS d`).join(' UNION ALL ');
+}
+
 const isPostgres = inject('databaseDialect') === 'postgres';
-// Also without the index entries of the old statuses
-const ANALYZE = isPostgres ? 'VACUUM ANALYZE' : 'OPTIMIZE TABLE';
+const ANALYZE = isPostgres ? 'ANALYZE' : 'ANALYZE TABLE';
+/** 15,000 finished jobs of a lane, the only parameter */
+const FINISHED = isPostgres
+    ? `SELECT 'done-' || n, $1, 'completed', 'a', ARRAY['shared'], ARRAY[3], now(), 1, 3, 2, 't', 1, 1, now(), now()
+         FROM generate_series(1, 15000) AS n`
+    : `SELECT CONCAT('done-', (a.d * 1000) + (b.d * 100) + (c.d * 10) + d.d), ?, 'completed', 'a', '["shared"]', '[3]',
+              UTC_TIMESTAMP(3), 1, 3, 2, 't', 1, 1, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)
+         FROM (${digits(15)}) AS a CROSS JOIN (${digits(10)}) AS b CROSS JOIN (${digits(10)}) AS c
+        CROSS JOIN (${digits(10)}) AS d`;
 const NOW = isPostgres ? 'clock_timestamp()' : 'UTC_TIMESTAMP(3)';
 const customer = defineConcurrencyLimit({ name: 'customer', max: 2 });
 const shared = defineConcurrencyLimit({ name: 'shared', max: 3 });
@@ -196,13 +211,11 @@ describe('which lanes the reads compute for', () => {
     test.each([
         ['plain', plain], ['fair groups only', fairOnly], ['limits only', limitsOnly], ['both options', lane],
     ])('a cancel or a remove by status reads no finished job, a lane with %s', async (_name, to) => {
-        // So many that no database would rather read the whole table
-        for (let i = 0; i < 15; i++) {
-            // oxlint-disable-next-line no-await-in-loop -- one after the other
-            await addMany(to, Array.from({ length: 1000 }, () => ({ g: 'a' })));
-        }
-
-        await database.query(`UPDATE ${p}jobs SET status = 'completed', blocked_on = NULL, finished_at = ${NOW}`);
+        // So many that no database would rather read the whole table. From the start as finished: a change of their
+        // status would leave index entries, for as long as a test beside this one has a transaction open
+        await database.query(`INSERT INTO ${p}jobs (id, lane, status, fair_group, limit_keys, limit_maxes, run_at, attempts,
+                max_attempts, max_stalls, enqueue_token, completed_retention_ms, failed_retention_ms, created_at, updated_at)
+            ${FINISHED}`, [to.name]);
         await addMany(to, Array.from({ length: 5 }, () => ({ g: 'a' })));
         await database.query(`${ANALYZE} ${p}jobs`);
 

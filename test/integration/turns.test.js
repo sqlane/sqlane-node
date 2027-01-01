@@ -8,6 +8,9 @@ import { createTestAdapter } from './helpers/test_adapter.js';
 import { readTurn } from '../../src/store/postgres_turns.js';
 import { connectTestDatabase } from '../support/test_database.js';
 
+// Each test waits for the thing itself, also on a busy machine
+vi.setConfig({ testTimeout: 90_000 });
+
 /** @type {import('../support/test_database.js').TestDatabaseConnection} */
 let database;
 /** @type {import('./helpers/test_adapter.js').TestAdapter} */
@@ -42,9 +45,11 @@ afterEach(async () => {
 function process(handlers, { slots = 10, adapter = testAdapter.adapter } = {}) {
     /** @type {unknown[]} */
     const errors = [];
-    const sqlane = createSqlane({
-        adapter, tablePrefix: p, onEvent: event => event.type === 'error' && errors.push(event.error),
-    });
+    // No poll and no sweep: whoever is forgotten stays so
+    const sqlane = createSqlane(/** @type {any} */ ({
+        adapter, tablePrefix: p, pollInterval: '10m', timings: { recoveryIntervalMs: 1e9 },
+        onEvent: (/** @type {any} */ event) => event.type === 'error' && errors.push(event.error),
+    }));
     const lanes = handlers.map(([options]) => defineLane(options));
     const runner = createRunner({ sqlane, localMaxConcurrency: slots });
 
@@ -62,8 +67,8 @@ function process(handlers, { slots = 10, adapter = testAdapter.adapter } = {}) {
 }
 
 const isPostgres = inject('databaseDialect') === 'postgres';
-const waitFor = (/** @type {() => unknown} */ check, ms = 5000) => vi.waitFor(
-    async () => expect(Boolean(await check())).toBe(true), { timeout: ms, interval: 10 });
+const waitFor = (/** @type {() => unknown} */ check) => vi.waitFor(
+    async () => expect(Boolean(await check())).toBe(true), { timeout: 60_000, interval: 10 });
 const laneOf = (/** @type {string} */ name, /** @type {(payload: any) => any[]} */ limits, more = {}) => ({
     name, timeout: /** @type {const} */ ('1m'), fairGroup: (/** @type {any} */ { payload }) => payload.g,
     globalConcurrencyLimits: (/** @type {any} */ { payload }) => limits(payload), ...more,
@@ -115,10 +120,10 @@ describe('turns', () => {
         // More groups than a turn reads, at three full keys: a turn that starts nothing has to move some
         await add(0, Array.from({ length: 300 }, (_, n) => ({ g: `g${n % 60}`, k: `k${n % 3}`, n })));
         await runner.start();
-        await waitFor(() => ran.length === 300, 15_000);
+        await waitFor(() => ran.length === 300);
         expect(new Set(ran).size).toBe(300);
         expect(errors.length).toBeGreaterThan(0);
-    }, 30_000);
+    });
 
     test.each([
         ['one group', 1, laneOf('l', () => [defineConcurrencyLimit({ name: 'k', max: 1 })])],
@@ -139,15 +144,15 @@ describe('turns', () => {
 
         try {
             await runner.start();
-            await waitFor(() => ran >= 40, 3000);
+            await waitFor(() => ran >= 40);
         } finally {
             await app.rollback();
             app.release();
         }
 
-        await waitFor(() => ran === 200, 8000);
+        await waitFor(() => ran === 200);
         expect(ran).toBe(200);
-    }, 20_000);
+    });
 
     test('the app holds the last job of a lane without a shared limit, and rolls back: it starts soon', async () => {
         /** @type {string[]} */
@@ -165,10 +170,9 @@ describe('turns', () => {
         await sleep(1200);
         await app.rollback();
         app.release();
-        // The poll: 5 s
-        await waitFor(() => ran.includes(held), 1500);
+        await waitFor(() => ran.includes(held));
         expect(ran).toHaveLength(2);
-    }, 15_000);
+    });
 
     test('a plain lane at its local limit beside an idle lane with turns: no turn after the other', async () => {
         /** @type {import('./helpers/statements.js').Statement[]} */
@@ -180,7 +184,7 @@ describe('turns', () => {
 
         await add(1, Array.from({ length: 5 }, () => ({})));
         await runner.start();
-        await sleep(500);
+        await sleep(1500);
         statements.length = 0;
         await sleep(500);
         expect(statements.length).toBeLessThan(10);
@@ -200,9 +204,9 @@ describe('turns', () => {
         await runner.start();
         await waitFor(() => ran.length === 69);
         await add(0, [{ g: 'g', n: 69 }]);
-        await waitFor(() => ran.includes(69), 1500);
+        await waitFor(() => ran.includes(69));
         expect(ran).toHaveLength(70);
-    }, 20_000);
+    });
 
     test('the lines of a paused lane are no work: no turn after the other', async () => {
         /** @type {import('./helpers/statements.js').Statement[]} */
@@ -216,7 +220,7 @@ describe('turns', () => {
         await database.query(`UPDATE ${p}jobs SET status = 'blocked', blocked_on = ${FIRST_KEY}`);
         await sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane: lanes[0] });
         await runner.start();
-        await sleep(500);
+        await sleep(1500);
         statements.length = 0;
         await sleep(1000);
         expect(statements.length).toBeLessThan(20);
@@ -247,9 +251,9 @@ describe('turns', () => {
         await sleep(1200);
         await app.rollback();
         app.release();
-        await waitFor(() => ran.length === 2, 1500);
+        await waitFor(() => ran.length === 2);
         expect(ran).toStrictEqual([0, 1]);
-    }, 15_000);
+    });
 
     test('a lane with limits only behind a lane with turns, on one rate limit: its jobs start as the quota allows', async () => {
         const rate = { globalRateLimits: () => [defineRateLimit({ name: 'api', max: 100, per: '1s', burst: 10 })] };
@@ -266,10 +270,9 @@ describe('turns', () => {
         await add(0, Array.from({ length: 60 }, (_, n) => ({ g: `g${n % 3}` })));
         await add(1, Array.from({ length: 40 }, () => ({})));
         await runner.start();
-        // 100 jobs: about 1 s of quota. The sweep, which would find them too, comes after 30 s
-        await waitFor(() => ran.turns + ran.limits === 100, 4000);
+        await waitFor(() => ran.turns + ran.limits === 100);
         expect(ran).toStrictEqual({ turns: 60, limits: 40 });
-    }, 15_000);
+    });
 
     test.each([
         ['rate limit', { globalRateLimits: () => [defineRateLimit({ name: 'r', max: 50, per: '1s', burst: 5 }).key('x')] }],
@@ -286,10 +289,10 @@ describe('turns', () => {
         await runner.start();
         await waitFor(() => ran.length > 20);
         await add(0, Array.from({ length: 5 }, () => ({ g: 'z' })));
-        // Each third start. Else z waits for all jobs of a and b: over 5 s
-        await waitFor(() => ran.filter(g => g === 'z').length === 5, 3000);
+        // Each third start. Else z waits for all jobs of a and b
+        await waitFor(() => ran.filter(g => g === 'z').length === 5);
         expect(ran.length).toBeLessThan(200);
-    }, 15_000);
+    });
 
     test('several lanes with turns beside plain lanes: the free slots go by the weights', async () => {
         const count = { turns: 0, plain: 0 };
@@ -307,62 +310,83 @@ describe('turns', () => {
         await add(0, Array.from({ length: 5000 }, (_, n) => ({ g: `g${n % 50}` })));
         await add(1, Array.from({ length: 5000 }, () => ({})));
         await runner.start();
-        await sleep(3000);
+        await waitFor(() => count.turns + count.plain >= 1500);
 
-        // 0.75 by the weights
-        expect(count.turns / (count.turns + count.plain)).toBeGreaterThan(0.6);
-        expect(count.turns / (count.turns + count.plain)).toBeLessThan(0.85);
-    }, 20_000);
+        // 0.75 by the weights, 0.5 without them
+        expect(count.turns / (count.turns + count.plain)).toBeGreaterThan(0.55);
+        expect(count.turns / (count.turns + count.plain)).toBeLessThan(0.9);
+    });
 
     test('a plain lane beside busy lanes with turns: its job starts with the next free slot', async () => {
         const limit = defineConcurrencyLimit({ name: 'k', max: 100 });
-        /** @type {number[]} */
-        const waits = [];
+        let busyStarts = 0;
+        /** @type {number[]} The starts of the busy lanes while a plain job waited */
+        const passed = [];
+        const busy = async () => {
+            busyStarts++;
+            await sleep(20);
+        };
         const { runner, add } = process([
             [{ name: 'plain' }, ({ payload }) => {
-                waits.push(Date.now() - payload.at);
+                passed.push(busyStarts - payload.at);
             }],
-            [laneOf('a', () => [limit]), () => sleep(20)],
-            [laneOf('b', () => [limit]), () => sleep(20)],
-            [laneOf('c', () => [limit]), () => sleep(20)],
+            ...['a', 'b', 'c'].map(name => /** @type {any} */ ([laneOf(name, () => [limit]), busy])),
         ], { slots: 4 });
 
         await Promise.all([1, 2, 3].map(lane => add(lane, Array.from({ length: 1000 }, (_, n) => ({ g: `g${n % 20}` })))));
         await runner.start();
-        await sleep(500);
+        await waitFor(() => busyStarts > 50);
 
         for (let i = 0; i < 20; i++) {
             // oxlint-disable-next-line no-await-in-loop -- one job after the other
-            await add(0, [{ at: Date.now() }]);
+            await add(0, [{ at: busyStarts }]);
             // oxlint-disable-next-line no-await-in-loop -- the same
-            await sleep(50);
+            await waitFor(() => passed.length === i + 1);
         }
 
-        await waitFor(() => waits.length === 20, 1000);
-        expect(Math.max(...waits)).toBeLessThan(500);
-    }, 20_000);
+        // The jobs that the 4 slots start during the enqueue, and until one is free. Else all 3,000
+        expect(passed.toSorted((a, b) => a - b)[10]).toBeLessThan(40);
+        expect(Math.max(...passed)).toBeLessThan(400);
+    });
 
     test('a max that a deploy raised holds for the new jobs, also with old ones in the first group', async () => {
         let running = 0;
         let most = 0;
         let fresh = 0;
+        /** @type {Set<number>} The starts of the slow jobs of the raised max that run */
+        const slow = new Set();
+        let besideSlow = 0;
+        const work = {
+            20: () => sleep(20),
+            400: async (/** @type {number} */ n) => {
+                // One of its own for each
+                const at = Date.now() + (n / 1000);
+
+                slow.add(at);
+                await sleep(400);
+                slow.delete(at);
+            },
+        };
         const { runner, add } = process([[laneOf('l', ({ max }) => [defineConcurrencyLimit({ name: 'k', max })]), async ({
-            payload,
+            payload: { max, ms, n },
         }) => {
             running++;
             most = Math.max(most, running);
-            await sleep(payload.ms);
+            besideSlow += Number([...slow].some(at => Date.now() - at > 100));
+            await work[/** @type {20 | 400} */ (ms)](n);
             running--;
-            fresh += payload.max - 1;
+            fresh += max - 1;
         }]]);
 
-        await add(0, Array.from({ length: 300 }, () => ({ g: 'a', max: 1, ms: 20 })));
-        await add(0, Array.from({ length: 300 }, (_, n) => ({ g: `b${n % 9}`, max: 8, ms: [400, 20][Math.min(n % 8, 1)] })));
+        await add(0, Array.from({ length: 300 }, (_, n) => ({ g: 'a', max: 1, ms: 20, n })));
+        await add(0, Array.from({ length: 300 }, (_, n) => (
+            { g: `b${n % 9}`, max: 8, ms: [400, 20][Math.min(n % 8, 1)], n })));
         await runner.start();
-        // Were the key closed until it is empty: over 12 s, 400 ms for each eight jobs
-        await waitFor(() => fresh === 300 * 7, 6000);
+        await waitFor(() => fresh === 300 * 7);
         expect(most).toBeLessThanOrEqual(8);
-    }, 20_000);
+        // Were the key closed until it is empty, none would start beside a slow one that runs
+        expect(besideSlow).toBeGreaterThan(50);
+    });
 
     test.runIf(isPostgres)('the read of a turn is not compiled (JIT), whatever the statistics', async () => {
         const { add } = process([[laneOf('l', ({ g }) => [
@@ -394,7 +418,7 @@ describe('turns', () => {
         // jit_above_cost: 100,000
         expect(costs).toHaveLength(2);
         expect(Math.max(...costs)).toBeLessThan(30_000);
-    }, 20_000);
+    });
 
     test('keys that are full in turn: a waiting job is not moved to and fro', async () => {
         const shared = defineConcurrencyLimit({ name: 'shared', max: 4 });
@@ -422,9 +446,9 @@ describe('turns', () => {
             return { g: `g${n % 6}`, k: i % 3, both: i % 2 };
         }));
         await Promise.all(processes.map(({ runner }) => runner.start()));
-        await waitFor(() => ran === 1800, 40_000);
+        await waitFor(() => ran === 1800);
 
         expect(moves).toBeGreaterThan(0);
         expect(moves / 1800).toBeLessThan(15);
-    }, 60_000);
+    });
 });

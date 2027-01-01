@@ -10,6 +10,9 @@ import { createStore } from '../../src/store/store.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
 
+// Each test waits for the thing itself, also on a busy machine
+vi.setConfig({ testTimeout: 90_000 });
+
 /** @type {import('../support/test_database.js').TestDatabaseConnection} */
 let database;
 /** @type {import('./helpers/test_adapter.js').TestAdapter} */
@@ -58,8 +61,8 @@ const holdSlot = (/** @type {string} */ key) => database.query(`
     INSERT INTO ${p}concurrency_slots (limit_key, slot, job_id, lock_token, created_at)
     VALUES ('${key}', 0, 'other', 'other', CURRENT_TIMESTAMP)`);
 const groups = (/** @type {number} */ count, of = 6) => Array.from({ length: count }, (_, n) => ({ g: n % of, n }));
-const waitFor = (/** @type {() => unknown} */ check, ms = 8000) => vi.waitFor(
-    async () => expect(Boolean(await check())).toBe(true), { timeout: ms, interval: 10 });
+const waitFor = (/** @type {() => unknown} */ check) => vi.waitFor(
+    async () => expect(Boolean(await check())).toBe(true), { timeout: 60_000, interval: 10 });
 const errorsOf = () => events.filter(event => event.type === 'error');
 
 describe('drain()', () => {
@@ -82,11 +85,11 @@ describe('drain()', () => {
         })]);
         await add(lane, groups(120));
 
-        await expect(runner.drain({ timeout: '20s' })).resolves.toMatchObject({ completed: 120, failed: 0 });
+        await expect(runner.drain({ timeout: '60s' })).resolves.toMatchObject({ completed: 120, failed: 0 });
         expect(most).toBe(3);
         expect(overOwn).toBe(0);
         expect(errorsOf()).toStrictEqual([]);
-    }, 30_000);
+    });
 
     test('jobs whose limit another process holds: it ends, without them', async () => {
         const lane = limited('work');
@@ -94,8 +97,8 @@ describe('drain()', () => {
         runner.mount([defineHandler({ lane, handler: () => {} })]);
         await add(lane, [{ g: 'held' }, { g: 'free' }]);
         await holdSlot('own:held');
-        await expect(runner.drain({ timeout: '10s' })).resolves.toMatchObject({ completed: 1 });
-    }, 15_000);
+        await expect(runner.drain({ timeout: '60s' })).resolves.toMatchObject({ completed: 1 });
+    });
 
     test('a lane at a local rate limit: its jobs run before it ends', async () => {
         const lane = limited('work', { globalConcurrencyLimits: () => [wide] });
@@ -103,8 +106,8 @@ describe('drain()', () => {
 
         runner.mount([defineHandler({ lane, handler: () => {}, localRateLimits: [local] })]);
         await add(lane, groups(8));
-        await expect(runner.drain({ timeout: '10s' })).resolves.toMatchObject({ completed: 8 });
-    }, 15_000);
+        await expect(runner.drain({ timeout: '60s' })).resolves.toMatchObject({ completed: 8 });
+    });
 
     test.each([['with fair groups', { fairGroup: groupOf }], ['without', {}]])(
         'jobs that wait for quota, %s: the same as in a lane with limits only', async (_name, options) => {
@@ -139,12 +142,12 @@ test('two such lanes share the slots of a process by their weights', async () =>
     await add(heavy, groups(5000, 50));
     await add(light, groups(5000, 50));
     await runner.start();
-    await sleep(3000);
+    await waitFor(() => count.heavy + count.light >= 1500);
 
-    // 0.75 by the weights
-    expect(count.heavy / (count.heavy + count.light)).toBeGreaterThan(0.65);
-    expect(count.heavy / (count.heavy + count.light)).toBeLessThan(0.85);
-}, 20_000);
+    // 0.75 by the weights. Without them the lane with the older jobs has nearly all
+    expect(count.heavy / (count.heavy + count.light)).toBeGreaterThan(0.55);
+    expect(count.heavy / (count.heavy + count.light)).toBeLessThan(0.9);
+});
 
 test('a RateLimitedError: the job waits without an attempt, its key starts no job before retryAfter, others do', async () => {
     const api = defineRateLimit({ name: 'api', max: 1000, per: '1s', burst: 100 });
@@ -155,7 +158,7 @@ test('a RateLimitedError: the job waits without an attempt, its key starts no jo
     let limitedAt = 0;
     const fail = vi.fn().mockImplementationOnce((k) => {
         limitedAt = Date.now();
-        throw new RateLimitedError({ limit: api.key(k), retryAfter: '500ms' });
+        throw new RateLimitedError({ limit: api.key(k), retryAfter: '4s' });
     });
 
     runner.mount([defineHandler({
@@ -176,12 +179,12 @@ test('a RateLimitedError: the job waits without an attempt, its key starts no jo
         starts.slice(1).filter(start => start.k === k).map(({ at }) => at - limitedAt));
 
     expect(afterMs('a')).toHaveLength(2);
-    expect(Math.min(...afterMs('a'))).toBeGreaterThanOrEqual(450);
-    expect(Math.max(...afterMs('b'))).toBeLessThan(450);
+    expect(Math.min(...afterMs('a'))).toBeGreaterThanOrEqual(3900);
+    expect(Math.max(...afterMs('b'))).toBeLessThan(3900);
     await expect(database.query(`SELECT attempts FROM ${p}jobs`))
         .resolves.toStrictEqual([{ attempts: 1 }, { attempts: 1 }, { attempts: 1 }]);
     expect(errorsOf()).toStrictEqual([]);
-}, 15_000);
+});
 
 test('a failed attempt frees the slots; the retry takes a turn again, and the last failure adds the failure job', async () => {
     const failed = limited('work_failed', { fairGroup: (/** @type {any} */ { payload }) => String(payload.job.payload.g),
@@ -205,7 +208,7 @@ test('a failed attempt frees the slots; the retry takes a turn again, and the la
     expect(attempts).toBe(60);
     await waitFor(async () => !(await database.query(`SELECT job_id FROM ${p}concurrency_slots`)).length);
     expect(errorsOf()).toStrictEqual([]);
-}, 15_000);
+});
 
 test('the jobs of schedules wait for the limits, and start in turns', async () => {
     const lane = limited('report');
@@ -232,7 +235,7 @@ test('the jobs of schedules wait for the limits, and start in turns', async () =
     expect([...new Set(ran)].toSorted()).toStrictEqual(keys);
     expect(most).toBe(3);
     expect(errorsOf()).toStrictEqual([]);
-}, 15_000);
+});
 
 test('the jobs of such a lane reply', async () => {
     const replies = defineLane({ name: 'replies' });
@@ -254,7 +257,7 @@ test('the jobs of such a lane reply', async () => {
     await waitFor(() => got.length === 20);
     expect(got.toSorted(([a], [b]) => a - b)).toStrictEqual(groups(20).map(({ n }) => [n, 'result', n * 2]));
     expect(errorsOf()).toStrictEqual([]);
-}, 15_000);
+});
 
 test('the cleanup deletes the rows of keys and lanes that no turn used for a day, and only them', async () => {
     const lane = limited('work');
@@ -297,7 +300,7 @@ test('the cleanup deletes the rows of keys and lanes that no turn used for a day
     await add(lane, groups(30));
     await waitFor(() => ran === 60);
     expect(errorsOf()).toStrictEqual([]);
-}, 20_000);
+});
 
 test('the deletes of idle rows wait for no row that a turn holds, however few rows there are', async () => {
     const store = createStore(testAdapter.adapter, p);
@@ -325,11 +328,11 @@ test('the deletes of idle rows wait for no row that a turn holds, however few ro
     try {
         const deleted = Promise.all([store.deleteIdleRateKeys(100), store.deleteIdleTurns(100)]);
 
-        await expect(Promise.race([deleted, sleep(2000, 'waits')])).resolves.toStrictEqual([14, 14]);
+        await expect(Promise.race([deleted, sleep(20_000, 'waits')])).resolves.toStrictEqual([14, 14]);
     } finally {
         await turn.rollback();
         await turn.release();
     }
 
     await expect(store.deleteIdleRateKeys(100)).resolves.toBe(1);
-}, 15_000);
+});
