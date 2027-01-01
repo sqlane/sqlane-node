@@ -546,15 +546,17 @@ export function createDispatcher({
         }
 
         const captured = new Map(handled.map(lane => [lane, /** @type {HandlerEntry} */ (registry.getEntry(lane))]));
+        // One time for the room and for the wake: a quota that came between two would wake nobody
+        const now = nowUs();
         const rooms = new Map([...captured].map(([lane, entry]) => [
-            lane, Math.min(want, entry.limits.length || entry.rates.length ? limitsRoom(entry) : want),
+            lane, Math.min(want, entry.limits.length || entry.rates.length ? limitsRoom(entry, now) : want),
         ]));
         // A lane at a local limit: its next end is a turn again, or the time of its rate limit
         const lanes = handled.filter(lane => (rooms.get(lane) ?? 0) > 0);
         const shares = sharesOfLanes(want, lanes);
 
         for (const entry of captured.values()) {
-            wakeAfterRates(entry);
+            wakeAfterRates(entry, now);
         }
 
         if (!lanes.length) {

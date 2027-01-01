@@ -4,9 +4,19 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { resolveDefaults } from './defaults.js';
 import { defineConcurrencyLimit } from './define_concurrency_limit.js';
 import { defineLane } from './define_lane.js';
+import { defineRateLimit } from './define_rate_limit.js';
 import { createHintChannel } from './hint_channel.js';
 import { createRegistry } from './registry.js';
 import { createRunner } from './runner.js';
+
+// A clock of the local rate limits that a test may set
+const clock = vi.hoisted(() => ({ nowUs: /** @type {(() => number) | null} */ (null) }));
+
+vi.mock('./local_rates.js', async (importOriginal) => {
+    const original = /** @type {typeof import('./local_rates.js')} */ (await importOriginal());
+
+    return { ...original, nowUs: () => clock.nowUs?.() ?? original.nowUs() };
+});
 
 const limit = defineConcurrencyLimit({ name: 'shared', max: 100 });
 const inTurns = defineLane({
@@ -23,6 +33,7 @@ const EMPTY_VIEW = {
 const ends = [];
 
 afterEach(async () => {
+    clock.nowUs = null;
     await Promise.all(ends.splice(0).map(end => end()));
 });
 
@@ -215,3 +226,60 @@ describe('a lane with turns beside a plain lane', () => {
         expect(entriesOf).not.toHaveBeenCalled();
     });
 });
+
+test.each([18, 20, 22, 24, 26, 30, 35, 40, 55])('a lane with turns at its local rate limit: quota that comes while the turn looks, each look takes %i ms', async (
+    lookMs,
+) => {
+    const registry = createRegistry({ defaultTimeoutMs: null });
+    const due = [0, 1, 2, 3].map(n => jobOf('in_turns', n));
+    /** @type {string[]} */
+    const ran = [];
+    let atUs = 1e9;
+
+    // A start is admitted each 100 ms
+    clock.nowUs = () => {
+        atUs += lookMs * 1000;
+
+        return atUs;
+    };
+    registry.addEntries(/** @type {any} */ ([{
+        name: 'in_turns', definition: inTurns, where: 'test',
+        handler: (/** @type {any} */ { job }) => ran.push(job.id),
+        settings: { localRateLimits: [defineRateLimit({ name: 'local', max: 10, per: '1s', burst: 1 })] },
+    }]));
+
+    const runner = createRunner(/** @type {any} */ ({
+        // Free slots: else the end of a job wakes the loop of the other lanes, which arms the timer too
+        registry, localMaxConcurrency: 5, defaults: resolveDefaults(), cleanup: false, logger: undefined,
+        onEvent: () => {}, hintsAfterCommit: false, timings: { pollIntervalMs: 60_000 },
+        hintChannel: createHintChannel({ hint: null, channel: 'c', reportError: () => {} }),
+        store: {
+            takeTurn: async (/** @type {any} */ params) => {
+                params.placesOf(new Map());
+
+                const view = { ...EMPTY_VIEW, blocked: true };
+
+                params.choose(view);
+
+                return { view, jobs: due.splice(0, 1), lost: [] };
+            },
+            // After the commit: the started job ends meanwhile, and its wakes come before the next turn
+            lookAtLines: async () => {
+                await sleep(20);
+
+                return { room: [], last: '', any: false };
+            },
+            probe: async () => [],
+            completeJobs: async (/** @type {any[]} */ jobs) => ({ changed: jobs.length, replies: new Map() }),
+            renewLeases: async () => new Set(),
+            unblock: async () => [],
+            findRecoveryWork: async () => NO_WORK,
+            sweepSlots: async () => ({ lingers: 0, orphans: 0, unblocked: 0, rateWaits: [] }),
+        },
+    }));
+
+    ends.push(() => runner.close({ deadline: 0 }));
+    await runner.start();
+    await waitFor(() => ran.length === 4);
+    expect(ran).toHaveLength(4);
+}, 15_000);
