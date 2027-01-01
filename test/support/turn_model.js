@@ -91,11 +91,13 @@ const older = (/** @type {ModelJob} */ a, /** @type {ModelJob} */ b) => a.runAtM
  * @param {number} [params.mostMs] The simulated time at most.
  * @returns {Promise<{ left: number, mostIdleMs: number, over: number, idle: string, ms: number,
  *     passed: Record<string, number>, passedGroups: number, starts: Record<string, number>,
+ *     startsOfGroups: Record<string, number>,
  *     idleShare: Record<string, number>, emptyTurns: number[] }>}
  *     `left`: jobs with quota that never started. `mostIdleMs`: the longest time that a job could start, in a process
  *     with its lane and a free slot, while none of its keys started one. `over`: starts past a limit. `passed`: of each
  *     lane, the most starts of other lanes at a shared key of it in a row, while it had a job that only waited for that
- *     key. `passedGroups`: the same for a group of a lane, the worst. `starts`: of each lane. `idleShare`: of each
+ *     key. `passedGroups`: the same for a group of a lane, the worst. `starts`: of each lane; `startsOfGroups`:
+ *     of `lane/group`. `idleShare`: of each
  *     shared key, the part of the time with a job that could start and did not. `emptyTurns`: of each process, the most
  *     turns per second from 3 s after its last start.
  */
@@ -107,7 +109,7 @@ export async function playTurns({
     const slots = new Map();
     /** @type {Map<string, number>} In ms. */
     const tats = new Map();
-    /** @type {Map<string, { lastGroup: string | null, keptUntil: number | null }>} */
+    /** @type {Map<string, { lastGroup: string | null, keptUntil: number | null, usedAt: number }>} */
     const rows = new Map();
     /** @type {Map<string, { key: string, lane: string, since: number | null, seenAt: number }>} */
     const laneRows = new Map();
@@ -119,6 +121,8 @@ export async function playTurns({
     const passed = {};
     /** @type {Record<string, number>} */
     const starts = {};
+    /** @type {Record<string, number>} */
+    const startsOfGroups = {};
     /** @type {Map<string, number>} By lane and group */
     const groupsNow = new Map();
     let passedGroups = 0;
@@ -196,14 +200,14 @@ export async function playTurns({
      */
     function takeTurn(self, { lanes: own, keys, create, want, placesOf, choose }) {
         for (const key of create) {
-            rows.set(key, rows.get(key) ?? { lastGroup: null, keptUntil: null });
+            rows.set(key, rows.get(key) ?? { lastGroup: null, keptUntil: null, usedAt: now });
         }
 
         const held = keys.filter(key => rows.has(key));
         const requests = placesOf(new Map(held.map((key) => {
-            const row = /** @type {{ lastGroup: string | null, keptUntil: number | null }} */ (rows.get(key));
+            const { lastGroup = null, keptUntil = null, usedAt = now } = rows.get(key) ?? {};
 
-            return [key, { lastGroup: row.lastGroup, keptMs: row.keptUntil === null ? null : row.keptUntil - now }];
+            return [key, { lastGroup, keptMs: keptUntil === null ? null : keptUntil - now, usedMs: now - usedAt }];
         })));
         const at = (/** @type {string} */ key, lane = '') => waiting.filter(
             job => job.place === key && (lane === '' ? own.includes(job.lane) : job.lane === lane));
@@ -284,7 +288,7 @@ export async function playTurns({
         }
 
         for (const [key, lastGroup] of choice.lastGroups) {
-            Object.assign(rows.get(key) ?? {}, { lastGroup });
+            Object.assign(rows.get(key) ?? {}, { lastGroup, usedAt: now });
         }
 
         for (const [key, until] of [...[...choice.usedKeeps].map(each => /** @type {const} */ ([each, now])),
@@ -303,6 +307,10 @@ export async function playTurns({
                 : 0;
             passed[lane.name] = Math.max(passed[lane.name] ?? 0, passedNow[lane.name]);
             starts[lane.name] = (starts[lane.name] ?? 0) + choice.chosen.filter(job => job.lane === lane.name).length;
+        }
+
+        for (const { lane, group } of choice.chosen) {
+            startsOfGroups[`${lane}/${group}`] = (startsOfGroups[`${lane}/${group}`] ?? 0) + 1;
         }
 
         noteGroups(choice.chosen);
@@ -460,7 +468,7 @@ export async function playTurns({
 
     return {
         left: waiting.filter(job => quotaMs(job) < 60_000).length, mostIdleMs: Math.round(mostIdleMs), over, idle,
-        passed, passedGroups, starts, emptyTurns: model.map(({ mostTurns }) => mostTurns),
+        passed, passedGroups, starts, startsOfGroups, emptyTurns: model.map(({ mostTurns }) => mostTurns),
         idleShare: Object.fromEntries(Object.entries(times).map(
             ([key, time]) => [key, Math.round((time.idle / Math.max(1, time.all)) * 100) / 100])),
         ms: Math.round(now - 1_000_000),

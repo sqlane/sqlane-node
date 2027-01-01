@@ -27,7 +27,8 @@ import { isRateKey } from './rate_keys.js';
  * @typedef {PlaceRequest & { exists: boolean, room: number, cut: boolean, depth: number,
  *     jobs: TurnJob[] }} Place `exists`: it has jobs. `cut`: it has more groups than the read ones. `depth`: the most
  *     jobs read of a group.
- * @typedef {{ lastGroup: string | null, keptMs: number | null }} KeyRow The held row of a key. `keptMs`: a slot stays
+ * @typedef {{ lastGroup: string | null, keptMs: number | null, usedMs: number }} KeyRow The held row of a key.
+ *     `usedMs`: ago, its last start. `keptMs`: a slot stays
  *     free for a job with two homes, for so long still. Negative: since when no more.
  * @typedef {{ key: string, lane: string, since: number | null, waitedMs: number | null, seenMs: number }} LaneRow
  *     `since`: the lane waits for the key since then, `waitedMs` ago; negative: not before then. `seenMs`: ago, the
@@ -259,15 +260,15 @@ const isPending = ({ status, key }) => status === 'pending' || isHome(key);
  * @param {(lane: string) => number} params.freeOf The jobs of the lane that may start.
  * @param {ReadonlySet<string>} params.rows The keys whose rows are held.
  * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
- * @param {ReadonlyMap<string, number | null>} [params.keptMs] Of the held keys (`KeyRow`).
- * @param {boolean} [params.deep] Also where others start: the jobs of a group that hide the ones after them go to the
- *     keys that they wait for.
+ * @param {ReadonlyMap<string, KeyRow>} [params.keyRows] Of the held keys.
+ * @param {(key: string) => boolean} [params.isDeep] In this place, also where others start, the jobs of a group that
+ *     hide the ones after them go to the keys that they wait for.
  * @param {(key: string) => number} [params.since] Since when the place of a key waits for its turn ('': the ready
  *     jobs). The round starts with the longest.
  * @returns {TurnChoice}
  */
 export function chooseTurn(view, {
-    want, freeOf, rows, kept = [], keptMs = new Map(), deep = false, since = () => 0,
+    want, freeOf, rows, kept = [], keyRows = new Map(), isDeep = () => false, since = () => 0,
 }) {
     const { held, debts, lines } = view;
     const taken = new Map([...held].map(([key, slots]) => [key, new Set(slots)]));
@@ -437,7 +438,7 @@ export function chooseTurn(view, {
             + Number(!two && isKept(key)) >= max);
 
         if (two && full && full.key !== place && (isHome(full.key) || isHome(place))) {
-            keepSlots([...new Set([...homes, full.key])], place);
+            keepSlots([...new Set([...homes, full.key, ...place === '' ? [] : [place]])], place, full.key);
         }
 
         const behind = keys.find(key => waits.has(key) || (place === '' ? lines.has(key) : job.behind.includes(key)));
@@ -486,7 +487,7 @@ export function chooseTurn(view, {
      * @returns {boolean} One of its slots is only for a job with two homes.
      */
     function isKept(key) {
-        return choice.keeps.has(key) || (keptMs.get(key) ?? 0) > 0;
+        return choice.keeps.has(key) || (keyRows.get(key)?.keptMs ?? 0) > 0;
     }
 
     /**
@@ -495,12 +496,15 @@ export function chooseTurn(view, {
      * keys: all processes keep them, and none has to remember it. Not again soon after nobody took it.
      * @param {readonly string[]} keys
      * @param {string} place
+     * @param {string | null} [fullKey] The full one, if it is no rate key.
      */
-    function keepSlots(keys, place) {
+    function keepSlots(keys, place, fullKey = null) {
         const mayKeep = keys.every((key) => {
-            const ms = keptMs.get(key) ?? null;
+            const { keptMs = null, usedMs = 0 } = keyRows.get(key) ?? {};
+            // Nothing started there since its last kept slot began: the same jobs still have it
+            const isStill = key === fullKey && keptMs !== null && usedMs > (KEEP_MS / 2) - keptMs;
 
-            return isKept(key) || ms === null || ms < -KEEP_PAUSE_MS;
+            return isKept(key) || keptMs === null || (keptMs < -KEEP_PAUSE_MS && !isStill);
         });
         const canKeep = mayKeep && keys.every(key => rows.has(key));
 
@@ -519,7 +523,7 @@ export function chooseTurn(view, {
             }
 
             choice.keptForMs = Math.min(choice.keptForMs ?? Infinity,
-                choice.keeps.has(key) ? KEEP_MS : Number(keptMs.get(key)));
+                choice.keeps.has(key) ? KEEP_MS : Number(keyRows.get(key)?.keptMs));
         }
     }
 
@@ -657,14 +661,14 @@ export function chooseTurn(view, {
             // where they are, and each move is a write
             const hides = !isPending(place) || cut
                 || place.jobs.filter(({ group }) => group === job.group).length >= place.depth
-                || (deep && view.places.some(({ jobs }) => jobs.some(each => each.lane === job.lane
+                || (isDeep(key) && view.places.some(({ jobs }) => jobs.some(each => each.lane === job.lane
                     && each.group === job.group && each.behind.includes(key))));
 
             // A ready job that belongs to a home, or behind a line: only the groups in the line have turns there
             const joins = key === '' && (waitsFor === homeOf(job) || lines.has(waitsFor));
 
             // Where others start all the time, now and then a group goes too whose read jobs all wait
-            const isHidden = deep && hides
+            const isHidden = isDeep(key) && hides
                 && !choice.chosen.some(each => each.lane === job.lane && each.group === job.group);
 
             if ((!queue.started && !queue.skipped && hides) || joins || isHidden) {
@@ -701,13 +705,13 @@ export function chooseTurn(view, {
                 || left.some(job => job.lane === place.lane);
             const own = places.filter(place => place.exists && isLeft(place));
 
-            const waits = own.filter(place => place.room <= gone || isDone());
-            // Not while a slot is kept for a job, or the next turn holds its rows
-            const isUnused = !isDone() && !isKept(key) && !choice.reads.has(key);
+            // Or a slot is kept for a job, or the next turn holds its rows
+            const goesOn = isDone() || isKept(key) || choice.reads.has(key);
+            const waits = own.filter(place => place.room <= gone || goesOn);
+            const unused = own.filter(place => !waits.includes(place) && !startedOf.has(place.lane));
 
             choice.waiting.set(key, new Set(waits.map(({ lane }) => lane)));
-            choice.unused.set(key, new Set(own.filter(
-                place => isUnused && place.room > gone && !startedOf.has(place.lane)).map(({ lane }) => lane)));
+            choice.unused.set(key, new Set(unused.map(({ lane }) => lane)));
         }
     }
 }

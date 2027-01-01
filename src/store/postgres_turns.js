@@ -68,7 +68,8 @@ export async function lockTurns(executor, p, keys, create) {
             SELECT set_config('lock_timeout', '${ROW_WAIT_MS}', true), set_config('jit', 'off', true),
                    set_config('idle_in_transaction_session_timeout', '${ROW_HOLD_MS}', true)
         )
-        SELECT r.limit_key, r.last_group, (EXTRACT(EPOCH FROM r.kept_until - clock_timestamp()) * 1000)::bigint AS kept_ms
+        SELECT r.limit_key, r.last_group, (EXTRACT(EPOCH FROM r.kept_until - clock_timestamp()) * 1000)::bigint AS kept_ms,
+               (EXTRACT(EPOCH FROM clock_timestamp() - r.used_at) * 1000)::bigint AS used_ms
           FROM s CROSS JOIN ${p}limit_turns r
          WHERE r.limit_key = ANY(${arrayParam(1, 'text')}) ORDER BY r.limit_key FOR UPDATE OF r
     `, [keys]);
@@ -91,6 +92,7 @@ export async function lockTurns(executor, p, keys, create) {
         {
             lastGroup: (row.last_group ?? null) === null ? null : String(row.last_group),
             keptMs: (row.kept_ms ?? null) === null ? null : Number(row.kept_ms),
+            usedMs: Number(row.used_ms),
         },
     ]));
 }

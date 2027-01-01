@@ -17,9 +17,12 @@ const LIMITS = {
 const lane = (/** @type {string} */ name, /** @type {string[]} */ keys, /** @type {number} */ jobMs, more = {}) => (
     { name, keys, jobMs, jobs: 30, refill: true, ...more });
 const ofX = { groupOf: () => 'x' };
-/** Ten older jobs of the group wait for a key that is never free */
-const behindTen = { groupOf: (/** @type {number} */ n) => (n < 16 ? 'x' : `b${n % 3}`),
-    keysOf: (/** @type {number} */ n) => (n < 10 ? ['k5', 'held:t'] : ['k5']) };
+// Ten older jobs of the group wait for a key that is never free
+const behindTen = (/** @type {string} */ key, /** @type {string} */ name) => ({
+    groupOf: (/** @type {number} */ n) => (n < 16 ? 'x' : `${name}${n % 3}`),
+    keysOf: (/** @type {number} */ n) => (n < 10 ? [key, 'held:t'] : [key]),
+});
+const ofGroups = (/** @type {string} */ name) => ({ groupOf: (/** @type {number} */ n) => `${name}${n % 3}` });
 const holder = lane('z', ['held:t'], 1e6, { jobs: 1, refill: false });
 const each = (/** @type {string[]} */ ...lanes) => lanes.map(name => ({ slots: 10, lanes: [name] }));
 /** @type {[string, { lanes: any[], processes: any[] }, Record<string, number>][]} The fewest starts in 25 s */
@@ -40,7 +43,7 @@ const CASES = [
         processes: each('a', 'b', 'c'),
     }, { a: 15, b: 600, c: 600 }],
     ['the jobs behind older ones that wait for another key', {
-        lanes: [holder, lane('r', ['k5'], 5, { ...behindTen, jobs: 16, refill: false }), lane('b', ['k5'], 20)],
+        lanes: [holder, lane('r', ['k5'], 5, { ...behindTen('k5', 'r'), jobs: 16, refill: false }), lane('b', ['k5'], 20)],
         processes: [{ slots: 4, lanes: ['r', 'b'] }, ...each('z')],
     }, { r: 6, b: 4000 }],
     ['a lane whose key is never free for long', {
@@ -106,6 +109,31 @@ test.each(CASES)('each lane has its part: %s', async (_name, { lanes, processes 
     }
 
     expect(Math.max(...rounds.map(({ mostIdleMs }) => mostIdleMs))).toBeLessThan(2500);
+});
+
+test('all of that at one key: each lane and each hidden job has its part, and the groups of a lane the same', async () => {
+    const rounds = await playAll([1, 2, 3, 4], seed => ({
+        limits: LIMITS, mostMs: 30_000, random: randomOf(seed * 7919),
+        lanes: [
+            holder, lane('a', ['k'], 5, ofGroups('a')), lane('b', ['k'], 60, ofGroups('b')), lane('c', ['own:'], 50, ofX),
+            lane('d', ['m'], 200, ofGroups('d')), lane('e', ['k', 'own:'], 20, ofX),
+            lane('r', ['k'], 5, { ...behindTen('k', 'r'), jobs: 46 }),
+        ],
+        processes: [{ slots: 1, lanes: ['a', 'd'] }, { slots: 8, lanes: ['b', 'r'] }, ...each('c', 'e', 'z')],
+    }));
+
+    for (const { starts, startsOfGroups, over } of rounds) {
+        expect(over).toBe(0);
+        expect(Math.min(starts.a, starts.b, starts.c, starts.d, starts.r)).toBeGreaterThan(30);
+        expect(starts.e).toBeGreaterThan(8);
+        expect(startsOfGroups['r/x']).toBe(6);
+
+        for (const name of ['b', 'r']) {
+            const groups = [0, 1, 2].map(n => startsOfGroups[`${name}/${name}${n}`]);
+
+            expect(Math.max(...groups) - Math.min(...groups)).toBeLessThan(5);
+        }
+    }
 });
 
 test('many keys have ended and a lane is at its local limit: the process takes few turns', async () => {

@@ -3,6 +3,7 @@ import { createTurns } from './turns.js';
 
 /** @typedef {import('./limit_turns.js').TurnView} TurnView */
 
+const ROW = { lastGroup: null, keptMs: null, usedMs: 0 };
 const OWNER = { lockToken: 't', lockedBy: 'p', leaseMs: 1000 };
 /** @type {TurnView} */
 const NOTHING = {
@@ -33,7 +34,7 @@ function setup(read, store = {}, startOf = chosen => chosen, rows = null) {
         store: /** @type {any} */ ({
             takeTurn: async (/** @type {import('./store/store.js').TakeTurnParams} */ params) => {
                 keysOfTurns.push([...params.keys]);
-                params.placesOf(new Map((rows ?? params.keys).map(key => [key, { lastGroup: null, keptMs: null }])));
+                params.placesOf(new Map((rows ?? params.keys).map(key => [key, ROW])));
 
                 const view = { ...NOTHING, ...read(params) };
                 const { choice } = params.choose(view);

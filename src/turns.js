@@ -77,7 +77,10 @@ export function createTurns({ store, tellLanes, reportError, random }) {
     let handSince = /** @type {number | null} */ (null);
     let handMs = HAND_MS;
     let handPauseUntil = 0;
-    let deepAt = 0;
+    /** @type {Map<string, number>} No `isDeep` of these places before: each move is a write */
+    const deepAt = new Map();
+    /** @type {Map<string, string>} The last group here, of the keys that other lanes use too: they go on elsewhere */
+    const lastGroups = new Map();
     /** @type {Map<string, number>} The jobs that another transaction holds, until when they are passed over */
     const passed = new Map();
     let lastReady = String.fromCodePoint(33 + Math.floor(random() * 90));
@@ -105,14 +108,13 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         const create = keys.filter(key => isHome(key) || asked.get(key)?.create);
         /** @type {Set<string>} */
         let rows = new Set();
-        /** @type {Map<string, number | null>} */
-        let keptMs = new Map();
+        /** @type {Map<string, import('./limit_turns.js').KeyRow>} */
+        let rowsOfKeys = new Map();
         /** @type {ReturnType<typeof lanesBefore>} */
         let before = [];
         /** @type {ReturnType<typeof chooseTurn> | undefined} */
         let choice;
         let isHeld = false;
-        const isDeep = Date.now() >= deepAt;
         /** @type {Awaited<ReturnType<import('./store/store.js').Store['takeTurn']>>} */
         let result;
 
@@ -128,13 +130,14 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                 passed: [...passed.keys()],
                 homesAfter,
                 placesOf: (keyRows) => {
-                    keptMs = new Map([...keyRows].map(([key, row]) => [key, row.keptMs]));
+                    rowsOfKeys = keyRows;
                     rows = new Set([...keyRows.keys(), ...keys.filter(isRateKey)]);
 
                     return lanes.flatMap(lane => [
                         { status: /** @type {const} */ ('pending'), lane, key: '', after: lastReady },
                         ...keys.flatMap((key) => {
-                            const after = keyRows.get(key)?.lastGroup ?? asked.get(key)?.after ?? null;
+                            const after = lastGroups.get(key) ?? keyRows.get(key)?.lastGroup
+                                ?? asked.get(key)?.after ?? null;
                             const line = { status: /** @type {const} */ ('blocked'), lane, key, after };
 
                             return isHome(key) ? [{ ...line, status: /** @type {const} */ ('pending') }, line] : [line];
@@ -149,14 +152,15 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                     before = lanesBefore(view, lanes);
                     isHeld = mayHold(longestWaiting(view, lanes));
                     choice = chooseTurn(view, {
-                        want: isHeld ? want - 1 : want, freeOf, rows, kept: before, keptMs, deep: isDeep,
+                        want: isHeld ? want - 1 : want, freeOf, rows, kept: before, keyRows: rowsOfKeys,
+                        isDeep: key => Date.now() >= (deepAt.get(key) ?? 0),
                         since: key => Math.min(
                             key === '' ? readySince : asked.get(key)?.at ?? Number.MAX_SAFE_INTEGER,
                             Date.now() - Math.max(0, ...view.lanes.filter(row => row.key === key
                                 && lanes.includes(row.lane)).map(({ waitedMs }) => waitedMs ?? 0)),
                         ),
                     });
-                    needRows(view, choice, keptMs);
+                    needRows(view, choice, rowsOfKeys);
 
                     const { chosen } = choice;
                     const canStart = (/** @type {string} */ lane) => chosen.length < want
@@ -185,7 +189,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         // With more free slots than jobs, nobody misses it
         isHeld &&= jobs.length >= want - 1;
         noteHand(isHeld);
-        deepAt = isDeep ? Date.now() + LOOK_LINES_MS : deepAt;
+        noteRead(view, chose);
         tell(view, before);
 
         const { lost, held } = notePassed(chose, result);
@@ -500,6 +504,30 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                 for (const other of homes.filter(each => each !== key)) {
                     others.set(other, until);
                 }
+            }
+        }
+    }
+
+    /**
+     * @param {import('./limit_turns.js').TurnView} view
+     * @param {ReturnType<typeof chooseTurn>} chose
+     */
+    function noteRead(view, chose) {
+        const now = Date.now();
+
+        for (const { place } of chose.moves.filter(each => isHome(each.place))) {
+            deepAt.set(place, now + LOOK_LINES_MS);
+        }
+
+        for (const key of chose.waiting.keys()) {
+            const group = chose.lastGroups.get(key) ?? lastGroups.get(key);
+            const isShared = view.lanes.some(row => row.key === key && row.seenMs < LANE_USED_MS
+                && !view.places.some(({ lane }) => lane === row.lane));
+
+            if (isShared && group !== undefined && lastGroups.size < MAX_PASSED) {
+                lastGroups.set(key, group);
+            } else {
+                lastGroups.delete(key);
             }
         }
     }

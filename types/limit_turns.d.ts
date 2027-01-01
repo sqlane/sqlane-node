@@ -23,6 +23,7 @@ export type Place = PlaceRequest & {
 export type KeyRow = {
     lastGroup: string | null;
     keptMs: number | null;
+    usedMs: number;
 };
 export type LaneRow = {
     key: string;
@@ -264,21 +265,21 @@ export type Queue = {
  * @param {(lane: string) => number} params.freeOf The jobs of the lane that may start.
  * @param {ReadonlySet<string>} params.rows The keys whose rows are held.
  * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
- * @param {ReadonlyMap<string, number | null>} [params.keptMs] Of the held keys (`KeyRow`).
- * @param {boolean} [params.deep] Also where others start: the jobs of a group that hide the ones after them go to the
- *     keys that they wait for.
+ * @param {ReadonlyMap<string, KeyRow>} [params.keyRows] Of the held keys.
+ * @param {(key: string) => boolean} [params.isDeep] In this place, also where others start, the jobs of a group that
+ *     hide the ones after them go to the keys that they wait for.
  * @param {(key: string) => number} [params.since] Since when the place of a key waits for its turn ('': the ready
  *     jobs). The round starts with the longest.
  * @returns {TurnChoice}
  */
-export declare function chooseTurn(view: TurnView, { want, freeOf, rows, kept, keptMs, deep, since, }: {
+export declare function chooseTurn(view: TurnView, { want, freeOf, rows, kept, keyRows, isDeep, since, }: {
     want: number;
     freeOf: (lane: string) => number;
     rows: ReadonlySet<string>;
     kept?: readonly {
         key: string;
     }[];
-    keptMs?: ReadonlyMap<string, number | null>;
-    deep?: boolean;
+    keyRows?: ReadonlyMap<string, KeyRow>;
+    isDeep?: (key: string) => boolean;
     since?: (key: string) => number;
 }): TurnChoice;

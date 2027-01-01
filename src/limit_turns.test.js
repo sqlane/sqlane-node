@@ -137,7 +137,7 @@ describe('the choice of a turn', () => {
         const both = { ...params, rows: new Set(['shared', 'other']) };
         const choose = (/** @type {number | null} */ ms, held = {}) => chooseTurn(
             view([place('shared', [job('a1', 'a', [OTHER, SHARED]), job('b1', 'b')])], { shared: [0, 1], ...held }),
-            { ...both, keptMs: new Map([['shared', ms]]) });
+            { ...both, keyRows: new Map([['shared', { lastGroup: null, keptMs: ms, usedMs: 0 }]]) });
 
         expect(ids(choose(null, { other: [0] }))).toStrictEqual([]);
         expect([...choose(null, { other: [0] }).keeps]).toStrictEqual(['other', 'shared']);
@@ -147,6 +147,26 @@ describe('the choice of a turn', () => {
         expect(ids(choose(40, { other: [0] }))).toStrictEqual([]);
         expect(ids(choose(-500, { other: [0] }))).toStrictEqual(['b1']);
         expect(ids(choose(40))).toStrictEqual(['a1']);
+    });
+
+    test('a job with a shared key and a busy one of its own: as with two homes, but not if nothing started there since', () => {
+        const limits = [SHARED, token('busy')];
+        const atHome = view([place('shared', [job('a1', 'a', limits)])], { 'token:busy': [0] });
+        const inLine = view([place('token:busy', [job('a1', 'a', limits)], { status: 'blocked' })], { shared: [0, 1, 2] });
+        const keepsOf = (/** @type {any} */ read, /** @type {number} */ usedMs) => [...chooseTurn(read, {
+            ...params, rows: new Set(['shared', 'token:busy']), keyRows: new Map(['shared', 'token:busy'].map(
+                key => [key, { lastGroup: null, keptMs: -1500, usedMs }])),
+        }).keeps].toSorted();
+
+        expect(keepsOf(atHome, 10)).toStrictEqual(['shared', 'token:busy']);
+        expect(keepsOf(inLine, 10)).toStrictEqual(['shared', 'token:busy']);
+        // The same job has the other key since before the last kept slot
+        expect(keepsOf(atHome, 5000)).toStrictEqual([]);
+        // Without the other row, the next turn is asked for both, and the lane keeps its claim meanwhile
+        const asked = chooseTurn(view([place('shared', [job('a1', 'a', limits)])], { 'token:busy': [0] }), params);
+
+        expect([...asked.rows].toSorted()).toStrictEqual(['shared', 'token:busy']);
+        expect(asked.waiting.get('shared')).toStrictEqual(new Set(['l']));
     });
 
     test('a line with room that no slot was left for is read again: nobody else tells of it', () => {
@@ -231,9 +251,10 @@ describe('the choice of a turn', () => {
     test('a lane that leaves a slot of a key, whatever stops it, does not wait for the key: two lanes would for ever', () => {
         // Its only job is read no further than its slot for the next turn, which holds the other row
         const other = { key: 'other', max: 1 };
+        const keyRows = new Map([['shared', { lastGroup: null, keptMs: -500, usedMs: 0 }]]);
         const choose = (/** @type {number} */ room, more = {}) => chooseTurn(view([
             place('shared', [job('a1', 'a', [SHARED, other])], { room, cut: true }),
-        ], { shared: [0, 1, 2].slice(room), other: [0] }), { ...params, ...more }).waiting.get('shared');
+        ], { shared: [0, 1, 2].slice(room), other: [0] }), { ...params, keyRows, ...more }).waiting.get('shared');
 
         expect(choose(2)).toStrictEqual(new Set());
         // Full, or the last slot is left to a lane that waits longer
@@ -243,7 +264,7 @@ describe('the choice of a turn', () => {
 
     test('a slot that a lane did not take: no claim for a second, and the pause is not made longer', () => {
         const choice = chooseTurn(view([place('shared', [job('a1', 'a', [SHARED, token('dead')])], { room: 3 })],
-            { 'token:dead': [0] }), { ...params, keptMs: new Map([['shared', -500]]) });
+            { 'token:dead': [0] }), { ...params, keyRows: new Map([['shared', { lastGroup: null, keptMs: -500, usedMs: 0 }]]) });
         const claims = (/** @type {number} */ since) => claimsOf([row('b', 1), row('l', since)], choice);
 
         expect(claims(1)).toStrictEqual([{ ...BACK, sinceMs: 1000 }]);

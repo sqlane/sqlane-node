@@ -892,14 +892,14 @@ async function readReady(executor, p, { lanes, after, want, wide, context }) {
  */
 export async function lockTurns(executor, p, keys, rateKeys) {
     const locks = [
-        ...keys.map(() => `(SELECT 'key' AS kind, limit_key, last_group, kept_until AS at FROM ${p}limit_turns
+        ...keys.map(() => `(SELECT 'key' AS kind, limit_key, last_group, kept_until AS at, used_at FROM ${p}limit_turns
             WHERE limit_key = ? FOR UPDATE)`),
-        ...rateKeys.map(() => `(SELECT 'rate' AS kind, limit_key, NULL AS last_group, tat AS at FROM ${p}rate_limits
+        ...rateKeys.map(() => `(SELECT 'rate' AS kind, limit_key, NULL AS last_group, tat AS at, NULL AS used_at FROM ${p}rate_limits
             WHERE limit_key = ? FOR UPDATE)`),
     ];
     // UTC_TIMESTAMP is the start of the statement, before its waits: what passed since then comes on top
     const all = await executor.query(`/* turn:lock */
-        SELECT t.kind, t.limit_key, t.last_group, ${epochUs('t.at')} AS at_us,
+        SELECT t.kind, t.limit_key, t.last_group, ${epochUs('t.at')} AS at_us, ${epochUs('t.used_at')} AS used_us,
                ${epochUs(NOW_US)} + TIMESTAMPDIFF(MICROSECOND, NOW(6), SYSDATE(6)) AS now_us,
                IF(t.kind = 'key', (SELECT JSON_ARRAYAGG(JSON_ARRAY(s.slot, ${HELD}))
                   FROM ${p}concurrency_slots s ${BY_KEY} WHERE s.limit_key = t.limit_key), NULL) AS slots,
@@ -924,6 +924,7 @@ export async function lockTurns(executor, p, keys, rateKeys) {
                 row: {
                     lastGroup: textOrNull(row.last_group),
                     keptMs: (row.at_us ?? null) === null ? null : (Number(row.at_us) - nowUs) / 1000,
+                    usedMs: (nowUs - Number(row.used_us)) / 1000,
                 },
                 slots: new Map((parsed(row.slots) ?? []).map((/** @type {[number, unknown]} */ [slot, held]) => (
                     [Number(slot), Boolean(Number(held))]))),
