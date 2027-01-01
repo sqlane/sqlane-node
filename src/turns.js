@@ -220,7 +220,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
 
         const beside = noteKeys({ lanes, fullLanes, keys, asked, view, chose, moved });
 
-        besideMs = jobs.length || !beside ? LOOK_BESIDE_MS : Math.min(besideMs * 1.25, LOOK_BESIDE_MAX_MS);
+        besideMs = jobs.length ? LOOK_BESIDE_MS : Math.min(besideMs * (beside ? 1.25 : 1), LOOK_BESIDE_MAX_MS);
 
         const now = Date.now();
         const left = jobs.length < want && !isHeld;

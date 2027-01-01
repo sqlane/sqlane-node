@@ -136,6 +136,15 @@ test('all of that at one key: each lane and each hidden job has its part, and th
     }
 });
 
+test('a lane waits for a key with long jobs of another process: its process takes few turns', async () => {
+    const rounds = await playAll([1, 2], seed => ({
+        limits: LIMITS, mostMs: 25_000, random: randomOf(seed * 7919),
+        lanes: [lane('a', ['k'], 5000), lane('b', ['k'], 5000)], processes: each('a', 'b'),
+    }));
+
+    expect(Math.max(...rounds.flatMap(({ emptyTurns }) => emptyTurns))).toBeLessThan(10);
+});
+
 test('many keys have ended and a lane is at its local limit: the process takes few turns', async () => {
     const [{ emptyTurns, starts }] = await playAll([1], () => ({
         limits: LIMITS, steady: true, mostMs: 25_000, random: randomOf(7919),
