@@ -121,6 +121,31 @@ describe('the waiting jobs of a lane with fair groups and limits', () => {
         await expect(statusOf(id)).resolves.toStrictEqual(['pending']);
     });
 
+    test('jobs.keyStats: the jobs at a shared limit count as blocked while it is full, as the other reads say', async () => {
+        const keysOf = async () => (await sqlane.jobs.keyStats()).keys.toSorted(
+            (/** @type {any} */ a, /** @type {any} */ b) => a.type.localeCompare(b.type));
+
+        await add({ g: 'a' });
+        await add({ g: 'b' });
+        await add({ g: null });
+        await add({ rated: true, g: 'a' });
+        await add({ g: 'a' }, { delay: '1h' });
+        // Room everywhere: they wait for a worker, on no key
+        await expect(keysOf()).resolves.toStrictEqual([]);
+        await hold('shared', 2);
+        await expect(keysOf()).resolves.toMatchObject([{ type: 'concurrency', limit: 'shared', held: 2, blocked: 0 }]);
+        await database.query(`DELETE FROM ${p}concurrency_slots`);
+        await hold('shared', 3);
+        await setDebt(60_000);
+        await expect(keysOf()).resolves.toMatchObject([
+            { type: 'concurrency', limit: 'shared', key: null, held: 3, max: 3, blocked: 3 },
+            { type: 'rate', limit: 'api', key: null, blocked: 1 },
+        ]);
+        await expect(sqlane.jobs.keyStats({ type: 'concurrency' })).resolves.toMatchObject({
+            keys: [{ blocked: 3, oldestBlockedAgeMs: expect.any(Number) }], truncated: false });
+        await expect(countsOf('turns')).resolves.toMatchObject({ blocked: 4 });
+    });
+
     test.each([
         ['cancel', 'atomic'], ['cancel', 'batches'], ['remove', 'atomic'], ['remove', 'batches'],
     ])('jobs.%s (%s) by status takes the jobs that show it', async (operation, mode) => {

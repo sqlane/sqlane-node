@@ -52,6 +52,13 @@ export type FamilySql = {
  */
 export declare const isComputed: (family: Family) => string;
 /**
+ * @param {Family} family
+ * @param {string} p
+ * @param {string} key SQL.
+ * @returns {string} The condition that the job `j` waits at the key by its turns, and that the key has room now.
+ */
+export declare function waitsWithRoom(family: Family, p: string, key: string): string;
+/**
  * The columns that `shownStatusOf` reads, of the job `j`. One word each: no driver renames them.
  * @param {Family} family
  * @param {string} p

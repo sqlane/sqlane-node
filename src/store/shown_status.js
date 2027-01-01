@@ -115,6 +115,20 @@ function isFull(family, p) {
 }
 
 /**
+ * @param {Family} family
+ * @param {string} p
+ * @param {string} key SQL.
+ * @returns {string} The condition that the job `j` waits at the key by its turns, and that the key has room now.
+ */
+export function waitsWithRoom(family, p, key) {
+    const { limits, held, max, rates, rateKey, isRateFull } = SQL[family];
+
+    return `(${isOfTurns(family)}
+        AND NOT EXISTS (SELECT 1 FROM ${limits} WHERE l.k = ${key} AND ${held(p)} >= ${max})
+        AND NOT EXISTS (SELECT 1 FROM ${rates(p)} WHERE ${rateKey} = ${key} AND ${isRateFull}))`;
+}
+
+/**
  * The columns that `shownStatusOf` reads, of the job `j`. One word each: no driver renames them.
  * @param {Family} family
  * @param {string} p
