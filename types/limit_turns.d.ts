@@ -112,8 +112,8 @@ export type TurnChoice = {
      */
     lastReady: string | null;
     /**
-     * The groups whose oldest jobs go to the key that they wait for, at most
-     * `most` of each.
+     * The groups whose oldest jobs go to the key that they
+     * wait for, at most `most` of each. `hidden`: only those before a job without this key.
      */
     moves: {
         status: 'pending' | 'blocked';
@@ -123,7 +123,12 @@ export type TurnChoice = {
         key: string;
         home: boolean;
         most: number;
+        hidden?: boolean;
     }[];
+    /**
+     * Of the groups that start nothing where others do: all their read jobs wait.
+     */
+    hidden: TurnChoice['moves'];
     /**
      * The keys whose rows are missing for a job that could start.
      */
@@ -266,8 +271,7 @@ export type Queue = {
  * @param {ReadonlySet<string>} params.rows The keys whose rows are held.
  * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
  * @param {ReadonlyMap<string, KeyRow>} [params.keyRows] Of the held keys.
- * @param {(key: string) => boolean} [params.isDeep] In this place, also where others start, the jobs of a group that
- *     hide the ones after them go to the keys that they wait for.
+ * @param {(place: string) => boolean} [params.isDeep] The jobs that others stand behind may go to their key too.
  * @param {(key: string) => number} [params.since] Since when the place of a key waits for its turn ('': the ready
  *     jobs). The round starts with the longest.
  * @returns {TurnChoice}
@@ -280,6 +284,6 @@ export declare function chooseTurn(view: TurnView, { want, freeOf, rows, kept, k
         key: string;
     }[];
     keyRows?: ReadonlyMap<string, KeyRow>;
-    isDeep?: (key: string) => boolean;
+    isDeep?: (place: string) => boolean;
     since?: (key: string) => number;
 }): TurnChoice;

@@ -55,15 +55,17 @@ afterEach(async () => {
  * A started process. By default with a poll of 1 minute: whoever is forgotten stays so.
  * @param {[import('../../src/types.js').LaneDefinition, import('../../src/types.js').Handler, object?][]} handlers
  * @param {{ adapter?: any, pollInterval?: import('../../src/types.js').Duration,
- *     timings?: object }} [options] `timings`: internal ones.
+ *     timings?: object, slots?: number }} [options] `timings`: internal ones.
  * @returns {Promise<void>}
  */
-async function startProcess(handlers, { adapter = testAdapter.adapter, pollInterval = '1m', timings = {} } = {}) {
+async function startProcess(handlers, {
+    adapter = testAdapter.adapter, pollInterval = '1m', timings = {}, slots = 10,
+} = {}) {
     const sqlane = createSqlane(/** @type {any} */ ({
         adapter, tablePrefix: p, pollInterval, timings,
         onEvent: (/** @type {any} */ event) => event.type === 'error' && errors.push(event.error),
     }));
-    const runner = createRunner({ sqlane, localMaxConcurrency: 10 });
+    const runner = createRunner({ sqlane, localMaxConcurrency: slots });
 
     runner.mount(handlers.map(([lane, handler, settings]) => defineHandler({ lane, handler, ...settings })));
     ends.push(async () => {
@@ -199,6 +201,77 @@ test('a lane whose jobs come while another one keeps the shared limit busy has i
 
     await waitFor(() => ran.length >= before + 25);
     expect(ran.slice(before, before + 25).filter(name => name === 'late').length).toBeGreaterThan(5);
+});
+
+const counted = (/** @type {Map<string, number>} */ counts, /** @type {string} */ name, ms = 20) => async () => {
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+    await sleep(ms);
+};
+const ofX = (/** @type {number} */ count) => Array.from({ length: count }, (_, n) => ({ g: 'x', n }));
+
+describe('each lane and each group has its part, whatever its process does and the jobs before it wait for', () => {
+    /** @type {Map<string, number>} */
+    let counts;
+    const countOf = (/** @type {string} */ name) => counts.get(name) ?? 0;
+
+    beforeEach(() => {
+        counts = new Map();
+    });
+
+    test('a lane at a busy shared limit, in a process with one slot and other work', async () => {
+        const [own, busy] = ['own', 'busy'].map(name => laneOf(name, { globalConcurrencyLimits: () => [shared()] }));
+        const wide = defineConcurrencyLimit({ name: 'wide', max: 100 });
+        const other = laneOf('other', { globalConcurrencyLimits: () => [wide] });
+
+        await add(own, groups(100, 3));
+        await add(busy, groups(2000, 3));
+        await add(other, groups(1000, 3));
+        await startProcess([[own, counted(counts, 'own')], [other, counted(counts, 'other', 100)]], { slots: 1 });
+        await startProcess([[busy, counted(counts, 'busy', 50)]]);
+        await waitFor(() => countOf('busy') > 200);
+
+        // It had one start, or none
+        expect(countOf('own')).toBeGreaterThan(8);
+        expect(countOf('other')).toBeGreaterThan(20);
+    });
+
+    test('a job with a busy shared limit and a busy limit of its customer', async () => {
+        const both = laneOf('both', { globalConcurrencyLimits: () => [shared(), customer.key('x')] });
+        const atShared = laneOf('at_shared', { globalConcurrencyLimits: () => [shared()] });
+        const atCustomer = laneOf('at_customer', { globalConcurrencyLimits: () => [customer.key('x')] });
+
+        await add(both, ofX(100));
+        await add(atShared, groups(3000, 3));
+        await add(atCustomer, ofX(3000));
+
+        for (const [lane, name] of /** @type {const} */ ([[both, 'both'], [atShared, 'shared'], [atCustomer, 'customer']])) {
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            await startProcess([[lane, counted(counts, name)]]);
+        }
+
+        await waitFor(() => countOf('both') >= 5);
+        // One try each 1.1 s. Without the kept slots it had 1 start beside 1,000
+        expect(countOf('shared')).toBeLessThan(1000);
+    });
+
+    test('the jobs behind older ones of their customer that wait for another key, where others start all the time', async () => {
+        const token = defineConcurrencyLimit({ name: 'token', max: 1 });
+        const lane = laneOf('work', { globalConcurrencyLimits: (/** @type {any} */ { payload }) => [
+            shared(5), token.key(payload.t)] });
+        const holder = laneOf('holder', { globalConcurrencyLimits: () => [token.key('held')] });
+        const handleHolder = vi.fn(untilTheEnd);
+
+        await add(holder, [{ g: 'z' }]);
+        await startProcess([[holder, handleHolder]]);
+        await waitFor(() => handleHolder.mock.calls.length === 1);
+        await add(lane, Array.from({ length: 3000 }, (_, n) => ({ g: `b${n % 3}`, t: `v${n % 60}` })));
+        await add(lane, Array.from({ length: 30 }, () => ({ g: 'x', t: 'held' })));
+        await add(lane, Array.from({ length: 6 }, (_, n) => ({ g: 'x', t: `free${n}` })));
+        await startProcess([[lane, async ({ payload }) => counted(counts, /** @type {any} */ (payload).g)()]]);
+        await waitFor(() => countOf('x') === 6);
+        // Before, none of them, after all of the others
+        expect(countOf('b0')).toBeLessThan(900);
+    });
 });
 
 describe('between the statements of a turn', () => {

@@ -62,8 +62,9 @@ import { isRateKey } from './rate_keys.js';
  * @property {Map<string, string>} lastGroups Of the held keys that the chosen jobs carry: the last group.
  * @property {string | null} lastReady The last group that started from the ready jobs.
  * @property {{ status: 'pending' | 'blocked', lane: string, place: string, group: string, key: string,
- *     home: boolean, most: number }[]} moves The groups whose oldest jobs go to the key that they wait for, at most
- *     `most` of each.
+ *     home: boolean, most: number, hidden?: boolean }[]} moves The groups whose oldest jobs go to the key that they
+ *     wait for, at most `most` of each. `hidden`: only those before a job without this key.
+ * @property {TurnChoice['moves']} hidden Of the groups that start nothing where others do: all their read jobs wait.
  * @property {Set<string>} rows The keys whose rows are missing for a job that could start.
  * @property {Set<string>} reads The places of these jobs.
  * @property {Set<string>} idle The keys whose places have room and jobs, though none could start or has to move.
@@ -261,8 +262,7 @@ const isPending = ({ status, key }) => status === 'pending' || isHome(key);
  * @param {ReadonlySet<string>} params.rows The keys whose rows are held.
  * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
  * @param {ReadonlyMap<string, KeyRow>} [params.keyRows] Of the held keys.
- * @param {(key: string) => boolean} [params.isDeep] In this place, also where others start, the jobs of a group that
- *     hide the ones after them go to the keys that they wait for.
+ * @param {(place: string) => boolean} [params.isDeep] The jobs that others stand behind may go to their key too.
  * @param {(key: string) => number} [params.since] Since when the place of a key waits for its turn ('': the ready
  *     jobs). The round starts with the longest.
  * @returns {TurnChoice}
@@ -280,7 +280,7 @@ export function chooseTurn(view, {
     /** @type {TurnChoice} */
     const choice = {
         chosen: [], holds: [], homes: new Map(), lastGroups: new Map(), lastReady: null,
-        moves: [], rows: new Set(), reads: new Set(), idle: new Set(),
+        moves: [], hidden: [], rows: new Set(), reads: new Set(), idle: new Set(),
         waiting: new Map(), unused: new Map(), rateWaitMs: null, more: false,
         keeps: new Set(), keptForMs: null, left: new Set(), usedKeeps: new Set(),
         served: new Set(), hungry: new Set(),
@@ -667,12 +667,13 @@ export function chooseTurn(view, {
             // A ready job that belongs to a home, or behind a line: only the groups in the line have turns there
             const joins = key === '' && (waitsFor === homeOf(job) || lines.has(waitsFor));
 
-            // Where others start all the time, now and then a group goes too whose read jobs all wait
-            const isHidden = isDeep(key) && hides
+            const goes = (!queue.started && !queue.skipped && hides) || joins;
+            // Where others start all the time
+            const isHidden = hides && isPending(place)
                 && !choice.chosen.some(each => each.lane === job.lane && each.group === job.group);
 
-            if ((!queue.started && !queue.skipped && hides) || joins || isHidden) {
-                choice.moves.push({
+            if (goes || isHidden) {
+                (goes ? choice.moves : choice.hidden).push({
                     status: place.status,
                     lane: job.lane,
                     place: key,

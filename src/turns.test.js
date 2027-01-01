@@ -310,3 +310,34 @@ test('a key that the database says has room is read, also if it was put off for 
     await take();
     expect(keysOfTurns).toStrictEqual([['@per:a'], ['@per:a']]);
 });
+
+test('the jobs of a group hide others where other groups start: a look behind them, ever rarer while it shows none', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+
+    const SHARED = { key: 'shared', max: 9 };
+    const waits = (/** @type {string} */ id) => job(id, [SHARED, { key: 'token:dead', max: 1 }]);
+    let n = 0;
+    const view = () => ({
+        places: [place('shared', [waits('a1'), waits('a2'), job(`b${n++}`, [SHARED])], { depth: 2 })],
+        held: new Map([['token:dead', new Set([0])]]),
+    });
+    const moveJobs = vi.fn(async (/** @type {any[]} */ _moves) => ({ moved: 0, open: [] }));
+    const { turns, take } = setup(view, { moveJobs });
+    const looks = [];
+
+    for (let ms = 0; ms < 6000; ms += 100) {
+        vi.setSystemTime(1_000_000 + ms);
+        turns.ended(['shared'], null);
+        moveJobs.mockClear();
+        // oxlint-disable-next-line no-await-in-loop -- a turn after the other
+        await take();
+        looks.push(...moveJobs.mock.calls.flatMap(([moves]) => moves.map(
+            ({ group, key, hidden, most }) => [ms, group, key, hidden, most])));
+    }
+
+    vi.useRealTimers();
+    expect(looks).toStrictEqual([
+        [0, 'a', 'token:dead', true, 140], [700, 'a', 'token:dead', true, 280], [2100, 'a', 'token:dead', true, 560],
+        [4900, 'a', 'token:dead', true, 1000],
+    ]);
+});

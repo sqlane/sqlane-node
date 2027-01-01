@@ -1358,12 +1358,18 @@ export async function moveJobs(adapter, p, moves) {
     /** @type {Map<string, string>} */
     const keyOf = new Map();
 
-    for (const row of rows) {
-        const { key } = moves[Number(row.n)];
+    /** @type {Set<number>} The moves with a job behind that does not have the key */
+    const shows = new Set();
+
+    // From the youngest: a job goes there only once it is known whether it hides one
+    for (const row of rows.toReversed()) {
+        const { key, hidden = false } = moves[Number(row.n)];
         const rates = (parsed(row.rates) ?? []).map((/** @type {{ key: string }} */ rate) => rate.key);
         const keys = [...parsed(row.limit_keys) ?? [], ...rates];
 
-        if (keys.includes(key) && !keyOf.has(String(row.id))) {
+        if (!keys.includes(key)) {
+            shows.add(Number(row.n));
+        } else if (!hidden || shows.has(Number(row.n))) {
             keyOf.set(String(row.id), key);
         }
     }

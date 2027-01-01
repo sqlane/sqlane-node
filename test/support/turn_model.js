@@ -339,9 +339,13 @@ export async function playTurns({
     function moveJobs(moves) {
         let moved = 0;
 
-        for (const { place, lane, group, key, most } of moves) {
-            for (const job of waiting.filter(each => each.place === place && each.lane === lane && each.group === group)
-                .toSorted(older).slice(0, Math.min(most, 1000)).filter(each => keysOf(each).includes(key))) {
+        for (const { place, lane, group, key, most, hidden } of moves) {
+            const read = waiting.filter(each => each.place === place && each.lane === lane && each.group === group)
+                .toSorted(older).slice(0, Math.min(most, 1000));
+            const shown = read.findLastIndex(each => !keysOf(each).includes(key));
+
+            for (const job of read.slice(0, hidden ? Math.max(0, shown) : read.length)
+                .filter(each => keysOf(each).includes(key))) {
                 job.place = key;
                 moved++;
             }

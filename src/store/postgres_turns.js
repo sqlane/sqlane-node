@@ -603,19 +603,25 @@ export async function freePartial(executor, p, ids, lockToken) {
 export async function moveJobs(executor, p, moves) {
     const oldest = (/** @type {'pending' | 'blocked'} */ status) => `
             SELECT m.home, m.key, d.id FROM m CROSS JOIN LATERAL (
-                SELECT j.id, j.limit_keys, j.rate_limits FROM ${p}jobs j
-                 WHERE ${inPlace(status, 'm.lane', 'm.place')} AND ${LINE_GROUP} = m.grp AND j.run_at <= clock_timestamp()
-                 ORDER BY ${LINE_GROUP}, j.run_at, j.id LIMIT m.most
+                -- Hidden: only the jobs before one without the key
+                SELECT w.id, w.has_key AND (NOT m.hidden OR bool_or(NOT w.has_key) OVER (ORDER BY w.run_at DESC, w.id DESC)) AS goes
+                  FROM (
+                      SELECT j.id, j.run_at, COALESCE(m.key = ANY(j.limit_keys), false)
+                             OR COALESCE(j.rate_limits @> jsonb_build_array(jsonb_build_object('key', m.key)), false) AS has_key
+                        FROM ${p}jobs j
+                       WHERE ${inPlace(status, 'm.lane', 'm.place')} AND ${LINE_GROUP} = m.grp AND j.run_at <= clock_timestamp()
+                       ORDER BY ${LINE_GROUP}, j.run_at, j.id LIMIT m.most
+                  ) AS w
             ) AS d
-             WHERE m.status = '${status}' AND (m.key = ANY(d.limit_keys)
-                OR d.rate_limits @> jsonb_build_array(jsonb_build_object('key', m.key)))`;
+             WHERE m.status = '${status}' AND d.goes`;
 
     return executor.run(`
         WITH m AS MATERIALIZED (
             SELECT * FROM unnest(
                        ${arrayParam(1, 'text')}, ${arrayParam(2, 'text')}, ${arrayParam(3, 'text')}, ${arrayParam(4, 'text')},
-                       ${arrayParam(5, 'text')}, (SELECT $6::boolean[])::boolean[], ${arrayParam(7, 'integer')}
-                   ) AS r(status, lane, place, grp, key, home, most)
+                       ${arrayParam(5, 'text')}, (SELECT $6::boolean[])::boolean[], ${arrayParam(7, 'integer')},
+                       (SELECT $8::boolean[])::boolean[]
+                   ) AS r(status, lane, place, grp, key, home, most, hidden)
         ),
         picked AS MATERIALIZED (
             SELECT DISTINCT ON (id) id, key, home FROM (${oldest('pending')} UNION ALL ${oldest('blocked')}) AS o ORDER BY id, key
@@ -631,7 +637,7 @@ export async function moveJobs(executor, p, moves) {
     `, [
         moves.map(move => move.status), moves.map(move => move.lane), moves.map(move => move.place),
         moves.map(move => move.group), moves.map(move => move.key), moves.map(move => move.home),
-        moves.map(move => move.most),
+        moves.map(move => move.most), moves.map(move => Boolean(move.hidden)),
     ]);
 }
 

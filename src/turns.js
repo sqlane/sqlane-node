@@ -11,6 +11,10 @@ const LOOK_AGAIN_MS = 800;
 /** From one look at the lines to the next; after a message of another process */
 const LOOK_LINES_MS = 700;
 const LOOK_TOLD_MS = 50;
+/** From one look behind the waiting jobs of a few groups to the next; of the same group, the longest */
+const LOOK_BEHIND_MS = 100;
+const LOOK_BEHIND_MAX_MS = 30_000;
+const MAX_BEHIND = 4;
 /** Beside a lane of another process that uses the same key: the slot left for one of them waits for its look */
 const LOOK_BESIDE_MS = 25;
 const LOOK_BESIDE_MAX_MS = 250;
@@ -57,7 +61,7 @@ const MAX_MOVE = 1000;
  * @param {ReturnType<typeof chooseTurn>} choice
  * @returns {string[]}
  */
-const movedTo = ({ moves }) => moves.map(({ key }) => key);
+const movedTo = ({ moves, hidden }) => [...moves, ...hidden].map(({ key }) => key);
 
 /**
  * @param {object} params
@@ -79,6 +83,8 @@ export function createTurns({ store, tellLanes, reportError, random }) {
     let handPauseUntil = 0;
     /** @type {Map<string, number>} No `isDeep` of these places before: each move is a write */
     const deepAt = new Map();
+    /** @type {Map<string, { at: number, ms: number, key: string }>} The looks behind the jobs of a group */
+    const lookedBehind = new Map();
     /** @type {Map<string, string>} The last group here, of the keys that other lanes use too: they go on elsewhere */
     const lastGroups = new Map();
     /** @type {Map<string, number>} The jobs that another transaction holds, until when they are passed over */
@@ -90,6 +96,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
     /** The turns in a row that only moved jobs */
     let moveTurns = 0;
     let lookAt = 0;
+    let behindAt = 0;
     let lookAfter = String.fromCodePoint(33 + Math.floor(random() * 90));
     let besideMs = LOOK_BESIDE_MS;
 
@@ -202,7 +209,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                 await store.freePartial(partial, owner.lockToken);
             }
 
-            moved = await move(chose, jobs.length > 0);
+            moved = await move(chose, jobs.length > 0) + await moveHidden(chose);
 
             if (view.blocked) {
                 looked = await lookAtLines(lanes);
@@ -446,6 +453,39 @@ export function createTurns({ store, tellLanes, reportError, random }) {
     }
 
     /**
+     * Mostly all jobs of a group need the key that its first ones wait for, and the move of some would show no other.
+     * So they go only if there is one behind them. A look that finds none is ever rarer, and goes further.
+     * @param {ReturnType<typeof chooseTurn>} chose
+     * @returns {Promise<number>} The moved jobs.
+     */
+    async function moveHidden({ hidden }) {
+        const now = Date.now();
+        const due = hidden.filter(({ lane, group }) => now >= (lookedBehind.get(`${lane}\n${group}`)?.at ?? 0))
+            .slice(0, MAX_BEHIND);
+
+        if (!due.length || now < behindAt) {
+            return 0;
+        }
+
+        behindAt = now + LOOK_BEHIND_MS;
+
+        if (lookedBehind.size > MAX_PASSED) {
+            lookedBehind.clear();
+        }
+
+        const { moved } = await store.moveJobs(due.map((each) => {
+            const name = `${each.lane}\n${each.group}`;
+            const ms = Math.min(2 * (lookedBehind.get(name)?.ms ?? LOOK_LINES_MS / 2), LOOK_BEHIND_MAX_MS);
+
+            lookedBehind.set(name, { at: now + ms, ms, key: each.key });
+
+            return Object.assign(each, { hidden: true, most: Math.min(MAX_MOVE, Math.ceil(ms / 5)) });
+        }));
+
+        return moved;
+    }
+
+    /**
      * @param {readonly string[]} lanes
      * @returns {Promise<{ found: boolean, lookMs: number }>}
      */
@@ -517,6 +557,16 @@ export function createTurns({ store, tellLanes, reportError, random }) {
 
         for (const { place } of chose.moves.filter(each => isHome(each.place))) {
             deepAt.set(place, now + LOOK_LINES_MS);
+        }
+
+        for (const { lane, group, limits, rateLimits } of lookedBehind.size ? chose.chosen : []) {
+            const name = `${lane}\n${group}`;
+            const key = lookedBehind.get(name)?.key;
+
+            if (key !== undefined && ![...limits, ...rateLimits].some(each => each.key === key)) {
+                // There are jobs without the key
+                lookedBehind.delete(name);
+            }
         }
 
         for (const key of chose.waiting.keys()) {
