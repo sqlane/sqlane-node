@@ -259,10 +259,7 @@ lanes separate limits if that hurts.
 
 The numbers are from tests on one laptop, with PostgreSQL 18, MySQL 8.4 and MariaDB 11.8. Yours will differ.
 
-- **A job that needs two busy limits starts less often.** This happens when other lanes keep both limits full, such as a
-  shared limit and a limit of one customer. Such a job needs room in both at the same moment. In our tests, it got
-  between a third and two thirds of the starts that an equal share would give. With five lanes at a shared limit of 1,
-  it waited up to 15 s between two starts.
+- **A job that needs two busy limits starts seldom.** See [Jobs that need two busy limits](#jobs-that-need-two-busy-limits).
 - **Many busy rate limit keys are slower.** With 20 rate limit keys in full use, a lane with a `fairGroup` started about
   40 % fewer jobs per second than a lane without one on PostgreSQL, and 30 % fewer on MySQL. On MariaDB, there was no
   difference.
@@ -273,6 +270,59 @@ The numbers are from tests on one laptop, with PostgreSQL 18, MySQL 8.4 and Mari
 - **MySQL and MariaDB do not notify workers.** With PostgreSQL's `notify`, a new job wakes idle workers at once. On MySQL
   and MariaDB, an idle worker in another process finds it at its next poll, up to 5 s later. A
   [`hint`](../api.md#hint) avoids this wait. It is the same for all lanes.
+
+### Jobs that need two busy limits
+
+Some jobs need two limits that other lanes keep full, such as the API of your warehouse and the API of your shop. Such a
+job can only start when both have room at the same moment. When one of them gets room, sqlane keeps it free for the job,
+but only for 0.1 s: a longer wait would waste the limit for everybody else. So if the other jobs take longer than that,
+both limits are rarely free together.
+
+In this test, each limit allowed 1 job at a time. A lane of its own kept each limit busy with jobs of 1 s, and each lane
+ran in its own process. This is how often a job that needed all of the limits started in 60 s:
+
+| Limits that the job needs | PostgreSQL | MySQL |
+| ------------------------- | ---------- | ----- |
+| 1                         | 26         | 24    |
+| 2                         | 2          | 13    |
+| 3                         | 4          | 1     |
+
+With two or three limits, such a job waited for up to a minute, and the number of starts is mostly chance.
+
+**Split the job in two, so that each part needs one limit.** The first job does its part, then adds the second one:
+
+```ts
+const warehouseApi = defineConcurrencyLimit({ name: 'warehouse_api', max: 1 });
+const shopApi = defineConcurrencyLimit({ name: 'shop_api', max: 1 });
+
+export const readStock = defineLane<{ customerId: string, productId: string }>({
+    name: 'read_stock',
+    timeout: '1m',
+    fairGroup: ({ payload }) => payload.customerId,
+    globalConcurrencyLimits: () => [warehouseApi],
+});
+export const updateShop = defineLane<{ customerId: string, productId: string, stock: number }>({
+    name: 'update_shop',
+    timeout: '1m',
+    fairGroup: ({ payload }) => payload.customerId,
+    globalConcurrencyLimits: () => [shopApi],
+});
+
+export const readStockHandler = defineHandler({
+    lane: readStock,
+    handler: async ({ payload, job, signal }) => {
+        const response = await fetch(`https://warehouse.test/${payload.productId}`, { signal });
+        const { stock } = await response.json() as { stock: number };
+        await sqlane.enqueue({
+            connection: pool,
+            lane: updateShop,
+            payload: { ...payload, stock },
+            // If this handler runs twice, the second job is still added once
+            dedupeKey: job.id,
+        });
+    },
+});
+```
 
 ## Fair groups or keyed limits?
 
