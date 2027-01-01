@@ -24,10 +24,15 @@ const FRUITLESS_HOME_MAX_MS = 800;
 /** Keys that a job needs together are held together for so long after it was seen */
 const TOGETHER_MS = 5000;
 /**
- * All jobs of a lane at a key wait for other keys: so long it is not taken for one that waits for this key, when it is
- * full and its jobs are not read. Another lane would leave it a slot each time
+ * The process leaves one of its own slots free for the lane that waits longest for a full key that other lanes use too:
+ * with other work, it would hardly ever have one just when the key has room. For this long, or this part of the time
+ * that the lane waits; then not for so many times as long
  */
-const STUCK_MS = 2000;
+const HAND_MS = 100;
+const HAND_PART = 0.1;
+const HAND_PAUSE = 10;
+/** A line whose lane has no free slot is read again so often, then a look finds it */
+const MAX_TRIES = 4;
 /** The keys that a turn reads: the others the next one. Of them, those that gave nothing at their last read */
 const MAX_KEYS = 32;
 const MAX_FRUITLESS = 8;
@@ -42,9 +47,10 @@ const MAX_MOVE = 1000;
  * @typedef {{ at: number, after: string | null, tries: number, create: boolean }} Entry When the key is read, after
  *     which group if its row has none. `tries`: its reads in a row that gave nothing. `create`: its row is created.
  * @typedef {{ jobs: import('./store/store.js').StartableJob[], again: boolean, lost: boolean, waits: boolean,
- *     rateMs: number | null, delayMs: number | null, hungry: string[] }} TurnResult `again`: the next turn at once.
- *     `lost`: others took chosen jobs. `waits`: due jobs are left. `rateMs`: until the first of them has its quota.
- *     `delayMs`: look again then. `hungry`: the lanes with jobs that could start with more slots.
+ *     rateMs: number | null, delayMs: number | null, hungry: string[], inHand: number }} TurnResult `again`: the next
+ *     turn at once. `lost`: others took chosen jobs. `waits`: due jobs are left. `rateMs`: until the first of them has
+ *     its quota. `delayMs`: look again then. `hungry`: the lanes with jobs that could start with more slots. `inHand`:
+ *     the free slots of the process that stay free for a lane that waits for a key.
  */
 
 /**
@@ -67,8 +73,11 @@ export function createTurns({ store, tellLanes, reportError, random }) {
     const agenda = new Map();
     /** @type {Map<string, Map<string, number>>} The homes that jobs need together, until when: a turn holds them all */
     const together = new Map();
-    /** @type {Map<string, { until: number, lane: string, others: string[] }>} By lane and key (`STUCK_MS`) */
-    const stuck = new Map();
+    /** Since when a slot is in hand (`HAND_MS`) */
+    let handSince = /** @type {number | null} */ (null);
+    let handMs = HAND_MS;
+    let handPauseUntil = 0;
+    let deepAt = 0;
     /** @type {Map<string, number>} The jobs that another transaction holds, until when they are passed over */
     const passed = new Map();
     let lastReady = String.fromCodePoint(33 + Math.floor(random() * 90));
@@ -98,10 +107,12 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         let rows = new Set();
         /** @type {Map<string, number | null>} */
         let keptMs = new Map();
-        /** @type {{ key: string, lane: string }[]} */
+        /** @type {ReturnType<typeof lanesBefore>} */
         let before = [];
         /** @type {ReturnType<typeof chooseTurn> | undefined} */
         let choice;
+        let isHeld = false;
+        const isDeep = Date.now() >= deepAt;
         /** @type {Awaited<ReturnType<import('./store/store.js').Store['takeTurn']>>} */
         let result;
 
@@ -135,11 +146,15 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                         place.jobs = place.jobs.filter(job => !passed.has(job.id));
                     }
 
-                    before = lanesBefore(view.lanes, lanes);
+                    before = lanesBefore(view, lanes);
+                    isHeld = mayHold(longestWaiting(view, lanes));
                     choice = chooseTurn(view, {
-                        want, freeOf, rows, kept: before, keptMs,
-                        isStuck: (lane, key) => Date.now() < (stuck.get(`${lane}\n${key}`)?.until ?? 0),
-                        since: key => (key === '' ? readySince : asked.get(key)?.at ?? Number.MAX_SAFE_INTEGER),
+                        want: isHeld ? want - 1 : want, freeOf, rows, kept: before, keptMs, deep: isDeep,
+                        since: key => Math.min(
+                            key === '' ? readySince : asked.get(key)?.at ?? Number.MAX_SAFE_INTEGER,
+                            Date.now() - Math.max(0, ...view.lanes.filter(row => row.key === key
+                                && lanes.includes(row.lane)).map(({ waitedMs }) => waitedMs ?? 0)),
+                        ),
                     });
                     needRows(view, choice, keptMs);
 
@@ -147,7 +162,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                     const canStart = (/** @type {string} */ lane) => chosen.length < want
                         && chosen.filter(job => job.lane === lane).length < freeOf(lane);
 
-                    return { choice, waits: waitsOf(view.lanes, lanes, choice, canStart) };
+                    return { choice, waits: waitsOf(view, lanes, { choice, before, isHere: canStart }) };
                 },
                 ...owner,
             });
@@ -167,7 +182,10 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         readySince = chose.served.has('') ? Date.now() : readySince;
         homesAfter = view.lastHome ?? '';
         noteTogether(view);
-        noteStuck(view, chose);
+        // With more free slots than jobs, nobody misses it
+        isHeld &&= jobs.length >= want - 1;
+        noteHand(isHeld);
+        deepAt = isDeep ? Date.now() + LOOK_LINES_MS : deepAt;
         tell(view, before);
 
         const { lost, held } = notePassed(chose, result);
@@ -191,10 +209,10 @@ export function createTurns({ store, tellLanes, reportError, random }) {
 
         const beside = noteKeys({ lanes, fullLanes, keys, asked, view, chose, moved });
 
-        besideMs = jobs.length || !beside ? LOOK_BESIDE_MS : Math.min(besideMs * 1.5, LOOK_BESIDE_MAX_MS);
+        besideMs = jobs.length || !beside ? LOOK_BESIDE_MS : Math.min(besideMs * 1.25, LOOK_BESIDE_MAX_MS);
 
         const now = Date.now();
-        const left = jobs.length < want;
+        const left = jobs.length < want && !isHeld;
         const isDue = [...agenda.values()].some(entry => entry.at <= now && entry.tries === 0);
         // A move that moved nothing: the other processes read the same groups
         const outrun = lost || (chose.moves.length > 0 && !moved);
@@ -202,16 +220,17 @@ export function createTurns({ store, tellLanes, reportError, random }) {
             || (left && (isDue || looked.found || homesAfter !== '' || (!outrun && chose.more)));
         const waits = view.places.some(place => place.exists) || view.fullHomes.length > 0 || view.blocked;
         const rateMs = Math.min(chose.rateWaitMs ?? Infinity, view.waitMs ?? Infinity);
-        const delayMs = Math.min(view.nextDelayMs ?? Infinity, waits ? LOOK_AGAIN_MS : Infinity, looked.lookMs,
+        const nextMs = Math.min(view.nextDelayMs ?? Infinity, waits ? LOOK_AGAIN_MS : Infinity, looked.lookMs,
             chose.keptForMs ?? Infinity, rateMs,
             // No read shows these jobs meanwhile: they may be the only ones
             ...[...passed.values()].map(until => Math.max(1, until - now)),
             ...[...agenda.values()].map(({ at }) => Math.max(0, at - now)));
+        const delayMs = isHeld ? LOOK_BESIDE_MS : nextMs;
 
         return {
             jobs, again, lost: outrun, waits, rateMs: rateMs === Infinity ? null : rateMs,
             delayMs: delayMs === Infinity ? null : delayMs,
-            hungry: left ? [] : [...chose.hungry],
+            hungry: left || isHeld ? [] : [...chose.hungry], inHand: isHeld ? 1 : 0,
         };
     }
 
@@ -278,7 +297,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
             const entry = asked.get(key);
             // Without a start it keeps its time: else a key that is read with many others has its turn by luck
             const again = { after: entry?.after ?? null, at: chose.served.has(key) ? now : entry?.at ?? now };
-            const isBeside = Boolean(chose.waiting.get(key)?.size) && view.lanes.some(
+            const isBeside = Boolean(chose.waiting.get(key)?.size || chose.unused.get(key)?.size) && view.lanes.some(
                 row => row.key === key && !lanes.includes(row.lane) && row.seenMs < LANE_USED_MS);
 
             beside ||= isBeside;
@@ -303,14 +322,15 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                 put(key, { ...again, tries, at: now + Math.min(FRUITLESS_MS * (2 ** (tries - 1)), most, keptForMs) });
             }
 
-            if (fullLanes && entry && !isHome(key) && !view.places.some(place => place.key === key && place.exists)) {
+            if (fullLanes && entry && entry.tries < MAX_TRIES && !isHome(key)
+                && !view.places.some(place => place.key === key && place.exists)) {
                 // It may be a line of a lane without a free slot: read again once it has one
                 put(key, { ...entry, tries: entry.tries + 1, at: now + FRUITLESS_LINE_MAX_MS });
             }
 
             if (isBeside) {
                 // The next look holds the row: it reads who waits, and renews the sign of life
-                put(key, { ...again, tries: 1, at: now + besideMs });
+                put(key, { ...again, tries: 1, at: now + (handSince === null ? besideMs : LOOK_BESIDE_MS) });
             }
         }
 
@@ -331,8 +351,8 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         }
 
         for (const key of view.fullHomes.filter(each => !agenda.has(each))) {
-            // Only a turn that holds its row tells the others that these lanes wait. Else they would have a slot of a
-            // key that is never free for long only by chance
+            // Only a turn that holds its row makes a claim. Else these lanes would have a slot of a key that is never
+            // free for long only by chance
             put(key, { tries: 1, at: now + FRUITLESS_HOME_MAX_MS, create: true });
         }
 
@@ -484,30 +504,34 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         }
     }
 
-    // ---- lanes whose jobs wait for other keys ----
+    // ---- the slot in hand ----
 
     /**
-     * @param {import('./limit_turns.js').TurnView} view
-     * @param {ReturnType<typeof chooseTurn>} chose
+     * @param {ReturnType<typeof longestWaiting>} longest
+     * @returns {boolean} It may have a slot of the process in hand now.
      */
-    function noteStuck(view, chose) {
-        for (const { lane, key } of view.places.filter(place => place.room > 0)) {
-            stuck.delete(`${lane}\n${key}`);
+    function mayHold(longest) {
+        const now = Date.now();
+
+        if (!longest || now < handPauseUntil) {
+            return false;
         }
 
-        for (const { key, lane, others } of chose.stuck) {
-            stuck.set(`${lane}\n${key}`, { until: Date.now() + STUCK_MS, lane, others });
-        }
+        handMs = Math.max(HAND_MS, longest.waitedMs * HAND_PART);
+
+        return handSince === null || now - handSince < handMs;
     }
 
-    /**
-     * @param {(each: { lane: string, others: string[] }) => boolean} isOver
-     */
-    function forgetStuck(isOver) {
-        for (const [name, each] of stuck) {
-            if (isOver(each)) {
-                stuck.delete(name);
-            }
+    /** @param {boolean} isHeld A slot of the process stays free, and the jobs of other lanes could have it. */
+    function noteHand(isHeld) {
+        const now = Date.now();
+
+        if (isHeld) {
+            handSince ??= now;
+        } else if (handSince !== null) {
+            // Not for a turn that came late
+            handPauseUntil = now + (Math.min(now - handSince, handMs) * HAND_PAUSE);
+            handSince = null;
         }
     }
 
@@ -526,20 +550,31 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                 put(key, { after: group ?? '\u007F' });
             }
 
-            forgetStuck(({ others }) => others.some(key => keys.includes(key)));
-
             // Their jobs may have waited for one of these keys
             readHomes();
         },
         // New jobs may be there. The lines get none from an enqueue
-        woken: (lanes) => {
-            readHomes();
-            forgetStuck(({ lane }) => !lanes || lanes.includes(lane));
-        },
+        woken: readHomes,
         told: () => {
             lookAt = Math.min(lookAt, Date.now() + LOOK_TOLD_MS);
         },
     };
+}
+
+/**
+ * @param {import('./limit_turns.js').TurnView} view
+ * @param {readonly string[]} lanes
+ * @returns {{ key: string, lane: string, waitedMs: number } | null} The lane that waits longest for a full key.
+ */
+function longestWaiting(view, lanes) {
+    const waits = view.places.filter(place => place.exists && place.room <= 0 && !isRateKey(place.key)
+        && view.lanes.some(row => row.key === place.key && !lanes.includes(row.lane) && row.seenMs < LANE_USED_MS))
+        .map(({ key, lane }) => ({
+            key, lane, waitedMs: view.lanes.find(row => row.key === key && row.lane === lane)?.waitedMs ?? 0,
+        }))
+        .filter(({ waitedMs }) => waitedMs >= 0);
+
+    return waits.toSorted((a, b) => b.waitedMs - a.waitedMs)[0] ?? null;
 }
 
 /**

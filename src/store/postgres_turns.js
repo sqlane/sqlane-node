@@ -360,6 +360,7 @@ export async function readTurn(executor, p, {
                (
                    SELECT json_agg(json_build_object(
                               'key', l.limit_key, 'lane', l.lane, 'since', EXTRACT(EPOCH FROM l.waits_since),
+                              'waitedMs', EXTRACT(EPOCH FROM clock_timestamp() - l.waits_since) * 1000,
                               'seenMs', EXTRACT(EPOCH FROM clock_timestamp() - l.seen_at) * 1000
                           )) FROM ${p}limit_lanes l WHERE l.limit_key = ANY(${arrayParam(7, 'text')})
                )::text AS lanes,
@@ -445,16 +446,20 @@ export async function readTurn(executor, p, {
 export async function writeWaits(executor, p, waits) {
     await executor.run(`
         INSERT INTO ${p}limit_lanes AS l (limit_key, lane, waits_since, seen_at)
-        SELECT w.key, w.lane, CASE WHEN w.wait <> 'none' THEN clock_timestamp() END, clock_timestamp()
-          FROM unnest(${arrayParam(1, 'text')}, ${arrayParam(2, 'text')}, ${arrayParam(3, 'text')}) AS w(key, lane, wait)
+        SELECT w.key, w.lane, clock_timestamp() + w.since_ms * interval '1 millisecond',
+               clock_timestamp() + w.seen_ms * interval '1 millisecond'
+          FROM unnest(
+                   ${arrayParam(1, 'text')}, ${arrayParam(2, 'text')}, ${arrayParam(3, 'integer')}, ${arrayParam(4, 'integer')}
+               ) AS w(key, lane, since_ms, seen_ms)
          ORDER BY w.key COLLATE "C", w.lane COLLATE "C"
         ON CONFLICT (limit_key, lane) DO UPDATE
-           SET waits_since = CASE WHEN EXCLUDED.waits_since IS NOT NULL AND (l.limit_key || chr(10) || l.lane) = ANY($4::text[])
+           SET waits_since = CASE WHEN (l.limit_key || chr(10) || l.lane) = ANY($5::text[])
                                   THEN COALESCE(l.waits_since, EXCLUDED.waits_since) ELSE EXCLUDED.waits_since END,
                seen_at = EXCLUDED.seen_at
     `, [
-        waits.map(({ key }) => key), waits.map(({ lane }) => lane), waits.map(({ wait }) => wait),
-        waits.filter(({ wait }) => wait === 'keep').map(({ key, lane }) => `${key}\n${lane}`),
+        waits.map(({ key }) => key), waits.map(({ lane }) => lane), waits.map(({ sinceMs }) => sinceMs),
+        waits.map(({ seenMs }) => seenMs),
+        waits.filter(({ keep }) => keep).map(({ key, lane }) => `${key}\n${lane}`),
     ]);
 }
 

@@ -12,6 +12,7 @@ export type TurnResult = {
     rateMs: number | null;
     delayMs: number | null;
     hungry: string[];
+    inHand: number;
 };
 /**
  * @param {object} params

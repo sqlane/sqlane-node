@@ -1,8 +1,64 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { playTurns, randomOf, randomRound } from '../test/support/turn_model.js';
 
-// What a process says to the others ("my lane waits for this key") or remembers ("this key has no room before then") is
-// wrong a moment later. Each of these stood still because of one that nobody took back
+/**
+ * The promises of the turns (limit_turns.js), whatever the order in which the turns of several processes meet:
+ * a. a free slot of a key with a job that could start is not left unused for long;
+ * b. each lane and group with such a job has its part, whatever its process does beside it, and whatever the jobs
+ *    before it wait for;
+ * c. a job that needs a shared key and a busy key of its own has a try each second;
+ * d. a process without anything to start takes few turns.
+ * Each of these cases stood still at some time. The model stops one turn of 33 for up to 0.7 s, as a database may.
+ */
+const LIMITS = {
+    'k': { max: 1 }, 'k5': { max: 5 }, 'm': { max: 100 }, 'own:': { max: 1 }, 'held:t': { max: 1 },
+    '@hourly:': { max: 1, perMs: 3_600_000 },
+};
+const lane = (/** @type {string} */ name, /** @type {string[]} */ keys, /** @type {number} */ jobMs, more = {}) => (
+    { name, keys, jobMs, jobs: 30, refill: true, ...more });
+const ofX = { groupOf: () => 'x' };
+/** Ten older jobs of the group wait for a key that is never free */
+const behindTen = { groupOf: (/** @type {number} */ n) => (n < 16 ? 'x' : `b${n % 3}`),
+    keysOf: (/** @type {number} */ n) => (n < 10 ? ['k5', 'held:t'] : ['k5']) };
+const holder = lane('z', ['held:t'], 1e6, { jobs: 1, refill: false });
+const each = (/** @type {string[]} */ ...lanes) => lanes.map(name => ({ slots: 10, lanes: [name] }));
+/** @type {[string, { lanes: any[], processes: any[] }, Record<string, number>][]} The fewest starts in 25 s */
+const CASES = [
+    ['a lane without quota beside another one', {
+        lanes: [lane('a', ['k', '@hourly:'], 10), lane('b', ['k'], 10)], processes: each('a', 'b'),
+    }, { b: 1500 }],
+    ['a lane in a process with other work', {
+        lanes: [lane('a', ['k'], 20), lane('b', ['k'], 50), lane('d', ['m'], 200)],
+        processes: [{ slots: 1, lanes: ['a', 'd'] }, ...each('b')],
+    }, { a: 30, b: 300, d: 90 }],
+    ['the same with long jobs at the key', {
+        lanes: [lane('a', ['k'], 20), lane('b', ['k'], 500), lane('d', ['m'], 200)],
+        processes: [{ slots: 1, lanes: ['a', 'd'] }, ...each('b')],
+    }, { a: 3, b: 40, d: 90 }],
+    ['a shared key and a busy key of its own', {
+        lanes: [lane('a', ['k', 'own:'], 20, ofX), lane('b', ['k'], 20), lane('c', ['own:'], 20, ofX)],
+        processes: each('a', 'b', 'c'),
+    }, { a: 15, b: 600, c: 600 }],
+    ['the jobs behind older ones that wait for another key', {
+        lanes: [holder, lane('r', ['k5'], 5, { ...behindTen, jobs: 16, refill: false }), lane('b', ['k5'], 20)],
+        processes: [{ slots: 4, lanes: ['r', 'b'] }, ...each('z')],
+    }, { r: 6, b: 4000 }],
+    ['a lane whose key is never free for long', {
+        lanes: [lane('a', ['k'], 300), lane('b', ['k'], 300)], processes: each('a', 'b'),
+    }, { a: 25, b: 25 }],
+    ['the same with jobs that take longer than any claim', {
+        lanes: [lane('a', ['k'], 2000), lane('b', ['k'], 2000)], processes: each('a', 'b'),
+    }, { a: 4, b: 4 }],
+    ['the same in a line, where the other lane comes later', {
+        lanes: [lane('z', ['own:'], 3000, { ...ofX, jobs: 1, refill: false }), lane('a', ['own:'], 50, ofX),
+            lane('c', ['own:'], 50, ofX)],
+        processes: [...each('z', 'a'), { slots: 10, lanes: ['c'], from: 4000 }],
+    }, { a: 40, c: 40 }],
+    ['short jobs: a change of the lane costs more than a job', {
+        lanes: [lane('a', ['k'], 5), lane('b', ['k'], 5)], processes: each('a', 'b'),
+    }, { a: 700, b: 700 }],
+];
+
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
 });
@@ -11,38 +67,55 @@ afterEach(() => {
     vi.useRealTimers();
 });
 
-test.each([
-    ['two lanes that leave each other a slot, at two keys', [139, 158, 2006, 2036, 2046, 4001]],
-    ['the wait for the quota of one key, noted at another one', [219, 351, 2345, 4476, 4493]],
-    ['more', Array.from({ length: 60 }, (_, i) => 10_000 + i)],
-])('whatever the lanes and the order of the turns, no job waits for nothing: %s', async (_name, seeds) => {
+const play = (/** @type {any} */ params) => playTurns({ jobs: 20, ...params, setNow: ms => vi.setSystemTime(ms) });
+
+/**
+ * @param {readonly number[]} seeds
+ * @param {(seed: number) => object} paramsOf
+ * @returns {Promise<(Awaited<ReturnType<typeof playTurns>> & { seed: number })[]>}
+ */
+async function playAll(seeds, paramsOf) {
     const rounds = [];
 
     for (const seed of seeds) {
         // oxlint-disable-next-line no-await-in-loop -- the clock is one
-        rounds.push({ seed, ...await playTurns({
-            ...randomRound(seed), jobs: 20, mostMs: 60_000, setNow: ms => vi.setSystemTime(ms),
-        }) });
+        rounds.push({ seed, ...await play(paramsOf(seed)) });
     }
+
+    return rounds;
+}
+
+test.each([
+    ['two lanes that leave each other a slot, at two keys', [139, 158, 2006, 2036, 2046, 4001]],
+    ['the wait for the quota of one key, noted at another one', [219, 351, 2345, 4476, 4493]],
+    ['a job that waits for its quota, in the place of another key', [20_411]],
+    ['more', Array.from({ length: 60 }, (_, i) => 10_000 + i)],
+])('random lanes, keys and processes: no job waits for nothing, no limit is exceeded: %s', async (_name, seeds) => {
+    const rounds = await playAll(seeds, seed => ({ ...randomRound(seed), mostMs: 60_000 }));
 
     expect(rounds.filter(({ over }) => over > 0)).toStrictEqual([]);
     expect(rounds.filter(({ mostIdleMs }) => mostIdleMs > 2500)).toStrictEqual([]);
 });
 
-test('two lanes at a shared key that is never free for long: each has its part from the start', async () => {
-    const passed = [];
+test.each(CASES)('each lane has its part: %s', async (_name, { lanes, processes }, least) => {
+    const rounds = await playAll([1, 2, 3], seed => (
+        { limits: LIMITS, lanes, processes, mostMs: 25_000, random: randomOf(seed * 7919) }));
 
-    for (let seed = 1; seed <= 20; seed++) {
-        // oxlint-disable-next-line no-await-in-loop -- the clock is one
-        const round = await playTurns({
-            limits: { k: { max: 1 } }, lanes: ['a', 'b'].map(name => ({ name, keys: ['k'] })),
-            processes: ['a', 'b'].map(name => ({ slots: 10, lanes: [name] })), jobs: 40, jobMs: 300,
-            random: randomOf(seed * 7919), setNow: ms => vi.setSystemTime(ms),
-        });
-
-        passed.push(...Object.values(round.passed));
+    for (const [name, starts] of Object.entries(least)) {
+        expect(Math.min(...rounds.map(round => round.starts[name]))).toBeGreaterThanOrEqual(starts);
     }
 
-    // A lane that only looked when the key was free by chance came after all the 40 jobs of the other one
-    expect(Math.max(...passed)).toBeLessThan(20);
+    expect(Math.max(...rounds.map(({ mostIdleMs }) => mostIdleMs))).toBeLessThan(2500);
+});
+
+test('many keys have ended and a lane is at its local limit: the process takes few turns', async () => {
+    const [{ emptyTurns, starts }] = await playAll([1], () => ({
+        limits: LIMITS, steady: true, mostMs: 25_000, random: randomOf(7919),
+        lanes: [lane('a', ['own:'], 1, { jobs: 300, refill: false, groupOf: (/** @type {number} */ n) => `c${n}` }),
+            lane('y', ['m'], 1e6, { jobs: 2, refill: false })],
+        processes: [{ slots: 10, lanes: ['a', 'y', 'other'], localMax: { y: 1 } }],
+    }));
+
+    expect(starts.a).toBe(300);
+    expect(Math.max(...emptyTurns)).toBeLessThan(5);
 });

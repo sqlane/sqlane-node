@@ -931,6 +931,7 @@ export async function lockTurns(executor, p, keys, rateKeys) {
                     key,
                     lane: each[0],
                     since: each[1] === null ? null : Number(each[1]) / 1e6,
+                    waitedMs: each[1] === null ? null : (nowUs - Number(each[1])) / 1000,
                     seenMs: (nowUs - Number(each[2])) / 1000,
                 })),
             }];
@@ -1080,6 +1081,13 @@ async function readOtherKeys(executor, p, { lanes, reads, held, debts }) {
 }
 
 /**
+ * @param {string} time
+ * @param {number} ms
+ * @returns {string}
+ */
+const timeFrom = (time, ms) => (ms === 0 ? time : `${time} + INTERVAL ${Math.round(ms) * 1000} MICROSECOND`);
+
+/**
  * Writes how the lanes of this process wait for the keys, with their rows held.
  * @param {Executor} executor
  * @param {string} p
@@ -1089,15 +1097,16 @@ async function readOtherKeys(executor, p, { lanes, reads, held, debts }) {
  */
 async function writeWaits(executor, p, waits, { newRow, newValue }) {
     const sorted = waits.toSorted((a, b) => (`${a.key}\n${a.lane}` < `${b.key}\n${b.lane}` ? -1 : 1));
-    const kept = sorted.filter(({ wait }) => wait === 'keep');
+    const kept = sorted.filter(({ keep }) => keep);
     const keeps = kept.length ? `(l.limit_key, l.lane) IN (${placeholders(kept.length, '(?, ?)')})` : 'FALSE';
     const table = `${p}limit_lanes`;
 
     await executor.run(`/* turn:waits */
         INSERT INTO ${table} (limit_key, lane, waits_since, seen_at)
-        VALUES ${sorted.map(({ wait }) => `(?, ?, ${wait === 'none' ? 'NULL' : NOW_US}, ${NOW})`).join(', ')}${newRow}
+        VALUES ${sorted.map(({ sinceMs, seenMs }) => (
+            `(?, ?, ${sinceMs === null ? 'NULL' : timeFrom(NOW_US, sinceMs)}, ${timeFrom(NOW, seenMs)})`)).join(', ')}${newRow}
         ON DUPLICATE KEY UPDATE
-            waits_since = IF(${newValue('waits_since')} IS NOT NULL AND ${keeps.replaceAll('l.', `${table}.`)},
+            waits_since = IF(${keeps.replaceAll('l.', `${table}.`)},
                              COALESCE(${table}.waits_since, ${newValue('waits_since')}), ${newValue('waits_since')}),
             seen_at = ${newValue('seen_at')}
     `, [...sorted.flatMap(({ key, lane }) => [key, lane]), ...kept.flatMap(({ key, lane }) => [key, lane])]);

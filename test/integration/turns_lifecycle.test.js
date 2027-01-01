@@ -142,7 +142,10 @@ test('two such lanes share the slots of a process by their weights', async () =>
     await add(heavy, groups(5000, 50));
     await add(light, groups(5000, 50));
     await runner.start();
-    await waitFor(() => count.heavy + count.light >= 1500);
+    // The first turns do not know yet that both lanes have more jobs than slots
+    await waitFor(() => count.heavy + count.light >= 600);
+    Object.assign(count, { heavy: 0, light: 0 });
+    await waitFor(() => count.heavy + count.light >= 1000);
 
     // 0.75 by the weights. Without them the lane with the older jobs has nearly all
     expect(count.heavy / (count.heavy + count.light)).toBeGreaterThan(0.55);

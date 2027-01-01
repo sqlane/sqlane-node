@@ -77,7 +77,7 @@ const CLAIM_LANES_PER_SLOT = 4;
  */
 
 /** The turn had no slot, or no lane */
-const NO_TURN = { claimed: 0, again: false, lost: false, waits: false, rateMs: null, delayMs: null };
+const NO_TURN = { claimed: 0, again: false, lost: false, waits: false, rateMs: null, delayMs: null, inHand: 0 };
 /** A claim blocked jobs on a rate key behind the jobs of turns: their unblock after this */
 const BEHIND_TURNS_MS = 100;
 /** Beside turns, without NOTIFY: from one look at the other lanes to the next */
@@ -213,6 +213,8 @@ export function createDispatcher({
     let slotsOfClaim = 0;
     /** The slots that a claim of the other lanes leaves to the lanes of the turns: their part */
     let slotsForTurns = 0;
+    /** The slot that the turns leave free for a lane that waits for a key: the other lanes leave it too */
+    let slotInHand = 0;
     /** @type {Set<string>} The lanes of the turns that had more jobs to start than slots, at the last turn */
     let hungryLanes = new Set();
     /** The lanes of the turns had due jobs left, at the last turn that each took part in */
@@ -372,7 +374,7 @@ export function createDispatcher({
 
     /** @returns {number} */
     function freeProcessSlots() {
-        return localMaxConcurrency - running.size - slotsOfTurn - slotsForTurns;
+        return localMaxConcurrency - running.size - Math.max(slotsOfTurn, slotInHand) - slotsForTurns;
     }
 
     /**
@@ -590,6 +592,7 @@ export function createDispatcher({
             // Those that the store did not hand over at the commit
             start(jobs);
             hungryLanes = new Set(hungry);
+            slotInHand = result.inHand;
 
             turnsWait = result.waits || (turnsWait && lanes.length < handled.length);
 

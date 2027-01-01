@@ -252,42 +252,60 @@ describe('the jobs that others hold', () => {
     });
 });
 
-describe('a lane whose jobs at a shared key wait for other keys', () => {
-    test('a full key: the lane is not taken for one that waits for it, until one of the other keys frees', async () => {
-        /** @type {unknown[]} */
-        const waits = [];
-        const limits = [{ key: 'shared', max: 1 }, { key: 'customer:a', max: 1 }];
-        // A lane of another process, and how this one said that it waits
-        const lanes = ['other', 'l'].map((lane, n) => ({ key: 'shared', lane, since: [1, null][n], seenMs: 0 }));
-        const open = {
-            places: [place('shared', [job('a1', limits)], { room: 1 })], held: new Map([['customer:a', new Set([0])]]), lanes,
-        };
-        const full = { places: [place('shared', [], { room: 0 })], held: new Map([['shared', new Set([0])]]), lanes };
-        let view = open;
-        const { turns, take } = setup((params) => {
-            const { choose } = params;
+const claimOf = (/** @type {string} */ lane, /** @type {number} */ waitedMs) => (
+    { key: 'shared', lane, since: 1, waitedMs, seenMs: 0 });
 
-            params.choose = (read) => {
-                const chose = choose(read);
+describe('a lane that waits for a full key, in a process with other work', () => {
+    const full = place('shared', [], { room: 0 });
+    const other = place('', [{ ...job('b1', []), lane: 'm' }], { lane: 'm' });
+    /**
+     * @param {number[]} times The turns, each with one free slot of the process.
+     * @param {any[]} lanes
+     * @returns {Promise<number[][]>} Of each turn: the started jobs, and the slots in hand.
+     */
+    const turnsAt = async (times, lanes) => {
+        vi.useFakeTimers({ toFake: ['Date'] });
 
-                waits.push(chose.waits.map(({ wait }) => wait));
+        const { turns, take } = setup(() => ({ places: [full, other], held: new Map([['shared', new Set([0])]]), lanes }));
+        const results = [];
 
-                return chose;
-            };
+        for (const ms of times) {
+            vi.setSystemTime(1_000_000 + ms);
+            turns.ended(['shared'], null);
+            // oxlint-disable-next-line no-await-in-loop -- a turn after the other
+            const { jobs, inHand } = await take({ lanes: ['l', 'm'], want: 1, freeOf: () => 1 });
 
-            return view;
-        });
-        const turnAt = async (/** @type {string[]} */ ended) => {
-            turns.ended(ended, null);
-            await take();
+            results.push([jobs.length, inHand]);
+        }
 
-            return waits.at(-1);
-        };
+        vi.useRealTimers();
 
-        await expect(turnAt(['shared'])).resolves.toStrictEqual([]);
-        view = full;
-        await expect(turnAt(['shared'])).resolves.toStrictEqual([]);
-        // The customer has a slot again, as far as this process knows: the job may wait for the shared key
-        await expect(turnAt(['shared', 'customer:a'])).resolves.toStrictEqual(['keep']);
+        return results;
+    };
+
+    test('a slot of the process stays free for it, for 100 ms or a tenth of its wait, then not for ten times as long', async () => {
+        const beside = claimOf('elsewhere', 50);
+
+        await expect(turnsAt([0, 90, 110, 900, 1120], [beside, claimOf('l', 0)])).resolves.toStrictEqual(
+            [[0, 1], [0, 1], [1, 0], [1, 0], [0, 1]]);
+        await expect(turnsAt([0, 400, 510], [beside, claimOf('l', 5000)])).resolves.toStrictEqual([[0, 1], [0, 1], [1, 0]]);
     });
+
+    test('alone at the key, or after a slot that it did not take, it has none', async () => {
+        await expect(turnsAt([0], [claimOf('l', 0)])).resolves.toStrictEqual([[1, 0]]);
+        await expect(turnsAt([0], [claimOf('elsewhere', 50), claimOf('l', -500)])).resolves.toStrictEqual([[1, 0]]);
+    });
+});
+
+test('a key that the database says has room is read, also if it was put off for long', async () => {
+    const waits = [place('@per:a', [], { room: 0 })];
+    const views = [{ places: waits, waitMs: 3_600_000, blocked: true }, { blocked: true }, { blocked: true }];
+    let n = 0;
+    const { turns, take, keysOfTurns } = setup(
+        () => views[n++], { lookAtLines: async () => ({ room: ['@per:a'], last: null, any: true }) });
+
+    turns.ended(['@per:a'], null);
+    await take();
+    await take();
+    expect(keysOfTurns).toStrictEqual([['@per:a'], ['@per:a']]);
 });

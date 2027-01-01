@@ -9,7 +9,11 @@ import { createTurns } from '../../src/turns.js';
 /**
  * @typedef {{ name: string, keys: readonly string[] }} ModelLane `keys`: of LIMITS. Those with a `:` have the group of
  *     the job as their value.
- * @typedef {{ slots: number, lanes: readonly string[] }} ModelProcess
+ * @typedef {{ name: string, keys: readonly string[], jobs?: number, jobMs?: number, refill?: boolean,
+ *     keysOf?: (n: number) => readonly string[], groupOf?: (n: number) => string }} ModelLaneOptions `refill`: each
+ *     start brings another job.
+ * @typedef {{ slots: number, lanes: readonly string[], localMax?: Record<string, number>,
+ *     from?: number }} ModelProcess `from`: it starts so many ms later
  * @typedef {{ id: string, lane: string, group: string, runAtMs: number, place: string, runs: boolean,
  *     limits: { key: string, max: number }[], rateLimits: import('../../src/rate_keys.js').GlobalRateLimit[],
  *     ms: number }} ModelJob
@@ -77,21 +81,26 @@ const older = (/** @type {ModelJob} */ a, /** @type {ModelJob} */ b) => a.runAtM
 /**
  * @param {object} params
  * @param {Record<string, { max: number, perMs?: number }>} params.limits `perMs`: a rate limit, `max` starts per time.
- * @param {readonly ModelLane[]} params.lanes
+ * @param {readonly ModelLaneOptions[]} params.lanes
  * @param {readonly ModelProcess[]} params.processes
  * @param {number} params.jobs Of each lane.
  * @param {() => number} params.random
  * @param {(ms: number) => void} params.setNow The time that `Date.now()` gives.
  * @param {number} [params.jobMs] The time of a job at most.
+ * @param {boolean} [params.steady] Go on while jobs run, also if none waits.
  * @param {number} [params.mostMs] The simulated time at most.
  * @returns {Promise<{ left: number, mostIdleMs: number, over: number, idle: string, ms: number,
- *     passed: Record<string, number> }>} `left`: jobs with quota that never started. `mostIdleMs`: the longest time
- *     that a job could start, in a process with its lane and a free slot, while none of its keys started one. `over`:
- *     starts past a limit. `passed`: of each lane, the most starts of other lanes at a shared key of it in a row, while
- *     it had a job that only waited for that key.
+ *     passed: Record<string, number>, passedGroups: number, starts: Record<string, number>,
+ *     idleShare: Record<string, number>, emptyTurns: number[] }>}
+ *     `left`: jobs with quota that never started. `mostIdleMs`: the longest time that a job could start, in a process
+ *     with its lane and a free slot, while none of its keys started one. `over`: starts past a limit. `passed`: of each
+ *     lane, the most starts of other lanes at a shared key of it in a row, while it had a job that only waited for that
+ *     key. `passedGroups`: the same for a group of a lane, the worst. `starts`: of each lane. `idleShare`: of each
+ *     shared key, the part of the time with a job that could start and did not. `emptyTurns`: of each process, the most
+ *     turns per second from 3 s after its last start.
  */
 export async function playTurns({
-    limits, lanes, processes, jobs: count, random, setNow, jobMs = 25, mostMs = 120_000,
+    limits, lanes, processes, jobs: count, random, setNow, jobMs = 25, mostMs = 120_000, steady = false,
 }) {
     let now = 1_000_000;
     /** @type {Map<string, Map<number, string>>} */
@@ -108,21 +117,32 @@ export async function playTurns({
     const passedNow = {};
     /** @type {Record<string, number>} */
     const passed = {};
+    /** @type {Record<string, number>} */
+    const starts = {};
+    /** @type {Map<string, number>} By lane and group */
+    const groupsNow = new Map();
+    let passedGroups = 0;
     let over = 0;
-    const jobs = lanes.flatMap(lane => Array.from({ length: count }, (_, n) => {
-        const group = `g${Math.floor(random() * random() * 5)}`;
-        const named = lane.keys.map(name => ({ key: name.endsWith(':') ? `${name}${group}` : name, ...limits[name] }));
+    const newJob = (/** @type {ModelLaneOptions} */ lane, /** @type {number} */ n) => {
+        const group = lane.groupOf?.(n) ?? `g${Math.floor(random() * random() * 5)}`;
+        const named = (lane.keysOf?.(n) ?? lane.keys).map((name) => {
+            const { max, perMs } = limits[name];
+
+            return { key: name.endsWith(':') ? `${name}${group}` : name, max, perMs };
+        });
         const job = {
-            id: `${lane.name}-${String(n).padStart(3, '0')}`, lane: lane.name, group, runAtMs: n, place: '', runs: false,
+            id: `${lane.name}-${String(n).padStart(5, '0')}`, lane: lane.name, group, runAtMs: n, place: '', runs: false,
             limits: named.filter(({ perMs }) => !perMs).map(({ key, max }) => ({ key, max })),
             rateLimits: named.filter(({ perMs }) => perMs).map(({ key, max, perMs }) => (
                 { key, max, per_us: Number(perMs) * 1000, burst: 1, cost: 1 })),
-            ms: 1 + Math.floor(random() * jobMs),
+            ms: lane.jobMs ?? 1 + Math.floor(random() * jobMs),
         };
 
         return { ...job, place: keysOf(job).find(isHome) ?? '' };
-    }));
-    let waiting = jobs;
+    };
+    /** @type {Map<string, number>} */
+    const made = new Map(lanes.map(lane => [lane.name, lane.jobs ?? count]));
+    let waiting = lanes.flatMap(lane => Array.from({ length: lane.jobs ?? count }, (_, n) => newJob(lane, n)));
     const heldOf = (/** @type {string} */ key) => slots.get(key)?.size ?? 0;
     const debtOf = (/** @type {string} */ key) => Math.max(0, (tats.get(key) ?? 0) - now) * 1000;
     const quotaMs = (/** @type {ModelJob} */ job) => Math.max(0, ...job.rateLimits.map(
@@ -139,6 +159,35 @@ export async function playTurns({
     const behindOf = (/** @type {ModelJob} */ job, /** @type {string} */ place) => keysOf(job).filter(
         key => key !== place && waiting.some(other => other.place === key && other.lane === job.lane
             && other.group === job.group && older(other, job) < 0));
+
+    /** @param {readonly { lane: string, group: string, limits: readonly { key: string }[] }[]} chosen */
+    function noteGroups(chosen) {
+        if (!chosen.length) {
+            return;
+        }
+
+        /** @type {Map<string, Set<string>>} The shared keys for which alone a job of the group waits */
+        const ready = new Map();
+
+        for (const job of waiting.filter(each => quotaMs(each) <= 0
+            && each.limits.every(({ key, max }) => isHome(key) || heldOf(key) < max))) {
+            const name = `${job.lane}\n${job.group}`;
+
+            ready.set(name, new Set([...ready.get(name) ?? [], ...job.limits.map(({ key }) => key).filter(isHome)]));
+        }
+
+        for (const name of [...groupsNow.keys()].filter(each => !ready.has(each))) {
+            groupsNow.delete(name);
+        }
+
+        for (const [name, keys] of ready) {
+            const hasStarted = chosen.some(job => `${job.lane}\n${job.group}` === name);
+            const beside = chosen.filter(job => job.limits.some(({ key }) => keys.has(key))).length;
+
+            groupsNow.set(name, hasStarted ? 0 : (groupsNow.get(name) ?? 0) + beside);
+            passedGroups = Math.max(passedGroups, groupsNow.get(name) ?? 0);
+        }
+    }
 
     /**
      * @param {{ running: Set<string> }} self
@@ -200,18 +249,17 @@ export async function playTurns({
             others: keys.flatMap(key => [...new Set(waiting.filter(job => job.place === key && !own.includes(job.lane))
                 .map(({ lane }) => lane))].map(lane => ({ key, lane }))),
             lanes: [...laneRows.values()].filter(({ key }) => held.includes(key)).map(
-                ({ key, lane, since, seenAt }) => ({ key, lane, since, seenMs: now - seenAt })),
+                ({ key, lane, since, seenAt }) => (
+                    { key, lane, since, waitedMs: since === null ? null : now - since, seenMs: now - seenAt })),
             blocked: waiting.some(({ place }) => place !== ''), nextDelayMs: null,
         };
         const { choice, waits } = choose(view);
 
-        for (const { key, lane, wait } of waits) {
+        for (const { key, lane, keep, sinceMs, seenMs } of waits) {
             const row = laneRows.get(`${key}\n${lane}`);
+            const since = sinceMs === null ? null : now + sinceMs;
 
-            laneRows.set(`${key}\n${lane}`, {
-                key, lane, seenAt: now,
-                since: { none: null, keep: row?.since ?? now, back: now }[wait],
-            });
+            laneRows.set(`${key}\n${lane}`, { key, lane, seenAt: now + seenMs, since: keep ? row?.since ?? since : since });
         }
 
         for (const { key, slot, id } of choice.holds) {
@@ -254,12 +302,24 @@ export async function playTurns({
                 ? (passedNow[lane.name] ?? 0) + isBeside.length
                 : 0;
             passed[lane.name] = Math.max(passed[lane.name] ?? 0, passedNow[lane.name]);
+            starts[lane.name] = (starts[lane.name] ?? 0) + choice.chosen.filter(job => job.lane === lane.name).length;
         }
+
+        noteGroups(choice.chosen);
 
         const ids = new Set(choice.chosen.map(({ id }) => id));
         const started = waiting.filter(({ id }) => ids.has(id));
 
         waiting = waiting.filter(({ id }) => !ids.has(id));
+
+        for (const { lane: name } of started) {
+            const lane = /** @type {ModelLaneOptions} */ (lanes.find(each => each.name === name));
+
+            if (lane.refill) {
+                made.set(name, Number(made.get(name)) + 1);
+                waiting.push(newJob(lane, Number(made.get(name))));
+            }
+        }
 
         return { view, jobs: /** @type {any} */ (started), lost: [] };
     }
@@ -300,7 +360,10 @@ export async function playTurns({
             },
         }));
 
-        return { ...each, running, turns, at: now + (random() * 20) };
+        return {
+            ...each, running, turns, at: now + (each.from ?? 0) + (random() * 20),
+            turnsAt: /** @type {number[]} */ ([]), mostTurns: 0,
+        };
     });
     /** @type {{ at: number, job: ModelJob, self: typeof model[number] }[]} */
     let runs = [];
@@ -310,15 +373,35 @@ export async function playTurns({
     let idle = '';
     const end = now + mostMs;
 
+    const hasSlot = (/** @type {ModelJob} */ job) => model.some(
+        each => each.lanes.includes(job.lane) && each.running.size < each.slots);
+
+    /** @type {Record<string, { idle: number, all: number }>} */
+    const times = {};
+
+    /** @param {number} ms That pass now: what could start meanwhile? */
+    function noteIdle(ms) {
+        for (const key of Object.keys(limits).filter(each => isHome(each) && !isRateKey(each))) {
+            const own = waiting.filter(job => keysOf(job).includes(key));
+            const time = times[key] ?? { idle: 0, all: 0 };
+            const isIdle = heldOf(key) < limits[key].max && own.some(job => canStart(job) && hasSlot(job));
+
+            times[key] = { idle: time.idle + (isIdle ? ms : 0), all: time.all + (own.length ? ms : 0) };
+        }
+    }
+
     const runsOf = (/** @type {ModelJob[]} */ started, /** @type {typeof model[number]} */ self) => started.map(
         job => ({ at: now + job.ms, job, self }));
 
     // Jobs whose quota comes after the end never start
     const isLeft = () => waiting.some(job => now + quotaMs(job) < end);
 
-    while (isLeft() && now < end) {
+    const goesOn = () => isLeft() || (steady && runs.length > 0);
+
+    while (goesOn() && now < end) {
         const next = [...model, ...runs].toSorted((a, b) => a.at - b.at)[0];
 
+        noteIdle(Math.max(now, next.at) - now);
         now = Math.max(now, next.at);
         setNow(now);
 
@@ -336,14 +419,23 @@ export async function playTurns({
             next.self.at = Math.min(next.self.at, now + (random() * 4));
         } else {
             const free = next.slots - next.running.size;
+            const roomOfLane = (/** @type {string} */ lane) => Math.min(free, (next.localMax?.[lane] ?? Infinity)
+                - [...next.running].filter(id => id.startsWith(`${lane}-`)).length);
+            const open = next.lanes.filter(lane => roomOfLane(lane) > 0);
 
-            if (free > 0) {
+            if (open.length > 0) {
                 // oxlint-disable-next-line no-await-in-loop -- one turn after the other
                 const { jobs: started, again, delayMs } = await next.turns.take(
-                    { lanes: next.lanes, fullLanes: false, want: free, freeOf: () => free },
+                    { lanes: open, fullLanes: open.length < next.lanes.length, want: free, freeOf: roomOfLane },
                     /** @type {any} */ ({ lockToken: 't', lockedBy: 'p', leaseMs: 1000, start: () => {} }));
 
                 runs.push(...runsOf(/** @type {any} */ (started), next));
+                // Once it ran nothing new for 3 s
+                next.turnsAt = started.length ? [now] : [...next.turnsAt, now];
+                next.mostTurns = Math.max(next.mostTurns, now < next.turnsAt[0] + 4000
+                    ? 0
+                    : Math.round(next.turnsAt.filter(at => at > next.turnsAt[0] + 3000).length * 1000
+                        / (now - next.turnsAt[0] - 3000)));
                 // A turn takes some ms, now and then many: another transaction holds its rows
                 next.at = now + 2 + (random() * 8) + (random() < 0.03 ? random() * 700 : 0)
                     + (again ? 0 : delayMs ?? 60_000);
@@ -353,8 +445,7 @@ export async function playTurns({
         }
 
         for (const job of waiting) {
-            const isHere = canStart(job) && model.some(
-                each => each.lanes.includes(job.lane) && each.running.size < each.slots);
+            const isHere = canStart(job) && hasSlot(job);
             const since = Math.max(isHere ? idleSince.get(job.id) ?? now : now,
                 ...keysOf(job).map(key => lastStart.get(key) ?? 0));
 
@@ -369,7 +460,9 @@ export async function playTurns({
 
     return {
         left: waiting.filter(job => quotaMs(job) < 60_000).length, mostIdleMs: Math.round(mostIdleMs), over, idle,
-        passed,
+        passed, passedGroups, starts, emptyTurns: model.map(({ mostTurns }) => mostTurns),
+        idleShare: Object.fromEntries(Object.entries(times).map(
+            ([key, time]) => [key, Math.round((time.idle / Math.max(1, time.all)) * 100) / 100])),
         ms: Math.round(now - 1_000_000),
     };
 }

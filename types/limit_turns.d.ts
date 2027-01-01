@@ -28,12 +28,15 @@ export type LaneRow = {
     key: string;
     lane: string;
     since: number | null;
+    waitedMs: number | null;
     seenMs: number;
 };
 export type LaneWait = {
     key: string;
     lane: string;
-    wait: 'none' | 'keep' | 'back';
+    keep: boolean;
+    sinceMs: number | null;
+    seenMs: number;
 };
 export type TurnView = {
     places: Place[];
@@ -133,19 +136,13 @@ export type TurnChoice = {
      */
     idle: Set<string>;
     /**
-     * Of the held keys: the lanes with jobs left that could start with a slot
-     * of it: not those that wait for another key.
+     * Of the held keys: the lanes with jobs left for which it has no slot.
      */
     waiting: Map<string, Set<string>>;
     /**
-     * The lanes that started nothing at a held key with
-     * a slot for them. `others`: the other keys of their jobs.
+     * Those that started nothing, though it has one.
      */
-    stuck: {
-        key: string;
-        lane: string;
-        others: string[];
-    }[];
+    unused: Map<string, Set<string>>;
     /**
      * The lanes with jobs left that could start with more slots of the process.
      */
@@ -182,8 +179,12 @@ export type TurnChoice = {
 };
 /** A slot of a key stays free for so long for a job that needs a slot of another home too */
 export declare const KEEP_MS = 100;
+/** A claim without a sign of life for so long keeps no slot free: its process stopped, or has no free slot */
+export declare const LANE_GONE_MS = 800;
 /** A lane that was not seen for so long does not use the key any more. One that does says so more often */
 export declare const LANE_USED_MS = 3600000;
+/** A lane that was left a slot and did not take it has no claim for so long */
+export declare const CLAIM_PAUSE_MS = 1000;
 /**
  * @param {Partial<import('./types.js').LaneDefinition>} [lane]
  * @returns {boolean} It has fair groups and global limits: its jobs start in turns, not by the claims of other lanes.
@@ -213,27 +214,35 @@ export declare const homeOf: ({ limits, rateLimits }: {
  */
 export declare function inTurn(groups: readonly string[], after: string | null): string[];
 /**
- * The lanes of other processes that wait for a key take turns too: a turn leaves a free slot for each that waits
- * longer. The order is total and decided with the row of the key held: the lane that waits longest is never held back.
- * @param {readonly LaneRow[]} rows
+ * The lanes of other processes that wait for a key take turns too: a turn leaves a free slot for each claim that is
+ * older. The order is total and decided with the row of the key held: the oldest claim is never held back.
+ * @param {TurnView} view
  * @param {readonly string[]} own The lanes of this process.
- * @returns {{ key: string, lane: string }[]} The lanes before the own ones.
+ * @returns {{ key: string, lane: string, isSilent: boolean }[]} The lanes before the own ones. `isSilent`: one that
+ *     stands in the line of the key and says nothing. Its process may not know that the key is never free when it
+ *     looks: it is left a slot too. If nobody takes that, it costs a tenth of the time at most. Not at a home: there
+ *     are few, so each process looks at them itself.
  */
-export declare function lanesBefore(rows: readonly LaneRow[], own: readonly string[]): {
+export declare function lanesBefore({ lanes: rows, others, places }: TurnView, own: readonly string[]): {
     key: string;
     lane: string;
+    isSilent: boolean;
 }[];
 /**
- * What a turn writes about its lanes: that they use the key, once; and, when lanes of other processes use it, how they
- * wait.
- * @param {readonly LaneRow[]} rows
+ * What a turn writes about the lanes of a key: that its own ones use the key, once; and, when lanes of other processes
+ * use it, the claims. Only a lane whose process has a free slot has one: nobody leaves a slot of the key to one that
+ * cannot come.
+ * @param {TurnView} view
  * @param {readonly string[]} own
- * @param {TurnChoice} choice
- * @param {(lane: string) => boolean} canStart The lane has a free slot of its process after the turn. Without one, it
- *     could not take a slot of the key: nobody has to leave it one.
+ * @param {{ choice: TurnChoice, before: ReturnType<typeof lanesBefore>, isHere: (lane: string) => boolean }} turn
+ *     `isHere`: the lane has a free slot of its process after the turn.
  * @returns {LaneWait[]}
  */
-export declare function waitsOf(rows: readonly LaneRow[], own: readonly string[], { waiting, chosen }: TurnChoice, canStart: (lane: string) => boolean): LaneWait[];
+export declare function waitsOf({ lanes: rows }: TurnView, own: readonly string[], { choice: { waiting, unused, chosen }, before, isHere }: {
+    choice: TurnChoice;
+    before: ReturnType<typeof lanesBefore>;
+    isHere: (lane: string) => boolean;
+}): LaneWait[];
 export type Queue = {
     key: string;
     places: Place[];
@@ -256,13 +265,13 @@ export type Queue = {
  * @param {ReadonlySet<string>} params.rows The keys whose rows are held.
  * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
  * @param {ReadonlyMap<string, number | null>} [params.keptMs] Of the held keys (`KeyRow`).
- * @param {(lane: string, key: string) => boolean} [params.isStuck] The jobs of the lane at the key wait for other keys,
- *     as an earlier turn read: while the key is full, they are not read.
+ * @param {boolean} [params.deep] Also where others start: the jobs of a group that hide the ones after them go to the
+ *     keys that they wait for.
  * @param {(key: string) => number} [params.since] Since when the place of a key waits for its turn ('': the ready
  *     jobs). The round starts with the longest.
  * @returns {TurnChoice}
  */
-export declare function chooseTurn(view: TurnView, { want, freeOf, rows, kept, keptMs, isStuck, since, }: {
+export declare function chooseTurn(view: TurnView, { want, freeOf, rows, kept, keptMs, deep, since, }: {
     want: number;
     freeOf: (lane: string) => number;
     rows: ReadonlySet<string>;
@@ -270,6 +279,6 @@ export declare function chooseTurn(view: TurnView, { want, freeOf, rows, kept, k
         key: string;
     }[];
     keptMs?: ReadonlyMap<string, number | null>;
-    isStuck?: (lane: string, key: string) => boolean;
+    deep?: boolean;
     since?: (key: string) => number;
 }): TurnChoice;
