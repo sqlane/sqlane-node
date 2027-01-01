@@ -8,7 +8,8 @@ import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
 
 const isPostgres = inject('databaseDialect') === 'postgres';
-const TABLE = isPostgres ? '' : 'TABLE';
+// Also without the index entries of the old statuses
+const ANALYZE = isPostgres ? 'VACUUM ANALYZE' : 'OPTIMIZE TABLE';
 const NOW = isPostgres ? 'clock_timestamp()' : 'UTC_TIMESTAMP(3)';
 const customer = defineConcurrencyLimit({ name: 'customer', max: 2 });
 const shared = defineConcurrencyLimit({ name: 'shared', max: 3 });
@@ -170,10 +171,15 @@ describe('which lanes the reads compute for', () => {
     test.each([
         ['plain', plain], ['fair groups only', fairOnly], ['limits only', limitsOnly], ['both options', lane],
     ])('a cancel or a remove by status reads no finished job, a lane with %s', async (_name, to) => {
-        await addMany(to, Array.from({ length: 3000 }, () => ({ g: 'a' })));
+        // So many that no database would rather read the whole table
+        for (let i = 0; i < 15; i++) {
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            await addMany(to, Array.from({ length: 1000 }, () => ({ g: 'a' })));
+        }
+
         await database.query(`UPDATE ${p}jobs SET status = 'completed', blocked_on = NULL, finished_at = ${NOW}`);
         await addMany(to, Array.from({ length: 5 }, () => ({ g: 'a' })));
-        await database.query(`ANALYZE ${TABLE} ${p}jobs`);
+        await database.query(`${ANALYZE} ${p}jobs`);
 
         const executor = /** @type {any} */ ({ query: database.query });
 
