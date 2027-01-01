@@ -87,12 +87,13 @@ export const syncStoreHandler = defineHandler({
 <section class="sqlane-feature">
 <div class="sqlane-feature-text">
 
-## Fair share between tenants
+## Fair share between customers
 
-One tenant enqueues 100,000 emails, another enqueues 2. With a fair group, the second tenant's emails go out next,
+One customer enqueues 100,000 emails, another enqueues 2. With a fair group, the second customer's emails go out next,
 not after the backlog.
 
 - **One line:** `fairGroup` names the group of each job.
+- **With global limits too:** customers take turns, and the limit of your email provider holds.
 - **Between lanes too:** each lane gets a share of a runner's capacity, set by `fairShareWeight`.
 
 [How fair groups work →](learn/limits_and_fair_share.md#fair-groups)
@@ -101,10 +102,10 @@ not after the backlog.
 <div class="sqlane-feature-code">
 
 ```ts
-export const sendNewsletter = defineLane<{ tenantId: string, to: string }>({
+export const sendNewsletter = defineLane<{ customerId: string, to: string }>({
     name: 'send_newsletter',
-    // Due jobs take turns between tenants
-    fairGroup: ({ payload }) => payload.tenantId,
+    // Due jobs take turns between customers
+    fairGroup: ({ payload }) => payload.customerId,
 });
 
 const runner = createRunner({ sqlane, localMaxConcurrency: 20 });

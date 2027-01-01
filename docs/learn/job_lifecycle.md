@@ -12,15 +12,17 @@ transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
 A job's `status` says where it is in its life. Most changes made by a runner emit an [event](../api.md#events);
 `jobs.retry`, `jobs.rerun`, `jobs.remove`, and `jobs.cancel` inside your transaction emit none.
 
-| `status`    | Meaning                                                                     |
-| ----------- | --------------------------------------------------------------------------- |
-| `pending`   | Waits for its run time, then for a runner to claim it.                      |
-| `blocked`   | Due, but waits for a full global concurrency limit key or rate limit quota. |
-| `running`   | A runner claimed it and runs its handler. `startedAt` is set.               |
-| `completed` | The handler returned. `finishedAt` is set.                                  |
-| `failed`    | Failed for good, or cancelled by `jobs.cancel`. `finishedAt` is set.        |
+| `status`    | Meaning                                                              |
+| ----------- | -------------------------------------------------------------------- |
+| `pending`   | Waits for its run time, then for a runner to claim it.               |
+| `blocked`   | Due, but one of its global limits is full now.                       |
+| `running`   | A runner claimed it and runs its handler. `startedAt` is set.        |
+| `completed` | The handler returned. `finishedAt` is set.                           |
+| `failed`    | Failed for good, or cancelled by `jobs.cancel`. `finishedAt` is set. |
 
-A blocked job's `JobRecord.blockedOn` says what it waits for. There is no `cancelled` status: a cancelled job is
+A blocked job's `JobRecord.blockedOn` says what it waits for. In a lane with a `fairGroup` and global limits, a waiting
+job is `blocked` or `pending` by its limits at the moment you read it, without a claim in between; see
+[Blocked jobs](limits_and_fair_share.md#blocked-jobs). There is no `cancelled` status: a cancelled job is
 `failed`, with `JobCancelledError` as its `lastError`.
 
 ```mermaid

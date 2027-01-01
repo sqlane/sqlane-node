@@ -1,8 +1,8 @@
 # Limits and fair share
 
-One busy lane, one large tenant or one strict API can hold up the rest of your jobs. sqlane has three tools against
-it: concurrency and rate limits, the share of a runner between lanes, and fair groups inside a lane. The last section
-helps you choose between fair groups and keyed limits.
+One busy lane, one large customer or one strict API can hold up the rest of your jobs. sqlane has three tools against
+it: concurrency and rate limits, the share of a runner between lanes, and fair groups inside a lane. You can use fair
+groups and global limits together. The last section helps you choose.
 
 **Conventions.** The examples use names that they do not define: `db` is your app's Drizzle database, `tx` a
 transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
@@ -64,8 +64,16 @@ that limit key: its `limit` and `key`, `{ type: 'concurrency', limit: 'order', k
 
 - Waiting uses no attempt. The job becomes `pending` when its limit key has room again.
 - It keeps its `runAt`: blocked jobs of one limit key leave in `runAt` order, and on a rate limit key a new job waits
-  behind an older blocked one. [`sqlane.jobs.keyStats`](../api.md#sqlanejobskeystats) shows the limit keys with
-  blocked jobs.
+  behind an older blocked one. In a lane with a `fairGroup`, the groups take turns instead: see
+  [Fair groups with global limits](#fair-groups-with-global-limits).
+- [`sqlane.jobs.keyStats`](../api.md#sqlanejobskeystats) shows the limit keys with blocked jobs.
+
+**`blocked` or `pending`?** `blocked` means that a limit of the job is full now. `pending` means that the job waits for
+its run time or for a worker.
+
+- In a lane with a `fairGroup` and global limits, sqlane works this out each time you read the job.
+- In a lane without a `fairGroup`, a job becomes `blocked` when a runner tries to start it. Until then it is `pending`,
+  also while its limit is full.
 
 **After a stall or a close.** A stalled run keeps its concurrency slot for one more
 [`leaseDuration`](../api.md#createsqlane) after its recovery; after
@@ -165,7 +173,7 @@ With both lanes busy, 10 payments and 2 reports run.
 
 ## Fair groups
 
-A fair group splits one lane between its users, such as tenants, so one large backlog does not delay the others.
+A fair group splits one lane between its users, such as customers, so one large backlog does not delay the others.
 
 **Rules**
 
@@ -180,37 +188,107 @@ A fair group splits one lane between its users, such as tenants, so one large ba
 - **Per runner; no preemption.** Each runner counts its own running jobs. A group alone can use the lane's whole
   share; counts even out as jobs end.
 - **Fixed at enqueue.** A job keeps its group through retries and stalls. Groups belong to one lane.
-- **No global limits.** A lane with `fairGroup` cannot have `globalConcurrencyLimits` or `globalRateLimits`:
-  `defineLane` throws `ConfigError`.
+- **With global limits,** the groups take turns in another way: see
+  [Fair groups with global limits](#fair-groups-with-global-limits).
 - **Dedupe keys** are unique per lane, not per group: include the group when two groups may share a value.
 
-`JobRecord.fairGroup` and the [events](../api.md#events) carry the group.
+`job.fairGroup` in a [handler](../api.md#the-handler-context) and the [events](../api.md#events) carry the group.
 [`runner.getLaneStatus({ lane })`](../api.md#runnergetlanestatus-and-getschedulestatus) shows
 `claimsByFairGroup: true`; [`lanes.fairGroupStats`](../api.md#sqlanelanesfairgroupstats) shows each group's backlog.
 
-**Example.** A tenant with 100,000 due emails does not hold back a tenant with 2:
+**Example.** A customer with 100,000 due emails does not hold back a customer with 2:
 
 ```ts
-export const sendEmail = defineLane<{ tenantId: string, to: string }>({
+export const sendEmail = defineLane<{ customerId: string, to: string }>({
     name: 'send_email',
-    fairGroup: ({ payload }) => payload.tenantId,
+    fairGroup: ({ payload }) => payload.customerId,
 });
 ```
 
+## Fair groups with global limits
+
+A lane can have a `fairGroup` and global limits. The limits decide **how many** jobs run or start, in all processes
+together. The fair group decides **whose** job is next.
+
+**Example.** Your email provider accepts 10 sends at once, for all your customers together. One customer may use at most
+3 of them:
+
+```ts
+const provider = defineConcurrencyLimit({ name: 'email_provider', max: 10 });
+const perCustomer = defineConcurrencyLimit({ name: 'emails_per_customer', max: 3 });
+
+export const sendCampaignEmail = defineLane<{ customerId: string, to: string }>({
+    name: 'send_campaign_email',
+    timeout: '1m',
+    fairGroup: ({ payload }) => payload.customerId,
+    globalConcurrencyLimits: ({ payload }) => [provider, perCustomer.key(payload.customerId)],
+});
+```
+
+One customer adds 100,000 emails, then another adds 2. At most 10 emails go out at once, and at most 3 of the big
+customer. The small customer waits for a few sends, not for 100,000.
+
+`provider` is a **shared limit**: it has no key value, so all customers count in it together.
+
+**Rules**
+
+- **The limits always hold,** in all processes and lanes. sqlane never breaks a limit to be fair.
+- **Customers take turns.** When a shared limit has room again, the next customer starts one job, then the one after
+  it. All processes follow the same turns. Without a shared limit, each runner takes turns on its own.
+- **Oldest first within a customer and a limit.** A younger job may start before an older one of the same customer, if
+  the older one waits for another limit key.
+- **Jobs without a group** form one group together.
+- **A job's own limits.** `enqueue` may replace the limits of such a lane for one job. The group stays.
+
+**Several lanes that use the same limit key**
+
+| The lanes                                           | Who is next when the limit key has room                                          |
+| --------------------------------------------------- | -------------------------------------------------------------------------------- |
+| All have a `fairGroup`, with different customers    | The lanes and their customers take turns.                                        |
+| All have a `fairGroup`, with the same customers     | The customers take turns. Within a customer, the oldest job of all lanes starts. |
+| The same, but each lane runs in its own process     | The lanes take turns, about 0.1 s each, also with the same customers.            |
+| One of them has global limits without a `fairGroup` | No fixed order. One lane may get most of the starts for a while.                 |
+
+A lane with many old jobs of a customer can therefore hold back newer jobs of this customer in another lane. Give the
+lanes separate limits if that hurts.
+
+**Before you use it.** It needs version 12.5 and the migration `0015_limit_turns`. Deploy in the right order: see
+[the steps of the upgrade](../migrations/12.md#upgrade-to-use-fair-groups-with-global-limits).
+
+### Known limits
+
+The numbers are from tests on one laptop, with PostgreSQL 18, MySQL 8.4 and MariaDB 11.8. Yours will differ.
+
+- **A job that needs two busy limits starts less often.** This happens when other lanes keep both limits full, such as a
+  shared limit and a limit of one customer. Such a job needs room in both at the same moment. In our tests, it got
+  between a third and two thirds of the starts that an equal share would give. With five lanes at a shared limit of 1,
+  it waited up to 15 s between two starts.
+- **Many busy rate limit keys are slower.** With 20 rate limit keys in full use, a lane with a `fairGroup` started about
+  40 % fewer jobs per second than a lane without one on PostgreSQL, and 30 % fewer on MySQL. On MariaDB, there was no
+  difference.
+- **One limit key has a ceiling.** In such a lane, jobs that share one limit key started at most 1,200 to 1,750 times
+  per second, in all processes together.
+- **A long line for one busy key can hide jobs.** A customer has more than 1,000 older jobs that all wait for the same
+  other limit key. A younger job of this customer that does not need that key starts only after some of them ran.
+- **MySQL and MariaDB do not notify workers.** With PostgreSQL's `notify`, a new job wakes idle workers at once. On MySQL
+  and MariaDB, an idle worker in another process finds it at its next poll, up to 5 s later. A
+  [`hint`](../api.md#hint) avoids this wait. It is the same for all lanes.
+
 ## Fair groups or keyed limits?
 
-Both keep one tenant from holding back the others. A fair group takes turns; a keyed global limit sets a cap.
+Both keep one customer from holding back the others. A fair group takes turns; a keyed global limit sets a cap.
 
-| Aspect           | Fair group                                      | Keyed global limit                                                           |
-| ---------------- | ----------------------------------------------- | ---------------------------------------------------------------------------- |
-| Declared with    | `fairGroup` on the lane                         | `perTenant.key(tenantId)` in `globalConcurrencyLimits` or `globalRateLimits` |
-| What it does     | Takes turns between the due groups of the lane. | Caps the running jobs, or the starts per period, of each limit key.          |
-| Counted by       | each runner, in memory                          | all processes, in the database                                               |
-| One tenant alone | Uses the lane's whole share.                    | Stays at its cap, even with free runners.                                    |
-| A job that waits | stays `pending`                                 | becomes `blocked`                                                            |
-| Needs            | nothing more                                    | a `timeout` on the lane, for a concurrency limit                             |
+| Aspect             | Fair group                                      | Keyed global limit                                                               |
+| ------------------ | ----------------------------------------------- | -------------------------------------------------------------------------------- |
+| Declared with      | `fairGroup` on the lane                         | `perCustomer.key(customerId)` in `globalConcurrencyLimits` or `globalRateLimits` |
+| What it does       | Takes turns between the due groups of the lane. | Caps the running jobs, or the starts per period, of each limit key.              |
+| Counted by         | each runner, in memory                          | all processes, in the database                                                   |
+| One customer alone | Uses the lane's whole share.                    | Stays at its cap, even with free runners.                                        |
+| A job that waits   | stays `pending`                                 | becomes `blocked`                                                                |
+| Needs              | nothing more                                    | a `timeout` on the lane, for a concurrency limit                                 |
 
-- **Choose a fair group** when tenants must not wait behind each other's backlogs, and a tenant alone may use all the
-  capacity.
-- **Choose a keyed limit** when a tenant, a customer or an API token must stay under a number, across all processes.
-- **Not both on one lane.** A lane with `fairGroup` cannot have global limits: `defineLane` throws `ConfigError`.
+- **Choose a fair group** when customers must not wait behind each other's backlogs, and a customer alone may use all
+  the capacity.
+- **Choose a keyed limit** when a customer or an API token must stay under a number, across all processes.
+- **Choose both** when customers must take turns and a limit must hold, such as the limit of a provider that all
+  customers share. See [Fair groups with global limits](#fair-groups-with-global-limits).

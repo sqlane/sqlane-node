@@ -117,10 +117,11 @@
  * @property {(context: { payload: P }) => readonly (RateLimit | RateLimitKey)[]} [globalRateLimits] Rate limits that
  *     the whole cluster counts, per key: the starts of jobs. Sync, from the context only; at enqueue. At most 10 keys
  *     with the global concurrency limits.
- * @property {(context: { payload: P }) => string | null | undefined} [fairGroup] The fair group of a job: the due jobs
- *     of the lane take its slots in a runner by group, in turn. Sync, from the context only; at enqueue. 1–255
- *     printable ASCII characters, without spaces at the ends; null or undefined: no group. Needs the migration
- *     `0011_fair_groups`; with the global limits, `0015_limit_turns` too.
+ * @property {(context: { payload: P }) => string | null | undefined} [fairGroup] The fair group of a job, such as its
+ *     customer: the groups of the lane take turns, so one with many jobs does not hold back the others. Sync, from
+ *     the context only; at enqueue. 1–255 printable ASCII characters, without spaces at the ends; null or undefined: no
+ *     group. Needs the migration `0011_fair_groups`. With global limits, the limits hold in all processes and the
+ *     groups take turns within them: that needs the migration `0015_limit_turns` too.
  * @property {LaneDefinition} [failureLane] Gets a job, the failure job, when a job fails for good: by the definition in
  *     the process that fails the job. It has no failure lane of its own.
  */
@@ -180,7 +181,8 @@ const laneResultType = Symbol('laneResultType');
  * } & ({ delay?: Duration | undefined, runAt?: undefined } | { runAt: Date, delay?: undefined })} JobSettings
  *     `maxAttempts`, `maxStalls`: override the definition's for this job; a `one_more` retry changes them.
  *     `retention`: overrides the definition's retention for this job, field by field. `globalConcurrencyLimits`,
- *     `globalRateLimits`: replace the global limits of the definition; `[]` clears them. `delay`: counted from the
+ *     `globalRateLimits`: replace the global limits of the definition; `[]` clears them, and is the only value for a
+ *     lane with a `fairGroup` but without global limits. `delay`: counted from the
  *     database clock at the insert. `runAt`: a `Date`, from the app's clock.
  */
 
@@ -1140,8 +1142,8 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  * @property {boolean} pausedLocally `runner.pauseLocally()` holds the lane in this runner.
  * @property {number} running Its jobs that run in this runner, by any of its handlers.
  * @property {boolean} claimsByFairGroup This runner starts the jobs of the lane by fair group now: its handler's
- *     definition has `fairGroup`, and no job of the lane brought global limits that the definition does not have.
- *     False in each case where it claims the lane FIFO.
+ *     definition has `fairGroup`, with or without global limits. False without one, and while jobs of the lane bring
+ *     global limits that the definition does not have: it then starts the oldest first.
  * @property {boolean} firesDatabaseSchedules A handler of the lane or a `defineDatabaseScheduleFiring({ lane })` is
  *     mounted here: this runner fires the lane's database-defined schedules.
  */
@@ -1261,8 +1263,8 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  * The counts of one lane, from `sqlane.lanes.stats()`.
  * @typedef {object} LaneStats
  * @property {string} lane The name of the lane.
- * @property {number} pending The jobs that wait to run, due or not yet, and not blocked on a key.
- * @property {number} blocked The jobs blocked on a key of a global concurrency or rate limit.
+ * @property {number} pending The jobs that wait for their run time or for a worker.
+ * @property {number} blocked The due jobs that wait because one of their global limits is full.
  * @property {number} due The pending jobs that are due now.
  * @property {number} running The jobs that run now.
  * @property {number} stuck Timed out, the handler has not settled.
@@ -1284,7 +1286,8 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  */
 
 /**
- * The state of a job. New members come only in a major. A cancelled job is `failed`.
+ * The state of a job. `blocked`: due, but one of its global limits is full now. `pending`: it waits for its run time or
+ * for a worker. New members come only in a major. A cancelled job is `failed`.
  * @typedef {'pending' | 'blocked' | 'running' | 'completed' | 'failed'} JobStatus
  */
 
@@ -1322,7 +1325,9 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  * @typedef {object} JobRecord
  * @property {string} id The full job id.
  * @property {string} lane The lane.
- * @property {JobStatus} status The state when read. `pending` does not include `blocked`.
+ * @property {JobStatus} status The state when read. `blocked`: one of its global limits is full. `pending`: it waits
+ *     for its run time or for a worker. In a lane without a `fairGroup`, a job becomes `blocked` once a runner tries to
+ *     start it.
  * @property {number} attemptsMade The finished attempts: a completion, a retry or a failure each add one. A `reset`
  *     retry and `jobs.rerun` set it to 0.
  * @property {number} maxAttempts Set at enqueue; a `one_more` retry changes it.
@@ -1565,7 +1570,7 @@ const forwardedReplyBrand = Symbol('forwardedReplyBrand');
  * @property {string | null} fairGroup The group; null: the jobs without one.
  * @property {number} pending Its pending jobs, due or not, not blocked.
  * @property {number} due Its pending jobs that are due now.
- * @property {number} blocked Its jobs blocked on a key of a global limit (rows that brought global limits).
+ * @property {number} blocked Its due jobs that wait because one of their global limits is full.
  * @property {number} running Its jobs that run now, in the whole cluster.
  * @property {number | null} oldestDueAgeMs How long its oldest due pending job has waited, in ms. Null: none due.
  */

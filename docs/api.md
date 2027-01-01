@@ -125,7 +125,7 @@ defineLane<P = any, R = unknown>(options: LaneOptions<P>): LaneDefinition<P, R>
 **Returns** a frozen copy of `options`, a `LaneDefinition<P, R>`.
 
 **Errors.** `defineLane` throws `ConfigError` (message prefix `defineLane("<name>")`) when an option is invalid or
-unknown, such as `localConcurrencyLimits`; when `fairGroup` comes with global limits; or when `failureLane` is not a
+unknown, such as `localConcurrencyLimits`; or when `failureLane` is not a
 lane definition, is the lane itself, or has a `failureLane` of its own. More than one argument throws `ConfigError`
 too: `defineLane(): takes one object: defineLane({ name, … })`.
 
@@ -142,8 +142,11 @@ too: `defineLane(): takes one object: defineLane({ name, … })`.
   result. An invalid fair group name rejects the enqueue with `InvalidParamsError`. See
   [Concurrency and rate limits](learn/limits_and_fair_share.md) and
   [Fair groups](learn/limits_and_fair_share.md#fair-groups).
-- **Per tenant.** A fair group takes turns between tenants; a keyed global limit caps each one. To choose, see
+- **Per customer.** A fair group takes turns between customers; a keyed global limit caps each one. To choose, see
   [Fair groups or keyed limits?](learn/limits_and_fair_share.md#fair-groups-or-keyed-limits).
+- **`fairGroup` with global limits.** Customers take turns, and the limits hold in all processes. It needs the
+  migration `0015_limit_turns`. See
+  [Fair groups with global limits](learn/limits_and_fair_share.md#fair-groups-with-global-limits).
 - **`failureLane`** gets a job with a [`FailedJobPayload`](#failedjobpayload).
 
 **Example**
@@ -754,7 +757,7 @@ one limit key for all its jobs.
   [Concurrency and rate limits](learn/limits_and_fair_share.md).
 - **A global limit key** is `name`, or `<name>:<value>` with `key()`: at most 255 printable ASCII characters, no space
   at either end.
-- **Per tenant.** A keyed limit caps each tenant; a fair group takes turns between them. To choose, see
+- **Per customer.** A keyed limit caps each customer; a fair group takes turns between them. To choose, see
   [Fair groups or keyed limits?](learn/limits_and_fair_share.md#fair-groups-or-keyed-limits).
 
 **Example.** At most 2 syncs at once per customer, and 100 in all:
@@ -811,7 +814,7 @@ integer, such as an API token) gets its own quota, and `key` is `String(value)`.
   [Concurrency and rate limits](learn/limits_and_fair_share.md).
 - **A global limit key** has the same rules as a concurrency limit key. A rate limit and a concurrency limit never
   share a limit key, even with the same name.
-- **Per tenant.** A keyed limit caps each tenant; a fair group takes turns between them. To choose, see
+- **Per customer.** A keyed limit caps each customer; a fair group takes turns between them. To choose, see
   [Fair groups or keyed limits?](learn/limits_and_fair_share.md#fair-groups-or-keyed-limits).
 
 **Example.** 5000 GitHub calls per hour per token:
@@ -1207,7 +1210,8 @@ Other errors from the database, the driver or the lane's `fairGroup` function pa
 - **A positional call.** `enqueue(connection, lane, payload, options)` rejects with an `InvalidParamsError` that
   names the one-object form: `enqueue(): takes one object: enqueue({ connection, lane, payload, ...settings })`.
 - **A missing table.** Run [`schema.migrate`](#sqlaneschemamigrate). For a job with a fair group, the message of
-  the `SchemaNotReadyError` names the migration `0011_fair_groups`.
+  the `SchemaNotReadyError` names the migration `0011_fair_groups`. For a lane with a `fairGroup` and global limits, it
+  names `0015_limit_turns`.
 - **Dedupe key.** 1 to 120 printable ASCII characters, no leading or trailing space, not starting with `schedule:`.
   The same dedupe key in two lanes gives two jobs.
 - **An existing job.** When a job with the same id exists, in any status, `enqueue` ignores the call's settings and
@@ -1220,7 +1224,8 @@ Other errors from the database, the driver or the lane's `fairGroup` function pa
 - **`replyTo.correlation`** is your data, returned unchanged in each reply: JSON, at most 4 KiB, default `null`.
   TypeScript requires it unless the reply lane's correlation type allows `null`.
 - **`delay`** counts from the database clock.
-- **Global limits.** On a lane with a `fairGroup`, only `[]` is allowed. See
+- **Global limits.** They replace those of the lane for this job. If the lane has a `fairGroup` but no global limits of
+  its own, only `[]` is allowed. See
   [Concurrency and rate limits](learn/limits_and_fair_share.md) and
   [Fair groups](learn/limits_and_fair_share.md#fair-groups).
 - **Waking runners.** A new job wakes the lane's runners: in this process at once, in others through [`hint`](#hint)
@@ -1815,9 +1820,10 @@ column or index of sqlane is missing.
   concurrency limit keys; then rate limit keys, by `oldestBlockedAgeMs`.
 - **Ties** go by stored limit key, in byte order.
 - **`top` and `truncated`** count only the limit keys that match `limit` and `type`.
-- A job counts only on the limit key in its `JobRecord.blockedOn`.
-- A job becomes `blocked` only when a runner tries to claim it, so a lane that no process runs shows nothing here: use
-  `oldestDueAgeMs` of [`sqlane.lanes.stats`](#sqlanelanesstats).
+- A job counts on one limit key only, also when several of its limits are full. Mostly this is the one in its
+  `JobRecord.blockedOn`.
+- In a lane without a `fairGroup`, a job becomes `blocked` only when a runner tries to claim it. So a lane that no
+  process runs shows nothing here: use `oldestDueAgeMs` of [`sqlane.lanes.stats`](#sqlanelanesstats).
 - `max` comes from the jobs at enqueue, so it may differ after a deploy; `null` when no blocked or running job carries
   the limit key.
 - Ages are whole milliseconds from one database time per call. Poll at alert pace, such as once a minute: cost grows
@@ -2531,6 +2537,7 @@ none is missing.
   `12.1.0`). `'v12.0.0'`, `'12.0'` and pre-releases are invalid.
 - **Required and optional.** A migration up to `X.0.0` of the installed major version is required. A later one is
   optional: only its feature needs it. Replies and progress need `0012_replies` and `0013_progress`, both required.
+  A lane with a `fairGroup` and global limits needs `0015_limit_turns`, which is optional.
 - **The server check** runs at the first `migrate()` or `runner.start()` of an instance, and again after a failure.
 
 **Running it from your own migration tool.** Each migration file calls `migrate` with a pinned version. Its `down`
@@ -3181,8 +3188,9 @@ one object: `getLaneStatus(): takes one object: getLaneStatus({ lane })`.
   with an invalid lane name or key throws, as in `schedules.get`.
 - `mounted` is about this runner's code-defined schedules: a database-defined schedule is never mounted. Its firing
   shows in `getLaneStatus({ lane }).firesDatabaseSchedules`.
-- **`claimsByFairGroup`** is `true` when the mounted lane has a `fairGroup` and no job of the lane carries global
-  limits (such as one enqueued by an older deploy).
+- **`claimsByFairGroup`** is `true` when the mounted lane has a `fairGroup`. One exception: the lane has no global
+  limits of its own, but a job of it carries some, such as one that an older deploy enqueued. The runner then starts
+  the lane's jobs oldest first, until it restarts.
 - **`running`** counts jobs of an old handler too, after an [unmount](#mountunmount).
 - They read memory only. For all processes, use [`sqlane.lanes.stats`](#sqlanelanesstats).
 
@@ -3226,7 +3234,7 @@ For each option, the leftmost column that sets it wins:
   whole `defaults.backoff`. To keep the built-in backoff while `defaults.backoff` is set, a lane writes it out:
   `{ type: 'exponential', delay: '5s', maxDelay: '1h', jitter: 0.2 }`; see [Backoff](#backoff).
 - **Global limits replace.** An enqueue option replaces what the lane's function returns, and `[]` clears it. On a
-  lane with a `fairGroup`, the only enqueue value allowed is `[]`. See
+  lane with a `fairGroup` but without global limits, the only enqueue value allowed is `[]`. See
   [Concurrency and rate limits](learn/limits_and_fair_share.md).
 - **Handler options.** Only [`defineHandler`](#definehandler) sets `fairShareWeight`, `localConcurrencyLimits` and
   `localRateLimits`, for the runner that mounts it.
@@ -3360,8 +3368,9 @@ A `JobRecord` is a job as [`sqlane.jobs.get`](#sqlanejobsget) and [`sqlane.jobs.
 
 **Notes on `JobRecord`**
 
-- **`status`.** `pending` excludes `blocked`; a cancelled job is `failed`. `JobStatus` gains members only in a major
-  version.
+- **`status`.** `blocked`: a limit of the job is full now. `pending`: it waits for its run time or for a worker; see
+  [`blocked` or `pending`](learn/limits_and_fair_share.md#blocked-jobs). A cancelled job is `failed`. `JobStatus` gains
+  members only in a major version.
 - **`attemptsMade`.** A stall, a release by `runner.close` and a wait for rate limit quota add none. See
   [Attempts and retries](learn/job_lifecycle.md#retry-with-backoff).
 - **`runAt`.** A `blocked` job, or one waiting after a global `RateLimitedError`, keeps its `runAt`.

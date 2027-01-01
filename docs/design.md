@@ -26,7 +26,7 @@ MySQL also stands for MariaDB, except in [MariaDB](#mariadb), which lists the di
 7. **Rate limits.** A key of a global rate limit starts at most `max` jobs per `per` in the cluster, spread evenly, and
    a job over the limit waits without using an attempt.
 8. **Failure jobs.** When a job fails for good, sqlane adds a job of another lane, in the same transaction that marks the job as failed.
-9. **Fair groups.** One group of a lane (a tenant) with a big backlog does not starve the other groups of the lane:
+9. **Fair groups.** One group of a lane (a customer) with a big backlog does not starve the other groups of the lane:
    a runner gives the lane's slots to its due groups in turn.
 10. **Library hygiene.** sqlane has no global state, does not read `process.env`, writes nothing to the console and never
     exits the process. The app injects the connections, the logger and the metrics.
@@ -145,28 +145,28 @@ not depend on the `timezone` or `dateStrings` settings of the pool.
 
 ### `sqlane_jobs`
 
-| Column                                                                | Type              | Notes                                                                                                                                                                          |
-| --------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `id`                                                                  | varchar(255), PK  | `<lane>:<dedupeKey>`, or a new ULID without `dedupeKey`. `<lane>:schedule:<key>:<ISO>` for the job of a scheduled time; `<lane>:schedule:<key>:run_now:<ULID>` for a `runNow`. |
-| `lane`                                                                | varchar(128)      |                                                                                                                                                                                |
-| `status`                                                              | varchar(16)       | `pending`, `blocked`, `running`, `completed`, `failed`.                                                                                                                        |
-| `run_at`                                                              | ts(3)             | Due time.                                                                                                                                                                      |
-| `attempts`, `max_attempts`                                            | int               |                                                                                                                                                                                |
-| `stalls`, `max_stalls`                                                | int               |                                                                                                                                                                                |
-| `limit_keys`, `limit_maxes`                                           | json / array null | The keys of the global limits and their maxes, frozen at enqueue, sorted by key. Written with the job row.                                                                     |
-| `rate_limits`                                                         | json null         | The rate limit keys with their settings, `[{ key, max, per_us, burst, cost }]`, frozen at enqueue, sorted by key.                                                              |
-| `blocked_on`                                                          | varchar(255) null | The full key, or the rate limit key, of a `blocked` job.                                                                                                                       |
-| `fair_group`                                                          | varchar(255) null | The fair group, from the lane's `fairGroup` at enqueue. Since `0011_fair_groups`; written only when a job has one.                                                             |
-| `reply_lane`                                                          | varchar(128) null | The lane of the reply address that the job holds now. Since `0012_replies`; see [Replies](#replies).                                                                           |
-| `enqueue_token`                                                       | varchar(26)       | Per enqueue call: tells created rows from duplicates.                                                                                                                          |
-| `lock_token`                                                          | varchar(26) null  | Set by the claim. Every final write checks it.                                                                                                                                 |
-| `locked_by`                                                           | varchar(255) null | `<host>:<pid>:<ULID>`.                                                                                                                                                         |
-| `locked_until`                                                        | ts(3) null        | The lease.                                                                                                                                                                     |
-| `timed_out_at`                                                        | ts(3) null        | Set on a timeout, cleared by the claim and by every transition out of `running`. For `stuck`.                                                                                  |
-| `last_error`                                                          | json null         |                                                                                                                                                                                |
-| `completed_retention_ms`, `failed_retention_ms`                       | bigint            | Frozen at enqueue.                                                                                                                                                             |
-| `failure_lane`                                                        | varchar(128) null | Not written: the definition of the process that fails the job decides its failure lane.                                                                                        |
-| `created_at`, `started_at`, `finished_at`, `expires_at`, `updated_at` | ts(3)             |                                                                                                                                                                                |
+| Column                                                                | Type              | Notes                                                                                                                                                                                                                                 |
+| --------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                                                                  | varchar(255), PK  | `<lane>:<dedupeKey>`, or a new ULID without `dedupeKey`. `<lane>:schedule:<key>:<ISO>` for the job of a scheduled time; `<lane>:schedule:<key>:run_now:<ULID>` for a `runNow`.                                                        |
+| `lane`                                                                | varchar(128)      |                                                                                                                                                                                                                                       |
+| `status`                                                              | varchar(16)       | `pending`, `blocked`, `running`, `completed`, `failed`.                                                                                                                                                                               |
+| `run_at`                                                              | ts(3)             | Due time.                                                                                                                                                                                                                             |
+| `attempts`, `max_attempts`                                            | int               |                                                                                                                                                                                                                                       |
+| `stalls`, `max_stalls`                                                | int               |                                                                                                                                                                                                                                       |
+| `limit_keys`, `limit_maxes`                                           | json / array null | The keys of the global limits and their maxes, frozen at enqueue, sorted by key. Written with the job row.                                                                                                                            |
+| `rate_limits`                                                         | json null         | The rate limit keys with their settings, `[{ key, max, per_us, burst, cost }]`, frozen at enqueue, sorted by key.                                                                                                                     |
+| `blocked_on`                                                          | varchar(255) null | The full key, or the rate limit key, of a `blocked` job. In a lane with fair groups and global limits, the key at which the job waits, also while it has room: see [Fair groups with global limits](#fair-groups-with-global-limits). |
+| `fair_group`                                                          | varchar(255) null | The fair group, from the lane's `fairGroup` at enqueue. Since `0011_fair_groups`; written only when a job has one.                                                                                                                    |
+| `reply_lane`                                                          | varchar(128) null | The lane of the reply address that the job holds now. Since `0012_replies`; see [Replies](#replies).                                                                                                                                  |
+| `enqueue_token`                                                       | varchar(26)       | Per enqueue call: tells created rows from duplicates.                                                                                                                                                                                 |
+| `lock_token`                                                          | varchar(26) null  | Set by the claim. Every final write checks it.                                                                                                                                                                                        |
+| `locked_by`                                                           | varchar(255) null | `<host>:<pid>:<ULID>`.                                                                                                                                                                                                                |
+| `locked_until`                                                        | ts(3) null        | The lease.                                                                                                                                                                                                                            |
+| `timed_out_at`                                                        | ts(3) null        | Set on a timeout, cleared by the claim and by every transition out of `running`. For `stuck`.                                                                                                                                         |
+| `last_error`                                                          | json null         |                                                                                                                                                                                                                                       |
+| `completed_retention_ms`, `failed_retention_ms`                       | bigint            | Frozen at enqueue.                                                                                                                                                                                                                    |
+| `failure_lane`                                                        | varchar(128) null | Not written: the definition of the process that fails the job decides its failure lane.                                                                                                                                               |
+| `created_at`, `started_at`, `finished_at`, `expires_at`, `updated_at` | ts(3)             |                                                                                                                                                                                                                                       |
 
 `attempts` counts the finished attempts: a completion, a retry and a failure each add one. A stall, a release, a
 wait on a rate limit and the fail of a job past its `maxStalls` at its claim add none; the stalls have their own
@@ -177,10 +177,11 @@ count.
 Indexes:
 
 - MySQL: `(status, lane, run_at)`, `(status, blocked_on, run_at, id)`, `(expires_at)`, `(lane, created_at, id)`,
-  `(status, lane, fair_group, run_at, id)`.
+  `(status, lane, fair_group, run_at, id)`; since `0015_limit_turns`, `(blocked_on, lane, fair_group, run_at, id)`.
 - PostgreSQL: partial `(lane, run_at, id) WHERE status = 'pending'`, partial `(locked_until) WHERE status =
   'running'`, partial `(blocked_on, run_at, id) WHERE status = 'blocked'`, `(expires_at)`, `(lane, created_at, id)`,
-  partial `(lane, fair_group, run_at, id) WHERE status = 'pending'`.
+  partial `(lane, fair_group, run_at, id) WHERE status = 'pending'`; since `0015_limit_turns`, two partial ones of the
+  pending and the blocked jobs by key, lane and group.
 
 The index of the fair groups (`0011_fair_groups`) serves the claim of a lane with fair groups: the steps from one
 group to the next with pending jobs, and the oldest due jobs of a group. It covers the pending rows of every lane (MySQL
@@ -502,6 +503,14 @@ It converts the rows of 10.x in place: `key` from the id (a row without `:`, of 
 again without change (`WHERE key IS NULL`, `ON CONFLICT DO NOTHING` / `INSERT IGNORE`, guards on the catalog on MySQL).
 Required in 11.0. The down first deletes the database-defined rows (10.x has none, and a migration back would read
 them as code-defined), then drops the tables and the columns, and writes `spec` back from the timing.
+
+`0015_limit_turns` (12.5.0) creates `<prefix>limit_turns` and `<prefix>limit_lanes`, and the indexes of the waiting jobs
+by key, lane and group: `jobs_places` and `jobs_lines` on PostgreSQL, `jobs_places` on MySQL and MariaDB. It is optional:
+only a lane with fair groups and global limits needs it. Its enqueue, `runner.start()` and `drain()` reject without it,
+and a later mount reports it, by name. PostgreSQL builds both indexes in the transaction of the migration, with the lock
+of the table: on a large one, build them `CONCURRENTLY` beforehand, as
+[the upgrade guide](migrations/12.md#big-postgresql-tables) shows. MySQL and MariaDB build theirs in place. The down
+drops all of it. The jobs stay, and run by the claims of a lane with one of the two options.
 
 ### Versions
 
@@ -1068,6 +1077,40 @@ limit without keys. A key of a limit of 1 is a mutex.
   `globalConcurrencyLimits` and no timeout, from the definition or from `defaults`. A job can also get limits only from its enqueue options. If its handler has
   no timeout, the job fails for good at the claim with a `FatalJobError` ("a job with global concurrency limits needs a
   timeout"), and its failure job runs.
+
+### Fair groups with global limits
+
+The claim of a lane with global limits asks for its due jobs, then for the room of their keys. By group, this would read
+every group that waits for a full key. So a lane whose definition has `fairGroup` and global limits has a path of its own:
+`turns.js` (the loop and what it remembers), `limit_turns.js` (the choice, the same for all databases) and
+`store/*_turns.js`. The other lanes never run it.
+
+- **One place per job.** Each waiting job is found under one key. A job with a _shared_ key (one without a value, such as
+  `provider`) waits there from its enqueue: its _home_. A job that finds another key full moves to the _line_ of that key.
+  All others are _ready_. PostgreSQL stores a job at home as `pending` with `blocked_on`, and one in a line as `blocked`;
+  MySQL and MariaDB store both as `blocked`. So the stored status names a place. `store/shown_status.js` computes the one
+  that users see: `blocked` while a limit of the job is full, else `pending`. One exception on MySQL and MariaDB: a job
+  without a group that was delayed, or that a turn moved, shows its stored status.
+- **A turn** holds the rows of its keys in `<prefix>limit_turns`, reads the next groups after the last one that started and
+  their oldest jobs, and starts, in one transaction, the jobs whose keys all have room. Whoever holds the row of a key
+  decides alone about it, so two processes neither pass a limit nor overtake the groups. A process runs one turn at a
+  time. An enqueue touches none of these rows.
+- **A free slot of a key stays free** for two reasons only. A _claim of a lane_, in `<prefix>limit_lanes`: a lane of
+  another process waits for the key, and that process has a free slot for it. It ends with a start, or when that process
+  looks and cannot use the slot; then the lane has no such claim for 1 s. And a _kept slot_: a job needs this key and
+  another one that is full, for 100 ms, then not for 1 s. Both end by themselves, so a wrong one costs a part of the time,
+  never a standstill.
+- **A process with other work** keeps one of its own slots free for its lane that waits longest, for 100 ms or a tenth of
+  the lane's wait, then not for ten times as long. Without it, such a lane would hardly ever have a slot just when its key
+  has room.
+- **Jobs behind others.** A turn reads a few jobs of each group. If all of them wait for another key, they move there.
+  Where other groups start all the time, they move only if a look behind them finds a job without that key. A look that
+  finds none waits twice as long the next time.
+- **A process remembers** when to read which key, only to save reads. What it misses (a process that stopped, a rollback),
+  a look every 0.7 s finds.
+
+`test/support/turn_model.js` plays several processes with a fake clock. With it, `src/turns_model.test.js` checks that no
+job waits for nothing, that no limit is exceeded, and that each lane and each group has its part.
 
 ### Rate limits
 
@@ -1824,7 +1867,7 @@ The source files in `src/` have snake_case names. These are the main ones:
   `failure_lanes.js` adds its failure job. `leases.js` renews the leases. `key_unblocks.js` unblocks the jobs blocked on
   keys, with the timer of the rate limit keys. `local_limits.js` holds the rooms of the local limits, and the wake timer
   of the local rate limits. `reprobes.js` re-probes after an enqueue. `maintenance.js` recovers stalled jobs, sweeps the
-  slots and runs the cleanup.
+  slots and runs the cleanup. `turns.js` and `limit_turns.js` run the lanes with fair groups and global limits.
 - `enqueue.js` implements `enqueue` and `enqueueMany`; `reply_to.js` checks their `replyTo`.
 - `reply_payload.js` holds the reply sequence shared by the dialects ([Replies](#replies)) and builds the payload of a
   reply job; `store/*_replies.js` holds its SQL. `forward_reply.js` implements `forwardReply()`, and

@@ -236,7 +236,8 @@ transaction, so:
 - **[Fair share across lanes](https://sqlane.com/api#how-a-runner-shares-localmaxconcurrency).**
   A backlog of one lane never starves the others; weights tune the shares.
 - **[Fair groups within a lane](https://sqlane.com/api#fair-groups).**
-  One lane for every tenant: in each runner, a tenant with a big backlog never starves the others.
+  One lane for every customer: a customer with a big backlog never starves the others. Global limits hold at the same
+  time.
 - **[Wake-up within milliseconds](https://sqlane.com/adapters#wake-up-after-the-commit).**
   NOTIFY on PostgreSQL, or any pub/sub such as Redis as a [hint](https://sqlane.com/api#hint);
   polling as the fallback.
