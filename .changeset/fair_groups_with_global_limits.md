@@ -26,4 +26,7 @@ for the known limits.
   [the steps, and the way back](https://node.sqlane.com/migrations/12#upgrade-to-use-fair-groups-with-global-limits).
 - **Status.** A waiting job of such a lane is `blocked` while one of its limits is full, and `pending` while it waits for a
   worker. In your own SQL on sqlane's tables, its `status` column does not say this: use `sqlane.jobs` and `sqlane.lanes`.
+- **Jobs that need several limits.** If they are all busy, sqlane keeps a place free in each for a short time, so that the
+  job starts at some point. It still waits longer than a job with one limit. See
+  [Jobs that need two busy limits](https://node.sqlane.com/learn/limits-and-fair-share#jobs-that-need-two-busy-limits).
 - On MySQL, the new index makes bulk enqueues about 9 % slower, for all lanes.
