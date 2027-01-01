@@ -89,7 +89,8 @@ function heldOnMysql(p) {
 /**
  * @param {Family} family
  * @returns {string} The condition of the jobs `j` that only a lane with fair groups and global limits has. One of them
- *     without a group shows it by its place.
+ *     without a group shows it by its place, as long as it is there since its enqueue: once it was delayed, or a turn
+ *     moved it, it looks like a job of a lane with limits only, and shows its stored status.
  */
 const isOfTurns = family => `(j.limit_keys IS NOT NULL OR j.rate_limits IS NOT NULL)
         AND (j.fair_group IS NOT NULL OR (${SQL[family].atHome}))`;
