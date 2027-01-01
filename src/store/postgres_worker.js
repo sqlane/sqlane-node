@@ -1119,11 +1119,33 @@ function groupRowOf(row) {
 }
 
 /**
- * The next due groups of a lane (`fair_group`, `run_at`), as `probeGroups` reads them.
+ * The next due groups of each given lane, not paused (store.js, `probeGroups`). Several lanes with few groups: all
+ * their groups. Else, of each lane, first its oldest pending jobs: fewer than `FEW_DUE_JOBS` due ones show all its due
+ * groups, however many groups have delayed jobs only. If more are due, the walk from the pointer: the groups after it,
+ * then those up to it, until enough are due; and the null group.
+ * @param {Executor} executor
  * @param {string} p
- * @returns {string} The query of a LATERAL after a FROM item `lane` (`name`, `after`, `most`).
+ * @param {import('./store.js').GroupProbe[]} lanes
+ * @returns {Promise<import('./store.js').GroupProbeRow[]>}
  */
-export const dueGroupsOf = p => `
+export async function probeGroups(executor, p, lanes) {
+    const few = lanes.length > 1 ? await readFewGroups(executor, p, lanes) : null;
+
+    if (few) {
+        return few;
+    }
+
+    const rows = await executor.query(`
+        WITH lane AS (
+            SELECT r.name, r.after, r.most
+              FROM unnest(${arrayParam(1, 'text')}, ${arrayParam(2, 'text')}, ${arrayParam(3, 'bigint')})
+                AS r(name, after, most)
+             WHERE ${notPaused(p, 'r.name')}
+        )
+        SELECT lane.name AS lane, head.fair_group,
+               (EXTRACT(EPOCH FROM head.run_at - clock_timestamp()) * 1000)::bigint AS delay_ms
+          FROM lane
+         CROSS JOIN LATERAL (
              WITH RECURSIVE oldest AS (
                  SELECT * FROM ${oldestFirst(`
                      SELECT j.lane, j.fair_group, j.run_at FROM ${p}jobs j
@@ -1152,36 +1174,7 @@ export const dueGroupsOf = p => `
                     AND j.fair_group IS NULL AND j.run_at <= clock_timestamp()
                   ORDER BY j.fair_group, j.run_at LIMIT 1
              )
-`;
-
-/**
- * The next due groups of each given lane, not paused (store.js, `probeGroups`). Several lanes with few groups: all
- * their groups. Else, of each lane, first its oldest pending jobs: fewer than `FEW_DUE_JOBS` due ones show all its due
- * groups, however many groups have delayed jobs only. If more are due, the walk from the pointer: the groups after it,
- * then those up to it, until enough are due; and the null group.
- * @param {Executor} executor
- * @param {string} p
- * @param {import('./store.js').GroupProbe[]} lanes
- * @returns {Promise<import('./store.js').GroupProbeRow[]>}
- */
-export async function probeGroups(executor, p, lanes) {
-    const few = lanes.length > 1 ? await readFewGroups(executor, p, lanes) : null;
-
-    if (few) {
-        return few;
-    }
-
-    const rows = await executor.query(`
-        WITH lane AS (
-            SELECT r.name, r.after, r.most
-              FROM unnest(${arrayParam(1, 'text')}, ${arrayParam(2, 'text')}, ${arrayParam(3, 'bigint')})
-                AS r(name, after, most)
-             WHERE ${notPaused(p, 'r.name')}
-        )
-        SELECT lane.name AS lane, head.fair_group,
-               (EXTRACT(EPOCH FROM head.run_at - clock_timestamp()) * 1000)::bigint AS delay_ms
-          FROM lane
-         CROSS JOIN LATERAL (${dueGroupsOf(p)}) AS head
+         ) AS head
     `, [lanes.map(lane => lane.name), lanes.map(lane => lane.after ?? ''), lanes.map(lane => lane.most)]);
 
     return rows.map(groupRowOf);

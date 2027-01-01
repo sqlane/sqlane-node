@@ -441,8 +441,10 @@ export function postgresMigrations(p) {
         },
         {
             // The turns of lanes with fair groups and global limits (store/postgres_turns.js): a row per key that
-            // several groups share, held by a turn while it decides, and the lanes that take turns on it. Its down
-            // drops both: the turns start anew.
+            // several groups share, held by a turn while it decides, and the lanes that take turns on it. Then the
+            // indexes of the waiting jobs of every lane. On a big table, build both CONCURRENTLY beforehand, by the
+            // same text: the migration's transaction holds the table's lock while it builds. Its down drops all: the
+            // turns start anew.
             id: '0015_limit_turns',
             version: '12.5.0',
             statements: [

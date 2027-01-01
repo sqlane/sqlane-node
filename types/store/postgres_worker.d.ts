@@ -129,12 +129,6 @@ export declare function parseClaimedJobs(json: unknown, lockToken: string): impo
  */
 export declare function claimDue(executor: Executor, p: string, { requests, limitRooms, free, lockToken, lockedBy, leaseMs, }: import('./store.js').ClaimDueParams): Promise<import('./store.js').ClaimDueResult>;
 /**
- * The next due groups of a lane (`fair_group`, `run_at`), as `probeGroups` reads them.
- * @param {string} p
- * @returns {string} The query of a LATERAL after a FROM item `lane` (`name`, `after`, `most`).
- */
-export declare const dueGroupsOf: (p: string) => string;
-/**
  * The next due groups of each given lane, not paused (store.js, `probeGroups`). Several lanes with few groups: all
  * their groups. Else, of each lane, first its oldest pending jobs: fewer than `FEW_DUE_JOBS` due ones show all its due
  * groups, however many groups have delayed jobs only. If more are due, the walk from the pointer: the groups after it,
