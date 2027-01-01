@@ -242,9 +242,9 @@ function filterTables({ family, p }, { lane, replyLane }, param, ordered) {
  * @returns {string} The condition on the shown status of `j`: on PostgreSQL one array parameter.
  */
 function statusIn({ family, p }, { param, arrayParamOf }, statuses) {
-    return hasShownStatus(family, p, statuses, family === 'postgres'
-        ? `j.status = ANY(${arrayParamOf(statuses, 'text')})`
-        : `j.status IN (${statuses.map(status => param(status)).join(', ')})`);
+    return hasShownStatus(family, p, statuses, some => (family === 'postgres'
+        ? `j.status = ANY(${arrayParamOf(some, 'text')})`
+        : `j.status IN (${some.map(status => param(status)).join(', ')})`));
 }
 
 /**

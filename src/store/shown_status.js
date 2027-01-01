@@ -293,16 +293,26 @@ export function withShown(row, shown) {
 export const splitsWaiting = statuses => statuses.includes('pending') !== statuses.includes('blocked');
 
 /**
- * The condition of a filter by status, on the shown one.
+ * The condition of a filter by status, on the shown one. Each stored status by its name: so each has its index, and the
+ * finished jobs are not read. Only the waiting jobs of a lane with fair groups and limits are computed.
  * @param {Family} family
  * @param {string} p
  * @param {readonly JobStatus[]} statuses
- * @param {string} stored The condition on the stored status `j.status`.
+ * @param {(statuses: readonly JobStatus[]) => string} isStored The condition that `j.status` is one of them.
  * @returns {string}
  */
-export function hasShownStatus(family, p, statuses, stored) {
-    return splitsWaiting(statuses)
-        ? `CASE WHEN ${isComputed(family)} THEN ${statuses.includes('blocked') ? '' : 'NOT '}${isFull(family, p)}
-                ELSE ${stored} END`
-        : stored;
+export function hasShownStatus(family, p, statuses, isStored) {
+    if (!splitsWaiting(statuses)) {
+        return isStored(statuses);
+    }
+
+    const full = isFull(family, p);
+    const computed = isComputed(family);
+    const [shown, other, isShown, isOther] = statuses.includes('blocked')
+        ? ['blocked', 'pending', full, `NOT ${full}`]
+        : ['pending', 'blocked', `NOT ${full}`, full];
+    const rest = statuses.filter(status => !WAITING.includes(status));
+
+    return `((j.status = '${shown}' AND NOT (${computed} AND ${isOther}))
+        OR (j.status = '${other}' AND ${computed} AND ${isShown})${rest.length ? ` OR ${isStored(rest)}` : ''})`;
 }
