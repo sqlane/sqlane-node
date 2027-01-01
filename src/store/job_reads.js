@@ -7,7 +7,7 @@ import { splitConcurrencyKey } from '../concurrency_keys.js';
 import { parseRateKey } from '../rate_limit_shape.js';
 import { isRateKey } from '../rate_keys.js';
 import { jobScheduleOf } from '../schedule_ids.js';
-import { hasShownStatus, shownStatusOf, statusColumns } from './shown_status.js';
+import { shownFilter, shownStatusOf, statusColumns } from './shown_status.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('../types.js').JobRecord} JobRecord */
@@ -285,8 +285,9 @@ export async function listJobs(executor, family, p, {
     const conditions = [lane === null ? `r.reply_lane = ${param(replyLane)}` : `j.lane = ${param(lane)}`];
 
     if (statuses) {
-        conditions.push(hasShownStatus(family, p, statuses,
-            some => `j.status IN (${some.map(status => param(status)).join(', ')})`));
+        conditions.push(await shownFilter(executor, family, p, {
+            lane, statuses, isStored: some => `j.status IN (${some.map(status => param(status)).join(', ')})`,
+        }));
     }
 
     if (scheduleKey !== null) {

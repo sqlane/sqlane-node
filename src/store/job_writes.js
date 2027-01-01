@@ -14,7 +14,7 @@ import * as mariadbReplies from './mariadb_replies.js';
 import * as mysqlReplies from './mysql_replies.js';
 import * as postgresReplies from './postgres_replies.js';
 import { arrayParam } from './postgres_worker.js';
-import { hasShownStatus, isComputed, shownStatusOf, splitsWaiting, statusColumns, WAITING } from './shown_status.js';
+import { isComputed, shownFilter, shownStatusOf, splitsWaiting, statusColumns, WAITING } from './shown_status.js';
 import { storeEnds } from './schedule_ends.js';
 import { deleteEndedUnfinished, insertUnfinished } from './schedule_unfinished.js';
 
@@ -238,13 +238,17 @@ function filterTables({ family, p }, { lane, replyLane }, param, ordered) {
 /**
  * @param {Db} db
  * @param {Params} bind
- * @param {readonly JobStatus[]} statuses
- * @returns {string} The condition on the shown status of `j`: on PostgreSQL one array parameter.
+ * @param {Filter} filter
+ * @returns {Promise<string>} The condition on the shown status of `j`: on PostgreSQL one array parameter.
  */
-function statusIn({ family, p }, { param, arrayParamOf }, statuses) {
-    return hasShownStatus(family, p, statuses, some => (family === 'postgres'
-        ? `j.status = ANY(${arrayParamOf(some, 'text')})`
-        : `j.status IN (${some.map(status => param(status)).join(', ')})`));
+function statusIn({ executor, family, p }, { param, arrayParamOf }, { lane, statuses }) {
+    return shownFilter(executor, family, p, {
+        lane: lane ?? null,
+        statuses,
+        isStored: some => (family === 'postgres'
+            ? `j.status = ANY(${arrayParamOf(some, 'text')})`
+            : `j.status IN (${some.map(status => param(status)).join(', ')})`),
+    });
 }
 
 /**
@@ -258,8 +262,9 @@ export async function readByFilter(db, filter) {
     const bind = paramsOf(family);
     const { params, param } = bind;
     const { from, where } = filterTables(db, filter, param, false);
+    const statuses = await statusIn(db, bind, filter);
     const rows = await executor.query(`SELECT j.id AS id, pl.id IS NOT NULL AS found FROM ${from} LEFT JOIN ${
-        p}payloads pl ON pl.id = j.id WHERE ${where} AND ${statusIn(db, bind, filter.statuses)}`, params);
+        p}payloads pl ON pl.id = j.id WHERE ${where} AND ${statuses}`, params);
 
     return rows.map(row => ({ id: String(row.id), found: foundOf(row) }));
 }
@@ -276,7 +281,7 @@ export async function readBatch(db, { after, limit, ...filter }) {
     const bind = paramsOf(family);
     const { params, param } = bind;
     const { from, where, walk } = filterTables(db, filter, param, true);
-    const statuses = statusIn(db, bind, filter.statuses);
+    const statuses = await statusIn(db, bind, filter);
 
     if (family === 'postgres') {
         const keyset = after

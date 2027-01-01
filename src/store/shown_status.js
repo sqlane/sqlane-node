@@ -295,24 +295,51 @@ export const splitsWaiting = statuses => statuses.includes('pending') !== status
 /**
  * The condition of a filter by status, on the shown one. Each stored status by its name: so each has its index, and the
  * finished jobs are not read. Only the waiting jobs of a lane with fair groups and limits are computed.
+ * @param {Executor} executor
  * @param {Family} family
  * @param {string} p
- * @param {readonly JobStatus[]} statuses
- * @param {(statuses: readonly JobStatus[]) => string} isStored The condition that `j.status` is one of them.
- * @returns {string}
+ * @param {{ lane: string | null, statuses: readonly JobStatus[],
+ *     isStored: (statuses: readonly JobStatus[]) => string }} filter `lane`: null for none. `isStored`: the condition
+ *     that `j.status` is one of them.
+ * @returns {Promise<string>}
  */
-export function hasShownStatus(family, p, statuses, isStored) {
+export async function shownFilter(executor, family, p, { lane, statuses, isStored }) {
     if (!splitsWaiting(statuses)) {
         return isStored(statuses);
     }
 
     const full = isFull(family, p);
     const computed = isComputed(family);
-    const [shown, other, isShown, isOther] = statuses.includes('blocked')
+    const wantsBlocked = statuses.includes('blocked');
+    const [shown, other, isShown, isOther] = wantsBlocked
         ? ['blocked', 'pending', full, `NOT ${full}`]
         : ['pending', 'blocked', `NOT ${full}`, full];
+    const conditions = [`(j.status = '${shown}' AND NOT (${computed} AND ${isOther}))`];
     const rest = statuses.filter(status => !WAITING.includes(status));
 
-    return `((j.status = '${shown}' AND NOT (${computed} AND ${isOther}))
-        OR (j.status = '${other}' AND ${computed} AND ${isShown})${rest.length ? ` OR ${isStored(rest)}` : ''})`;
+    if (family !== 'postgres' || lane === null || !wantsBlocked || await hasPendingOfTurns(executor, p, lane)) {
+        conditions.push(`(j.status = '${other}' AND ${computed} AND ${isShown})`);
+    }
+
+    if (rest.length) {
+        conditions.push(isStored(rest));
+    }
+
+    return `(${conditions.join(' OR ')})`;
+}
+
+/**
+ * For the blocked jobs of a lane on PostgreSQL, where a job behind a full limit may be pending. To look for it, the
+ * planner would walk over all jobs of the lane, the finished ones too, also of a lane that never has one. This reads
+ * the pending ones at most, by their index; of a lane with fair groups and limits mostly one.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {string} lane
+ * @returns {Promise<boolean>}
+ */
+async function hasPendingOfTurns(executor, p, lane) {
+    return (await executor.query(`
+        SELECT 1 FROM ${p}jobs j WHERE j.lane = $1 AND j.status = 'pending' AND ${isOfTurns('postgres')}
+         ORDER BY j.run_at LIMIT 1
+    `, [lane])).length > 0;
 }

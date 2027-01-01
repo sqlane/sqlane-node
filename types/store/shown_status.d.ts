@@ -115,10 +115,16 @@ export declare const splitsWaiting: (statuses: readonly JobStatus[]) => boolean;
 /**
  * The condition of a filter by status, on the shown one. Each stored status by its name: so each has its index, and the
  * finished jobs are not read. Only the waiting jobs of a lane with fair groups and limits are computed.
+ * @param {Executor} executor
  * @param {Family} family
  * @param {string} p
- * @param {readonly JobStatus[]} statuses
- * @param {(statuses: readonly JobStatus[]) => string} isStored The condition that `j.status` is one of them.
- * @returns {string}
+ * @param {{ lane: string | null, statuses: readonly JobStatus[],
+ *     isStored: (statuses: readonly JobStatus[]) => string }} filter `lane`: null for none. `isStored`: the condition
+ *     that `j.status` is one of them.
+ * @returns {Promise<string>}
  */
-export declare function hasShownStatus(family: Family, p: string, statuses: readonly JobStatus[], isStored: (statuses: readonly JobStatus[]) => string): string;
+export declare function shownFilter(executor: Executor, family: Family, p: string, { lane, statuses, isStored }: {
+    lane: string | null;
+    statuses: readonly JobStatus[];
+    isStored: (statuses: readonly JobStatus[]) => string;
+}): Promise<string>;

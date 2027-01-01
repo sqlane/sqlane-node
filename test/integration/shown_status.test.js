@@ -2,11 +2,13 @@
 // the same on each database, though they store it differently
 import { afterEach, beforeEach, describe, expect, inject, test } from 'vitest';
 import { createSqlane, defineConcurrencyLimit, defineLane, defineRateLimit } from '../../src/index.js';
-import { recordingAdapter } from './helpers/statements.js';
+import { shownFilter } from '../../src/store/shown_status.js';
+import { recordingAdapter, rowsReadBy } from './helpers/statements.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
 
 const isPostgres = inject('databaseDialect') === 'postgres';
+const TABLE = isPostgres ? '' : 'TABLE';
 const NOW = isPostgres ? 'clock_timestamp()' : 'UTC_TIMESTAMP(3)';
 const customer = defineConcurrencyLimit({ name: 'customer', max: 2 });
 const shared = defineConcurrencyLimit({ name: 'shared', max: 3 });
@@ -165,6 +167,30 @@ const addMany = (/** @type {any} */ to, /** @type {any[]} */ payloads) => sqlane
 });
 
 describe('which lanes the reads compute for', () => {
+    test.each([
+        ['plain', plain], ['fair groups only', fairOnly], ['limits only', limitsOnly], ['both options', lane],
+    ])('a cancel or a remove by status reads no finished job, a lane with %s', async (_name, to) => {
+        await addMany(to, Array.from({ length: 3000 }, () => ({ g: 'a' })));
+        await database.query(`UPDATE ${p}jobs SET status = 'completed', blocked_on = NULL, finished_at = ${NOW}`);
+        await addMany(to, Array.from({ length: 5 }, () => ({ g: 'a' })));
+        await database.query(`ANALYZE ${TABLE} ${p}jobs`);
+
+        const executor = /** @type {any} */ ({ query: database.query });
+
+        for (const [status, count] of /** @type {const} */ ([['pending', 5], ['blocked', 0]])) {
+            // oxlint-disable-next-line no-await-in-loop -- one after the other
+            const filter = await shownFilter(executor, database.family, p, {
+                lane: to.name, statuses: [status], isStored: () => 'FALSE',
+            });
+            const statement = { sql: `SELECT j.id FROM ${p}jobs j WHERE j.lane = '${to.name}' AND ${filter}`, params: [] };
+
+            // oxlint-disable-next-line no-await-in-loop -- the same
+            await expect(database.query(statement.sql)).resolves.toHaveLength(count);
+            // oxlint-disable-next-line no-await-in-loop -- the same
+            await expect(rowsReadBy(database, statement)).resolves.toBeLessThan(200);
+        }
+    });
+
     test('lanes that use one of the two options or none: a look at some jobs, then the read by the stored status', async () => {
         /** @type {import('./helpers/statements.js').Statement[]} */
         const statements = [];
@@ -181,14 +207,11 @@ describe('which lanes the reads compute for', () => {
         for (const one of [limitsOnly, fairOnly, plain]) {
             // oxlint-disable-next-line no-await-in-loop -- one after the other
             await recorded.lanes.fairGroupStats({ lane: one });
-            // oxlint-disable-next-line no-await-in-loop -- the same
-            await recorded.jobs.list({ filter: { lane: one, status: 'blocked' } });
         }
 
-        // Which jobs a read takes, without its columns: a list computes the status of the jobs of its page
         const reads = statements.map(({ sql }) => sql.slice(sql.lastIndexOf(' FROM '))).filter(sql => sql.includes(`${p}jobs`));
 
-        expect(statements.filter(({ sql }) => sql.includes('of_turns'))).toHaveLength(7);
+        expect(statements.filter(({ sql }) => sql.includes('of_turns'))).toHaveLength(4);
         expect(reads.filter(sql => sql.includes('concurrency_slots'))).toStrictEqual([]);
         await recorded.close({ deadline: 0 });
     });
