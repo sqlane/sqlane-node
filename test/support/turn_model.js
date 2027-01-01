@@ -292,8 +292,15 @@ export async function playTurns({
         const homes = [...new Set(ownDue.filter(job => job.place !== '' && isHome(job.place))
             .map(({ place }) => place))].filter(key => !keys.includes(key));
         const isOpen = (/** @type {string} */ key) => roomOf(at(key)[0], key) > 0;
-        const owners = waiting.filter(job => isDue(job) && held.some(key => rows.get(key)?.keep?.id === job.id))
-            .map(job => ({ ...job, behind: behindOf(job, job.place)}));
+        /** @type {import('../../src/limit_turns.js').TurnView['owners']} */
+        const owners = [];
+
+        for (const job of waiting.filter(isDue)) {
+            if (held.some(key => rows.get(key)?.keep?.id === job.id)) {
+                owners.push({ ...job, behind: behindOf(job, job.place) });
+            }
+        }
+
         const all = [...new Set([...places.flatMap(({ jobs }) => jobs), ...owners].flatMap(job => (
             [...job.limits, ...job.rateLimits].map(({ key }) => key))))];
         const waitsMs = ownDue.filter(job => keys.includes(job.place) || homes.includes(job.place)).flatMap(
