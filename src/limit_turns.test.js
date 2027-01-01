@@ -207,6 +207,19 @@ describe('the choice of a turn', () => {
         expect(waitsOf([row('l', null)], ['l'], choice, () => true)).toStrictEqual([]);
     });
 
+    test('jobs without quota, whose rows are not held, reserve no slot: the next group that can start has it', () => {
+        const jobs = ['a', 'b', 'c', 'd'].map(
+            group => job(`${group}1`, group, [SHARED], { rateLimits: [rate(`@per:${group}`)] }));
+        const debts = new Map(['a', 'b'].map(group => [`@per:${group}`, 60_000_000]));
+        const choose = (/** @type {string[]} */ held) => chooseTurn(
+            view([place('shared', jobs)], {}, { debts }),
+            { ...params, want: 1, rows: new Set(['shared', ...held]) });
+
+        // No group asks for its row but the first that has quota
+        expect([...choose([]).rows].toSorted()).toStrictEqual(['@per:c', 'shared']);
+        expect(ids(choose(['@per:c']))).toStrictEqual(['c1']);
+    });
+
     test('a lane without a free slot of its process waits for no slot of the key: nobody leaves it one', () => {
         const choice = chooseTurn(view([place('shared', [job('a1', 'a'), job('b1', 'b')])]), { ...params, want: 1 });
         const beside = [row('b', null), row('l', 3)];

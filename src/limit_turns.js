@@ -403,8 +403,11 @@ export function chooseTurn(view, {
         }
 
         const needed = rowsOf(job);
+        // Without quota, whether its row is held or not: only time gives some. Had the job to hold the row first, it
+        // would reserve a slot for the next turn, which holds this row, and not that of the group before
+        const hasQuota = job.rateLimits.every(limit => waitUs(debts.get(limit.key) ?? 0, limit) <= 0);
 
-        if (needed.some(key => !rows.has(key))) {
+        if (hasQuota && needed.some(key => !rows.has(key))) {
             // All of them, and its place: the next turn holds and reads only what it is told
             for (const key of needed) {
                 choice.rows.add(key);
