@@ -278,7 +278,7 @@ job can only start when both have room at the same moment.
 
 So sqlane helps it. When one of the limits gets room, sqlane keeps that place free for the job until the other limit has
 room too. It does this for a short time only, because a place that is kept free is lost for everybody else. The first
-time lasts 0.1 s. If that was too short, the next time lasts twice as long, up to 10 s. After each try, sqlane waits ten
+time lasts 0.1 s. The next time lasts twice as long as the last one was needed, up to 10 s. After each try, sqlane waits ten
 times as long before the next one. So a limit loses at most a tenth of one of its places. Only lanes with a `fairGroup`
 leave such a place free: other lanes take it.
 
