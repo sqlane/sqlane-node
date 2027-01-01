@@ -133,9 +133,14 @@ export type TurnChoice = {
      */
     idle: Set<string>;
     /**
-     * Of the held keys: the lanes with jobs that wait for it still.
+     * Of the held keys: the lanes with jobs left that could start with a slot
+     * of it: not those that wait for another key.
      */
     waiting: Map<string, Set<string>>;
+    /**
+     * The lanes with jobs left that could start with more slots of the process.
+     */
+    hungry: Set<string>;
     /**
      * Until the first group in turn has its quota.
      */
@@ -215,9 +220,11 @@ export declare function lanesBefore(rows: readonly LaneRow[], own: readonly stri
  * @param {readonly LaneRow[]} rows
  * @param {readonly string[]} own
  * @param {TurnChoice} choice
+ * @param {(lane: string) => boolean} canStart The lane has a free slot of its process after the turn. Without one, it
+ *     could not take a slot of the key: nobody has to leave it one.
  * @returns {LaneWait[]}
  */
-export declare function waitsOf(rows: readonly LaneRow[], own: readonly string[], { waiting, chosen }: TurnChoice): LaneWait[];
+export declare function waitsOf(rows: readonly LaneRow[], own: readonly string[], { waiting, chosen }: TurnChoice, canStart: (lane: string) => boolean): LaneWait[];
 export type Queue = {
     key: string;
     places: Place[];
@@ -229,7 +236,7 @@ export type Queue = {
         job: TurnJob;
         key: string;
     }>;
-    more: boolean;
+    more: Set<string>;
     skipped: boolean;
 };
 /**

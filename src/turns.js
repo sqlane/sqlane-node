@@ -135,7 +135,11 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                     });
                     needRows(view, choice, keptMs);
 
-                    return { choice, waits: waitsOf(view.lanes, lanes, choice) };
+                    const { chosen } = choice;
+                    const canStart = (/** @type {string} */ lane) => chosen.length < want
+                        && chosen.filter(job => job.lane === lane).length < freeOf(lane);
+
+                    return { choice, waits: waitsOf(view.lanes, lanes, choice, canStart) };
                 },
                 ...owner,
             });
@@ -198,8 +202,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         return {
             jobs, again, lost: outrun, waits, rateMs: rateMs === Infinity ? null : rateMs,
             delayMs: delayMs === Infinity ? null : delayMs,
-            hungry: lanes.filter(lane => !left && view.places.some(
-                place => place.lane === lane && place.room > 0 && (place.cut || place.jobs.length > 0))),
+            hungry: left ? [] : [...chose.hungry],
         };
     }
 

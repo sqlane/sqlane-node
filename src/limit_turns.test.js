@@ -201,9 +201,35 @@ describe('the choice of a turn', () => {
         const choice = chooseTurn(view([place('shared', jobs)]), { ...params, kept: lanesBefore(rows, ['l']) });
 
         expect(ids(choice)).toStrictEqual(['a1', 'b1']);
-        expect(waitsOf(rows, ['l'], choice)).toStrictEqual([{ key: 'shared', lane: 'l', wait: 'back' }]);
+        expect(waitsOf(rows, ['l'], choice, () => true)).toStrictEqual([{ key: 'shared', lane: 'l', wait: 'back' }]);
         // Alone on the key: its row is written once, and never again
-        expect(waitsOf([], ['l'], choice)).toStrictEqual([{ key: 'shared', lane: 'l', wait: 'none' }]);
-        expect(waitsOf([row('l', null)], ['l'], choice)).toStrictEqual([]);
+        expect(waitsOf([], ['l'], choice, () => true)).toStrictEqual([{ key: 'shared', lane: 'l', wait: 'none' }]);
+        expect(waitsOf([row('l', null)], ['l'], choice, () => true)).toStrictEqual([]);
+    });
+
+    test('a lane without a free slot of its process waits for no slot of the key: nobody leaves it one', () => {
+        const choice = chooseTurn(view([place('shared', [job('a1', 'a'), job('b1', 'b')])]), { ...params, want: 1 });
+        const beside = [row('b', null), row('l', 3)];
+
+        expect(waitsOf(beside, ['l'], choice, () => true)).toStrictEqual([{ key: 'shared', lane: 'l', wait: 'back' }]);
+        expect(waitsOf(beside, ['l'], choice, () => false)).toStrictEqual([{ key: 'shared', lane: 'l', wait: 'none' }]);
+    });
+
+    test.each([
+        ['the slot of its customer', { limits: [token('full'), SHARED] }, { 'token:full': [0] }, new Map()],
+        ['the quota of its customer', { rateLimits: [rate('@per:a')] }, {}, new Map([['@per:a', 5_000_000]])],
+        ['the line of its customer', { limits: [token('free'), SHARED], behind: ['token:free'] }, {}, new Map()],
+    ])('the last job of a lane waits for %s: the lane does not wait for the shared key, nor for slots of the process', (
+        _name, more, held, debts,
+    ) => {
+        const places = [
+            place('shared', [job('a1', 'a', [SHARED], more)]),
+            place('shared', [job('b1', 'b', [SHARED], { lane: 'm' }), job('c1', 'c', [SHARED], { lane: 'm' })], { lane: 'm' }),
+        ];
+        const rows = new Set(['shared', '@per:a']);
+        const { waiting, hungry } = chooseTurn(view(places, held, { debts }), { ...params, want: 1, rows });
+
+        expect(waiting.get('shared')).toStrictEqual(new Set(['m']));
+        expect(hungry).toStrictEqual(new Set(['m']));
     });
 });
