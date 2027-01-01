@@ -6,7 +6,7 @@ import { createTurns } from './turns.js';
 const OWNER = { lockToken: 't', lockedBy: 'p', leaseMs: 1000 };
 /** @type {TurnView} */
 const NOTHING = {
-    places: [], held: new Map(), debts: new Map(), lines: new Set(), openHomes: [], fullHomes: false, waitMs: null,
+    places: [], held: new Map(), debts: new Map(), lines: new Set(), openHomes: [], fullHomes: [], waitMs: null,
     others: [], lanes: [], blocked: false, nextDelayMs: null,
 };
 const job = (/** @type {string} */ id, /** @type {any[]} */ limits, more = {}) => (

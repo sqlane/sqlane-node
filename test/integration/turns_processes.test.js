@@ -179,6 +179,28 @@ describe('lanes of two processes on one shared limit', () => {
     });
 });
 
+test('a lane whose jobs come while another one keeps the shared limit busy has its part soon', async () => {
+    const [first, late] = ['first', 'late'].map(name => laneOf(name, { globalConcurrencyLimits: () => [shared()] }));
+    /** @type {string[]} */
+    const ran = [];
+    const handle = (/** @type {string} */ name) => async () => {
+        ran.push(name);
+        await sleep(200);
+    };
+
+    await add(first, groups(200, 5));
+    await startProcess([[first, handle('first')]]);
+    await waitFor(() => ran.length > 2);
+    // Before its process starts: without hints, an idle one would see them a minute later
+    await add(late, groups(20, 5));
+    await startProcess([[late, handle('late')]]);
+
+    const before = ran.length;
+
+    await waitFor(() => ran.length >= before + 25);
+    expect(ran.slice(before, before + 25).filter(name => name === 'late').length).toBeGreaterThan(5);
+});
+
 describe('between the statements of a turn', () => {
     const FIRST_LOCK = /locked AS \(|turn:jobs|turn:slots/u;
     const own = laneOf('own', { globalConcurrencyLimits: (/** @type {any} */ { payload }) => [customer.key(payload.g)] });

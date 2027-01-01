@@ -1776,7 +1776,8 @@ async function readView(executor, p, { lanes, keys, want, wide, requests, scout,
     }));
     /** @type {string[]} */
     const openHomes = [];
-    let fullHomes = false;
+    /** @type {string[]} */
+    const fullHomes = [];
 
     for (const { key, lanes: own } of homes) {
         const state = roomOf(key, memory, { held: scout.held.get(key) ?? 0, debtUs: scout.debts.get(key) ?? 0 });
@@ -1784,7 +1785,7 @@ async function readView(executor, p, { lanes, keys, want, wide, requests, scout,
         if (scout.newHomes.has(key) || (own.length && (!state || state.room > 0))) {
             openHomes.push(key);
         } else if (own.length) {
-            fullHomes = true;
+            fullHomes.push(key);
 
             if (state?.waitUs) {
                 waitsUs.push(state.waitUs);

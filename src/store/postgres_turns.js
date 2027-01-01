@@ -345,7 +345,7 @@ export async function readTurn(executor, p, {
                    ) AS line
                )::text AS lines,
                (SELECT json_agg(DISTINCT key) FROM home_rooms WHERE room > 0)::text AS open_homes,
-               (SELECT count(*) FROM home_rooms WHERE room <= 0)::integer AS full_homes,
+               (SELECT json_agg(DISTINCT key) FROM home_rooms WHERE room <= 0)::text AS full_homes,
                -- Where the walks over the homes stopped: the next turn goes on there
                (SELECT min(w.last) FROM (
                    SELECT max(key) AS last FROM homes GROUP BY lane HAVING count(*) >= ${MAX_HOMES}
@@ -425,7 +425,7 @@ export async function readTurn(executor, p, {
         debts: new Map(Object.entries(json(row?.debts, {}))),
         lines: new Set(json(row?.lines, [])),
         openHomes: json(row?.open_homes, []),
-        fullHomes: Number(row?.full_homes ?? 0) > 0,
+        fullHomes: json(row?.full_homes, []),
         lastHome: (row?.last_home ?? null) === null ? null : String(row?.last_home),
         waitMs: (row?.wait_us ?? null) === null ? null : Math.ceil(Number(row?.wait_us) / 1000),
         others: json(row?.others, []).map((/** @type {[string, string]} */ [key, lane]) => ({ key, lane })),

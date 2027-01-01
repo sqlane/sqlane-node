@@ -12,7 +12,7 @@ const place = (/** @type {string} */ key, /** @type {any[]} */ jobs, more = {}) 
 });
 const view = (/** @type {any[]} */ places, held = {}, more = {}) => ({
     places, held: new Map(Object.entries(held).map(([key, slots]) => [key, new Set(slots)])), debts: new Map(),
-    lines: new Set(), openHomes: [], fullHomes: false, waitMs: null, others: [], lanes: [], blocked: false,
+    lines: new Set(), openHomes: [], fullHomes: [], waitMs: null, others: [], lanes: [], blocked: false,
     nextDelayMs: null, ...more,
 });
 const params = { want: 10, freeOf: () => 10, rows: new Set(['shared']) };

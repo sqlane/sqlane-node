@@ -34,7 +34,7 @@ import { isRateKey } from './rate_keys.js';
  * @property {Map<string, number>} debts Of the rate keys of the held rows and of the jobs, in µs. None: no debt.
  * @property {Set<string>} lines The keys of the jobs with a line of these lanes.
  * @property {string[]} openHomes The other homes of these lanes with room.
- * @property {boolean} fullHomes There are homes without room.
+ * @property {string[]} fullHomes Those without room.
  * @property {string | null} [lastHome] There are more homes after this one that were not read.
  * @property {number | null} waitMs Until a rate key without quota has some.
  * @property {{ key: string, lane: string }[]} others The lanes of other processes with a line of a key that was read.

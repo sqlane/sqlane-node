@@ -54,9 +54,9 @@ export type TurnView = {
      */
     openHomes: string[];
     /**
-     * There are homes without room.
+     * Those without room.
      */
-    fullHomes: boolean;
+    fullHomes: string[];
     /**
      * There are more homes after this one that were not read.
      */

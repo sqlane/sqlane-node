@@ -82,6 +82,7 @@ const older = (/** @type {ModelJob} */ a, /** @type {ModelJob} */ b) => a.runAtM
  * @param {number} params.jobs Of each lane.
  * @param {() => number} params.random
  * @param {(ms: number) => void} params.setNow The time that `Date.now()` gives.
+ * @param {number} [params.jobMs] The time of a job at most.
  * @param {number} [params.mostMs] The simulated time at most.
  * @returns {Promise<{ left: number, mostIdleMs: number, over: number, idle: string, ms: number,
  *     passed: Record<string, number> }>} `left`: jobs with quota that never started. `mostIdleMs`: the longest time
@@ -89,7 +90,9 @@ const older = (/** @type {ModelJob} */ a, /** @type {ModelJob} */ b) => a.runAtM
  *     starts past a limit. `passed`: of each lane, the most starts of other lanes at a shared key of it in a row, while
  *     it had a job that only waited for that key.
  */
-export async function playTurns({ limits, lanes, processes, jobs: count, random, setNow, mostMs = 120_000 }) {
+export async function playTurns({
+    limits, lanes, processes, jobs: count, random, setNow, jobMs = 25, mostMs = 120_000,
+}) {
     let now = 1_000_000;
     /** @type {Map<string, Map<number, string>>} */
     const slots = new Map();
@@ -114,7 +117,7 @@ export async function playTurns({ limits, lanes, processes, jobs: count, random,
             limits: named.filter(({ perMs }) => !perMs).map(({ key, max }) => ({ key, max })),
             rateLimits: named.filter(({ perMs }) => perMs).map(({ key, max, perMs }) => (
                 { key, max, per_us: Number(perMs) * 1000, burst: 1, cost: 1 })),
-            ms: 1 + Math.floor(random() * 25),
+            ms: 1 + Math.floor(random() * jobMs),
         };
 
         return { ...job, place: keysOf(job).find(isHome) ?? '' };
@@ -192,7 +195,7 @@ export async function playTurns({ limits, lanes, processes, jobs: count, random,
             held: new Map([...new Set([...held, ...all])].map(key => [key, new Set(slots.get(key)?.keys())])),
             debts: new Map([...new Set([...keys, ...all])].filter(isRateKey).map(key => [key, debtOf(key)])),
             lines: new Set(all.filter(key => at(key).length)),
-            openHomes: homes.filter(isOpen), fullHomes: homes.some(key => !isOpen(key)),
+            openHomes: homes.filter(isOpen), fullHomes: homes.filter(key => !isOpen(key)),
             waitMs: waitsMs.length ? Math.ceil(Math.min(...waitsMs)) : null,
             others: keys.flatMap(key => [...new Set(waiting.filter(job => job.place === key && !own.includes(job.lane))
                 .map(({ lane }) => lane))].map(lane => ({ key, lane }))),

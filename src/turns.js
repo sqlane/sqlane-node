@@ -200,7 +200,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         const outrun = lost || (chose.moves.length > 0 && !moved);
         const again = moved > 0 || held
             || (left && (isDue || looked.found || homesAfter !== '' || (!outrun && chose.more)));
-        const waits = view.places.some(place => place.exists) || view.fullHomes || view.blocked;
+        const waits = view.places.some(place => place.exists) || view.fullHomes.length > 0 || view.blocked;
         const rateMs = Math.min(chose.rateWaitMs ?? Infinity, view.waitMs ?? Infinity);
         const delayMs = Math.min(view.nextDelayMs ?? Infinity, waits ? LOOK_AGAIN_MS : Infinity, looked.lookMs,
             chose.keptForMs ?? Infinity, rateMs,
@@ -328,6 +328,12 @@ export function createTurns({ store, tellLanes, reportError, random }) {
 
         for (const key of view.openHomes.filter(isForgotten)) {
             put(key, { create: true });
+        }
+
+        for (const key of view.fullHomes.filter(each => !agenda.has(each))) {
+            // Only a turn that holds its row tells the others that these lanes wait. Else they would have a slot of a
+            // key that is never free for long only by chance
+            put(key, { tries: 1, at: now + FRUITLESS_HOME_MAX_MS, create: true });
         }
 
         return beside;
