@@ -971,13 +971,21 @@ export function createStore(adapter, tablePrefix, logger, {
             return { moved, open: lines.length ? await openLines(jobsQueue, p, lines) : [] };
         },
         freePartial: (ids, lockToken) => postgresTurns.freePartial(jobsQueue, p, ids, lockToken),
-        lookAtLines: async (after, lanes) => (adapter.dialect === 'postgres'
-            ? postgresTurns.lookAtLines(jobsQueue, p, after, lanes)
-            : mysqlTurns.lookAtLines(adapter.queue, p, after, {
-                    lanes,
-                    // Each turn looks at the homes. Not for lanes that take none
-                    homes: lanes.every(lane => turnLanesRecently().includes(lane)) ? turnMemory.homes : [],
-                })),
+        lookAtLines: async (after, lanes) => {
+            if (adapter.dialect === 'postgres') {
+                return postgresTurns.lookAtLines(jobsQueue, p, after, lanes);
+            }
+
+            // Each turn looks at the homes. Not for lanes that take none
+            const homes = lanes.every(lane => turnLanesRecently().includes(lane)) ? turnMemory.homes : [];
+
+            for (const home of homes) {
+                // A turn does not read a home that is full by the max it remembers: read again, it may have a new one
+                turnMemory.limits.delete(home);
+            }
+
+            return mysqlTurns.lookAtLines(adapter.queue, p, after, { lanes, homes });
+        },
         readPayloads: ids => sql.readPayloads(jobsQueue, tablePrefix, ids),
         renewLeases: (jobs, leaseMs) => inJobsQueue(executor => final.renewLeases(executor, p, jobs, leaseMs)),
         markTimedOut: job => final.markTimedOut(jobsQueue, p, job),

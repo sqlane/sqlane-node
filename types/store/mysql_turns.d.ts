@@ -174,10 +174,6 @@ export type Scout = {
      */
     rows: Set<string>;
     /**
-     * Until the next future job of the lanes.
-     */
-    nextDelayMs: number | null;
-    /**
      * Homes that no turn here had seen: their lanes and slots were not read.
      */
     newHomes: ReadonlySet<string>;
@@ -208,6 +204,7 @@ export type PlaceRead = {
     need: number;
     depth: number;
     isShort: boolean;
+    nextDelayMs: number | null;
 };
 /**
  * Where the reads of a place start: after the pointer, then after each known group in turn. The groups that came

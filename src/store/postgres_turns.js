@@ -403,7 +403,8 @@ export async function readTurn(executor, p, {
 
             return {
                 ...place,
-                exists: room !== undefined && (place.key !== '' || jobs.length > 0),
+                // Without room, its jobs are not read. With room and none read, it has delayed ones only
+                exists: room !== undefined && (jobs.length > 0 || (place.key !== '' && room.room <= 0)),
                 room: room?.room ?? 0,
                 cut: jobs.length > 0 && jobs[0].groups >= Number(room?.need),
                 depth: jobs[0]?.depth ?? 1,
@@ -489,8 +490,9 @@ export async function startTurn(executor, p, { choice, lockToken, lockedBy, leas
             SELECT clock_timestamp() AS now
         ),
         locked AS (
+            -- It may have run since its read, failed, and wait for its retry
             SELECT id FROM ${p}jobs WHERE id = ANY(${arrayParam(1, 'text')}) AND status IN ('pending', 'blocked')
-               FOR UPDATE SKIP LOCKED
+               AND run_at <= clock_timestamp() FOR UPDATE SKIP LOCKED
         ),
         hold AS MATERIALIZED (
             SELECT h.* FROM unnest(${arrayParam(2, 'text')}, ${arrayParam(3, 'integer')}, ${arrayParam(4, 'text')})
@@ -612,7 +614,7 @@ export async function moveJobs(executor, p, moves) {
         ),
         locked AS MATERIALIZED (
             SELECT j.id FROM ${p}jobs j WHERE j.id = ANY(ARRAY(SELECT id FROM picked)) AND j.status IN ('pending', 'blocked')
-               FOR UPDATE SKIP LOCKED
+               AND j.run_at <= clock_timestamp() FOR UPDATE SKIP LOCKED
         )
         UPDATE ${p}jobs j
            SET status = CASE WHEN picked.home THEN 'pending' ELSE 'blocked' END, blocked_on = picked.key,

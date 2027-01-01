@@ -57,6 +57,8 @@ const NO_GROUP = '\u007F';
 const BY_KEY = 'FORCE INDEX (PRIMARY)';
 const NOW = 'UTC_TIMESTAMP(3)';
 const NOW_US = 'UTC_TIMESTAMP(6)';
+/** At the lock of a job `j` that was read before: meanwhile it may have run, failed, and wait for its retry */
+const STILL_DUE = `j.status IN ('pending', 'blocked') AND j.run_at <= ${NOW}`;
 const HELD = `(s.held_until IS NULL OR s.held_until >= ${NOW})`;
 /**
  * @param {string} column
@@ -259,7 +261,6 @@ async function holdingRows(adapter, func, then, { limits } = MYSQL) {
  * @property {Map<string, number>} held The held slots of the homes, counted.
  * @property {Map<string, number>} debts Of the rate keys among the homes.
  * @property {Set<string>} rows The asked keys that have a row.
- * @property {number | null} nextDelayMs Until the next future job of the lanes.
  * @property {ReadonlySet<string>} newHomes Homes that no turn here had seen: their lanes and slots were not read.
  * @property {() => number} nowMs The time of the database.
  */
@@ -283,12 +284,6 @@ async function scoutTurn(executor, p, { lanes, keys, memory }) {
     const reads = [
         { sql: `SELECT 'now' AS kind, NULL AS a, ${epochUs(NOW)} DIV 1000 AS b`, params: [] },
         { sql: `SELECT 'paused', lane, NULL FROM ${p}paused_lanes WHERE lane IN (${placeholders(lanes.length)})`, params: [...lanes] },
-        ...lanes.map(lane => ({
-            sql: `SELECT 'next', NULL, TIMESTAMPDIFF(MICROSECOND, ${NOW}, MIN(run_at)) DIV 1000
-                    FROM ${p}jobs FORCE INDEX (${p}jobs_status_lane_run_at)
-                   WHERE status = 'pending' AND lane = ? AND run_at > ${NOW}`,
-            params: [lane],
-        })),
         // The next key after each known one: the homes, without a step for each `name:value`
         ...[...memory.steps].map(nextKey),
     ];
@@ -326,7 +321,7 @@ async function scoutTurn(executor, p, { lanes, keys, memory }) {
     /** @type {Scout} */
     const scout = {
         paused: new Set(), blocked: false, lanesOf: new Map(), held: new Map(), debts: new Map(), rows: new Set(),
-        nextDelayMs: null, newHomes: new Set(), nowMs: () => Date.now(),
+        newHomes: new Set(), nowMs: () => Date.now(),
     };
     /** @type {string[]} */
     let nextKeys = [];
@@ -342,10 +337,6 @@ async function scoutTurn(executor, p, { lanes, keys, memory }) {
             scout.nowMs = () => Math.floor(offset + performance.now());
         } else if (row.kind === 'paused') {
             scout.paused.add(a);
-        } else if (row.kind === 'next') {
-            if (row.b !== null) {
-                scout.nextDelayMs = Math.min(scout.nextDelayMs ?? Infinity, Math.max(0, Number(row.b)));
-            }
         } else if (row.kind === 'key') {
             nextKeys.push(a);
         } else if (row.kind === 'row') {
@@ -553,6 +544,19 @@ function placeJobs(p, { n, status, lane, key, after, need, depth }, passed, { jo
 }
 
 /**
+ * @param {string} p
+ * @param {{ n: number, lane: string }} place
+ * @returns {{ sql: string, params: unknown[] }} A row with the columns of `placeJobs`, without a job: `at` is the delay
+ *     of the next future job of the lane, in ms.
+ */
+const nextJobOf = (p, { n, lane }) => ({
+    sql: `(SELECT ${n}, NULL, NULL, TIMESTAMPDIFF(MICROSECOND, ${NOW}, MIN(run_at)) DIV 1000, NULL, NULL, NULL, NULL
+             FROM ${p}jobs FORCE INDEX (${p}jobs_status_lane_run_at)
+            WHERE status = 'pending' AND lane = ? AND run_at > ${NOW})`,
+    params: [lane],
+});
+
+/**
  * @param {Record<string, unknown>} row
  * @returns {{ limits: import('../concurrency_keys.js').GlobalLimit[],
  *     rateLimits: import('../rate_keys.js').GlobalRateLimit[] }}
@@ -569,7 +573,8 @@ function limitsOf(row) {
 
 /**
  * @typedef {{ request: PlaceRequest, groups: string[], jobs: TurnJob[], need: number, depth: number,
- *     isShort: boolean }} PlaceRead `isShort`: it has more groups than these.
+ *     isShort: boolean, nextDelayMs: number | null }} PlaceRead `isShort`: it has more groups than these.
+ *     `nextDelayMs`: of the ready jobs, until the next future one of the lane.
  */
 
 /**
@@ -685,15 +690,27 @@ async function readPlaces(executor, p, wanted, { memory, passed = [], sql: diale
 
         return { ...request, n, after, need, depth, ...isStepped && startsOf(names, after, need) };
     });
-    const parts = places.map(({ starts, ...place }) => (
-        starts ? stepsOf(p, { ...place, starts }, passed) : placeJobs(p, place, passed, dialectSql)));
+    const parts = places.flatMap(({ starts, ...place }) => [
+        starts ? stepsOf(p, { ...place, starts }, passed) : placeJobs(p, place, passed, dialectSql),
+        // With the ready jobs, at one time: in a statement of its own, a job that gets due between them is in neither
+        ...place.status === 'pending' ? [nextJobOf(p, place)] : [],
+    ]);
     const rows = await executor.query(`/* turn:places */ ${parts.map(({ sql }) => sql).join(' UNION ALL ')}`,
         parts.flatMap(({ params }) => params));
     /** @type {Map<number, Record<string, unknown>[]>} */
     const rowsOf = new Map();
 
+    /** @type {Map<number, number>} */
+    const delays = new Map();
+
     for (const row of rows) {
-        rowsOf.set(Number(row.n), [...rowsOf.get(Number(row.n)) ?? [], row]);
+        const n = Number(row.n);
+
+        if (row.id !== null) {
+            rowsOf.set(n, [...rowsOf.get(n) ?? [], row]);
+        } else if (row.at !== null) {
+            delays.set(n, Math.max(0, Number(row.at)));
+        }
     }
 
     for (const [n, { request }] of wanted.entries()) {
@@ -709,7 +726,7 @@ async function readPlaces(executor, p, wanted, { memory, passed = [], sql: diale
         });
 
         reads.set(request, {
-            request, groups, need, depth, isShort,
+            request, groups, need, depth, isShort, nextDelayMs: delays.get(n) ?? null,
             jobs: found.filter(row => taken.has(textOrNull(row.grp) ?? NO_GROUP))
                 .map(row => Object.assign(limitsOf(row), {
                     id: String(row.id),
@@ -1110,7 +1127,7 @@ async function startJobs(executor, p, { choice, held, rows, nowMs, lockToken, lo
     if (!together) {
         const locked = new Set((await executor.query(`/* turn:jobs */
             SELECT j.id FROM ${p}jobs j FORCE INDEX (PRIMARY)
-             WHERE j.id IN (${placeholders(ids.length)}) AND j.status IN ('pending', 'blocked') FOR UPDATE SKIP LOCKED
+             WHERE j.id IN (${placeholders(ids.length)}) AND ${STILL_DUE} FOR UPDATE SKIP LOCKED
         `, ids)).map(row => String(row.id)));
 
         ids = ids.filter(id => locked.has(id));
@@ -1127,7 +1144,7 @@ async function startJobs(executor, p, { choice, held, rows, nowMs, lockToken, lo
             SELECT h.k, h.s, j.id, ?, NULL, ${START_TIME}
               FROM (${holds.map(() => `SELECT ${ASCII_PARAM} AS k, CAST(? AS SIGNED) AS s, ${ASCII_PARAM} AS id`).join(' UNION ALL ')}) AS h
               STRAIGHT_JOIN ${p}jobs j FORCE INDEX (PRIMARY) ON j.id = h.id
-             WHERE j.status IN ('pending', 'blocked')
+             WHERE ${STILL_DUE}
                FOR UPDATE SKIP LOCKED
         `, [lockToken, nowMs * 1000, ...holds.flatMap(({ key, slot, id }) => [key, slot, id])]);
     }
@@ -1334,7 +1351,7 @@ export async function moveJobs(adapter, p, moves) {
         const ids = [...keyOf.keys()].toSorted();
         const locked = (await executor.query(`/* turn:lock_moved */
             SELECT j.id FROM ${p}jobs j FORCE INDEX (PRIMARY)
-             WHERE j.id IN (${placeholders(ids.length)}) AND j.status IN ('pending', 'blocked') FOR UPDATE SKIP LOCKED
+             WHERE j.id IN (${placeholders(ids.length)}) AND ${STILL_DUE} FOR UPDATE SKIP LOCKED
         `, ids)).map(row => String(row.id));
         /** @type {Map<string, string[]>} */
         const idsOf = new Map();
@@ -1628,9 +1645,10 @@ export async function takeTurn(adapter, p, params, { memory, release, sql = MYSQ
         }
     };
 
-    // All full, and no lane beside that takes turns there: nothing can start, so the rows are not waited for. The next
-    // end of a job is a turn of its process
-    const isFull = rowKeys.length > 0
+    // All full, and no lane beside that takes turns there: none of their jobs can start, so the rows are not waited
+    // for. The next end of a job is a turn of its process. Not with a rate key: its job may start, but only while its
+    // row is held
+    const isFull = rowKeys.length > 0 && !rateKeys.length
         && rowKeys.every(key => !missing.includes(key) && isFullFor(key, { lanes, scout, memory }));
 
     /** @type {StartableJob[]} */
@@ -1706,6 +1724,7 @@ async function readView(executor, p, { lanes, keys, want, wide, requests, scout,
         return { request, room, need: room > 0 ? room + EXTRA_OF_KEY + (wide ? WIDE : 0) : 1 };
     }), context);
     const readyReads = lanes.filter(lane => !scout.paused.has(lane)).flatMap(lane => ready.get(lane) ?? []);
+    const delays = [...ready.values()].flatMap(({ nextDelayMs }) => nextDelayMs ?? []);
     const lines = await readOtherKeys(executor, p, { lanes, reads: [...reads.values(), ...readyReads], held });
     /** @type {number[]} */
     const waitsUs = [];
@@ -1772,6 +1791,6 @@ async function readView(executor, p, { lanes, keys, want, wide, requests, scout,
             .filter(({ lane }) => !lanes.includes(lane)),
         lanes: [],
         blocked: scout.blocked,
-        nextDelayMs: scout.nextDelayMs,
+        nextDelayMs: delays.length ? Math.min(...delays) : null,
     };
 }

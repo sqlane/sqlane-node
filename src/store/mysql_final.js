@@ -166,16 +166,20 @@ export async function deleteSlots(executor, p, jobs) {
     const others = withKeys.filter(job => !hasKnownSlots(job));
 
     if (known.length) {
-        const slots = known.flatMap(job => (job.limits ?? []).map(({ key, slot }) => ({ key, slot: Number(slot) })))
+        const slots = known.flatMap(({ lockToken, limits }) => (limits ?? []).map(
+            ({ key, slot }) => ({ key, slot: Number(slot), lockToken })))
             .toSorted((a, b) => (a.key === b.key ? a.slot - b.slot : Number(a.key > b.key) - Number(a.key < b.key)));
-        const tokens = [...new Set(known.map(job => job.lockToken))];
 
-        // The tokens: a slot of a lost lease may have another holder
+        // The range on the primary key; then each slot with its own token: that of a lost lease may have another
+        // holder, also one of this call
         await executor.run(`
             DELETE s FROM ${p}concurrency_slots s FORCE INDEX (PRIMARY)
              WHERE (s.limit_key, s.slot) IN (${slots.map(() => '(?, ?)').join(', ')})
-               AND s.lock_token IN (${placeholders(tokens.length)})
-        `, [...slots.flatMap(({ key, slot }) => [key, slot]), ...tokens]);
+               AND (s.limit_key, s.slot, s.lock_token) IN (${slots.map(() => '(?, ?, ?)').join(', ')})
+        `, [
+            ...slots.flatMap(({ key, slot }) => [key, slot]),
+            ...slots.flatMap(({ key, slot, lockToken }) => [key, slot, lockToken]),
+        ]);
     }
 
     if (others.length) {
