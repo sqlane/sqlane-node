@@ -286,11 +286,11 @@ In this test, each limit allowed 1 job at a time. A lane of its own kept each li
 ran in its own process. The table shows how often a job that needed all of the limits started in 2 minutes, and the
 longest time without a start:
 
-| Limits that the job needs | PostgreSQL      | MySQL           |
-| ------------------------- | --------------- | --------------- |
-| 1                         | 57 starts, 2 s  | 56 starts, 2 s  |
-| 2                         | 38 starts, 17 s | 16 starts, 17 s |
-| 3                         | 5 starts, 26 s  | 8 starts, 30 s  |
+| Limits that the job needs | PostgreSQL     | MySQL           |
+| ------------------------- | -------------- | --------------- |
+| 1                         | 57 starts, 2 s | 57 starts, 2 s  |
+| 2                         | 8 starts, 25 s | 18 starts, 19 s |
+| 3                         | 8 starts, 25 s | 12 starts, 21 s |
 
 The number of starts with two or three limits changes from run to run. The longer the jobs are, the longer is the wait:
 with jobs of 5 s and three limits, it was up to a minute. If the other jobs take longer than 10 s, a start is luck.
