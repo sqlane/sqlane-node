@@ -7,8 +7,12 @@ import { createRateWakes } from './rate_wakes.js';
 const RATE_UNBLOCK_RETRY_MS = 1000;
 /** From one unblock of passed keys to the next (`unblockPassed`) */
 const PASSED_GAP_MS = 100;
-/** From an unblock to the look for keys with room and blocked jobs: jobs that the app held during it */
+/**
+ * From an unblock to the look for keys with room and blocked jobs: jobs that the app held during it. After each look
+ * that finds none, twice as long
+ */
 const LOOK_MS = 900;
+const LOOK_MAX_MS = 15_000;
 /** A process that saw blocked jobs unblocks before the next turn, for so long */
 const BLOCKED_SEEN_MS = 10_000;
 /** drain(): this many of them in a row, without a pause. Then the keys wait for a start of a job, or the next run */
@@ -139,6 +143,7 @@ export function createKeyUnblocks({
     let blockedSeenAt = -Infinity;
     let looking = false;
     let lookAfter = '';
+    let lookMs = LOOK_MS;
 
     /** An unblock skips the jobs that another transaction holds: a look later, while there are blocked jobs. */
     function lookLater() {
@@ -162,6 +167,9 @@ export function createKeyUnblocks({
                 const rateKeys = room.filter(isRateKey);
                 const slotKeys = room.filter(key => !isRateKey(key));
 
+                // A walk over the keys in parts ends with the last one
+                lookMs = room.length || last !== null ? LOOK_MS : Math.min(lookMs * 2, LOOK_MAX_MS);
+
                 if (rateKeys.length) {
                     // Their timer is lost, such as with the process that had it. This sets one again
                     await runRateUnblock(rateKeys);
@@ -176,7 +184,7 @@ export function createKeyUnblocks({
                 reportError('unblock', error);
                 lookLater();
             }
-        }, LOOK_MS);
+        }, lookMs);
     }
 
     /** @type {KeyUnblocks['unblockKeys']} */
@@ -195,6 +203,7 @@ export function createKeyUnblocks({
             reportError('unblock', error);
         }
 
+        lookMs = LOOK_MS;
         lookLater();
     }
 
