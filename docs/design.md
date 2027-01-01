@@ -1097,9 +1097,16 @@ every group that waits for a full key. So a lane whose definition has `fairGroup
   time. An enqueue touches none of these rows.
 - **A free slot of a key stays free** for two reasons only. A _claim of a lane_, in `<prefix>limit_lanes`: a lane of
   another process waits for the key, and that process has a free slot for it. It ends with a start, or when that process
-  looks and cannot use the slot; then the lane has no such claim for 1 s. And a _kept slot_: a job needs this key and
-  another one that is full, for 100 ms, then not for 1 s. Both end by themselves, so a wrong one costs a part of the time,
-  never a standstill.
+  looks and cannot use the slot; then the lane has no such claim for 1 s, and for longer if more lanes do the same. And a
+  _kept slot_ (below). Both end by themselves, so a wrong one costs a part of the time, never a standstill.
+- **A kept slot** is for a job that needs several keys, when one of them is full. All its keys keep a slot for it: the
+  free ones at once, a full one with its next end of a job. So two such jobs never wait for each other: a key keeps a slot
+  for one job at a time, and a job gets all its kept slots or none. The first time lasts 100 ms. If the job did not start,
+  the next time is twice as long, up to 10 s, because it has to outlast the jobs at the full keys. After each, none of
+  these keys keeps a slot for ten times as long, for no job. So a key loses at most a tenth of one slot. The row of the
+  key names the job (`kept_for`) and the last sign of life of a process that can start it (`kept_seen_at`). The slot is
+  free again when the job is gone or paused, and 0.8 s after the last process that could start it stopped. No slot is kept
+  while the quota of a rate limit of the job comes later than the end of the kept slot.
 - **A process with other work** keeps one of its own slots free for its lane that waits longest, for 100 ms or a tenth of
   the lane's wait, then not for ten times as long. Without it, such a lane would hardly ever have a slot just when its key
   has room.
