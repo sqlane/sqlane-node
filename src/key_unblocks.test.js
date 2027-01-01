@@ -169,3 +169,53 @@ test('unblockPassed while draining: no pause; after 50 in a row the keys wait fo
     await vi.advanceTimersByTimeAsync(0);
     expect(calls).toHaveLength(51);
 });
+
+test('the look after an unblock: a lost rate key gets its unblock again, a slot key too; then longer pauses', async () => {
+    /** @type {{ at: number, what: string, keys: unknown }[]} */
+    const calls = [];
+    const note = (/** @type {string} */ what, /** @type {unknown} */ keys) => calls.push(
+        { at: Date.now(), what, keys });
+    const rooms = [['@api', 'shared'], ...Array.from({ length: 20 }, () => [])];
+    const startedAt = Date.now();
+    const unblocks = createKeyUnblocks(/** @type {any} */ ({
+        store: {
+            unblock: async (/** @type {string[]} */ keys) => {
+                note('unblock', keys);
+
+                return [];
+            },
+            unblockRates: async (/** @type {string[]} */ keys) => {
+                note('unblockRates', keys);
+
+                return { lanes: [], waits: [] };
+            },
+            lookAtLines: async () => {
+                note('look', null);
+
+                return { room: rooms.shift(), last: null, any: true };
+            },
+        },
+        limitLanes: () => ['limited'],
+        state: () => 'started',
+        setTimer: setTimeout,
+        clearTimer: clearTimeout,
+        wake: () => {},
+        hintChannel: { publish: () => {} },
+        reportError: (/** @type {string} */ _operation, /** @type {unknown} */ error) => {
+            throw error;
+        },
+    }));
+
+    await unblocks.unblockKeys(['customer:a']);
+    await vi.advanceTimersByTimeAsync(6400);
+    expect(calls.map(({ at, what, keys }) => [at - startedAt, what, keys])).toStrictEqual([
+        [0, 'unblock', ['customer:a']],
+        [900, 'look', null], [900, 'unblockRates', ['@api']], [900, 'unblock', ['shared']],
+        // Found none: after twice the time
+        [1800, 'look', null], [3600, 'look', null],
+    ]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    // 7.2 s, 14.4 s, then 15 s at most
+    expect(calls.filter(({ what }) => what === 'look').map(({ at }) => at - startedAt))
+        .toStrictEqual([900, 1800, 3600, 7200, 14_400, 28_800, 43_800, 58_800]);
+});

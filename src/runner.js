@@ -12,6 +12,7 @@ import { ANY_LANE } from './hint_channel.js';
 import { createJobRuns, waitAtMost } from './job_runs.js';
 import { createKeyUnblocks } from './key_unblocks.js';
 import { createLeases } from './leases.js';
+import { takesTurns } from './limit_turns.js';
 import { createLocalRateWakes, limitRoom, ratesAdmitBefore } from './local_limits.js';
 import { nowUs, takeRate } from './local_rates.js';
 import { createMaintenance } from './maintenance.js';
@@ -400,9 +401,10 @@ export function createRunner({
                 reportError('run_job', error);
             } finally {
                 const keys = claimed.limits.map(limit => limit.key);
+                // By the definition of its start: the lane may be unmounted by now
+                const isOfTurns = takesTurns(entry.definition);
                 // Also without keys that free a slot: a turn has its slot of the process
-                const inTurns = dispatcher.turnLanes().length > 0
-                    && (keys.length > 0 || dispatcher.takesTurns(claimed.lane));
+                const inTurns = isOfTurns || (keys.length > 0 && dispatcher.turnLanes().length > 0);
 
                 if (inTurns && !unblocks.seesBlocked()) {
                     // No job was blocked lately: the next turn need not wait for the unblock
@@ -439,7 +441,7 @@ export function createRunner({
                     }
                 }
 
-                if (mustWake || (inTurns && !dispatcher.takesTurns(claimed.lane))) {
+                if (mustWake || (inTurns && !isOfTurns)) {
                     // Its own lane (with the lanes of its limits that were full), and the backlog
                     wakeUp([...new Set([claimed.lane, ...fullLimits.flatMap(limit => limit.lanes)])], {
                         speculative: true,

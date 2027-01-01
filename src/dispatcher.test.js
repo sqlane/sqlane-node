@@ -1,0 +1,217 @@
+// The turns beside the claims of the other lanes, in one process, over a fake store: who wakes whom, and whose slots
+import { setTimeout as sleep } from 'node:timers/promises';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { resolveDefaults } from './defaults.js';
+import { defineConcurrencyLimit } from './define_concurrency_limit.js';
+import { defineLane } from './define_lane.js';
+import { createHintChannel } from './hint_channel.js';
+import { createRegistry } from './registry.js';
+import { createRunner } from './runner.js';
+
+const limit = defineConcurrencyLimit({ name: 'shared', max: 100 });
+const inTurns = defineLane({
+    name: 'in_turns', timeout: '1m', fairGroup: () => 'a', globalConcurrencyLimits: () => [limit],
+});
+const plain = defineLane({ name: 'plain' });
+const limitsOnly = defineLane({ name: 'plain', timeout: '1m', globalConcurrencyLimits: () => [limit] });
+const NO_WORK = { stale: [], lingers: false, orphans: false, blocked: false, idleRateKeys: false, jobEnds: false };
+const EMPTY_VIEW = {
+    places: [], held: new Map(), debts: new Map(), lines: new Set(), openHomes: [], fullHomes: false, waitMs: null,
+    others: [], lanes: [], blocked: false, nextDelayMs: null,
+};
+/** @type {(() => Promise<void>)[]} */
+const ends = [];
+
+afterEach(async () => {
+    await Promise.all(ends.splice(0).map(end => end()));
+});
+
+const waitFor = (/** @type {() => unknown} */ check) => vi.waitFor(
+    () => expect(Boolean(check())).toBe(true), { timeout: 10_000, interval: 5 });
+const jobOf = (/** @type {string} */ lane, /** @type {number} */ n) => ({
+    id: `${lane}-${n}`, lane, limits: [], rateLimits: [], attempts: 0, maxAttempts: 3, stalls: 0, maxStalls: 2,
+    enqueuedAt: new Date(), runAt: new Date(), startedAt: new Date(), waitedMs: 0, lockToken: 't', fairGroup: null,
+    replyLane: null, payload: { found: true, payload: null },
+});
+
+/**
+ * A runner of both lanes. The store gives the jobs that are due, up to the slots that it is asked for.
+ * @param {{ slots: number, claimDelayMs?: number, beside?: import('./types.js').LaneDefinition,
+ *     turnEnds?: () => Promise<unknown> }} options `beside`: the lane without turns. `turnEnds`: a turn waits for it.
+ * @returns {any}
+ */
+function setup({ slots, claimDelayMs = 0, beside = plain, turnEnds = () => sleep(claimDelayMs) }) {
+    const due = { in_turns: /** @type {any[]} */ ([]), plain: /** @type {any[]} */ ([]) };
+    /** @type {{ lane: string, end: () => void }[]} */
+    const running = [];
+    /** @type {string[]} */
+    const probed = [];
+    /** @type {string[]} */
+    const hints = [];
+    const most = { running: 0 };
+    /** @type {unknown[]} */
+    const errors = [];
+    const onEvent = (/** @type {any} */ event) => errors.push(...event.type === 'error' ? [event.error] : []);
+    const registry = createRegistry({ defaultTimeoutMs: null });
+    const store = {
+        takeTurn: async (/** @type {any} */ params) => {
+            params.placesOf(new Map());
+            await turnEnds();
+            params.choose({ ...EMPTY_VIEW });
+
+            return { view: EMPTY_VIEW, jobs: due.in_turns.splice(0, params.want), lost: [] };
+        },
+        // Null: all lanes
+        probe: async (/** @type {string[] | null} */ asked) => {
+            const lanes = asked ?? ['in_turns', 'plain'];
+
+            probed.push(...lanes);
+
+            return lanes.includes('plain') && due.plain.length ? [{ name: 'plain', delayMs: 0 }] : [];
+        },
+        claimDue: async (/** @type {any} */ { free }) => {
+            await sleep(claimDelayMs);
+
+            return { jobs: due.plain.splice(0, free), next: [], limited: [] };
+        },
+        findCandidates: async () => ({
+            startable: due.plain.map(({ id, lane }) => ({ id, lane, runAtMs: 0 })), full: [],
+        }),
+        claim: async () => ({ jobs: due.plain.splice(0, 1), blockedKeys: [], blockedLanes: [], rateWaits: [] }),
+        readPayloads: async (/** @type {string[]} */ ids) => new Map(ids.map(id => [id, null])),
+        completeJobs: async (/** @type {any[]} */ jobs) => ({ changed: jobs.length, replies: new Map() }),
+        renewLeases: async () => new Set(),
+        releaseJob: async () => true,
+        unblock: async () => [],
+        findRecoveryWork: async () => NO_WORK,
+        sweepSlots: async () => ({ lingers: 0, orphans: 0, unblocked: 0, rateWaits: [] }),
+    };
+    const handler = (/** @type {any} */ { job }) => new Promise((resolve) => {
+        running.push({ lane: job.lane, end: () => resolve(undefined) });
+        most.running = Math.max(most.running, running.length);
+    });
+    const hintChannel = createHintChannel({ hint: null, channel: 'c', reportError: () => {} });
+    const entries = registry.addEntries([inTurns, beside].map(definition => (
+        /** @type {any} */ ({ name: definition.name, definition, handler, settings: {}, where: 'test' }))));
+    const runner = createRunner(/** @type {any} */ ({
+        store, registry, localMaxConcurrency: slots, defaults: resolveDefaults(), cleanup: false, logger: undefined,
+        onEvent, hintsAfterCommit: false, timings: { pollIntervalMs: 60_000 },
+        hintChannel: { ...hintChannel, publish: (/** @type {string} */ lane) => hints.push(lane) },
+    }));
+
+    ends.push(async () => {
+        for (const { end } of running) {
+            end();
+        }
+
+        await runner.close({ deadline: 0 });
+    });
+
+    return {
+        runner, due, running, probed, hints, most, errors, registry, entries,
+        endOne: (/** @type {string} */ lane) => {
+            const at = running.findIndex(job => job.lane === lane);
+
+            running.splice(at, 1)[0].end();
+        },
+        countOf: (/** @type {string} */ lane) => running.filter(job => job.lane === lane).length,
+    };
+}
+
+describe('a lane with turns beside a plain lane', () => {
+    test('new jobs of the plain lane, of which nobody tells, are looked for while turns run', async () => {
+        const { runner, due, countOf, endOne, errors } = setup({ slots: 4 });
+
+        due.in_turns.push(jobOf('in_turns', 0));
+        await runner.start();
+        await waitFor(() => countOf('in_turns') === 1);
+        due.plain.push(jobOf('plain', 0));
+        await sleep(300);
+        // The end of a job of the turns is a turn, and no claim of the plain lane
+        endOne('in_turns');
+        await waitFor(() => countOf('plain') === 1);
+        expect(errors).toStrictEqual([]);
+    });
+
+    test('the end of a job with limits beside turns is a look at its lane', async () => {
+        const { runner, due, countOf, endOne, errors } = setup({ slots: 4, beside: limitsOnly });
+        const [first, second] = [0, 1].map(n => Object.assign(jobOf('plain', n), { limits: [{ key: 'shared', max: 100 }] }));
+
+        due.plain.push(first);
+        await runner.start();
+        await waitFor(() => countOf('plain') === 1);
+        // Sooner than the next look beside turns (250 ms), which would find it too
+        await sleep(20);
+        due.plain.push(second);
+        endOne('plain');
+        await waitFor(() => countOf('plain') === 1);
+        expect(errors).toStrictEqual([]);
+    });
+
+    test('a turn and a claim at once take no more than the slots of the process', async () => {
+        const { runner, due, running, most, errors } = setup({ slots: 5, claimDelayMs: 20 });
+
+        due.in_turns.push(...Array.from({ length: 50 }, (_, n) => jobOf('in_turns', n)));
+        due.plain.push(...Array.from({ length: 50 }, (_, n) => jobOf('plain', n)));
+        await runner.start();
+
+        for (const end of Array.from({ length: 60 }, () => () => running.shift().end())) {
+            // oxlint-disable-next-line no-await-in-loop -- one end after the other
+            await waitFor(() => running.length > 0);
+            end();
+            // oxlint-disable-next-line no-await-in-loop -- the same
+            await sleep(5);
+        }
+
+        expect(most.running).toBe(5);
+        expect(errors).toStrictEqual([]);
+    }, 30_000);
+
+    test('a claim that begins while a turn runs leaves it its slots', async () => {
+        const turn = Promise.withResolvers();
+        const turnEnds = vi.fn(() => turn.promise);
+        const { runner, due, running, countOf, errors } = setup({ slots: 3, turnEnds });
+
+        due.in_turns.push(...[0, 1, 2].map(n => jobOf('in_turns', n)));
+        await runner.start();
+        await waitFor(() => turnEnds.mock.calls.length);
+        due.plain.push(...[0, 1, 2].map(n => jobOf('plain', n)));
+        runner.wakeLanes(['plain']);
+        await waitFor(() => countOf('plain') > 0);
+        turn.resolve(undefined);
+        await waitFor(() => countOf('in_turns') > 0);
+        await sleep(20);
+        expect(running).toHaveLength(3);
+        expect(errors).toStrictEqual([]);
+    });
+
+    test('a job of a lane that was unmounted meanwhile: its end tells the other processes', async () => {
+        const { runner, due, countOf, endOne, hints, registry, entries } = setup({ slots: 4 });
+
+        due.in_turns.push(jobOf('in_turns', 0));
+        await runner.start();
+        await waitFor(() => countOf('in_turns') === 1);
+        registry.remove(entries);
+        runner.removed(entries);
+        hints.length = 0;
+        endOne('in_turns');
+        await waitFor(() => hints.length);
+        expect(hints).toContain('in_turns');
+    });
+
+    test('the end of a job does not go through the mounted lanes: many cost no more than two', async () => {
+        const { runner, due, countOf, endOne, registry } = setup({ slots: 4 });
+
+        due.in_turns.push(jobOf('in_turns', 0));
+        await runner.start();
+        await waitFor(() => countOf('in_turns') === 1);
+        // The look at the plain lanes comes each 250 ms at most: it was at the start
+        await sleep(50);
+
+        const entriesOf = vi.spyOn(registry, 'entries');
+
+        endOne('in_turns');
+        await sleep(50);
+        expect(entriesOf).not.toHaveBeenCalled();
+    });
+});

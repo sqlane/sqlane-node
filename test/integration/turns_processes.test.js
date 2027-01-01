@@ -51,13 +51,15 @@ afterEach(async () => {
 /**
  * A started process. By default with a poll of 1 minute: whoever is forgotten stays so.
  * @param {[import('../../src/types.js').LaneDefinition, import('../../src/types.js').Handler, object?][]} handlers
- * @param {{ adapter?: any, pollInterval?: import('../../src/types.js').Duration }} [options]
+ * @param {{ adapter?: any, pollInterval?: import('../../src/types.js').Duration,
+ *     timings?: object }} [options] `timings`: internal ones.
  * @returns {Promise<void>}
  */
-async function startProcess(handlers, { adapter = testAdapter.adapter, pollInterval = '1m' } = {}) {
-    const sqlane = createSqlane({
-        adapter, tablePrefix: p, pollInterval, onEvent: event => event.type === 'error' && errors.push(event.error),
-    });
+async function startProcess(handlers, { adapter = testAdapter.adapter, pollInterval = '1m', timings = {} } = {}) {
+    const sqlane = createSqlane(/** @type {any} */ ({
+        adapter, tablePrefix: p, pollInterval, timings,
+        onEvent: (/** @type {any} */ event) => event.type === 'error' && errors.push(event.error),
+    }));
     const runner = createRunner({ sqlane, localMaxConcurrency: 10 });
 
     runner.mount(handlers.map(([lane, handler, settings]) => defineHandler({ lane, handler, ...settings })));
@@ -273,3 +275,39 @@ test('a job of tomorrow at a shared limit: an idle process does not look for it'
     await sleep(3000);
     expect(statements.length - before).toBeLessThanOrEqual(3);
 });
+
+test('a lane with limits only, alone: a blocked job that the app holds when its key gets free starts soon after', async () => {
+    const limited = defineLane({ name: 'limited', timeout: '5m', globalConcurrencyLimits: () => [shared()] });
+    /** @type {(() => void)[]} */
+    const running = [];
+    const ids = await add(limited, [{ n: 0 }, { n: 1 }]);
+
+    // No sweep: it would find the job too
+    await startProcess([[limited, () => new Promise((resolve) => {
+        running.push(() => resolve(undefined));
+    })]], { timings: { recoveryIntervalMs: 1e9 } });
+    ends.push(async () => {
+        for (const end of running) {
+            end();
+        }
+    });
+    await waitFor(async () => (await database.query(`SELECT id FROM ${p}jobs WHERE status = 'blocked'`)).length === 1);
+
+    const app = await testAdapter.connect();
+
+    await app.begin();
+    await app.execute(`SELECT id FROM ${p}jobs WHERE id = '${ids[1]}' FOR UPDATE`);
+
+    try {
+        running[0]();
+        await waitFor(async () => !(await database.query(`SELECT slot FROM ${p}concurrency_slots`)).length);
+        // The unblock passed over it
+        await sleep(300);
+    } finally {
+        await app.rollback();
+        app.release();
+    }
+
+    await waitFor(() => running.length === 2);
+    expect(errors).toStrictEqual([]);
+}, 60_000);
