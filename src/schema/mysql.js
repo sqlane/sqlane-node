@@ -549,7 +549,10 @@ export function mysqlMigrations(p) {
                 `CREATE TABLE IF NOT EXISTS ${p}limit_turns (
                     limit_key VARCHAR(255) ${ASCII} NOT NULL,
                     last_group VARCHAR(255) ${ASCII} NULL,
+                    kept_for VARCHAR(255) ${ASCII} NULL,
+                    kept_from DATETIME(6) NULL,
                     kept_until DATETIME(6) NULL,
+                    kept_seen_at DATETIME(6) NULL,
                     used_at DATETIME(3) NOT NULL,
                     PRIMARY KEY (limit_key)
                 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_bin`,

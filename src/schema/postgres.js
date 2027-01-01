@@ -448,10 +448,15 @@ export function postgresMigrations(p) {
             id: '0015_limit_turns',
             version: '12.5.0',
             statements: [
+                // kept_*: a slot of the key stays free for the job kept_for, while a process that could start it says
+                // so (kept_seen_at). In the past, kept_until begins a pause
                 `CREATE TABLE IF NOT EXISTS ${p}limit_turns (
                     limit_key varchar(255) COLLATE "C" NOT NULL PRIMARY KEY,
                     last_group varchar(255) COLLATE "C",
+                    kept_for varchar(255) COLLATE "C",
+                    kept_from timestamptz(6),
                     kept_until timestamptz(6),
+                    kept_seen_at timestamptz(6),
                     used_at timestamptz(3) NOT NULL
                 )`,
                 // The lanes that take turns on the key. waits_since: the lane has due jobs that wait for it

@@ -28,18 +28,21 @@ export declare function createTurns(executor: Executor, p: string, keys: readonl
  * @param {Executor} executor
  * @param {string} p
  * @param {{ lanes: readonly string[], places: readonly PlaceRequest[], held: readonly string[], want: number,
- *     wide: boolean, passed?: readonly string[], homesAfter?: string, maxes?: Record<string, number> }} params
+ *     wide: boolean, passed?: readonly string[], owners?: readonly string[], homesAfter?: string,
+ *     maxes?: Record<string, number> }} params
  *     `held`: the keys whose rows are held. `wide`: many groups, the last turn only moved jobs. `passed`: jobs to pass
- *     over. `homesAfter`: where the walk over the homes begins. `maxes`: the greatest max seen of each key.
+ *     over. `owners`: the jobs for which the held keys keep a slot. `homesAfter`: where the walk over the homes begins.
+ *     `maxes`: the greatest max seen of each key.
  * @returns {Promise<TurnView>}
  */
-export declare function readTurn(executor: Executor, p: string, { lanes, places, held, want, wide, passed, homesAfter, maxes, }: {
+export declare function readTurn(executor: Executor, p: string, { lanes, places, held, want, wide, passed, owners, homesAfter, maxes, }: {
     lanes: readonly string[];
     places: readonly PlaceRequest[];
     held: readonly string[];
     want: number;
     wide: boolean;
     passed?: readonly string[];
+    owners?: readonly string[];
     homesAfter?: string;
     maxes?: Record<string, number>;
 }): Promise<TurnView>;
@@ -52,13 +55,14 @@ export declare function readTurn(executor: Executor, p: string, { lanes, places,
  */
 export declare function writeWaits(executor: Executor, p: string, waits: readonly import('../limit_turns.js').LaneWait[]): Promise<void>;
 /**
- * A slot of each key stays free for a job that needs two of them, for a moment. With their rows held.
+ * A slot of each key stays free for a job that needs several of them, from now on; or still, as this process could
+ * start it. With their rows held, after the start of the jobs: that ends the kept slots that they took.
  * @param {Executor} executor
  * @param {string} p
- * @param {readonly string[]} keys
+ * @param {Pick<TurnChoice, 'keeps' | 'seenKeeps'>} choice
  * @returns {Promise<void>}
  */
-export declare function keepSlots(executor: Executor, p: string, keys: readonly string[]): Promise<void>;
+export declare function keepSlots(executor: Executor, p: string, { keeps, seenKeeps }: Pick<TurnChoice, 'keeps' | 'seenKeeps'>): Promise<void>;
 /**
  * Starts the chosen jobs that nobody took and that get all their slots, straight from their places, moves the last
  * group of the held keys, and reads the payloads: one statement. The order of the locks: the jobs (a locked one is

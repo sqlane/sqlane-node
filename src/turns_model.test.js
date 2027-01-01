@@ -6,7 +6,7 @@ import { playTurns, randomOf, randomRound } from '../test/support/turn_model.js'
  * a. a free slot of a key with a job that could start is not left unused for long;
  * b. each lane and group with such a job has its part, whatever its process does beside it, and whatever the jobs
  *    before it wait for;
- * c. a job that needs a shared key and a busy key of its own has a try each second;
+ * c. a job that needs several busy keys starts now and then, and the others lose little of their part;
  * d. a process without anything to start takes few turns.
  * Each of these cases stood still at some time. The model stops one turn of 33 for up to 0.7 s, as a database may.
  */
@@ -66,6 +66,17 @@ const CASES = [
     }, { a: 40, b: 40, d: 300 }],
 ];
 
+/** Lanes that keep one key busy each, and beside them those that need several of them, each in a process of its own */
+const SHARED = Object.fromEntries(
+    ['x', 'y', 'w', 'n0', 'n1', 'n2', 'n3', 'n4', 'n5'].map(key => [key, { max: 1 }]));
+const beside = (/** @type {number} */ jobMs, /** @type {string[]} */ busy,
+    /** @type {Record<string, string[]>} */ several) => {
+    const lanes = [...busy.map(key => lane(key, [key], jobMs)),
+        ...Object.entries(several).map(([name, keys]) => lane(name, keys, jobMs))];
+
+    return { limits: SHARED, mostMs: 120_000, lanes, processes: each(...lanes.map(({ name }) => name)) };
+};
+
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
 });
@@ -113,6 +124,34 @@ test.each(CASES)('each lane has its part: %s', async (_name, { lanes, processes 
     }
 
     expect(Math.max(...rounds.map(({ mostIdleMs }) => mostIdleMs))).toBeLessThan(2500);
+});
+
+test.each(/** @type {[string, any, Record<string, number>][]} */ ([
+    ['two limits, 200 ms', beside(200, ['x', 'y'], { all: ['x', 'y'] }), { all: 15, x: 420 }],
+    ['two limits, 1 s', beside(1000, ['x', 'y'], { all: ['x', 'y'] }), { all: 5, x: 90 }],
+    ['three limits, 200 ms', beside(200, ['x', 'y', 'w'], { all: ['x', 'y', 'w'] }), { all: 9, x: 450 }],
+    ['pairs that overlap, 200 ms', beside(200, ['x', 'y', 'w'], { xy: ['x', 'y'], yw: ['y', 'w'], wx: ['w', 'x'] }),
+        { xy: 5, yw: 5, wx: 5, x: 380 }],
+]))('a job that needs several busy limits has its part, and the others theirs: %s', async (_name, params, least) => {
+    const rounds = await playAll([1], seed => ({ ...params, random: randomOf(seed * 7919) }));
+
+    for (const [name, starts] of Object.entries(least)) {
+        expect(Math.min(...rounds.map(round => round.starts[name]))).toBeGreaterThanOrEqual(starts);
+    }
+
+    expect(Math.max(...rounds.map(({ over }) => over))).toBe(0);
+});
+
+test('six lanes need a key and a busy one each: the lane that needs only the first loses little', async () => {
+    const other = Array.from({ length: 6 }, (_, i) => `n${i}`);
+    const [{ starts }] = await playAll([1], () => ({
+        limits: SHARED, mostMs: 30_000, random: randomOf(7919),
+        lanes: [lane('x', ['x'], 50), ...other.flatMap(key => [lane(key, [key], 200), lane(`x${key}`, ['x', key], 20)])],
+        processes: each('x', ...other, ...other.map(key => `x${key}`)),
+    }));
+
+    // Alone: 575
+    expect(starts.x).toBeGreaterThan(400);
 });
 
 test('a job of five minutes holds the key of a waiting lane: the other work of its process goes on', async () => {

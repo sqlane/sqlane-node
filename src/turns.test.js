@@ -3,12 +3,12 @@ import { createTurns } from './turns.js';
 
 /** @typedef {import('./limit_turns.js').TurnView} TurnView */
 
-const ROW = { lastGroup: null, keptMs: null, usedMs: 0 };
+const ROW = { lastGroup: null, usedMs: 0, keep: null };
 const OWNER = { lockToken: 't', lockedBy: 'p', leaseMs: 1000 };
 /** @type {TurnView} */
 const NOTHING = {
     places: [], held: new Map(), debts: new Map(), lines: new Set(), openHomes: [], fullHomes: [], waitMs: null,
-    others: [], lanes: [], blocked: false, nextDelayMs: null,
+    others: [], lanes: [], owners: [], blocked: false, nextDelayMs: null,
 };
 const job = (/** @type {string} */ id, /** @type {any[]} */ limits, more = {}) => (
     { id, lane: 'l', group: id[0], runAtMs: 0, behind: [], limits, rateLimits: [], ...more });
@@ -339,7 +339,8 @@ test('the jobs of a group hide others where other groups start: a look behind th
 
     vi.useRealTimers();
     expect(looks).toStrictEqual([
-        [0, 'a', 'token:dead', true, 140], [700, 'a', 'token:dead', true, 280], [2100, 'a', 'token:dead', true, 560],
-        [4900, 'a', 'token:dead', true, 1000],
+        // The first turn asks for the rows of its keys, to keep a slot for it
+        [100, 'a', 'token:dead', true, 140], [800, 'a', 'token:dead', true, 280], [2200, 'a', 'token:dead', true, 560],
+        [5000, 'a', 'token:dead', true, 1000],
     ]);
 });

@@ -4,7 +4,6 @@
 // The rows of the keys (`<p>limit_turns`, `<p>rate_limits`) are held from the read of the slots until the commit.
 import { incrementUs } from '../gcra.js';
 import { isRateKey } from '../rate_keys.js';
-import { KEEP_MS } from '../limit_turns.js';
 import { LINE_GROUP } from '../schema/postgres.js';
 import { notPaused } from './pauses.js';
 import {
@@ -68,8 +67,10 @@ export async function lockTurns(executor, p, keys, create) {
             SELECT set_config('lock_timeout', '${ROW_WAIT_MS}', true), set_config('jit', 'off', true),
                    set_config('idle_in_transaction_session_timeout', '${ROW_HOLD_MS}', true)
         )
-        SELECT r.limit_key, r.last_group, (EXTRACT(EPOCH FROM r.kept_until - clock_timestamp()) * 1000)::bigint AS kept_ms,
-               (EXTRACT(EPOCH FROM clock_timestamp() - r.used_at) * 1000)::bigint AS used_ms
+        SELECT r.limit_key, r.last_group, (EXTRACT(EPOCH FROM clock_timestamp() - r.used_at) * 1000)::bigint AS used_ms,
+               r.kept_for, (EXTRACT(EPOCH FROM r.kept_until - r.kept_from) * 1000)::bigint AS kept_ms,
+               (EXTRACT(EPOCH FROM r.kept_until - clock_timestamp()) * 1000)::bigint AS kept_left_ms,
+               (EXTRACT(EPOCH FROM clock_timestamp() - r.kept_seen_at) * 1000)::bigint AS kept_seen_ms
           FROM s CROSS JOIN ${p}limit_turns r
          WHERE r.limit_key = ANY(${arrayParam(1, 'text')}) ORDER BY r.limit_key FOR UPDATE OF r
     `, [keys]);
@@ -91,8 +92,15 @@ export async function lockTurns(executor, p, keys, create) {
         String(row.limit_key),
         {
             lastGroup: (row.last_group ?? null) === null ? null : String(row.last_group),
-            keptMs: (row.kept_ms ?? null) === null ? null : Number(row.kept_ms),
             usedMs: Number(row.used_ms),
+            keep: (row.kept_ms ?? null) === null
+                ? null
+                : {
+                        id: (row.kept_for ?? null) === null ? null : String(row.kept_for),
+                        ms: Number(row.kept_ms),
+                        leftMs: Number(row.kept_left_ms),
+                        seenMs: Number(row.kept_seen_ms),
+                    },
         },
     ]));
 }
@@ -225,21 +233,58 @@ const roomOf = (p, status, from, maxes = null) => `LATERAL (
 const json = (text, none) => JSON.parse(String(text ?? 'null')) ?? none;
 
 /**
+ * @param {string} p
+ * @returns {string} The fields of a job of `due`, which waits in `place`, for a JSON object (`turnJob`).
+ */
+const jobFields = p => `'id', id, 'group', grp, 'at', ${epochMs('run_at')},
+                              'keys', limit_keys, 'maxes', limit_maxes, 'rates', rates, 'behind', (
+                                  -- The keys for which an older job of the group waits elsewhere
+                                  SELECT json_agg(k.key) FROM (
+                                      SELECT unnest(due.limit_keys)
+                                      UNION SELECT e.key FROM jsonb_to_recordset(due.rates) AS e(key text)
+                                  ) AS k(key)
+                                   WHERE place.key NOT IN ('', k.key) AND (
+                                       (${olderIn(p, 'blocked')}) IS NOT NULL OR (
+                                           -- Only a key without a value is a home
+                                           strpos(k.key, ':') = 0 AND (${olderIn(p, 'pending')}) IS NOT NULL
+                                       ))
+                              )`;
+
+/**
+ * @param {any} job
+ * @param {string} lane
+ * @returns {import('../limit_turns.js').TurnJob}
+ */
+const turnJob = (job, lane) => ({
+    id: job.id,
+    lane,
+    group: job.group,
+    behind: job.behind ?? [],
+    runAtMs: Number(job.at),
+    limits: (job.keys ?? []).map((/** @type {string} */ key, /** @type {number} */ n) => ({ key, max: job.maxes[n] })),
+    rateLimits: job.rates ?? [],
+});
+
+/**
  * Reads the places with room: their next groups and the oldest jobs of each, with the held slots of all their keys. And
  * the homes with room that it was not asked for. No lock: the start of the jobs checks them again.
  * @param {Executor} executor
  * @param {string} p
  * @param {{ lanes: readonly string[], places: readonly PlaceRequest[], held: readonly string[], want: number,
- *     wide: boolean, passed?: readonly string[], homesAfter?: string, maxes?: Record<string, number> }} params
+ *     wide: boolean, passed?: readonly string[], owners?: readonly string[], homesAfter?: string,
+ *     maxes?: Record<string, number> }} params
  *     `held`: the keys whose rows are held. `wide`: many groups, the last turn only moved jobs. `passed`: jobs to pass
- *     over. `homesAfter`: where the walk over the homes begins. `maxes`: the greatest max seen of each key.
+ *     over. `owners`: the jobs for which the held keys keep a slot. `homesAfter`: where the walk over the homes begins.
+ *     `maxes`: the greatest max seen of each key.
  * @returns {Promise<TurnView>}
  */
 export async function readTurn(executor, p, {
-    lanes, places, held, want, wide, passed = [], homesAfter = '', maxes = {},
+    lanes, places, held, want, wide, passed = [], owners = [], homesAfter = '', maxes = {},
 }) {
-    // Seldom: another plan then
+    // Both seldom: another plan then
+    const more = [passed, owners].filter(ids => ids.length);
     const skip = passed.length ? arrayParam(11, 'text') : null;
+    const owned = owners.length ? arrayParam(10 + more.length, 'text') : null;
     const maxesSql = '(SELECT $10::jsonb)';
     const [row] = await executor.query(`
         WITH lane AS MATERIALIZED (
@@ -299,8 +344,18 @@ export async function readTurn(executor, p, {
             UNION ALL
             SELECT open.n, d.* FROM open CROSS JOIN LATERAL (${placeJobs(p, 'blocked', skip)}) AS d WHERE open.status = 'blocked'
         ),
+        ${owned
+            ? `owner AS MATERIALIZED (
+            SELECT j.id, j.lane, COALESCE(j.blocked_on, '')::text COLLATE "C" AS key, j.status, ${LINE_GROUP} AS grp, j.run_at,
+                   ${unlessStalledOut('j.limit_keys')} AS limit_keys, ${unlessStalledOut('j.limit_maxes')} AS limit_maxes,
+                   ${unlessStalledOut('j.rate_limits')} AS rates
+              FROM ${p}jobs j WHERE j.id = ANY(${owned}) AND j.status IN ('pending', 'blocked')
+               AND j.run_at <= clock_timestamp() AND ${notPaused(p, 'j.lane')}
+        ),`
+            : ''}
         keys AS MATERIALIZED (
             SELECT unnest(limit_keys) AS key FROM due UNION SELECT unnest(${arrayParam(7, 'text')})
+            ${owned ? 'UNION SELECT unnest(limit_keys) FROM owner' : ''}
         ),
         home_rooms AS MATERIALIZED (
             SELECT homes.key, r.room, r.wait_us FROM homes CROSS JOIN ${roomOf(p, 'pending', 'homes', maxesSql)} AS r
@@ -313,21 +368,15 @@ export async function readTurn(executor, p, {
                )::text AS rooms,
                (
                    SELECT json_agg(json_build_object(
-                              'n', n, 'groups', groups, 'depth', depth, 'id', id, 'group', grp, 'at', ${epochMs('run_at')},
-                              'keys', limit_keys, 'maxes', limit_maxes, 'rates', rates, 'behind', (
-                                  -- The keys for which an older job of the group waits elsewhere
-                                  SELECT json_agg(k.key) FROM (
-                                      SELECT unnest(due.limit_keys)
-                                      UNION SELECT e.key FROM jsonb_to_recordset(due.rates) AS e(key text)
-                                  ) AS k(key)
-                                   WHERE place.key NOT IN ('', k.key) AND (
-                                       (${olderIn(p, 'blocked')}) IS NOT NULL OR (
-                                           -- Only a key without a value is a home
-                                           strpos(k.key, ':') = 0 AND (${olderIn(p, 'pending')}) IS NOT NULL
-                                       ))
-                              )
+                              'n', n, 'groups', groups, 'depth', depth, ${jobFields(p)}
                           ) ORDER BY run_at, id) FROM due JOIN place USING (n)
                )::text AS jobs,
+               ${owned
+                    ? `(
+                   SELECT json_agg(json_build_object('lane', due.lane, 'place', due.key, 'status', due.status, ${jobFields(p)}))
+                     FROM owner AS due CROSS JOIN LATERAL (SELECT due.lane, due.key) AS place
+               )::text AS owners,`
+                    : ''}
                (
                    SELECT json_object_agg(keys.key, h.slots) FROM keys CROSS JOIN LATERAL (
                        SELECT json_agg(s.slot) AS slots FROM ${p}concurrency_slots s WHERE s.limit_key = keys.key AND ${HELD}
@@ -369,7 +418,8 @@ export async function readTurn(executor, p, {
                (
                    SELECT json_object_agg(r.limit_key, ${debtUs('r.tat')}) FROM ${p}rate_limits r
                     WHERE r.limit_key = ANY(${arrayParam(7, 'text')}) OR r.limit_key = ANY(ARRAY(
-                        SELECT e.key FROM due CROSS JOIN LATERAL jsonb_to_recordset(due.rates) AS e(key text)))
+                        SELECT e.key FROM due CROSS JOIN LATERAL jsonb_to_recordset(due.rates) AS e(key text)
+                        ${owned ? 'UNION SELECT e.key FROM owner CROSS JOIN LATERAL jsonb_to_recordset(owner.rates) AS e(key text)' : ''}))
                )::text AS debts,
                (
                    SELECT count(*) FROM (
@@ -389,7 +439,7 @@ export async function readTurn(executor, p, {
         lanes, places.map(place => place.status), places.map(place => place.lane), places.map(place => place.key),
         places.map(place => place.after ?? ''), want, held, wide, homesAfter,
         JSON.stringify(maxes),
-        ...skip ? [passed] : [],
+        ...more,
     ]);
     /** @type {Map<number, { room: number, waitUs: number | null, need: number | null }>} */
     const rooms = new Map(json(row?.rooms, []).map((/** @type {any} */ each) => [each.n, each]));
@@ -412,18 +462,11 @@ export async function readTurn(executor, p, {
                 room: room?.room ?? 0,
                 cut: jobs.length > 0 && jobs[0].groups >= Number(room?.need),
                 depth: jobs[0]?.depth ?? 1,
-                jobs: jobs.map(job => ({
-                    id: job.id,
-                    lane: place.lane,
-                    group: job.group,
-                    behind: job.behind ?? [],
-                    runAtMs: Number(job.at),
-                    limits: (job.keys ?? []).map((/** @type {string} */ key, /** @type {number} */ n) => (
-                        { key, max: job.maxes[n] })),
-                    rateLimits: job.rates ?? [],
-                })),
+                jobs: jobs.map(job => turnJob(job, place.lane)),
             };
         }),
+        owners: json(row?.owners, []).map((/** @type {any} */ job) => (
+            Object.assign(turnJob(job, job.lane), { place: job.place }))),
         held: new Map(Object.entries(json(row?.held, {})).map(([key, slots]) => [key, new Set(slots)])),
         debts: new Map(Object.entries(json(row?.debts, {}))),
         lines: new Set(json(row?.lines, [])),
@@ -466,17 +509,29 @@ export async function writeWaits(executor, p, waits) {
 }
 
 /**
- * A slot of each key stays free for a job that needs two of them, for a moment. With their rows held.
+ * A slot of each key stays free for a job that needs several of them, from now on; or still, as this process could
+ * start it. With their rows held, after the start of the jobs: that ends the kept slots that they took.
  * @param {Executor} executor
  * @param {string} p
- * @param {readonly string[]} keys
+ * @param {Pick<TurnChoice, 'keeps' | 'seenKeeps'>} choice
  * @returns {Promise<void>}
  */
-export async function keepSlots(executor, p, keys) {
+export async function keepSlots(executor, p, { keeps, seenKeeps }) {
+    const seen = [...seenKeeps].filter(key => !keeps.has(key));
+
     await executor.run(`
-        UPDATE ${p}limit_turns SET kept_until = clock_timestamp() + ${KEEP_MS} * interval '1 millisecond'
-         WHERE limit_key = ANY(${arrayParam(1, 'text')})
-    `, [keys]);
+        UPDATE ${p}limit_turns r
+           SET kept_seen_at = t.now, kept_for = COALESCE(u.job_id, r.kept_for),
+               kept_from = CASE WHEN u.job_id IS NULL THEN r.kept_from ELSE t.now END,
+               kept_until = CASE WHEN u.job_id IS NULL THEN r.kept_until ELSE t.now + u.ms * interval '1 millisecond' END
+          FROM unnest(${arrayParam(1, 'text')}, ${arrayParam(2, 'text')}, ${arrayParam(3, 'integer')}) AS u(limit_key, job_id, ms)
+               CROSS JOIN (SELECT clock_timestamp() AS now OFFSET 0) AS t
+         WHERE r.limit_key = u.limit_key
+    `, [
+        [...keeps.keys(), ...seen],
+        [...[...keeps.values()].map(({ id }) => id), ...seen.map(() => null)],
+        [...[...keeps.values()].map(({ ms }) => Math.round(ms)), ...seen.map(() => 0)],
+    ]);
 }
 
 /**
@@ -493,6 +548,8 @@ export async function startTurn(executor, p, { choice, lockToken, lockedBy, leas
     const { chosen, holds, lastGroups, homes, usedKeeps } = choice;
     const quota = chosen.flatMap(({ id, rateLimits }) => rateLimits.map(limit => (
         { id, key: limit.key, inc: incrementUs(limit) })));
+    // A job that was waited for started out of turn
+    const pointers = [...new Set([...lastGroups.keys(), ...usedKeeps])];
     const [row] = await executor.query(`
         WITH t AS MATERIALIZED (
             SELECT clock_timestamp() AS now
@@ -533,9 +590,11 @@ export async function startTurn(executor, p, { choice, lockToken, lockedBy, leas
         ),
         turn AS (
             UPDATE ${p}limit_turns r
-               SET last_group = u.last_group, used_at = clock_timestamp(),
+               SET last_group = COALESCE(u.last_group, r.last_group), used_at = clock_timestamp(),
                    -- The kept slot was taken: its pause begins now
-                   kept_until = CASE WHEN r.limit_key = ANY($13::text[]) THEN clock_timestamp() ELSE r.kept_until END
+                   kept_for = CASE WHEN r.limit_key = ANY($13::text[]) THEN NULL ELSE r.kept_for END,
+                   kept_until = CASE WHEN r.limit_key = ANY($13::text[]) THEN LEAST(r.kept_until, clock_timestamp())
+                                     ELSE r.kept_until END
               FROM unnest(${arrayParam(8, 'text')}, ${arrayParam(9, 'text')}) AS u(limit_key, last_group)
              WHERE r.limit_key = u.limit_key
         ),
@@ -558,8 +617,8 @@ export async function startTurn(executor, p, { choice, lockToken, lockedBy, leas
         lockToken,
         lockedBy,
         leaseMs,
-        [...lastGroups.keys()],
-        [...lastGroups.values()],
+        pointers,
+        pointers.map(key => lastGroups.get(key) ?? null),
         // Of the jobs that start only
         quota.map(each => each.key),
         quota.map(each => each.inc),

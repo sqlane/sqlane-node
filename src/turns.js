@@ -179,6 +179,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
 
                     const waits = waitsOf(view, lanes, {
                         choice, before, isHere: canStart, isMine: (key, lane) => claims.has(`${key}\n${lane}`),
+                        lookMs: besideMs,
                     });
 
                     noteClaims(waits.filter(({ lane }) => lanes.includes(lane)));
@@ -242,7 +243,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         const waits = view.places.some(place => place.exists) || view.fullHomes.length > 0 || view.blocked;
         const rateMs = Math.min(chose.rateWaitMs ?? Infinity, view.waitMs ?? Infinity);
         const nextMs = Math.min(view.nextDelayMs ?? Infinity, waits ? LOOK_AGAIN_MS : Infinity, looked.lookMs,
-            chose.keptForMs ?? Infinity, rateMs,
+            ...chose.owned.values(), rateMs,
             // No read shows these jobs meanwhile: they may be the only ones
             ...[...passed.values()].map(until => Math.max(1, until - now)),
             ...[...agenda.values()].map(({ at }) => Math.max(0, at - now)));
@@ -338,9 +339,8 @@ export function createTurns({ store, tellLanes, reportError, random }) {
             } else if (chose.idle.has(key) || movedFrom.has(key)) {
                 const tries = (entry?.tries ?? 0) + 1;
                 const most = isHome(key) ? FRUITLESS_HOME_MAX_MS : FRUITLESS_LINE_MAX_MS;
-                const keptForMs = isHome(key) ? chose.keptForMs ?? Infinity : Infinity;
 
-                put(key, { ...again, tries, at: now + Math.min(FRUITLESS_MS * (2 ** (tries - 1)), most, keptForMs) });
+                put(key, { ...again, tries, at: now + Math.min(FRUITLESS_MS * (2 ** (tries - 1)), most) });
             }
 
             if (fullLanes && entry && entry.tries < MAX_TRIES && !isHome(key)
@@ -361,6 +361,10 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                 // Time alone frees it
                 put(key, { tries: 1, at: now + waitMs });
             }
+        }
+
+        for (const [key, ms] of chose.owned) {
+            put(key, { tries: 1, at: now + ms, create: true });
         }
 
         for (const key of [...chose.rows, ...chose.reads]) {

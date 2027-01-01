@@ -20,10 +20,16 @@ export type Place = PlaceRequest & {
     depth: number;
     jobs: TurnJob[];
 };
+export type Keep = {
+    id: string | null;
+    ms: number;
+    leftMs: number;
+    seenMs: number;
+};
 export type KeyRow = {
     lastGroup: string | null;
-    keptMs: number | null;
     usedMs: number;
+    keep: Keep | null;
 };
 export type LaneRow = {
     key: string;
@@ -80,6 +86,13 @@ export type TurnView = {
      * The lanes that take turns on the held keys.
      */
     lanes: LaneRow[];
+    /**
+     * The jobs for which a held key keeps a slot: those that still wait,
+     * of every lane. `held` and `debts` have all their keys.
+     */
+    owners: (TurnJob & {
+        place: string;
+    })[];
     /**
      * There are blocked jobs, of any lane.
      */
@@ -158,20 +171,28 @@ export type TurnChoice = {
      */
     rateWaitMs: number | null;
     /**
-     * The keys that keep a slot from now on, for a job with two homes.
+     * The keys that keep a slot from now on, for this job.
      */
-    keeps: Set<string>;
+    keeps: Map<string, {
+        id: string;
+        ms: number;
+    }>;
     /**
-     * Until a kept slot is free for all.
+     * The keys that keep a slot for a job of these lanes: until the next look, in ms.
      */
-    keptForMs: number | null;
+    owned: Map<string, number>;
+    /**
+     * Of them: those whose sign of life is old.
+     */
+    seenKeeps: Set<string>;
     /**
      * The keys whose places have room and jobs still, for want of a slot or of a read: the
      * next turn reads them again.
      */
     left: Set<string>;
     /**
-     * The keys whose kept slot a job with two homes took.
+     * The keys where a job with several limits started: the next slot is kept there
+     * for a short time again.
      */
     usedKeeps: Set<string>;
     /**
@@ -183,14 +204,10 @@ export type TurnChoice = {
      */
     more: boolean;
 };
-/** A slot of a key stays free for so long for a job that needs a slot of another home too */
-export declare const KEEP_MS = 100;
 /** A claim without a sign of life for so long keeps no slot free: its process stopped, or has no free slot */
 export declare const LANE_GONE_MS = 800;
 /** A lane that was not seen for so long does not use the key any more. One that does says so more often */
 export declare const LANE_USED_MS = 3600000;
-/** A lane that was left a slot and did not take it has no claim for so long */
-export declare const CLAIM_PAUSE_MS = 1000;
 /**
  * @param {Partial<import('./types.js').LaneDefinition>} [lane]
  * @returns {boolean} It has fair groups and global limits: its jobs start in turns, not by the claims of other lanes.
@@ -213,6 +230,11 @@ export declare const homeOf: ({ limits, rateLimits }: {
         key: string;
     }[];
 }) => string | null;
+/**
+ * @param {Iterable<KeyRow>} rows
+ * @returns {string[]} The jobs for which these keys keep a slot now.
+ */
+export declare const keptJobs: (rows: Iterable<KeyRow>) => string[];
 /**
  * @param {readonly string[]} groups Distinct.
  * @param {string | null} after
@@ -241,15 +263,17 @@ export declare function lanesBefore({ lanes: rows, others, places }: TurnView, o
  * @param {TurnView} view
  * @param {readonly string[]} own
  * @param {{ choice: TurnChoice, before: ReturnType<typeof lanesBefore>, isHere: (lane: string) => boolean,
- *     isMine: (key: string, lane: string) => boolean }} turn `isHere`: the lane has a free slot of its process after
- *     the turn. `isMine`: this process made the claim. Without a free slot, it takes back no claim of another one.
+ *     isMine: (key: string, lane: string) => boolean, lookMs: number }} turn `isHere`: the lane has a free
+ *     slot of its process after the turn. `isMine`: this process made the claim. Without a free slot, it takes back no
+ *     claim of another one. `lookMs`: between two looks of this process.
  * @returns {LaneWait[]}
  */
-export declare function waitsOf({ lanes: rows }: TurnView, own: readonly string[], { choice: { waiting, unused, chosen }, before, isHere, isMine }: {
+export declare function waitsOf({ lanes: rows }: TurnView, own: readonly string[], { choice: { waiting, unused, chosen }, before, isHere, isMine, lookMs }: {
     choice: TurnChoice;
     before: ReturnType<typeof lanesBefore>;
     isHere: (lane: string) => boolean;
     isMine: (key: string, lane: string) => boolean;
+    lookMs: number;
 }): LaneWait[];
 export type Queue = {
     key: string;

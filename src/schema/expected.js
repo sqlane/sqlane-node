@@ -229,7 +229,10 @@ const MYSQL = {
         columns: [
             ['limit_key', `varchar(255)${ASCII}`, true],
             ['last_group', `varchar(255)${ASCII}`, false],
+            ['kept_for', `varchar(255)${ASCII}`, false],
+            ['kept_from', 'datetime(6)', false],
             ['kept_until', 'datetime(6)', false],
+            ['kept_seen_at', 'datetime(6)', false],
             ['used_at', 'datetime(3)', true],
         ],
         indexes: [['PRIMARY', 'unique (limit_key)']],
@@ -474,7 +477,10 @@ const POSTGRES = {
         columns: [
             ['limit_key', `${VARCHAR}(255)${C}`, true],
             ['last_group', `${VARCHAR}(255)${C}`, false],
+            ['kept_for', `${VARCHAR}(255)${C}`, false],
+            ['kept_from', 'timestamp(6) with time zone', false],
             ['kept_until', 'timestamp(6) with time zone', false],
+            ['kept_seen_at', 'timestamp(6) with time zone', false],
             ['used_at', TIME, true],
         ],
         indexes: [['limit_turns_pkey', 'unique (limit_key)']],

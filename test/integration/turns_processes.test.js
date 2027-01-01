@@ -22,6 +22,8 @@ const STARTED_MS = isPostgres
     ? '(extract(epoch FROM started_at) * 1000)::bigint'
     : 'TIMESTAMPDIFF(MICROSECOND, \'1970-01-01\', started_at) DIV 1000';
 const NOW = isPostgres ? 'now()' : 'UTC_TIMESTAMP(3)';
+/** A process that said nothing since then cannot start the job */
+const GONE = isPostgres ? 'now() - interval \'1 second\'' : 'UTC_TIMESTAMP(3) - INTERVAL 1 SECOND';
 
 /** @type {import('../support/test_database.js').TestDatabaseConnection} */
 let database;
@@ -56,7 +58,7 @@ afterEach(async () => {
  * @param {[import('../../src/types.js').LaneDefinition, import('../../src/types.js').Handler, object?][]} handlers
  * @param {{ adapter?: any, pollInterval?: import('../../src/types.js').Duration,
  *     timings?: object, slots?: number }} [options] `timings`: internal ones.
- * @returns {Promise<void>}
+ * @returns {Promise<{ runner: ReturnType<typeof createRunner>, unmount: () => void }>}
  */
 async function startProcess(handlers, {
     adapter = testAdapter.adapter, pollInterval = '1m', timings = {}, slots = 10,
@@ -67,12 +69,16 @@ async function startProcess(handlers, {
     }));
     const runner = createRunner({ sqlane, localMaxConcurrency: slots });
 
-    runner.mount(handlers.map(([lane, handler, settings]) => defineHandler({ lane, handler, ...settings })));
+    const { unmount } = runner.mount(
+        handlers.map(([lane, handler, settings]) => defineHandler({ lane, handler, ...settings })));
+
     ends.push(async () => {
         await runner.close({ deadline: '2s' });
         await sqlane.close({ deadline: 0 });
     });
     await runner.start();
+
+    return { runner, unmount };
 }
 
 const laneOf = (/** @type {string} */ name, /** @type {any} */ options) => defineLane({
@@ -250,7 +256,6 @@ describe('each lane and each group has its part, whatever its process does and t
         }
 
         await waitFor(() => countOf('both') >= 5);
-        // One try each 1.1 s. Without the kept slots it had 1 start beside 1,000
         expect(countOf('shared')).toBeLessThan(1000);
     });
 
@@ -271,6 +276,73 @@ describe('each lane and each group has its part, whatever its process does and t
         await waitFor(() => countOf('x') === 6);
         // Before, none of them, after all of the others
         expect(countOf('b0')).toBeLessThan(900);
+    });
+});
+
+describe('a slot that is kept for a job with two limits', () => {
+    const other = defineConcurrencyLimit({ name: 'other', max: 1 });
+    const both = laneOf('both', { globalConcurrencyLimits: () => [shared(), other] });
+    const holder = laneOf('holder', { globalConcurrencyLimits: () => [shared()] });
+    const plain = laneOf('plain', { globalConcurrencyLimits: () => [other] });
+
+    /**
+     * A job holds `shared`: the one of `both` waits, and `other` keeps its slot for it, for an hour from now.
+     * @returns {Promise<any>}
+     */
+    async function keepForAnHour() {
+        const ran = { both: 0, plain: 0 };
+        const { promise: held, resolve: free } = Promise.withResolvers();
+
+        ends.push(async () => free(undefined));
+        await add(holder, groups(1, 1));
+        await startProcess([[holder, () => held]]);
+        await waitFor(async () => (await database.query(`SELECT 1 FROM ${p}concurrency_slots`)).length === 1);
+
+        const [id] = await add(both, groups(1, 1));
+        const process = await startProcess([[both, () => {
+            ran.both++;
+        }]]);
+        const ofJob = `WHERE kept_for = '${id}'`;
+
+        // Its process goes on to say that it lives. Again, if it was too slow for the first time
+        await waitFor(async () => {
+            await database.query(`UPDATE ${p}limit_turns
+                SET kept_from = ${NOW}, kept_seen_at = ${NOW}, kept_until = ${LATER} ${ofJob} AND kept_seen_at < ${GONE}`);
+
+            return (await database.query(
+                `SELECT 1 FROM ${p}limit_turns ${ofJob} AND kept_seen_at > kept_from AND kept_until > ${NOW}`)).length === 2;
+        });
+        await add(plain, groups(1, 1));
+        await startProcess([[plain, () => {
+            ran.plain++;
+        }]]);
+
+        return { ran, process, free, id };
+    }
+
+    test('the last of its limits gets free: it starts, and the slot goes to the others after it', async () => {
+        const { ran, free } = await keepForAnHour();
+
+        free(undefined);
+        await waitFor(() => ran.both + ran.plain === 2);
+        await expect(database.query(`SELECT 1 FROM ${p}limit_turns WHERE kept_for IS NOT NULL`)).resolves.toStrictEqual([]);
+        expect(errors).toStrictEqual([]);
+    });
+
+    test.each(/** @type {[string, (kept: any, sqlane: any) => unknown][]} */ ([
+        ['the job is cancelled', ({ id }, sqlane) => (
+            sqlane.jobs.cancel({ connection: testAdapter.pool, jobIds: [id] }))],
+        ['its lane is paused', (_kept, sqlane) => (
+            sqlane.lanes.pauseGlobally({ connection: testAdapter.pool, lane: both }))],
+        ['its lane is unmounted', ({ process }) => process.unmount()],
+        ['its process ends', ({ process }) => process.runner.close({ deadline: '2s' })],
+    ]))('%s: the others have the slot at once', async (_name, end) => {
+        const kept = await keepForAnHour();
+
+        await end(kept, createSqlane({ adapter: testAdapter.adapter, tablePrefix: p }));
+        await waitFor(() => kept.ran.plain === 1);
+        expect(kept.ran.both).toBe(0);
+        expect(errors).toStrictEqual([]);
     });
 });
 

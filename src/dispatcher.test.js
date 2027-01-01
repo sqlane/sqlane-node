@@ -27,7 +27,7 @@ const limitsOnly = defineLane({ name: 'plain', timeout: '1m', globalConcurrencyL
 const NO_WORK = { stale: [], lingers: false, orphans: false, blocked: false, idleRateKeys: false, jobEnds: false };
 const EMPTY_VIEW = {
     places: [], held: new Map(), debts: new Map(), lines: new Set(), openHomes: [], fullHomes: [], waitMs: null,
-    others: [], lanes: [], blocked: false, nextDelayMs: null,
+    others: [], lanes: [], owners: [], blocked: false, nextDelayMs: null,
 };
 /** @type {(() => Promise<void>)[]} */
 const ends = [];

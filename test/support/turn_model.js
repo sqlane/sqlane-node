@@ -3,7 +3,7 @@
 // does what mysql_turns.js does, each turn at once: who waits where, who has which slot, and what the lanes say. Not
 // here: the dispatcher (src/dispatcher.test.js), and the SQL.
 import { incrementUs, waitUs } from '../../src/gcra.js';
-import { inTurn, isHome, KEEP_MS } from '../../src/limit_turns.js';
+import { inTurn, isHome } from '../../src/limit_turns.js';
 import { isRateKey } from '../../src/rate_keys.js';
 import { createTurns } from '../../src/turns.js';
 
@@ -147,7 +147,10 @@ export async function playTurns({
     const slots = new Map();
     /** @type {Map<string, number>} In ms. */
     const tats = new Map();
-    /** @type {Map<string, { lastGroup: string | null, keptUntil: number | null, usedAt: number }>} */
+    /**
+     * @type {Map<string, { lastGroup: string | null, usedAt: number, keep: { id: string | null, from: number,
+     *     until: number, seenAt: number } | null }>}
+     */
     const rows = new Map();
     /** @type {Map<string, { key: string, lane: string, since: number | null, seenAt: number }>} */
     const laneRows = new Map();
@@ -244,14 +247,19 @@ export async function playTurns({
         fails(fail / 2);
 
         for (const key of create) {
-            rows.set(key, rows.get(key) ?? { lastGroup: null, keptUntil: null, usedAt: now });
+            rows.set(key, rows.get(key) ?? { lastGroup: null, usedAt: now, keep: null });
         }
 
         const held = keys.filter(key => rows.has(key));
         const requests = placesOf(new Map(held.map((key) => {
-            const { lastGroup = null, keptUntil = null, usedAt = now } = rows.get(key) ?? {};
+            const { lastGroup = null, usedAt = now, keep = null } = rows.get(key) ?? {};
 
-            return [key, { lastGroup, keptMs: keptUntil === null ? null : keptUntil - now, usedMs: now - usedAt }];
+            return [key, {
+                lastGroup, usedMs: now - usedAt,
+                keep: keep && {
+                    id: keep.id, ms: keep.until - keep.from, leftMs: keep.until - now, seenMs: now - keep.seenAt,
+                },
+            }];
         })));
         const at = (/** @type {string} */ key, lane = '') => waiting.filter(
             job => job.place === key && isDue(job) && (lane === '' ? own.includes(job.lane) : job.lane === lane));
@@ -284,8 +292,10 @@ export async function playTurns({
         const homes = [...new Set(ownDue.filter(job => job.place !== '' && isHome(job.place))
             .map(({ place }) => place))].filter(key => !keys.includes(key));
         const isOpen = (/** @type {string} */ key) => roomOf(at(key)[0], key) > 0;
-        const all = [...new Set(places.flatMap(place => place.jobs.flatMap(job => (
-            [...job.limits, ...job.rateLimits].map(({ key }) => key)))))];
+        const owners = waiting.filter(job => isDue(job) && held.some(key => rows.get(key)?.keep?.id === job.id))
+            .map(job => ({ ...job, behind: behindOf(job, job.place)}));
+        const all = [...new Set([...places.flatMap(({ jobs }) => jobs), ...owners].flatMap(job => (
+            [...job.limits, ...job.rateLimits].map(({ key }) => key))))];
         const waitsMs = ownDue.filter(job => keys.includes(job.place) || homes.includes(job.place)).flatMap(
             job => job.rateLimits.filter(({ key }) => key === job.place).map(
                 limit => waitUs(debtOf(limit.key), limit) / 1000)).filter(ms => ms > 0);
@@ -303,6 +313,7 @@ export async function playTurns({
                 ({ key, lane, since, seenAt }) => (
                     { key, lane, since, waitedMs: since === null ? null : now - since, seenMs: now - seenAt })),
             blocked: waiting.some(({ place }) => place !== ''),
+            owners,
             nextDelayMs: nextOf(waiting.filter(job => own.includes(job.lane) && job.dueAt > now)),
         };
         const { choice, waits } = choose(view);
@@ -355,9 +366,19 @@ export async function playTurns({
             Object.assign(rows.get(key) ?? {}, { lastGroup, usedAt: now });
         }
 
-        for (const [key, until] of [...[...choice.usedKeeps].map(each => /** @type {const} */ ([each, now])),
-            ...[...choice.keeps].map(each => /** @type {const} */ ([each, now + KEEP_MS]))]) {
-            Object.assign(rows.get(key) ?? {}, { keptUntil: until });
+        for (const key of choice.seenKeeps) {
+            Object.assign(rows.get(key)?.keep ?? {}, { seenAt: now });
+        }
+
+        for (const key of choice.usedKeeps) {
+            const { keep } = rows.get(key) ?? {};
+
+            Object.assign(keep ?? {}, { id: null, until: Math.min(now, keep?.until ?? now) });
+            Object.assign(rows.get(key) ?? {}, { usedAt: now });
+        }
+
+        for (const [key, { id, ms }] of choice.keeps) {
+            Object.assign(rows.get(key) ?? {}, { keep: { id, from: now, until: now + ms, seenAt: now } });
         }
 
         for (const lane of lanes) {
@@ -560,8 +581,10 @@ export async function playTurns({
             next.self.at = Math.min(next.self.at, now + (random() * 4));
         } else {
             const free = next.slots - next.running.size;
-            const roomOfLane = (/** @type {string} */ lane) => Math.min(free, (next.localMax?.[lane] ?? Infinity)
-                - [...next.running].filter(id => id.startsWith(`${lane}-`)).length);
+            const roomOfLane = (/** @type {string} */ lane) => (next.lanes.includes(lane)
+                ? Math.min(free, (next.localMax?.[lane] ?? Infinity)
+                - [...next.running].filter(id => id.startsWith(`${lane}-`)).length)
+                : 0);
             const open = next.lanes.filter(lane => roomOfLane(lane) > 0);
 
             if (open.length > 0) {

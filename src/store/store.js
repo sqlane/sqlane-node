@@ -24,6 +24,7 @@ import * as postgresSchedules from './postgres_schedules.js';
 import * as postgresTurns from './postgres_turns.js';
 import * as postgresWorker from './postgres_worker.js';
 import { createPauseStore } from './pauses.js';
+import { keptJobs } from '../limit_turns.js';
 import { isRateKey } from '../rate_keys.js';
 import { SchemaNotReadyError } from '../errors.js';
 import { NEEDS_LIMIT_TURNS } from '../schema_error.js';
@@ -891,6 +892,7 @@ export function createStore(adapter, tablePrefix, logger, {
                 const places = placesOf(rows);
                 const view = await postgresTurns.readTurn(executor, p, {
                     lanes, places, held: keys, want, wide, passed, homesAfter, maxes: Object.fromEntries(maxesSeen),
+                    owners: keptJobs(rows.values()),
                 });
                 const { choice, waits } = choose(view);
 
@@ -900,15 +902,15 @@ export function createStore(adapter, tablePrefix, logger, {
                     await postgresTurns.writeWaits(executor, p, waits);
                 }
 
-                if (choice.keeps.size) {
-                    await postgresTurns.keepSlots(executor, p, [...choice.keeps]);
-                }
-
-                const wrote = waits.length + choice.chosen.length + choice.keeps.size > 0;
-
+                const keepers = choice.keeps.size + choice.seenKeeps.size;
+                const wrote = waits.length + choice.chosen.length + keepers > 0;
                 const { jobs, lost } = choice.chosen.length
                     ? await postgresTurns.startTurn(executor, p, { choice, ...owner })
                     : { jobs: [], lost: [] };
+
+                if (keepers) {
+                    await postgresTurns.keepSlots(executor, p, choice);
+                }
 
                 if (keys.length && lost.length) {
                     await postgresTurns.freePartial(executor, p, lost, owner.lockToken);

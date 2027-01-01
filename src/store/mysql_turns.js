@@ -8,7 +8,7 @@
 // The rows of the keys (`<p>limit_turns`, `<p>rate_limits`) are held from their read until the commit. MySQL has no
 // statement that does it all, so what needs no row is read before: the ready jobs, the homes, the lanes beside.
 import { incrementsOf, waitUs } from '../gcra.js';
-import { homeOf, isHome, KEEP_MS } from '../limit_turns.js';
+import { homeOf, isHome, keptJobs } from '../limit_turns.js';
 import { isRateKey } from '../rate_keys.js';
 import { deleteIdleRows } from './mysql_worker.js';
 import { notPaused } from './pauses.js';
@@ -572,6 +572,20 @@ function limitsOf(row) {
 }
 
 /**
+ * @param {Record<string, unknown>} row
+ * @param {string} lane
+ * @returns {TurnJob}
+ */
+const turnJob = (row, lane) => ({
+    ...limitsOf(row),
+    id: String(row.id),
+    lane,
+    group: textOrNull(row.grp) ?? NO_GROUP,
+    runAtMs: Number(row.at),
+    behind: [],
+});
+
+/**
  * @typedef {{ request: PlaceRequest, groups: string[], jobs: TurnJob[], need: number, depth: number,
  *     isShort: boolean, nextDelayMs: number | null }} PlaceRead `isShort`: it has more groups than these.
  *     `nextDelayMs`: of the ready jobs, until the next future one of the lane.
@@ -728,13 +742,7 @@ async function readPlaces(executor, p, wanted, { memory, passed = [], sql: diale
         reads.set(request, {
             request, groups, need, depth, isShort, nextDelayMs: delays.get(n) ?? null,
             jobs: found.filter(row => taken.has(textOrNull(row.grp) ?? NO_GROUP))
-                .map(row => Object.assign(limitsOf(row), {
-                    id: String(row.id),
-                    lane: request.lane,
-                    group: textOrNull(row.grp) ?? NO_GROUP,
-                    runAtMs: Number(row.at),
-                    behind: [],
-                })),
+                .map(row => turnJob(row, request.lane)),
         });
     }
 
@@ -892,14 +900,17 @@ async function readReady(executor, p, { lanes, after, want, wide, context }) {
  */
 export async function lockTurns(executor, p, keys, rateKeys) {
     const locks = [
-        ...keys.map(() => `(SELECT 'key' AS kind, limit_key, last_group, kept_until AS at, used_at FROM ${p}limit_turns
+        ...keys.map(() => `(SELECT 'key' AS kind, limit_key, last_group, kept_until AS at, used_at, kept_for, kept_from, kept_seen_at
+            FROM ${p}limit_turns
             WHERE limit_key = ? FOR UPDATE)`),
-        ...rateKeys.map(() => `(SELECT 'rate' AS kind, limit_key, NULL AS last_group, tat AS at, NULL AS used_at FROM ${p}rate_limits
+        ...rateKeys.map(() => `(SELECT 'rate' AS kind, limit_key, NULL AS last_group, tat AS at, NULL AS used_at, NULL AS kept_for,
+            NULL AS kept_from, NULL AS kept_seen_at FROM ${p}rate_limits
             WHERE limit_key = ? FOR UPDATE)`),
     ];
     // UTC_TIMESTAMP is the start of the statement, before its waits: what passed since then comes on top
     const all = await executor.query(`/* turn:lock */
         SELECT t.kind, t.limit_key, t.last_group, ${epochUs('t.at')} AS at_us, ${epochUs('t.used_at')} AS used_us,
+               t.kept_for, ${epochUs('t.kept_from')} AS from_us, ${epochUs('t.kept_seen_at')} AS seen_us,
                ${epochUs(NOW_US)} + TIMESTAMPDIFF(MICROSECOND, NOW(6), SYSDATE(6)) AS now_us,
                IF(t.kind = 'key', (SELECT JSON_ARRAYAGG(JSON_ARRAY(s.slot, ${HELD}))
                   FROM ${p}concurrency_slots s ${BY_KEY} WHERE s.limit_key = t.limit_key), NULL) AS slots,
@@ -923,8 +934,15 @@ export async function lockTurns(executor, p, keys, rateKeys) {
             return [key, {
                 row: {
                     lastGroup: textOrNull(row.last_group),
-                    keptMs: (row.at_us ?? null) === null ? null : (Number(row.at_us) - nowUs) / 1000,
                     usedMs: (nowUs - Number(row.used_us)) / 1000,
+                    keep: (row.at_us ?? null) === null
+                        ? null
+                        : {
+                                id: textOrNull(row.kept_for),
+                                ms: (Number(row.at_us) - Number(row.from_us)) / 1000,
+                                leftMs: (Number(row.at_us) - nowUs) / 1000,
+                                seenMs: (nowUs - Number(row.seen_us)) / 1000,
+                            },
                 },
                 slots: new Map((parsed(row.slots) ?? []).map((/** @type {[number, unknown]} */ [slot, held]) => (
                     [Number(slot), Boolean(Number(held))]))),
@@ -971,7 +989,8 @@ async function createRates(executor, p, keys) {
  * whether an older job of the group waits there (`TurnJob.behind`, written here).
  * @param {Executor} executor
  * @param {string} p
- * @param {{ lanes: readonly string[], reads: readonly PlaceRead[], held: Map<string, Map<number, boolean>>,
+ * @param {{ lanes: readonly string[], reads: readonly { request: { key: string }, jobs: readonly TurnJob[] }[],
+ *     held: Map<string, Map<number, boolean>>,
  *     debts: Map<string, number> }} params `held`, `debts`: of the keys whose rows are held. The others are added.
  * @returns {Promise<Set<string>>} The keys with a line.
  */
@@ -1117,6 +1136,13 @@ const START_TIME = '\'1970-01-01\' + INTERVAL ? MICROSECOND';
 const ASCII_PARAM = 'CAST(? AS CHAR(255) CHARACTER SET ascii) COLLATE ascii_bin';
 
 /**
+ * @param {number} count The keys whose kept slot was taken, as parameters, twice.
+ * @returns {string} The assignments that end it, of `<p>limit_turns t`: the pause begins.
+ */
+const endKeeps = count => `t.kept_for = IF(t.limit_key IN (${placeholders(count)}), NULL, t.kept_for),
+                  t.kept_until = IF(t.limit_key IN (${placeholders(count)}), LEAST(t.kept_until, ${NOW_US}), t.kept_until)`;
+
+/**
  * Starts the chosen jobs that nobody took and that get all their slots, straight from their places, and moves the last
  * group of the held keys. The locks: the jobs (a locked one is skipped, never waited for), then the slots by key.
  * @param {Executor} executor In a transaction.
@@ -1127,7 +1153,7 @@ const ASCII_PARAM = 'CAST(? AS CHAR(255) CHARACTER SET ascii) COLLATE ascii_bin'
  *     others are held by a transaction.
  */
 async function startJobs(executor, p, { choice, held, rows, nowMs, lockToken, lockedBy, leaseMs }) {
-    const { chosen, lastGroups, usedKeeps, keeps } = choice;
+    const { chosen, lastGroups, usedKeeps } = choice;
     let { holds } = choice;
     let ids = chosen.map(job => job.id);
     const slots = `${p}concurrency_slots`;
@@ -1194,16 +1220,15 @@ async function startJobs(executor, p, { choice, held, rows, nowMs, lockToken, lo
     const startedIds = new Set(ids);
     const increments = [...incrementsOf(chosen.filter(job => startedIds.has(job.id)))];
     const used = [...usedKeeps].filter(key => rows.has(key));
-    const kept = [...keeps].filter(key => rows.has(key));
-    const written = distinct([...pointers.map(([key]) => key), ...used, ...kept]);
+    const written = distinct([...pointers.map(([key]) => key), ...used]);
     // Each row is written once, however many rows of the others it meets
     const tables = [
         ...written.length
             ? [{
                     from: `${p}limit_turns t FORCE INDEX (PRIMARY)`,
                     set: `t.last_group = ${pointers.length ? `CASE t.limit_key ${pointers.map(() => 'WHEN ? THEN ?').join(' ')} ELSE t.last_group END` : 't.last_group'},
-                  t.used_at = ${NOW}, t.kept_until = ${keptUntil(used.length, kept.length)}`,
-                    setParams: [...pointers.flat(), ...used, ...kept],
+                  t.used_at = ${NOW}${used.length ? `, ${endKeeps(used.length)}` : ''}`,
+                    setParams: [...pointers.flat(), ...used, ...used],
                     where: `t.limit_key IN (${placeholders(written.length)})`,
                     params: written,
                 }]
@@ -1233,17 +1258,37 @@ async function startJobs(executor, p, { choice, held, rows, nowMs, lockToken, lo
 }
 
 /**
- * @param {number} used The keys whose kept slot was taken, as parameters.
- * @param {number} kept Then the keys that keep one from now on.
- * @returns {string} The new `kept_until` of a key, of `<p>limit_turns t`. In the past: the pause begins.
+ * A slot of each key stays free for a job that needs several of them, from now on; or still, as this process could
+ * start it. With their rows held, after the start of the jobs: that ends the kept slots that they took.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {Pick<TurnChoice, 'keeps' | 'seenKeeps'>} choice
+ * @returns {Promise<void>}
  */
-function keptUntil(used, kept) {
-    const cases = [
-        ...used ? [`WHEN t.limit_key IN (${placeholders(used)}) THEN ${NOW_US}`] : [],
-        ...kept ? [`WHEN t.limit_key IN (${placeholders(kept)}) THEN ${NOW_US} + INTERVAL ${KEEP_MS * 1000} MICROSECOND`] : [],
-    ];
+async function keepSlots(executor, p, { keeps, seenKeeps }) {
+    /** @type {Map<string, { id: string, ms: number, keys: string[] }>} */
+    const byJob = new Map();
+    const seen = [...seenKeeps].filter(key => !keeps.has(key));
 
-    return cases.length ? `CASE ${cases.join(' ')} ELSE t.kept_until END` : 't.kept_until';
+    for (const [key, { id, ms }] of keeps) {
+        byJob.set(id, { id, ms, keys: [...byJob.get(id)?.keys ?? [], key] });
+    }
+
+    // Nearly always one: all keys of a job keep their slot together
+    for (const { id, ms, keys } of byJob.values()) {
+        // oxlint-disable-next-line no-await-in-loop -- one connection
+        await executor.run(`/* turn:keep */
+            UPDATE ${p}limit_turns SET kept_for = ?, kept_from = ${NOW_US}, kept_seen_at = ${NOW_US},
+                   kept_until = ${NOW_US} + INTERVAL ? MICROSECOND
+             WHERE limit_key IN (${placeholders(keys.length)})
+        `, [id, Math.round(ms * 1000), ...keys]);
+    }
+
+    if (seen.length) {
+        await executor.run(`/* turn:keep */
+            UPDATE ${p}limit_turns SET kept_seen_at = ${NOW_US} WHERE limit_key IN (${placeholders(seen.length)})
+        `, seen);
+    }
 }
 
 /**
@@ -1640,7 +1685,11 @@ export async function takeTurn(adapter, p, params, { memory, release, sql = MYSQ
         const held = new Map([...rows].map(([key, { slots }]) => [key, slots]));
         const requests = placesOf(new Map([...rows].map(([key, { row }]) => [key, row])));
 
-        view = await readView(executor, p, { lanes, keys, want, wide, requests, scout, ready, held, debts, context });
+        const owners = await readOwners(executor, p, keptJobs([...rows.values()].map(({ row }) => row)));
+
+        view = await readView(executor, p, {
+            lanes, keys, want, wide, requests, scout, ready, held, debts, owners, context,
+        });
         view.lanes = [...rows.values()].flatMap(row => row.lanes);
 
         const { choice: chose, waits } = choose(view);
@@ -1661,17 +1710,13 @@ export async function takeTurn(adapter, p, params, { memory, release, sql = MYSQ
             ({ ids, lost } = await startJobs(executor, p, { choice: chose, held, rows, nowMs, ...owner }));
         }
 
-        // With pointers to write, the start of the jobs wrote them
-        const keeps = ids.length && [...chose.lastGroups.keys()].some(key => rows.has(key)) ? [] : [...chose.keeps];
+        const keepers = chose.keeps.size + chose.seenKeeps.size;
 
-        if (keeps.length) {
-            await executor.run(`/* turn:keep */
-                UPDATE ${p}limit_turns SET kept_until = ${NOW_US} + INTERVAL ${KEEP_MS * 1000} MICROSECOND
-                 WHERE limit_key IN (${placeholders(keeps.length)})
-            `, keeps);
+        if (keepers) {
+            await keepSlots(executor, p, chose);
         }
 
-        if (!waits.length && !ids.length && !keeps.length) {
+        if (!waits.length && !ids.length && !keepers) {
             throw nothing;
         }
     };
@@ -1730,15 +1775,38 @@ function isFullFor(key, { lanes, scout, memory }) {
 }
 
 /**
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly string[]} ids The jobs for which the held keys keep a slot.
+ * @returns {Promise<TurnView['owners']>} Those that may still start.
+ */
+async function readOwners(executor, p, ids) {
+    if (!ids.length) {
+        return [];
+    }
+
+    const rows = await executor.query(`/* turn:owners */
+        SELECT j.lane, j.blocked_on, j.fair_group AS grp, ${JOB_COLUMNS} FROM ${p}jobs j FORCE INDEX (PRIMARY)
+         WHERE j.id IN (${placeholders(ids.length)}) AND ${STILL_DUE}
+           AND j.lane NOT IN (SELECT lane FROM ${p}paused_lanes)
+    `, ids);
+
+    return rows.map(row => Object.assign(turnJob(row, String(row.lane)), { place: textOrNull(row.blocked_on) ?? '' }));
+}
+
+/**
  * Reads the asked places with room, and makes the view of the turn.
  * @param {Executor} executor
  * @param {string} p
  * @param {{ lanes: readonly string[], keys: readonly string[], want: number, wide: boolean,
  *     requests: readonly PlaceRequest[], scout: Scout, ready: Map<string, PlaceRead>,
- *     held: Map<string, Map<number, boolean>>, debts: Map<string, number>, context: TurnContext }} params
+ *     held: Map<string, Map<number, boolean>>, debts: Map<string, number>, owners: TurnView['owners'],
+ *     context: TurnContext }} params
  * @returns {Promise<TurnView>}
  */
-async function readView(executor, p, { lanes, keys, want, wide, requests, scout, ready, held, debts, context }) {
+async function readView(executor, p, {
+    lanes, keys, want, wide, requests, scout, ready, held, debts, owners, context,
+}) {
     const { memory } = context;
     const heldOf = (/** @type {string} */ key) => [...held.get(key)?.values() ?? []].filter(Boolean).length;
     const stateOf = (/** @type {string} */ key) => ({
@@ -1756,7 +1824,12 @@ async function readView(executor, p, { lanes, keys, want, wide, requests, scout,
     }), context);
     const readyReads = lanes.filter(lane => !scout.paused.has(lane)).flatMap(lane => ready.get(lane) ?? []);
     const delays = [...ready.values()].flatMap(({ nextDelayMs }) => nextDelayMs ?? []);
-    const lines = await readOtherKeys(executor, p, { lanes, reads: [...reads.values(), ...readyReads], held, debts });
+    const lines = await readOtherKeys(executor, p, {
+        lanes, held, debts, reads: [
+            ...reads.values(), ...readyReads,
+            ...owners.map(job => ({ request: { lane: job.lane, key: job.place }, jobs: [job] })),
+        ],
+    });
     /** @type {number[]} */
     const waitsUs = [];
     const places = requests.map((request) => {
@@ -1815,6 +1888,7 @@ async function readView(executor, p, { lanes, keys, want, wide, requests, scout,
             key, new Set([...slots].filter(([, isHeld]) => isHeld).map(([slot]) => slot)),
         ])),
         debts,
+        owners,
         lines,
         openHomes,
         fullHomes,
