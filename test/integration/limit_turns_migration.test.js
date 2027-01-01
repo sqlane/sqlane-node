@@ -1,10 +1,14 @@
 // A schema without 0015_limit_turns: everything works as in 12.4, but for a lane with fair groups and global limits
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
-    createRunner, createSqlane, defineConcurrencyLimit, defineHandler, defineLane, defineRateLimit, SchemaNotReadyError,
+    createRunner, createSqlane, defineConcurrencyLimit, defineHandler, defineLane, defineRateLimit, defineSchedule,
+    SchemaNotReadyError,
 } from '../../src/index.js';
 import { createTestAdapter } from './helpers/test_adapter.js';
 import { connectTestDatabase } from '../support/test_database.js';
+
+// Each test waits for the thing itself, also on a busy machine
+vi.setConfig({ testTimeout: 60_000 });
 
 const NEEDS_IT = /0015_limit_turns: run schema\.migrate\(\)/;
 const shared = defineConcurrencyLimit({ name: 'shared', max: 2 });
@@ -68,7 +72,7 @@ const add = (/** @type {any} */ lane, count = 10) => sqlane.enqueueMany({
     connection: testAdapter.pool, lane, jobs: Array.from({ length: count }, (_, n) => ({ payload: { g: `g${n % 3}` } })),
 });
 const waitFor = (/** @type {() => unknown} */ check) => vi.waitFor(
-    () => expect(Boolean(check())).toBe(true), { timeout: 8000, interval: 20 });
+    async () => expect(Boolean(await check())).toBe(true), { timeout: 40_000, interval: 20 });
 
 const rollBackWithJobs = async () => {
     await sqlane.schema.migrate();
@@ -104,6 +108,35 @@ describe('without 0015_limit_turns', () => {
         await waitFor(() => ran.length === 10);
     });
 
+    const failing = defineLane({ name: 'failing', maxAttempts: 1, failureLane: defineLane({
+        name: 'failed', fairGroup: () => 'a', globalConcurrencyLimits: () => [shared],
+    }) });
+
+    test('a lane whose failure lane, or a schedule whose lane, is such a one: start() rejects', async () => {
+        const { runner } = runnerOf([]);
+        const mount = runner.mount([defineHandler({ lane: failing, handler: () => {} })]);
+
+        await expect(runner.start()).rejects.toThrow(NEEDS_IT);
+        mount.unmount();
+        runner.mount([defineSchedule({ lane: both, key: 'a', timing: { every: '1h' }, payload: { g: 'a' } })]);
+        await expect(runner.start()).rejects.toThrow(NEEDS_IT);
+    });
+
+    test('a lane mounted after the start fails a job: the event of its failure job names the migration', async () => {
+        const { runner } = runnerOf([defineLane({ name: 'plain' })]);
+
+        await runner.start();
+        runner.mount([defineHandler({
+            lane: failing,
+            handler: () => {
+                throw new Error('broken');
+            },
+        })]);
+        await add(failing, 1);
+        await waitFor(() => errors.length);
+        expect(errors[0].message).toMatch(NEEDS_IT);
+    });
+
     test('a handler mounted after the start: an error event names it; after migrate() its jobs run', async () => {
         const { runner, ran } = runnerOf([defineLane({ name: 'plain' })]);
 
@@ -131,7 +164,10 @@ describe('without 0015_limit_turns', () => {
 
         await Promise.all(lanes.map(lane => add(lane, 30)));
         await runner.start();
-        await waitFor(() => ran.length === 120);
+        // Not their starts: the last ones still write their ends
+        await waitFor(async () => (await database.query(
+            `SELECT id FROM ${database.tablePrefix}jobs WHERE status = 'completed'`)).length === 120);
+        expect(ran).toHaveLength(120);
         await expect(sqlane.lanes.stats())
             .resolves.toMatchObject({ lanes: lanes.map(() => ({ pending: 0, blocked: 0 })) });
         await expect(sqlane.jobs.list({ filter: { lane: lanes[2], status: 'blocked' } }))

@@ -137,8 +137,8 @@ export type LaneOptions<P = any> = {
     /**
      * The fair group of a job: the due jobs
      * of the lane take its slots in a runner by group, in turn. Sync, from the context only; at enqueue. 1–255
-     * printable ASCII characters, without spaces at the ends; null or undefined: no group. Not with the global limits.
-     * Needs the migration `0011_fair_groups`.
+     * printable ASCII characters, without spaces at the ends; null or undefined: no group. Needs the migration
+     * `0011_fair_groups`; with the global limits, `0015_limit_turns` too.
      */
     fairGroup?: (context: {
         payload: P;
@@ -253,8 +253,8 @@ export type LaneOptions<P = any> = {
  *     with the global concurrency limits.
  * @property {(context: { payload: P }) => string | null | undefined} [fairGroup] The fair group of a job: the due jobs
  *     of the lane take its slots in a runner by group, in turn. Sync, from the context only; at enqueue. 1–255
- *     printable ASCII characters, without spaces at the ends; null or undefined: no group. Not with the global limits.
- *     Needs the migration `0011_fair_groups`.
+ *     printable ASCII characters, without spaces at the ends; null or undefined: no group. Needs the migration
+ *     `0011_fair_groups`; with the global limits, `0015_limit_turns` too.
  * @property {LaneDefinition} [failureLane] Gets a job, the failure job, when a job fails for good: by the definition in
  *     the process that fails the job. It has no failure lane of its own.
  */
@@ -1619,8 +1619,9 @@ export type RunnerLaneStatus = {
      */
     running: number;
     /**
-     * This runner claims the lane by fair group now: its handler's definition has
-     * `fairGroup`, and no job of the lane brought global limits. False in each case where it claims the lane FIFO.
+     * This runner starts the jobs of the lane by fair group now: its handler's
+     * definition has `fairGroup`, and no job of the lane brought global limits that the definition does not have.
+     * False in each case where it claims the lane FIFO.
      */
     claimsByFairGroup: boolean;
     /**
@@ -2929,8 +2930,9 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * @property {boolean} mounted A handler of the lane is mounted in this runner.
  * @property {boolean} pausedLocally `runner.pauseLocally()` holds the lane in this runner.
  * @property {number} running Its jobs that run in this runner, by any of its handlers.
- * @property {boolean} claimsByFairGroup This runner claims the lane by fair group now: its handler's definition has
- *     `fairGroup`, and no job of the lane brought global limits. False in each case where it claims the lane FIFO.
+ * @property {boolean} claimsByFairGroup This runner starts the jobs of the lane by fair group now: its handler's
+ *     definition has `fairGroup`, and no job of the lane brought global limits that the definition does not have.
+ *     False in each case where it claims the lane FIFO.
  * @property {boolean} firesDatabaseSchedules A handler of the lane or a `defineDatabaseScheduleFiring({ lane })` is
  *     mounted here: this runner fires the lane's database-defined schedules.
  */

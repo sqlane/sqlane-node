@@ -102,7 +102,8 @@ async function checkMigrations(core, where, lanes) {
         });
     }
 
-    const inTurns = lanes.find(takesTurns);
+    // A failed job adds one of its failure lane, which this process need not handle
+    const inTurns = lanes.flatMap(lane => [lane, ...lane.failureLane ? [lane.failureLane] : []]).find(takesTurns);
 
     if (inTurns && !recorded.has(LIMIT_TURNS)) {
         throw new SchemaNotReadyError(`${where}: the lane "${inTurns.name}": ${NEEDS_LIMIT_TURNS}`, {
@@ -200,7 +201,9 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
     function checkMigrationsOnce(where) {
         migrationsChecked ??= (async () => {
             try {
-                const lanes = registry.entries().map(({ definition }) => definition);
+                // Those that get jobs from here: of their own, or of schedules
+                const lanes = [...registry.entries(), ...scheduler.entries().values()].map(
+                    ({ definition }) => definition);
 
                 ({ hasLimitTurns } = await checkMigrations(core, where, lanes));
             } catch (error) {
@@ -479,7 +482,8 @@ export function createRunner(options) {
                 mounted: NAME_REGEXP.test(name) && registry.getEntry(name) !== undefined,
                 pausedLocally: worker.isPausedLocally(name),
                 running: registry.runningOf(name),
-                claimsByFairGroup: worker.claimsByGroup(name),
+                // By claims, or in turns, if it has global limits too
+                claimsByFairGroup: worker.claimsByGroup(name) || takesTurns(registry.getEntry(name)?.definition),
                 firesDatabaseSchedules: scheduleFiring.firesLane(name),
             };
         },

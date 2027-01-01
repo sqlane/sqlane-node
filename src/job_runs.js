@@ -523,6 +523,7 @@ export function createJobRuns({
 
             failureLanes.report({
                 id: claimed.id, lane: claimed.lane, attempt: base.attempt, fairGroup: claimed.fairGroup,
+                definition: job.entry.definition,
             }, failureResult);
             reportReply(base, replyResult);
         }, since);

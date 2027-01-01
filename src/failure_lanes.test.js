@@ -73,8 +73,9 @@ test('no failure lane: a definition without one', () => {
 test('report: an added failure job wakes its lane; a refused one is a failure_job_not_added event with its lane', () => {
     const { failureLanes, events, added } = failureLanesOf();
     const error = new Error('refused');
-    const job = { id: 'job-1', lane: 'report', attempt: 2, fairGroup: 'tenant-1' };
-    const builder = failureLanes.builderOf(defineLane({ name: 'report', failureLane: reportFailed }));
+    const definition = defineLane({ name: 'report', failureLane: reportFailed });
+    const job = { id: 'job-1', lane: 'report', attempt: 2, fairGroup: 'tenant-1', definition };
+    const builder = failureLanes.builderOf(definition);
 
     failureLanes.report(job, null);
     failureLanes.report(job, { added: builder.build(failedJob) });
