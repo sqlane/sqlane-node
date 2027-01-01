@@ -251,3 +251,43 @@ describe('the jobs that others hold', () => {
         expect(passed).toStrictEqual([[], [], ['a1']]);
     });
 });
+
+describe('a lane whose jobs at a shared key wait for other keys', () => {
+    test('a full key: the lane is not taken for one that waits for it, until one of the other keys frees', async () => {
+        /** @type {unknown[]} */
+        const waits = [];
+        const limits = [{ key: 'shared', max: 1 }, { key: 'customer:a', max: 1 }];
+        // A lane of another process, and how this one said that it waits
+        const lanes = ['other', 'l'].map((lane, n) => ({ key: 'shared', lane, since: [1, null][n], seenMs: 0 }));
+        const open = {
+            places: [place('shared', [job('a1', limits)], { room: 1 })], held: new Map([['customer:a', new Set([0])]]), lanes,
+        };
+        const full = { places: [place('shared', [], { room: 0 })], held: new Map([['shared', new Set([0])]]), lanes };
+        let view = open;
+        const { turns, take } = setup((params) => {
+            const { choose } = params;
+
+            params.choose = (read) => {
+                const chose = choose(read);
+
+                waits.push(chose.waits.map(({ wait }) => wait));
+
+                return chose;
+            };
+
+            return view;
+        });
+        const turnAt = async (/** @type {string[]} */ ended) => {
+            turns.ended(ended, null);
+            await take();
+
+            return waits.at(-1);
+        };
+
+        await expect(turnAt(['shared'])).resolves.toStrictEqual([]);
+        view = full;
+        await expect(turnAt(['shared'])).resolves.toStrictEqual([]);
+        // The customer has a slot again, as far as this process knows: the job may wait for the shared key
+        await expect(turnAt(['shared', 'customer:a'])).resolves.toStrictEqual(['keep']);
+    });
+});

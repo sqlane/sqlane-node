@@ -227,9 +227,10 @@ describe('the choice of a turn', () => {
             place('shared', [job('b1', 'b', [SHARED], { lane: 'm' }), job('c1', 'c', [SHARED], { lane: 'm' })], { lane: 'm' }),
         ];
         const rows = new Set(['shared', '@per:a']);
-        const { waiting, hungry } = chooseTurn(view(places, held, { debts }), { ...params, want: 1, rows });
+        const { waiting, hungry, stuck } = chooseTurn(view(places, held, { debts }), { ...params, want: 1, rows });
 
         expect(waiting.get('shared')).toStrictEqual(new Set(['m']));
         expect(hungry).toStrictEqual(new Set(['m']));
+        expect(stuck).toMatchObject([{ key: 'shared', lane: 'l' }]);
     });
 });

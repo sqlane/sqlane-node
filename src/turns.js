@@ -23,6 +23,11 @@ const FRUITLESS_LINE_MAX_MS = 200;
 const FRUITLESS_HOME_MAX_MS = 800;
 /** Keys that a job needs together are held together for so long after it was seen */
 const TOGETHER_MS = 5000;
+/**
+ * All jobs of a lane at a key wait for other keys: so long it is not taken for one that waits for this key, when it is
+ * full and its jobs are not read. Another lane would leave it a slot each time
+ */
+const STUCK_MS = 2000;
 /** The keys that a turn reads: the others the next one. Of them, those that gave nothing at their last read */
 const MAX_KEYS = 32;
 const MAX_FRUITLESS = 8;
@@ -54,14 +59,16 @@ const movedTo = ({ moves }) => moves.map(({ key }) => key);
  * @param {(lanes: string[]) => void} params.tellLanes Wakes lanes of other processes.
  * @param {(error: unknown) => void} params.reportError An error after the commit of a turn: its jobs run.
  * @param {() => number} params.random
- * @returns {{ take: typeof take, ended: (keys: readonly string[], group: string | null) => void, woken: () => void,
- *     told: () => void }}
+ * @returns {{ take: typeof take, ended: (keys: readonly string[], group: string | null) => void,
+ *     woken: (lanes: readonly string[] | null) => void, told: () => void }} `woken`: of these lanes, null for all.
  */
 export function createTurns({ store, tellLanes, reportError, random }) {
     /** @type {Map<string, Entry>} */
     const agenda = new Map();
     /** @type {Map<string, Map<string, number>>} The homes that jobs need together, until when: a turn holds them all */
     const together = new Map();
+    /** @type {Map<string, { until: number, lane: string, others: string[] }>} By lane and key (`STUCK_MS`) */
+    const stuck = new Map();
     /** @type {Map<string, number>} The jobs that another transaction holds, until when they are passed over */
     const passed = new Map();
     let lastReady = String.fromCodePoint(33 + Math.floor(random() * 90));
@@ -131,6 +138,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                     before = lanesBefore(view.lanes, lanes);
                     choice = chooseTurn(view, {
                         want, freeOf, rows, kept: before, keptMs,
+                        isStuck: (lane, key) => Date.now() < (stuck.get(`${lane}\n${key}`)?.until ?? 0),
                         since: key => (key === '' ? readySince : asked.get(key)?.at ?? Number.MAX_SAFE_INTEGER),
                     });
                     needRows(view, choice, keptMs);
@@ -159,6 +167,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         readySince = chose.served.has('') ? Date.now() : readySince;
         homesAfter = view.lastHome ?? '';
         noteTogether(view);
+        noteStuck(view, chose);
         tell(view, before);
 
         const { lost, held } = notePassed(chose, result);
@@ -462,6 +471,33 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         }
     }
 
+    // ---- lanes whose jobs wait for other keys ----
+
+    /**
+     * @param {import('./limit_turns.js').TurnView} view
+     * @param {ReturnType<typeof chooseTurn>} chose
+     */
+    function noteStuck(view, chose) {
+        for (const { lane, key } of view.places.filter(place => place.room > 0)) {
+            stuck.delete(`${lane}\n${key}`);
+        }
+
+        for (const { key, lane, others } of chose.stuck) {
+            stuck.set(`${lane}\n${key}`, { until: Date.now() + STUCK_MS, lane, others });
+        }
+    }
+
+    /**
+     * @param {(each: { lane: string, others: string[] }) => boolean} isOver
+     */
+    function forgetStuck(isOver) {
+        for (const [name, each] of stuck) {
+            if (isOver(each)) {
+                stuck.delete(name);
+            }
+        }
+    }
+
     /**
      * @param {string} key
      * @returns {string[]} The keys that its jobs needed lately.
@@ -477,11 +513,16 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                 put(key, { after: group ?? '\u007F' });
             }
 
+            forgetStuck(({ others }) => others.some(key => keys.includes(key)));
+
             // Their jobs may have waited for one of these keys
             readHomes();
         },
         // New jobs may be there. The lines get none from an enqueue
-        woken: readHomes,
+        woken: (lanes) => {
+            readHomes();
+            forgetStuck(({ lane }) => !lanes || lanes.includes(lane));
+        },
         told: () => {
             lookAt = Math.min(lookAt, Date.now() + LOOK_TOLD_MS);
         },

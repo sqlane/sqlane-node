@@ -19,8 +19,8 @@ export type TurnResult = {
  * @param {(lanes: string[]) => void} params.tellLanes Wakes lanes of other processes.
  * @param {(error: unknown) => void} params.reportError An error after the commit of a turn: its jobs run.
  * @param {() => number} params.random
- * @returns {{ take: typeof take, ended: (keys: readonly string[], group: string | null) => void, woken: () => void,
- *     told: () => void }}
+ * @returns {{ take: typeof take, ended: (keys: readonly string[], group: string | null) => void,
+ *     woken: (lanes: readonly string[] | null) => void, told: () => void }} `woken`: of these lanes, null for all.
  */
 export declare function createTurns({ store, tellLanes, reportError, random }: {
     store: import('./store/store.js').Store;
@@ -40,6 +40,6 @@ export declare function createTurns({ store, tellLanes, reportError, random }: {
         start: (jobs: readonly import('./store/store.js').StartableJob[]) => void;
     }) => Promise<TurnResult>;
     ended: (keys: readonly string[], group: string | null) => void;
-    woken: () => void;
+    woken: (lanes: readonly string[] | null) => void;
     told: () => void;
 };

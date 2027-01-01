@@ -261,7 +261,7 @@ export function createDispatcher({
             turns.told();
         }
 
-        turns.woken();
+        turns.woken(!lanes || lanes.includes(ANY_LANE) ? null : lanes);
         wakeCount++;
         endSleep?.();
         wakeTurns();

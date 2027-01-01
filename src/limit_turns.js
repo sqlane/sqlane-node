@@ -58,6 +58,8 @@ import { isRateKey } from './rate_keys.js';
  * @property {Set<string>} idle The keys whose places have room and jobs, though none could start or has to move.
  * @property {Map<string, Set<string>>} waiting Of the held keys: the lanes with jobs left that could start with a slot
  *     of it: not those that wait for another key.
+ * @property {{ key: string, lane: string, others: string[] }[]} stuck The lanes whose jobs at a held key with room all
+ *     wait for other keys (`others`).
  * @property {Set<string>} hungry The lanes with jobs left that could start with more slots of the process.
  * @property {number | null} rateWaitMs Until the first group in turn has its quota.
  * @property {Set<string>} keeps The keys that keep a slot from now on, for a job with two homes.
@@ -215,11 +217,15 @@ const isPending = ({ status, key }) => status === 'pending' || isHome(key);
  * @param {ReadonlySet<string>} params.rows The keys whose rows are held.
  * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
  * @param {ReadonlyMap<string, number | null>} [params.keptMs] Of the held keys (`KeyRow`).
+ * @param {(lane: string, key: string) => boolean} [params.isStuck] The jobs of the lane at the key wait for other keys,
+ *     as an earlier turn read: while the key is full, they are not read.
  * @param {(key: string) => number} [params.since] Since when the place of a key waits for its turn ('': the ready
  *     jobs). The round starts with the longest.
  * @returns {TurnChoice}
  */
-export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new Map(), since = () => 0 }) {
+export function chooseTurn(view, {
+    want, freeOf, rows, kept = [], keptMs = new Map(), isStuck = () => false, since = () => 0,
+}) {
     const { held, debts, lines } = view;
     const taken = new Map([...held].map(([key, slots]) => [key, new Set(slots)]));
     const used = new Map(debts);
@@ -233,7 +239,7 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
         moves: [], rows: new Set(), reads: new Set(), idle: new Set(),
         waiting: new Map(), rateWaitMs: null, more: false,
         keeps: new Set(), keptForMs: null, left: new Set(), usedKeeps: new Set(),
-        served: new Set(), hungry: new Set(),
+        served: new Set(), hungry: new Set(), stuck: [],
     };
     /** @type {Set<string>} */
     const startedIds = new Set();
@@ -620,11 +626,22 @@ export function chooseTurn(view, { want, freeOf, rows, kept = [], keptMs = new M
         choice.more ||= isOpen && cut && queue.started > 0;
 
         if (rows.has(key)) {
+            const isCut = (/** @type {Place} */ place) => place.cut || queue.more.has(place.lane);
             const unread = places.filter(place => place.exists
-                && (place.cut || queue.more.has(place.lane) || place.room <= 0)).map(place => place.lane);
-            const left = leftOf(queue).filter(job => needsOnly(job, key)).map(job => job.lane);
+                && (isCut(place) || (place.room <= 0 && !isStuck(place.lane, key)))).map(place => place.lane);
+            const left = leftOf(queue);
+            const waiting = new Set([...unread, ...left.filter(job => needsOnly(job, key)).map(job => job.lane)]);
 
-            choice.waiting.set(key, new Set([...unread, ...left]));
+            choice.waiting.set(key, waiting);
+
+            for (const { lane } of places.filter(place => place.room > 0 && place.jobs.length > 0)) {
+                const others = left.filter(job => job.lane === lane).flatMap(({ limits, rateLimits }) => (
+                    [...limits, ...rateLimits].map(limit => limit.key).filter(other => other !== key)));
+
+                if (others.length && !waiting.has(lane)) {
+                    choice.stuck.push({ key, lane, others: [...new Set(others)] });
+                }
+            }
         }
     }
 }
