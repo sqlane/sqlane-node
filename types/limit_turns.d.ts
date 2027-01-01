@@ -42,7 +42,7 @@ export type TurnView = {
      */
     held: Map<string, Set<number>>;
     /**
-     * Of the held rate keys, in µs.
+     * Of the rate keys of the held rows and of the jobs, in µs. None: no debt.
      */
     debts: Map<string, number>;
     /**

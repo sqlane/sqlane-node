@@ -965,15 +965,15 @@ async function createRates(executor, p, keys) {
 }
 
 /**
- * The other keys of the jobs that were read: their held slots, their lines (of the ready jobs), and whether an older
- * job of the group waits there (`TurnJob.behind`, written here).
+ * The other keys of the jobs that were read: their held slots, their debts, their lines (of the ready jobs), and
+ * whether an older job of the group waits there (`TurnJob.behind`, written here).
  * @param {Executor} executor
  * @param {string} p
- * @param {{ lanes: readonly string[], reads: readonly PlaceRead[], held: Map<string, Map<number, boolean>> }} params
- *     `held`: the slots of the keys whose rows are held. The others are added.
+ * @param {{ lanes: readonly string[], reads: readonly PlaceRead[], held: Map<string, Map<number, boolean>>,
+ *     debts: Map<string, number> }} params `held`, `debts`: of the keys whose rows are held. The others are added.
  * @returns {Promise<Set<string>>} The keys with a line.
  */
-async function readOtherKeys(executor, p, { lanes, reads, held }) {
+async function readOtherKeys(executor, p, { lanes, reads, held, debts }) {
     const jobs = reads.flatMap(({ request, jobs: list }) => list.map(job => ({
         job, place: request.key, keys: [...job.limits, ...job.rateLimits].map(({ key }) => key),
     })));
@@ -1004,6 +1004,19 @@ async function readOtherKeys(executor, p, { lanes, reads, held }) {
             sql: `SELECT 'slot' AS kind, s.limit_key AS a, s.slot AS b, ${HELD} AS c FROM ${p}concurrency_slots s ${BY_KEY}
                    WHERE s.limit_key IN (${placeholders(slotKeys.length)})`,
             params: slotKeys,
+        });
+    }
+
+    /** @type {string[]} */
+    const rateKeys = distinct(jobs.flatMap(({ job }) => job.rateLimits.map(({ key }) => key)))
+        .filter(key => !debts.has(key));
+
+    if (rateKeys.length) {
+        parts.push({
+            sql: `SELECT 'debt' AS kind, r.limit_key AS a, GREATEST(TIMESTAMPDIFF(MICROSECOND, ${NOW_US}, r.tat), 0) AS b,
+                         NULL AS c
+                    FROM ${p}rate_limits r ${BY_KEY} WHERE r.limit_key IN (${placeholders(rateKeys.length)})`,
+            params: rateKeys,
         });
     }
 
@@ -1042,6 +1055,8 @@ async function readOtherKeys(executor, p, { lanes, reads, held }) {
         parts.flatMap(({ params }) => params))) {
         if (row.kind === 'slot') {
             held.get(String(row.a))?.set(Number(row.b), Boolean(Number(row.c)));
+        } else if (row.kind === 'debt') {
+            debts.set(String(row.a), Number(row.b));
         } else if (row.kind === 'line') {
             lines.add(String(row.a));
         } else if (row.b !== null) {
@@ -1725,7 +1740,7 @@ async function readView(executor, p, { lanes, keys, want, wide, requests, scout,
     }), context);
     const readyReads = lanes.filter(lane => !scout.paused.has(lane)).flatMap(lane => ready.get(lane) ?? []);
     const delays = [...ready.values()].flatMap(({ nextDelayMs }) => nextDelayMs ?? []);
-    const lines = await readOtherKeys(executor, p, { lanes, reads: [...reads.values(), ...readyReads], held });
+    const lines = await readOtherKeys(executor, p, { lanes, reads: [...reads.values(), ...readyReads], held, debts });
     /** @type {number[]} */
     const waitsUs = [];
     const places = requests.map((request) => {

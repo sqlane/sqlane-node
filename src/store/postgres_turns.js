@@ -365,7 +365,8 @@ export async function readTurn(executor, p, {
                )::text AS lanes,
                (
                    SELECT json_object_agg(r.limit_key, ${debtUs('r.tat')}) FROM ${p}rate_limits r
-                    WHERE r.limit_key = ANY(${arrayParam(7, 'text')})
+                    WHERE r.limit_key = ANY(${arrayParam(7, 'text')}) OR r.limit_key = ANY(ARRAY(
+                        SELECT e.key FROM due CROSS JOIN LATERAL jsonb_to_recordset(due.rates) AS e(key text)))
                )::text AS debts,
                (
                    SELECT count(*) FROM (

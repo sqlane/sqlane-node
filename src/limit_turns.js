@@ -31,7 +31,7 @@ import { isRateKey } from './rate_keys.js';
  * @typedef {object} TurnView What a turn read.
  * @property {Place[]} places
  * @property {Map<string, Set<number>>} held The held slots of the keys.
- * @property {Map<string, number>} debts Of the held rate keys, in µs.
+ * @property {Map<string, number>} debts Of the rate keys of the held rows and of the jobs, in µs. None: no debt.
  * @property {Set<string>} lines The keys of the jobs with a line of these lanes.
  * @property {string[]} openHomes The other homes of these lanes with room.
  * @property {boolean} fullHomes There are homes without room.

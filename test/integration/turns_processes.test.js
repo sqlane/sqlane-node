@@ -144,7 +144,9 @@ describe('lanes of two processes on one shared limit', () => {
         await waitFor(() => handle.mock.calls.length === 60);
     };
 
-    test('the job of one lane waits for the quota of its customer: the other lane has the limit', async () => {
+    test.each([1, 4])('the jobs of one lane wait for the quotas of their customers, %i: the other lane has the limit', async (
+        customers,
+    ) => {
         const hourly = defineRateLimit({ name: 'hourly', max: 1, per: '1h', burst: 1 });
         const stuck = laneOf('stuck', {
             globalConcurrencyLimits: () => [shared()],
@@ -152,13 +154,13 @@ describe('lanes of two processes on one shared limit', () => {
         });
         const handle = vi.fn();
 
-        await add(stuck, [{ g: 'x' }, { g: 'x' }]);
+        await add(stuck, groups(customers * 3, customers));
         await startProcess([[stuck, handle]]);
-        await waitFor(() => handle.mock.calls.length === 1);
-        // Its turns see that the second one waits
+        await waitFor(() => handle.mock.calls.length === customers);
+        // Its turns see that the others wait
         await sleep(1000);
         await runItsJobs();
-        expect(handle).toHaveBeenCalledTimes(1);
+        expect(handle).toHaveBeenCalledTimes(customers);
     });
 
     test('the job of one lane waits for the slot of its customer: the other lane has the limit', async () => {
