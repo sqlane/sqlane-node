@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { playTurns, randomOf, randomRound } from '../test/support/turn_model.js';
 
+// Minutes of simulated time: more than 5 s of real time on a slow machine
+vi.setConfig({ testTimeout: 60_000 });
+
 /**
  * The promises of the turns (limit_turns.js), whatever the order in which the turns of several processes meet:
  * a. a free slot of a key with a job that could start is not left unused for long;

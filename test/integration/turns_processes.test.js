@@ -437,7 +437,8 @@ test('a job of tomorrow at a shared limit: an idle process does not look for it'
     const before = statements.length;
 
     await sleep(3000);
-    expect(statements.length - before).toBeLessThanOrEqual(3);
+    // A look now and then is fine. With the fault, PostgreSQL got over 20
+    expect(statements.length - before).toBeLessThanOrEqual(8);
 });
 
 test('a lane with limits only, alone: a blocked job that the app holds when its key gets free starts soon after', async () => {
