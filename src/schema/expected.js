@@ -20,6 +20,7 @@ const FAIR_GROUPS = '0011_fair_groups';
 const REPLIES = '0012_replies';
 const PROGRESS = '0013_progress';
 const SCHEDULES = '0014_schedules_as_data';
+const LIMIT_TURNS = '0015_limit_turns';
 const ASCII = ' collate ascii_bin';
 
 /** @type {Record<string, ExpectedTable>} MySQL; MariaDB with its JSON as `longtext` */
@@ -63,6 +64,7 @@ const MYSQL = {
             ['jobs_blocked', '(status, blocked_on, run_at, id)', LIMITS],
             ['jobs_list', '(lane, created_at, id)', LANES],
             ['jobs_status_lane_group', '(status, lane, fair_group, run_at, id)', FAIR_GROUPS],
+            ['jobs_places', '(blocked_on, lane, fair_group, run_at, id)', LIMIT_TURNS],
         ],
     },
     payloads: {
@@ -222,6 +224,29 @@ const MYSQL = {
         ],
         indexes: [['PRIMARY', 'unique (id)']],
     },
+    limit_turns: {
+        migration: LIMIT_TURNS,
+        columns: [
+            ['limit_key', `varchar(255)${ASCII}`, true],
+            ['last_group', `varchar(255)${ASCII}`, false],
+            ['kept_for', `varchar(255)${ASCII}`, false],
+            ['kept_from', 'datetime(6)', false],
+            ['kept_until', 'datetime(6)', false],
+            ['kept_seen_at', 'datetime(6)', false],
+            ['used_at', 'datetime(3)', true],
+        ],
+        indexes: [['PRIMARY', 'unique (limit_key)']],
+    },
+    limit_lanes: {
+        migration: LIMIT_TURNS,
+        columns: [
+            ['limit_key', `varchar(255)${ASCII}`, true],
+            ['lane', `varchar(128)${ASCII}`, true],
+            ['waits_since', 'datetime(6)', false],
+            ['seen_at', 'datetime(3)', true],
+        ],
+        indexes: [['PRIMARY', 'unique (limit_key, lane)']],
+    },
 };
 
 /** @type {Record<string, ExpectedTable>} MariaDB stores JSON as `longtext` */
@@ -239,6 +264,11 @@ const TIME = 'timestamp(3) with time zone';
  * @returns {string} The predicate of a partial index on a status, as `pg_get_expr` writes it.
  */
 const whereStatus = status => ` where ((status)::text = '${status}'::text)`;
+/**
+ * @param {string} status
+ * @returns {string} Of the indexes of the turns (schema/postgres.js).
+ */
+const whereOddStatus = status => ` where (((status)::text || ''::text) = '${status}'::text)`;
 
 /** @type {Record<string, ExpectedTable>} */
 const POSTGRES = {
@@ -282,6 +312,9 @@ const POSTGRES = {
             ['jobs_expires_at', '(expires_at)'],
             ['jobs_blocked', `(blocked_on, run_at, id)${whereStatus('blocked')}`, LIMITS],
             ['jobs_list', '(lane, created_at, id)', LANES],
+            // Without their columns that are expressions
+            ['jobs_places', `(lane, run_at, id)${whereOddStatus('pending')}`, LIMIT_TURNS],
+            ['jobs_lines', `(blocked_on, lane, run_at, id)${whereOddStatus('blocked')}`, LIMIT_TURNS],
         ],
     },
     payloads: {
@@ -438,6 +471,29 @@ const POSTGRES = {
             ['updated_at', TIME, true],
         ],
         indexes: [['progress_pkey', 'unique (id)']],
+    },
+    limit_turns: {
+        migration: LIMIT_TURNS,
+        columns: [
+            ['limit_key', `${VARCHAR}(255)${C}`, true],
+            ['last_group', `${VARCHAR}(255)${C}`, false],
+            ['kept_for', `${VARCHAR}(255)${C}`, false],
+            ['kept_from', 'timestamp(6) with time zone', false],
+            ['kept_until', 'timestamp(6) with time zone', false],
+            ['kept_seen_at', 'timestamp(6) with time zone', false],
+            ['used_at', TIME, true],
+        ],
+        indexes: [['limit_turns_pkey', 'unique (limit_key)']],
+    },
+    limit_lanes: {
+        migration: LIMIT_TURNS,
+        columns: [
+            ['limit_key', `${VARCHAR}(255)${C}`, true],
+            ['lane', `${VARCHAR}(128)${C}`, true],
+            ['waits_since', 'timestamp(6) with time zone', false],
+            ['seen_at', TIME, true],
+        ],
+        indexes: [['limit_lanes_pkey', 'unique (limit_key, lane)']],
     },
 };
 

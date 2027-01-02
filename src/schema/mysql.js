@@ -538,6 +538,46 @@ export function mysqlMigrations(p) {
                 },
             ],
         },
+        {
+            // The turns of lanes with fair groups and global limits (store/mysql_turns.js): a row per key that several
+            // groups share, held by a turn while it decides, and the lanes that take turns on it. Then the index of the
+            // waiting jobs by key, lane and group. It is not partial, but only a job that waits for a key changes its
+            // entry: the others add one, at the enqueue. In place, the table stays writable.
+            id: '0015_limit_turns',
+            version: '12.5.0',
+            statements: [
+                `CREATE TABLE IF NOT EXISTS ${p}limit_turns (
+                    limit_key VARCHAR(255) ${ASCII} NOT NULL,
+                    last_group VARCHAR(255) ${ASCII} NULL,
+                    kept_for VARCHAR(255) ${ASCII} NULL,
+                    kept_from DATETIME(6) NULL,
+                    kept_until DATETIME(6) NULL,
+                    kept_seen_at DATETIME(6) NULL,
+                    used_at DATETIME(3) NOT NULL,
+                    PRIMARY KEY (limit_key)
+                ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_bin`,
+                `CREATE TABLE IF NOT EXISTS ${p}limit_lanes (
+                    limit_key VARCHAR(255) ${ASCII} NOT NULL,
+                    lane VARCHAR(128) ${ASCII} NOT NULL,
+                    waits_since DATETIME(6) NULL,
+                    seen_at DATETIME(3) NOT NULL,
+                    PRIMARY KEY (limit_key, lane)
+                ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_bin`,
+                {
+                    unlessIndexExists: [`${p}jobs`, `${p}jobs_places`],
+                    sql: `ALTER TABLE ${p}jobs ADD KEY ${p}jobs_places (blocked_on, lane, fair_group, run_at, id)`,
+                },
+            ],
+            down: [
+                // Old versions unblock the waiting jobs by jobs_blocked: they stay as they are
+                {
+                    ifIndexExists: [`${p}jobs`, `${p}jobs_places`],
+                    sql: `ALTER TABLE ${p}jobs DROP KEY ${p}jobs_places`,
+                },
+                `DROP TABLE IF EXISTS ${p}limit_lanes`,
+                `DROP TABLE IF EXISTS ${p}limit_turns`,
+            ],
+        },
     ];
 }
 
