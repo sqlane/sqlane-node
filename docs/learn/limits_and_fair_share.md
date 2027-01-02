@@ -293,7 +293,8 @@ With two or three limits, these numbers change from run to run. The wait is long
 
 - **Longer jobs.** With jobs of 5 s and three limits, it was 1 to 2 minutes. If the other jobs take longer than
   10 s, a start is luck.
-- **Several lanes that need two busy limits.** They share the tries: with five such lanes, each waited up to 2 minutes.
+- **Several lanes that need two busy limits.** They share the tries. With five such lanes, each started about once a
+  minute, but single waits took up to 4 minutes.
 
 **Split the job in two, so that each part needs one limit.** The first job does its part, then adds the second one:
 
