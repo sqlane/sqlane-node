@@ -59,6 +59,14 @@ const MAX_MOVE = 1000;
  */
 
 /**
+ * @param {string} lane
+ * @param {string} group
+ * @param {string} place
+ * @returns {string}
+ */
+const groupName = (lane, group, place) => `${lane}\n${group}\n${place}`;
+
+/**
  * @param {ReturnType<typeof chooseTurn>} choice
  * @returns {string[]}
  */
@@ -82,9 +90,12 @@ export function createTurns({ store, tellLanes, reportError, random }) {
     let handSince = /** @type {number | null} */ (null);
     let handMs = HAND_MS;
     let handPauseUntil = 0;
-    /** @type {Map<string, number>} No `isDeep` of these places before: each move is a write */
+    /** @type {Map<string, number>} No `isDeep` of these groups of a place before: each move is a write */
     const deepAt = new Map();
-    /** @type {Map<string, { at: number, ms: number, key: string }>} The looks behind the jobs of a group */
+    /**
+     * The looks behind the jobs of a group of a place (`groupName`), by the key that they wait for.
+     * @type {Map<string, Map<string, { at: number, ms: number }>>}
+     */
     const lookedBehind = new Map();
     /** @type {Map<string, string>} The last group here, of the keys that other lanes use too: they go on elsewhere */
     const lastGroups = new Map();
@@ -164,7 +175,7 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                     isHeld = hasHand && mayHold(longestWaiting(view, lanes));
                     choice = chooseTurn(view, {
                         want: isHeld ? want - 1 : want, freeOf, rows, kept: before, keyRows: rowsOfKeys,
-                        isDeep: key => Date.now() >= (deepAt.get(key) ?? 0),
+                        isDeep: ({ lane, key }, group) => Date.now() >= (deepAt.get(groupName(lane, group, key)) ?? 0),
                         since: key => Math.min(
                             key === '' ? readySince : asked.get(key)?.at ?? Number.MAX_SAFE_INTEGER,
                             Date.now() - Math.max(0, ...view.lanes.filter(row => row.key === key
@@ -474,8 +485,8 @@ export function createTurns({ store, tellLanes, reportError, random }) {
      */
     async function moveHidden({ hidden }) {
         const now = Date.now();
-        const due = hidden.filter(({ lane, group }) => now >= (lookedBehind.get(`${lane}\n${group}`)?.at ?? 0))
-            .slice(0, MAX_BEHIND);
+        const due = hidden.filter(({ lane, group, place, key }) => (
+            now >= (lookedBehind.get(groupName(lane, group, place))?.get(key)?.at ?? 0))).slice(0, MAX_BEHIND);
 
         if (!due.length || now < behindAt) {
             return 0;
@@ -488,10 +499,11 @@ export function createTurns({ store, tellLanes, reportError, random }) {
         }
 
         const { moved } = await store.moveJobs(due.map((each) => {
-            const name = `${each.lane}\n${each.group}`;
-            const ms = Math.min(2 * (lookedBehind.get(name)?.ms ?? LOOK_LINES_MS / 2), LOOK_BEHIND_MAX_MS);
+            const name = groupName(each.lane, each.group, each.place);
+            const looks = lookedBehind.get(name) ?? new Map();
+            const ms = Math.min(2 * (looks.get(each.key)?.ms ?? LOOK_LINES_MS / 2), LOOK_BEHIND_MAX_MS);
 
-            lookedBehind.set(name, { at: now + ms, ms, key: each.key });
+            lookedBehind.set(name, looks.set(each.key, { at: now + ms, ms }));
 
             return Object.assign(each, { hidden: true, most: Math.min(MAX_MOVE, Math.ceil(ms / 5)) });
         }));
@@ -569,17 +581,22 @@ export function createTurns({ store, tellLanes, reportError, random }) {
     function noteRead(view, chose) {
         const now = Date.now();
 
-        for (const { place } of chose.moves.filter(each => isHome(each.place))) {
-            deepAt.set(place, now + LOOK_LINES_MS);
+        if (deepAt.size > MAX_PASSED) {
+            deepAt.clear();
         }
 
-        for (const { lane, group, limits, rateLimits } of lookedBehind.size ? chose.chosen : []) {
-            const name = `${lane}\n${group}`;
-            const key = lookedBehind.get(name)?.key;
+        for (const { lane, group, place } of chose.moves.filter(each => isHome(each.place))) {
+            deepAt.set(groupName(lane, group, place), now + LOOK_LINES_MS);
+        }
 
-            if (key !== undefined && ![...limits, ...rateLimits].some(each => each.key === key)) {
+        for (const { id, lane, group, limits, rateLimits } of lookedBehind.size ? chose.chosen : []) {
+            const place = view.places.find(each => each.lane === lane && each.jobs.some(job => job.id === id));
+            const looks = lookedBehind.get(groupName(lane, group, place?.key ?? '')) ?? new Map();
+            const keys = new Set([...limits, ...rateLimits].map(({ key }) => key));
+
+            for (const key of [...looks.keys()].filter(each => !keys.has(each))) {
                 // There are jobs without the key
-                lookedBehind.delete(name);
+                looks.delete(key);
             }
         }
 

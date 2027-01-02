@@ -49,6 +49,11 @@ const CASES = [
     ['a shared rate limit with plenty of quota beside a lane without one', {
         lanes: [lane('a', ['k', '@wide'], 500, ofX), lane('b', ['k'], 500)], processes: each('a', 'b'),
     }, { a: 15, b: 15 }],
+    ['a job of another lane waits for a key that is never free: the same customer, one process', {
+        lanes: [holder, lane('q', ['k5', 'held:t'], 5, { ...ofX, jobs: 1, refill: false }),
+            lane('r', ['k5'], 5, { ...behindTen('k5', 'r'), groupOf: () => 'x', jobs: 16, refill: false })],
+        processes: [{ slots: 4, lanes: ['q', 'r'] }, ...each('z')],
+    }, { r: 6 }],
     ['a lane whose key is never free for long', {
         lanes: [lane('a', ['k'], 300), lane('b', ['k'], 300)], processes: each('a', 'b'),
     }, { a: 25, b: 25 }],
@@ -111,8 +116,9 @@ test.each([
     ['the wait for the quota of one key, noted at another one', [219, 351, 2345, 4476, 4493]],
     ['a job that waits for its quota, in the place of another key', [20_411]],
     ['more', Array.from({ length: 60 }, (_, i) => 10_000 + i)],
-])('random lanes, keys and processes: no job waits for nothing, no limit is exceeded: %s', async (_name, seeds) => {
-    const rounds = await playAll(seeds, seed => ({ ...randomRound(seed), mostMs: 60_000 }));
+    ['the jobs of a lane need different limits', [728, 768, ...Array.from({ length: 30 }, (_, i) => 20_000 + i)], true],
+])('random lanes, keys and processes: no job waits for nothing, no limit is exceeded: %s', async (_name, seeds, isMixed = false) => {
+    const rounds = await playAll(seeds, seed => ({ ...randomRound(seed, isMixed), mostMs: 60_000 }));
 
     expect(rounds.filter(({ over }) => over > 0)).toStrictEqual([]);
     expect(rounds.filter(({ mostIdleMs }) => mostIdleMs > 2500)).toStrictEqual([]);

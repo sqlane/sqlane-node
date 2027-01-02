@@ -55,6 +55,13 @@ const keepsOfRated = (/** @type {number} */ waitMs) => chooseTurn(view(
 const ownerOf = (/** @type {string} */ id, /** @type {string} */ lane) => (
     { ...job(id, id, [token(id)], { lane }), place: `token:${id}` });
 
+const waitsForX = (/** @type {string} */ id, more = {}) => job(id, 'a', [SHARED, token('x')], more);
+// In the pause after a kept slot. token:x is full
+const movesOf = (/** @type {any[]} */ places, kind = 'moves') => (/** @type {any} */ (chooseTurn(
+    view(places, { 'token:x': [0], 'other': [] }), { ...params, rows: new Set(['shared', 'token:x', 'other']),
+        keyRows: rowsOf(kept('a1', -500), ['shared', 'token:x', 'other']) })))[kind].map(
+    (/** @type {any} */ { lane, place: from, key }) => `${lane} ${from} ${key}`);
+
 describe('the choice of a turn', () => {
     test('a home is a key without a value; the jobs without a group come last', () => {
         expect(homeOf({ limits: [{ key: 'customer:a' }, { key: 'shared' }], rateLimits: [] })).toBe('shared');
@@ -245,6 +252,20 @@ describe('the choice of a turn', () => {
 
         expect([...choice.rows]).toStrictEqual([]);
         expect([...choice.owned].toSorted()).toStrictEqual([['shared', 50], ['token:a', 50]]);
+    });
+
+    test.each([
+        ['an older job in another lane of the process', 'moves', [
+            place('shared', [waitsForX('m1', { lane: 'm' })], { lane: 'm', depth: 1 }), place('shared', [waitsForX('l1')], { depth: 1 }),
+        ]],
+        ['an older one that waits at another shared limit', 'moves', [
+            place('other', [job('o1', 'a', [OTHER, SHARED, token('x')])], { depth: 1 }), place('shared', [waitsForX('l1')], { depth: 1 }),
+        ]],
+        ['one that starts from another place, where another customer starts here', 'hidden', [
+            place('other', [job('o1', 'a', [OTHER])]), place('shared', [waitsForX('l1'), job('b1', 'b')], { depth: 1 }),
+        ]],
+    ])('a waiting job moves from its place, though its customer has %s', (_name, kind, places) => {
+        expect(movesOf(places, kind)).toContain('l shared token:x');
     });
 
     test('no slot is kept for a job whose quota comes later than its end', () => {

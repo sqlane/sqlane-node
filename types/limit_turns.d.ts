@@ -296,7 +296,8 @@ export type Queue = {
  * @param {ReadonlySet<string>} params.rows The keys whose rows are held.
  * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
  * @param {ReadonlyMap<string, KeyRow>} [params.keyRows] Of the held keys.
- * @param {(place: string) => boolean} [params.isDeep] The jobs that others stand behind may go to their key too.
+ * @param {(place: Place, group: string) => boolean} [params.isDeep] The jobs of the group that others stand behind may
+ *     go to their key too.
  * @param {(key: string) => number} [params.since] Since when the place of a key waits for its turn ('': the ready
  *     jobs). The round starts with the longest.
  * @returns {TurnChoice}
@@ -309,6 +310,6 @@ export declare function chooseTurn(view: TurnView, { want, freeOf, rows, kept, k
         key: string;
     }[];
     keyRows?: ReadonlyMap<string, KeyRow>;
-    isDeep?: (place: string) => boolean;
+    isDeep?: (place: Place, group: string) => boolean;
     since?: (key: string) => number;
 }): TurnChoice;

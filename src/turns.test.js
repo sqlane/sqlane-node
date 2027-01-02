@@ -344,3 +344,68 @@ test('the jobs of a group hide others where other groups start: a look behind th
         [5000, 'a', 'token:dead', true, 1000],
     ]);
 });
+
+test('a job that others stand behind moves, also while another group moves from there all the time', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+
+    const one = { key: 'one', max: 9 };
+    const waits = (/** @type {string} */ id) => job(id, [one, { key: 'token:dead', max: 1 }]);
+    /** @type {any[][]} */
+    let late = [[], []];
+    const view = () => ({
+        places: [place('one', [waits('a1'), waits('a2'), ...late[0]], { depth: 2 }), place('two', late[1])],
+        held: new Map([['token:dead', new Set([0])], ['two', new Set([0])]]),
+    });
+    const moveJobs = vi.fn(async (/** @type {any[]} */ _moves) => ({ moved: 1, open: [] }));
+    const { turns, take } = setup(view, { moveJobs });
+
+    const play = async (/** @type {number} */ from) => {
+        for (let ms = from; ms < from + 500; ms += 100) {
+            vi.setSystemTime(1_000_000 + ms);
+            turns.ended(['one'], null);
+            // oxlint-disable-next-line no-await-in-loop -- a turn after the other
+            await take();
+        }
+    };
+
+    await play(0);
+    late = [[waits('b1')], [job('b2', [one, { key: 'two', max: 1 }], { behind: ['one'] })]];
+    await play(500);
+    vi.useRealTimers();
+    expect(moveJobs.mock.calls.flatMap(([moves]) => moves.map(({ group }) => group))).toContain('b');
+});
+
+test('looks behind the jobs of a group at two places: each has its own times', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+
+    const dead = { key: 'token:dead', max: 1 };
+    let n = 0;
+    let limit = { key: 'one', max: 9 };
+    const view = () => ({
+        places: [place(limit.key, [job('a1', [limit, dead]), job(`b${n++}`, [limit])], { depth: 1 })],
+        held: new Map([['token:dead', new Set([0])]]),
+    });
+    const moveJobs = vi.fn(async (/** @type {any[]} */ _moves) => ({ moved: 0, open: [] }));
+    const { turns, take } = setup(view, { moveJobs });
+    /** @type {string[]} */
+    const looks = [];
+
+    const play = async (/** @type {number} */ from, /** @type {number} */ to) => {
+        for (let ms = from; ms < to; ms += 100) {
+            vi.setSystemTime(1_000_000 + ms);
+            turns.ended([limit.key], null);
+            moveJobs.mockClear();
+            // oxlint-disable-next-line no-await-in-loop -- a turn after the other
+            await take();
+            looks.push(...moveJobs.mock.calls.flatMap(([moves]) => moves.map(move => `${ms} ${move.place}`)));
+        }
+    };
+
+    await play(0, 3000);
+    // Its first look comes when those at the other place are rare
+    limit = { key: 'two', max: 9 };
+    await play(3000, 5000);
+    vi.useRealTimers();
+    expect(looks.filter(look => look.endsWith('one'))).toHaveLength(3);
+    expect(looks.find(look => look.endsWith('two'))).toMatch(/^3[01]00 /);
+});

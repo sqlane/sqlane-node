@@ -49,10 +49,11 @@ const SHARE = { 'k': 0.65, '@hourly:': 0.12 };
 /**
  * Random lanes over shared keys and keys of the customer, and processes that mount some of them.
  * @param {number} seed
+ * @param {boolean} [isMixed] The jobs of a lane need different limits.
  * @returns {{ limits: Record<string, { max: number, perMs?: number }>, lanes: ModelLane[], processes: ModelProcess[],
  *     random: () => number }}
  */
-export function randomRound(seed) {
+export function randomRound(seed, isMixed = false) {
     const random = randomOf(seed * 7919);
     const pick = (/** @type {number[]} */ list) => list[Math.floor(random() * list.length)];
 
@@ -76,6 +77,13 @@ export function randomRound(seed) {
         slots: pick([1, 2, 4, 10]),
         lanes: lanes.filter((_lane, at) => at % count === i || random() < 0.3).map(({ name }) => name),
     })).filter(each => each.lanes.length);
+
+    for (const lane of isMixed ? lanes : []) {
+        const first = lane.keys;
+        const others = LIMITS.filter(() => random() < 0.4);
+
+        Object.assign(lane, { keysOf: (/** @type {number} */ n) => (n % 3 === 0 && others.length ? others : first) });
+    }
 
     return { limits, lanes, processes, random };
 }

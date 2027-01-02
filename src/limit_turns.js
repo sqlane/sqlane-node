@@ -300,7 +300,8 @@ const isPending = ({ status, key }) => status === 'pending' || isHome(key);
  * @param {ReadonlySet<string>} params.rows The keys whose rows are held.
  * @param {readonly { key: string }[]} [params.kept] A slot of the key to leave free, each.
  * @param {ReadonlyMap<string, KeyRow>} [params.keyRows] Of the held keys.
- * @param {(place: string) => boolean} [params.isDeep] The jobs that others stand behind may go to their key too.
+ * @param {(place: Place, group: string) => boolean} [params.isDeep] The jobs of the group that others stand behind may
+ *     go to their key too.
  * @param {(key: string) => number} [params.since] Since when the place of a key waits for its turn ('': the ready
  *     jobs). The round starts with the longest.
  * @returns {TurnChoice}
@@ -442,8 +443,11 @@ export function chooseTurn(view, {
             if (key !== '') {
                 keysOfLanes.set(job.lane, waits.add(key));
 
-                if (!queue.waiting.has(`${group}\n${key}`)) {
-                    queue.waiting.set(`${group}\n${key}`, { job, key });
+                // Each place moves its own jobs: one of another lane, or that is here for its other home, hides none
+                const name = `${job.lane}\n${group}\n${key}`;
+
+                if (placeOf.get(job.id)?.key === queue.key && !queue.waiting.has(name)) {
+                    queue.waiting.set(name, { job, key });
                 }
             }
         }
@@ -759,16 +763,11 @@ export function chooseTurn(view, {
         for (const { job, key: waitsFor } of stuck) {
             const place = /** @type {Place} */ (placeOf.get(job.id));
 
-            if (place.key !== key) {
-                // It has its turn here too: its place moves it
-                continue;
-            }
-
             // Clogged, and other jobs are behind these: more groups, or more jobs of the group. Else they wait well
             // where they are, and each move is a write
             const hides = !isPending(place) || cut
                 || place.jobs.filter(({ group }) => group === job.group).length >= place.depth
-                || (isDeep(key) && view.places.some(({ jobs }) => jobs.some(each => each.lane === job.lane
+                || (isDeep(place, job.group) && view.places.some(({ jobs }) => jobs.some(each => each.lane === job.lane
                     && each.group === job.group && each.behind.includes(key))));
 
             // A ready job that belongs to a home, or behind a line: only the groups in the line have turns there
@@ -777,7 +776,7 @@ export function chooseTurn(view, {
             const goes = (!queue.started && !queue.skipped && hides) || joins;
             // Where others start all the time
             const isHidden = hides && isPending(place)
-                && !choice.chosen.some(each => each.lane === job.lane && each.group === job.group);
+                && !choice.chosen.some(each => placeOf.get(each.id) === place && each.group === job.group);
 
             if (goes || isHidden) {
                 (goes ? choice.moves : choice.hidden).push({
