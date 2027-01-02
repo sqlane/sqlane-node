@@ -11,6 +11,24 @@ export type ClaimedJob = import('./store.js').ClaimedJob;
 /** The due jobs of each lane with global limits that a search of candidates reads */
 export declare const LIMIT_WINDOW_SIZE = 500;
 /**
+ * @param {string} column
+ * @returns {string} The epoch milliseconds of a time column.
+ */
+export declare const epochMs: (column: string) => string;
+export declare const HELD = "(s.held_until IS NULL OR s.held_until >= clock_timestamp())";
+/**
+ * A column of the limits of a job, null for a job past its maxStalls: its claim fails it, so it takes no slot and no
+ * quota, and is never blocked (docs/design.md › Leases and stalls).
+ * @param {string} column
+ * @returns {string}
+ */
+export declare const unlessStalledOut: (column: string) => string;
+/**
+ * @param {string} tat
+ * @returns {string} The debt of a rate key in µs (gcra.js): how far its tat is ahead of now.
+ */
+export declare const debtUs: (tat: string) => string;
+/**
  * An array parameter, behind a subquery (an InitPlan): the planner does not see its elements, in a custom plan either.
  * PostgreSQL plans the first 5 executions of a prepared statement with the parameters' values, then keeps its generic
  * plan if that costs no more than the custom ones did. A generic plan assumes 10 elements in an array; a custom one,
@@ -67,6 +85,15 @@ export declare function findCandidates(executor: Executor, p: string, limitsByLa
     paused?: readonly string[] | null;
 }): Promise<import('./store.js').FoundCandidatesOf>;
 /**
+ * Locks the rows of the rate keys, in the order of the keys (no deadlocks between claims), and creates the missing
+ * ones: a new key has its full quota. The claim's first statement does it, with the jobs, when the candidates may have
+ * rate keys (`withRates`); else this one, for the keys that it found.
+ * @param {string} p
+ * @param {string} keys A FROM item `k` with the keys as `limit_key`, sorted, and its ORDER BY.
+ * @returns {string}
+ */
+export declare const lockRateKeysSql: (p: string, keys: string) => string;
+/**
  * Claims due jobs among the candidates, and blocks those with a full key. Call it in a queue transaction. The order of
  * the locks: the jobs, the rows of their rate keys, then their slots; the tat of a rate key moves only for the jobs
  * that got all their slots, so nothing is given back. With `withRates`, the statement that locks the jobs locks the
@@ -78,6 +105,17 @@ export declare function findCandidates(executor: Executor, p: string, limitsByLa
  * @returns {Promise<import('./store.js').ClaimResult>}
  */
 export declare function claim(executor: Executor, p: string, { candidateIds, fullIds, lockToken, lockedBy, leaseMs, pick, withRates, }: ClaimParams): Promise<import('./store.js').ClaimResult>;
+/**
+ * @param {string} p
+ * @returns {string} The jobs of the CTE `claimed`, with their payloads, as a JSON text: oldest first.
+ */
+export declare function claimedJobsJson(p: string): string;
+/**
+ * @param {unknown} json The text of `claimedJobsJson`: null for none.
+ * @param {string} lockToken
+ * @returns {import('./store.js').StartableJob[]}
+ */
+export declare function parseClaimedJobs(json: unknown, lockToken: string): import('./store.js').StartableJob[];
 /**
  * Finds, chooses, claims and reads the due jobs of lanes without global limits, in one statement (a transaction of its
  * own). Each lane locks its oldest due jobs that no other claim holds (SKIP LOCKED), up to its `maxJobs`. The locked
