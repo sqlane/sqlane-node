@@ -223,6 +223,30 @@ describe('the choice of a turn', () => {
         expect(startsOf(1)).toStrictEqual(['a1']);
     });
 
+    test('a shared rate limit with quota, and no limit full: the slot is left for the lane that waits, none is kept', () => {
+        const a1 = job('a1', 'a', [SHARED], { rateLimits: [rate('@api')] });
+        const choose = (
+            /** @type {string} */ key, /** @type {number} */ debtUs, /** @type {{ key: string }[]} */ claims,
+        ) => chooseTurn(
+            view([place(key, [a1])], { shared: [0, 1] }, { debts: new Map([['@api', debtUs]]) }),
+            { ...params, rows: new Set(['shared', '@api']), kept: claims });
+        const left = choose('@api', 0, [{ key: 'shared' }]);
+
+        expect([ids(left), left.keeps.size]).toStrictEqual([[], 0]);
+        // Without quota now, but soon
+        expect(choose('shared', 50_000, []).keeps.size).toBe(2);
+    });
+
+    test('while a slot is kept, the rows that the turn did not hold are read with the others, not at once', () => {
+        const limits = [SHARED, token('a')];
+        const choice = chooseTurn(
+            view([], { 'shared': [0, 1], 'token:a': [0] }, { owners: [{ ...job('a1', 'a', limits), place: 'shared' }] }),
+            { ...params, keyRows: rowsOf(kept('a1', 500, { ms: 1000 }), ['shared']) });
+
+        expect([...choice.rows]).toStrictEqual([]);
+        expect([...choice.owned].toSorted()).toStrictEqual([['shared', 50], ['token:a', 50]]);
+    });
+
     test('no slot is kept for a job whose quota comes later than its end', () => {
         expect(keepsOfRated(50)).toBe(3);
         expect(keepsOfRated(3_600_000)).toBe(0);

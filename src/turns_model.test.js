@@ -12,7 +12,7 @@ import { playTurns, randomOf, randomRound } from '../test/support/turn_model.js'
  */
 const LIMITS = {
     'k': { max: 1 }, 'k5': { max: 5 }, 'm': { max: 100 }, 'own:': { max: 1 }, 'held:t': { max: 1 },
-    '@hourly:': { max: 1, perMs: 3_600_000 },
+    '@hourly:': { max: 1, perMs: 3_600_000 }, '@wide': { max: 1000, perMs: 1000 },
 };
 const lane = (/** @type {string} */ name, /** @type {string[]} */ keys, /** @type {number} */ jobMs, more = {}) => (
     { name, keys, jobMs, jobs: 30, refill: true, ...more });
@@ -46,6 +46,9 @@ const CASES = [
         lanes: [holder, lane('r', ['k5'], 5, { ...behindTen('k5', 'r'), jobs: 16, refill: false }), lane('b', ['k5'], 20)],
         processes: [{ slots: 4, lanes: ['r', 'b'] }, ...each('z')],
     }, { r: 6, b: 4000 }],
+    ['a shared rate limit with plenty of quota beside a lane without one', {
+        lanes: [lane('a', ['k', '@wide'], 500, ofX), lane('b', ['k'], 500)], processes: each('a', 'b'),
+    }, { a: 15, b: 15 }],
     ['a lane whose key is never free for long', {
         lanes: [lane('a', ['k'], 300), lane('b', ['k'], 300)], processes: each('a', 'b'),
     }, { a: 25, b: 25 }],

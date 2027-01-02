@@ -570,19 +570,19 @@ export function chooseTurn(view, {
                 continue;
             }
 
-            for (const key of keys) {
+            const own = keys.flatMap((key) => {
                 const keep = keyRows.get(key)?.keep;
 
-                if (keep && ownerOf(key) === job.id) {
-                    choice.owned.set(key, lookOf(keep));
+                return keep && ownerOf(key) === job.id ? [{ key, keep }] : [];
+            });
 
-                    if (keep.seenMs > LANE_SEEN_MS) {
-                        choice.seenKeeps.add(key);
-                    }
-                } else if (!keep) {
-                    // The next turn holds all its rows
-                    choice.rows.add(key);
-                }
+            for (const key of keys) {
+                // All at the same time: the next look holds all its rows. One without the others could start nothing
+                choice.owned.set(key, Math.min(...own.map(({ keep }) => lookOf(keep))));
+            }
+
+            for (const { key } of own.filter(({ keep }) => keep.seenMs > LANE_SEEN_MS)) {
+                choice.seenKeeps.add(key);
             }
         }
     }
@@ -612,7 +612,7 @@ export function chooseTurn(view, {
             const isStill = isFull(key) && usedMs > keep.ms - keep.leftMs - (KEEP_MS / 2);
 
             return ownerOf(key) === null && keep.leftMs < -keep.ms * KEEP_PAUSE && !isStill;
-        }) && (job.rateLimits.length > 0 || keys.some(isFull))
+        }) && (keys.some(isFull) || job.rateLimits.some(limit => waitUs(used.get(limit.key) ?? 0, limit) > 0))
         && job.rateLimits.every(limit => waitMsOf(waitUs(used.get(limit.key) ?? 0, limit)) <= ms);
         const canKeep = mayKeep && keys.every(key => rows.has(key));
 
