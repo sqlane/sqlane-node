@@ -1,8 +1,8 @@
 # Limits and fair share
 
 One busy lane, one large customer or one strict API can hold up the rest of your jobs. sqlane has three tools against
-it: concurrency and rate limits, the share of a runner between lanes, and fair groups inside a lane. You can use fair
-groups and global limits together. The last section helps you choose.
+it: concurrency and rate limits, the share of a runner between lanes, and fair groups inside a lane. The last section
+helps you choose between fair groups and keyed limits.
 
 **Conventions.** The examples use names that they do not define: `db` is your app's Drizzle database, `tx` a
 transaction of it, `sqlane` your sqlane instance and `queuePool` its own pool.
@@ -67,13 +67,6 @@ that limit key: its `limit` and `key`, `{ type: 'concurrency', limit: 'order', k
   behind an older blocked one. In a lane with a `fairGroup`, the groups take turns instead: see
   [Fair groups with global limits](#fair-groups-with-global-limits).
 - [`sqlane.jobs.keyStats`](../api.md#sqlanejobskeystats) shows the limit keys with blocked jobs.
-
-**`blocked` or `pending`?** `blocked` means that a limit of the job is full now. `pending` means that the job waits for
-its run time or for a worker.
-
-- In a lane with a `fairGroup` and global limits, sqlane works this out each time you read the job.
-- In a lane without a `fairGroup`, a job becomes `blocked` when a runner tries to start it. Until then it is `pending`,
-  also while its limit is full.
 
 **After a stall or a close.** A stalled run keeps its concurrency slot for one more
 [`leaseDuration`](../api.md#createsqlane) after its recovery; after
@@ -188,7 +181,7 @@ A fair group splits one lane between its users, such as customers, so one large 
 - **Per runner; no preemption.** Each runner counts its own running jobs. A group alone can use the lane's whole
   share; counts even out as jobs end.
 - **Fixed at enqueue.** A job keeps its group through retries and stalls. Groups belong to one lane.
-- **With global limits,** the groups take turns in another way: see
+- **With global limits,** the groups take turns across all processes. See
   [Fair groups with global limits](#fair-groups-with-global-limits).
 - **Dedupe keys** are unique per lane, not per group: include the group when two groups may share a value.
 
@@ -207,11 +200,9 @@ export const sendEmail = defineLane<{ customerId: string, to: string }>({
 
 ## Fair groups with global limits
 
-A lane can have a `fairGroup` and global limits. The limits decide **how many** jobs run or start, in all processes
-together. The fair group decides **whose** job is next.
+A lane can use both. The global limits decide how many jobs run. The fair groups decide whose job starts next.
 
-**Example.** Your email provider accepts 10 sends at once, for all your customers together. One customer may use at most
-3 of them:
+**Example.** An email provider accepts 10 sends at once. Each customer may use at most 3 of them:
 
 ```ts
 const provider = defineConcurrencyLimit({ name: 'email_provider', max: 10 });
@@ -225,111 +216,14 @@ export const sendCampaignEmail = defineLane<{ customerId: string, to: string }>(
 });
 ```
 
-One customer adds 100,000 emails, then another adds 2. At most 10 emails go out at once, and at most 3 of the big
-customer. The small customer waits for a few sends, not for 100,000.
+A customer with 100,000 emails does not hold back a customer with 2.
 
-`provider` is a **shared limit**: it has no key value, so all customers count in it together.
-
-**Rules**
-
-- **The limits always hold,** in all processes and lanes. sqlane never breaks a limit to be fair.
-- **Customers take turns.** When a shared limit has room again, the next customer starts one job, then the one after
-  it. All processes follow the same turns. Without a shared limit, each runner takes turns on its own.
-- **Oldest first within a customer and a limit.** A younger job may start before an older one of the same customer, if
-  the older one waits for another limit key.
-- **Jobs without a group** form one group together.
-- **A job's own limits.** `enqueue` may replace the limits of such a lane for one job. The group stays.
-
-**Several lanes that use the same limit key**
-
-| The lanes                                           | Who is next when the limit key has room                                          |
-| --------------------------------------------------- | -------------------------------------------------------------------------------- |
-| All have a `fairGroup`, with different customers    | The lanes and their customers take turns.                                        |
-| All have a `fairGroup`, with the same customers     | The customers take turns. Within a customer, the oldest job of all lanes starts. |
-| The same, but each lane runs in its own process     | The lanes take turns, about 0.1 s each, also with the same customers.            |
-| One of them has global limits without a `fairGroup` | No fixed order. One lane may get most of the starts for a while.                 |
-
-A lane with many old jobs of a customer can therefore hold back newer jobs of this customer in another lane. Give the
-lanes separate limits if that hurts.
-
-**Before you use it.** It needs version 12.5 and the migration `0015_limit_turns`. Deploy in the right order: see
-[the steps of the upgrade](../migrations/12.md#upgrade-to-use-fair-groups-with-global-limits).
-
-### Known limits
-
-The numbers are from tests on one laptop, with PostgreSQL 18, MySQL 8.4 and MariaDB 11.8. Yours will differ.
-
-- **A job that needs two busy limits waits longer.** See [the next section](#jobs-that-need-two-busy-limits).
-- **Many busy rate limit keys are slower.** With 20 rate limit keys in full use, a lane with a `fairGroup` started about
-  40 % fewer jobs per second than a lane without one on PostgreSQL, and 30 % fewer on MySQL. On MariaDB, there was no
-  difference.
-- **One limit key has a ceiling.** In such a lane, jobs that share one limit key started at most 1,200 to 1,750 times
-  per second, in all processes together.
-- **A long line for one busy key can hide jobs.** A customer has more than 1,000 older jobs that all wait for the same
-  other limit key. A younger job of this customer that does not need that key starts only after some of them ran.
-- **On MySQL and MariaDB, an idle worker finds new jobs at its next poll,** up to 5 s later. This is the same for all
-  lanes. A [`hint`](../api.md#hint) avoids the wait.
-
-### Jobs that need two busy limits
-
-Some jobs need two limits that other lanes keep full, such as the API of your warehouse and the API of your shop. Such a
-job starts only when both have room at the same moment.
-
-sqlane helps such a job: when one limit gets room, it keeps that room for the job for a short time, until the other limit
-has room too. Nobody else can use the room meanwhile, so the time is short: 0.1 s at first. If that is not enough, the next
-try is twice as long, up to 10 s. After each try comes a pause, ten times as long. So a limit of 10 loses at most a tenth
-of one of its 10 places. Only lanes with a `fairGroup` and global limits leave the room free; other lanes take it.
-
-In this test, each limit allowed 1 job at a time, and another lane in its own process kept it full with jobs of 1 s. The
-table shows how often a job that needed all of the limits started in 2 minutes, and the longest time without a start:
-
-| Limits that the job needs | PostgreSQL      | MySQL           |
-| ------------------------- | --------------- | --------------- |
-| 1                         | 57 starts, 2 s  | 57 starts, 2 s  |
-| 2                         | 11 starts, 16 s | 19 starts, 16 s |
-| 3                         | 9 starts, 25 s  | 11 starts, 21 s |
-
-With two or three limits, these numbers change from run to run. The wait is longer in two cases:
-
-- **Longer jobs.** With jobs of 5 s and three limits, it was 1 to 2 minutes. If the other jobs take longer than
-  10 s, a start is luck.
-- **Several lanes that need two busy limits.** They share the tries. With five such lanes, each started about once a
-  minute, but single waits took up to 4 minutes.
-
-**Split the job in two, so that each part needs one limit.** The first job does its part, then adds the second one:
-
-```ts
-const warehouseApi = defineConcurrencyLimit({ name: 'warehouse_api', max: 1 });
-const shopApi = defineConcurrencyLimit({ name: 'shop_api', max: 1 });
-
-export const readStock = defineLane<{ customerId: string, productId: string }>({
-    name: 'read_stock',
-    timeout: '1m',
-    fairGroup: ({ payload }) => payload.customerId,
-    globalConcurrencyLimits: () => [warehouseApi],
-});
-export const updateShop = defineLane<{ customerId: string, productId: string, stock: number }>({
-    name: 'update_shop',
-    timeout: '1m',
-    fairGroup: ({ payload }) => payload.customerId,
-    globalConcurrencyLimits: () => [shopApi],
-});
-
-export const readStockHandler = defineHandler({
-    lane: readStock,
-    handler: async ({ payload, job, signal }) => {
-        const response = await fetch(`https://warehouse.test/${payload.productId}`, { signal });
-        const { stock } = await response.json() as { stock: number };
-        await sqlane.enqueue({
-            connection: pool,
-            lane: updateShop,
-            payload: { ...payload, stock },
-            // If this handler runs twice, the second job is still added once
-            dedupeKey: job.id,
-        });
-    },
-});
-```
+- **Turns.** Groups that wait for the same limit key, such as `provider`, take turns across all processes.
+- **Order.** Within a group, jobs start in order of their run time. A later job may start first when the earlier one
+  waits for a limit key that the later one does not need.
+- **Several lanes.** Lanes that share a limit key take turns too, if each has a `fairGroup`.
+- **Several busy limits.** A job starts only when all its limits have room at the same time. If they are almost always
+  full, it can wait for minutes. Split the work into two jobs with one limit each.
 
 ## Fair groups or keyed limits?
 

@@ -17,8 +17,7 @@ const sendEmail = defineLane<{ customerId: string, to: string }>({
 
 At most 10 emails go out at once. A customer with 100,000 emails does not hold back a customer with 2. Until now,
 `defineLane` refused the two options together. See
-[Fair groups with global limits](https://sqlane.com/learn/limits-and-fair-share#fair-groups-with-global-limits), also
-for the known limits.
+[Fair groups with global limits](https://sqlane.com/learn/limits-and-fair-share#fair-groups-with-global-limits).
 
 - **Migration `0015_limit_turns`.** Only such a lane needs it; all other lanes run with or without it. On a big PostgreSQL
   table, build its two indexes first: the migration blocks writes while it builds them.
@@ -26,6 +25,5 @@ for the known limits.
   [the steps, and the way back](https://github.com/sqlane/sqlane-node/blob/main/docs/migrations/12.md#upgrade-to-use-fair-groups-with-global-limits).
 - **Status.** A waiting job of such a lane is `blocked` while one of its limits is full, and `pending` while it waits for a
   worker. In your own SQL on sqlane's tables, its `status` column does not say this: use `sqlane.jobs` and `sqlane.lanes`.
-- **A job that needs two busy limits** waits longer than one that needs a single limit. Better split it in two: see
-  [how](https://sqlane.com/learn/limits-and-fair-share#jobs-that-need-two-busy-limits).
+- **A job that needs two busy limits** can wait for minutes. Better split it into two jobs with one limit each.
 - On MySQL, the new index makes bulk enqueues about 9 % slower, for all lanes.
