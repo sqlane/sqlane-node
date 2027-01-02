@@ -13,6 +13,7 @@ import { createMonotonicUlid } from '../ulid.js';
 import { insertJobsMariadb } from './mariadb_enqueue.js';
 import { insertReplyJobs, lockAddresses, moveAddress } from './mariadb_replies.js';
 import { addReplies, completeWithReplies, forwardWithAddress, jobEndsOf } from '../reply_payload.js';
+import { deleteSlots } from './mysql_final.js';
 import { rateLimitsTable, SNAPSHOT_ISOLATION_OFF } from './mariadb_worker.js';
 import { deleteEndedUnfinished } from './schedule_unfinished.js';
 import { endFailed, scheduledJobsOf, writeEnds } from './schedule_ends.js';
@@ -180,15 +181,7 @@ async function completeOwned(executor, p, jobs, ends) {
     // A job of a scheduled time: its end, to its schedule's row unless another transaction holds it
     ends.deferred += await endCompleted(executor, p, ids, changed);
 
-    const withKeys = jobs.filter(job => job.limits?.length);
-
-    if (withKeys.length) {
-        await executor.run(`
-            DELETE s FROM ${p}concurrency_slots s FORCE INDEX (${p}concurrency_slots_job_id)
-             WHERE s.job_id IN (${placeholders(withKeys.length)})
-               AND (s.job_id, s.lock_token) IN (${withKeys.map(() => '(?, ?)').join(', ')})
-        `, [...withKeys.map(job => job.id), ...withKeys.flatMap(job => [job.id, job.lockToken])]);
-    }
+    await deleteSlots(executor, p, jobs);
 
     return changed;
 }

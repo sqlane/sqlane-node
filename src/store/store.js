@@ -238,6 +238,31 @@ function sizeBandedPlans(p, checkMs) {
  */
 
 /**
+ * @typedef {{ view: import('../limit_turns.js').TurnView, jobs: StartableJob[], lost?: string[],
+ *     partial?: string[] }} TurnTaken `lost`: the chosen jobs whose slot another claim took. The others that did not
+ *     start are held by a transaction. None: the store cannot tell. `partial`: those that hold some of their slots
+ *     still, for `freePartial`.
+ */
+
+/**
+ * @typedef {object} TakeTurnParams
+ * @property {readonly string[]} lanes
+ * @property {string[]} keys The keys whose rows are held, sorted.
+ * @property {string[]} create Of them: those whose missing row is created.
+ * @property {number} want The jobs that may start.
+ * @property {boolean} wide The last turn only moved jobs: read many groups.
+ * @property {readonly string[]} passed Jobs that another transaction holds: read those after them.
+ * @property {string} [homesAfter] PostgreSQL: the walk over the homes goes on after this one.
+ * @property {(rows: Map<string, import('../limit_turns.js').KeyRow>) =>
+ *     import('../limit_turns.js').PlaceRequest[]} placesOf The places to read, by the last groups of the held keys.
+ * @property {(view: import('../limit_turns.js').TurnView) => { choice: import('../limit_turns.js').TurnChoice,
+ *     waits: import('../limit_turns.js').LaneWait[] }} choose
+ * @property {string} lockToken
+ * @property {string} lockedBy
+ * @property {number} leaseMs
+ */
+
+/**
  * A claimed job with its payload.
  * @typedef {ClaimedJob & { payload: { found: boolean, payload: unknown } }} StartableJob
  */

@@ -203,6 +203,50 @@ export type ClaimDueParams = {
      */
     choose: (locked: StartableJob[]) => StartableJob[];
 };
+export type TurnTaken = {
+    view: import('../limit_turns.js').TurnView;
+    jobs: StartableJob[];
+    lost?: string[];
+    partial?: string[];
+};
+export type TakeTurnParams = {
+    lanes: readonly string[];
+    /**
+     * The keys whose rows are held, sorted.
+     */
+    keys: string[];
+    /**
+     * Of them: those whose missing row is created.
+     */
+    create: string[];
+    /**
+     * The jobs that may start.
+     */
+    want: number;
+    /**
+     * The last turn only moved jobs: read many groups.
+     */
+    wide: boolean;
+    /**
+     * Jobs that another transaction holds: read those after them.
+     */
+    passed: readonly string[];
+    /**
+     * PostgreSQL: the walk over the homes goes on after this one.
+     */
+    homesAfter?: string;
+    /**
+     * The places to read, by the last groups of the held keys.
+     */
+    placesOf: (rows: Map<string, import('../limit_turns.js').KeyRow>) => import('../limit_turns.js').PlaceRequest[];
+    choose: (view: import('../limit_turns.js').TurnView) => {
+        choice: import('../limit_turns.js').TurnChoice;
+        waits: import('../limit_turns.js').LaneWait[];
+    };
+    lockToken: string;
+    lockedBy: string;
+    leaseMs: number;
+};
 export type StartableJob = ClaimedJob & {
     payload: {
         found: boolean;
