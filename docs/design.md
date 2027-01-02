@@ -1116,26 +1116,6 @@ every group that waits for a full key. So a lane whose definition has `fairGroup
 - **A process remembers** when to read which key, only to save reads. What it misses (a process that stopped, a rollback),
   a look every 0.7 s finds.
 
-**What it costs.** Measured on one laptop, with PostgreSQL 18, MySQL 8.4 and MariaDB 11.8:
-
-- **One limit key** starts at most 1,200 to 1,750 jobs per second, because each turn holds its row until the commit.
-- **Many busy rate limit keys.** With 20 of them, such a lane started about 40 % fewer jobs per second than a lane with
-  global limits only on PostgreSQL, and 30 % fewer on MySQL. On MariaDB, there was no difference.
-- **A job that needs several busy limits.** Each limit allowed 1 job at a time, and another lane in its own process kept
-  it full with jobs of 1 s. Starts of that job in 2 minutes, and the longest time without one:
-
-    | Limits that the job needs | PostgreSQL      | MySQL           |
-    | ------------------------- | --------------- | --------------- |
-    | 1                         | 57 starts, 2 s  | 57 starts, 2 s  |
-    | 2                         | 11 starts, 16 s | 19 starts, 16 s |
-    | 3                         | 9 starts, 25 s  | 11 starts, 21 s |
-
-    With jobs of 5 s and three limits, it was 1 to 2 minutes. If the other jobs take longer than 10 s, a start is luck.
-    Five such lanes share the tries: each started about once a minute, and single waits took up to 4 minutes.
-
-- **A long line.** A job behind more than 1,000 older ones of its group, which all wait for another key, starts only after
-  some of them ran.
-
 `test/support/turn_model.js` plays several processes with a fake clock. With it, `src/turns_model.test.js` checks that no
 job waits for nothing, that no limit is exceeded, and that each lane and each group has its part.
 
