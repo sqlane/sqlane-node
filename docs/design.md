@@ -26,7 +26,7 @@ MySQL also stands for MariaDB, except in [MariaDB](#mariadb), which lists the di
 7. **Rate limits.** A key of a global rate limit starts at most `max` jobs per `per` in the cluster, spread evenly, and
    a job over the limit waits without using an attempt.
 8. **Failure jobs.** When a job fails for good, sqlane adds a job of another lane, in the same transaction that marks the job as failed.
-9. **Fair groups.** One group of a lane (a tenant) with a big backlog does not starve the other groups of the lane:
+9. **Fair groups.** One group of a lane (a customer) with a big backlog does not starve the other groups of the lane:
    a runner gives the lane's slots to its due groups in turn.
 10. **Library hygiene.** sqlane has no global state, does not read `process.env`, writes nothing to the console and never
     exits the process. The app injects the connections, the logger and the metrics.
