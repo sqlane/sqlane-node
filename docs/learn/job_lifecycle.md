@@ -20,8 +20,8 @@ A job's `status` says where it is in its life. Most changes made by a runner emi
 | `completed` | The handler returned. `finishedAt` is set.                           |
 | `failed`    | Failed for good, or cancelled by `jobs.cancel`. `finishedAt` is set. |
 
-A blocked job's `JobRecord.blockedOn` says what it waits for. In a lane with a `fairGroup` and global limits, a waiting
-job is `blocked` or `pending` by its limits at the moment you read it, without a claim in between; see
+A blocked job's `JobRecord.blockedOn` says what it waits for. In a lane with a `fairGroup` and global limits, the
+status changes between `blocked` and `pending` without the claim that the diagram shows; see
 [Blocked jobs](limits_and_fair_share.md#blocked-jobs). There is no `cancelled` status: a cancelled job is
 `failed`, with `JobCancelledError` as its `lastError`.
 

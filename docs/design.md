@@ -1101,9 +1101,9 @@ every group that waits for a full key. So a lane whose definition has `fairGroup
   _kept slot_ (below). Both end by themselves, so a wrong one costs a part of the time, never a standstill.
 - **A kept slot** is for a job that needs several keys, when one of them is full. All its keys keep a slot for it: the
   free ones at once, a full one with its next end of a job. So two such jobs never wait for each other: a key keeps a slot
-  for one job at a time, and a job gets all its kept slots or none. The first time lasts 100 ms. The next time is
-  twice as long as this one was needed, up to 10 s, because it has to outlast the jobs at the full keys. After each, none of
-  these keys keeps a slot for ten times as long, for no job. So a key loses at most a tenth of one slot. The row of the
+  for one job at a time, and a job gets all its kept slots or none. The first time lasts 100 ms. The next time is twice as
+  long as the last one was needed, up to 10 s, because it has to outlast the jobs at the full keys. A pause follows, ten
+  times as long, in which these keys keep no slot for any job. So a key loses at most a tenth of one slot. The row of the
   key names the job (`kept_for`) and the last sign of life of a process that can start it (`kept_seen_at`). The slot is
   free again when the job is gone or paused, and 0.8 s after the last process that could start it stopped. No slot is kept
   while the quota of a rate limit of the job comes later than the end of the kept slot.

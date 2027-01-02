@@ -259,7 +259,7 @@ lanes separate limits if that hurts.
 
 The numbers are from tests on one laptop, with PostgreSQL 18, MySQL 8.4 and MariaDB 11.8. Yours will differ.
 
-- **A job that needs two busy limits starts less often.** See [Jobs that need two busy limits](#jobs-that-need-two-busy-limits).
+- **A job that needs two busy limits waits longer.** See [the next section](#jobs-that-need-two-busy-limits).
 - **Many busy rate limit keys are slower.** With 20 rate limit keys in full use, a lane with a `fairGroup` started about
   40 % fewer jobs per second than a lane without one on PostgreSQL, and 30 % fewer on MySQL. On MariaDB, there was no
   difference.
@@ -267,24 +267,21 @@ The numbers are from tests on one laptop, with PostgreSQL 18, MySQL 8.4 and Mari
   per second, in all processes together.
 - **A long line for one busy key can hide jobs.** A customer has more than 1,000 older jobs that all wait for the same
   other limit key. A younger job of this customer that does not need that key starts only after some of them ran.
-- **MySQL and MariaDB do not notify workers.** With PostgreSQL's `notify`, a new job wakes idle workers at once. On MySQL
-  and MariaDB, an idle worker in another process finds it at its next poll, up to 5 s later. A
-  [`hint`](../api.md#hint) avoids this wait. It is the same for all lanes.
+- **On MySQL and MariaDB, an idle worker finds new jobs at its next poll,** up to 5 s later. This is the same for all
+  lanes. A [`hint`](../api.md#hint) avoids the wait.
 
 ### Jobs that need two busy limits
 
 Some jobs need two limits that other lanes keep full, such as the API of your warehouse and the API of your shop. Such a
-job can only start when both have room at the same moment.
+job starts only when both have room at the same moment.
 
-So sqlane helps it. When one of the limits gets room, sqlane keeps that place free for the job until the other limit has
-room too. It does this for a short time only, because a place that is kept free is lost for everybody else. The first
-time lasts 0.1 s. The next time lasts twice as long as the last one was needed, up to 10 s. After each try, sqlane waits ten
-times as long before the next one. So a limit loses at most a tenth of one of its places. Only lanes with a `fairGroup`
-leave such a place free: other lanes take it.
+sqlane helps such a job: when one limit gets room, it keeps that room for the job for a short time, until the other limit
+has room too. Nobody else can use the room meanwhile, so the time is short: 0.1 s at first, longer on later tries, 10 s at
+most. A pause ten times as long follows. So a limit of 10 loses at most a tenth of one of its 10 places. Lanes without a
+`fairGroup` do not wait: they take the room.
 
-In this test, each limit allowed 1 job at a time. A lane of its own kept each limit busy with jobs of 1 s, and each lane
-ran in its own process. The table shows how often a job that needed all of the limits started in 2 minutes, and the
-longest time without a start:
+In this test, each limit allowed 1 job at a time, and another lane in its own process kept it full with jobs of 1 s. The
+table shows how often a job that needed all of the limits started in 2 minutes, and the longest time without a start:
 
 | Limits that the job needs | PostgreSQL     | MySQL           |
 | ------------------------- | -------------- | --------------- |
@@ -292,8 +289,8 @@ longest time without a start:
 | 2                         | 8 starts, 25 s | 18 starts, 19 s |
 | 3                         | 8 starts, 25 s | 12 starts, 21 s |
 
-The number of starts with two or three limits changes from run to run. The longer the jobs are, the longer is the wait:
-with jobs of 5 s and three limits, it was up to a minute. If the other jobs take longer than 10 s, a start is luck.
+With two or three limits, these numbers change from run to run. Longer jobs mean a longer wait: with jobs of 5 s and
+three limits, it was 46 s to 96 s. If the other jobs take longer than 10 s, a start is luck.
 
 **Split the job in two, so that each part needs one limit.** The first job does its part, then adds the second one:
 
