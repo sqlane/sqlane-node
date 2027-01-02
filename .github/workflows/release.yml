@@ -86,12 +86,19 @@ jobs:
           echo "::error::Nothing to publish (mode: $MODE). Merge the Version Packages pull request first."
           exit 1
 
-  pack:
-    name: Test and pack
+  tests:
+    name: Tests
     if: github.event_name == 'workflow_dispatch' && needs.select-mode.outputs.mode == 'publish'
     needs: select-mode
+    permissions:
+      contents: read
+    uses: ./.github/workflows/tests.yml # zizmor: ignore[self-repository] actionlint 1.7 rejects the $/ form
+
+  pack:
+    name: Pack
+    needs: [select-mode, tests] # skipped with the tests: nothing to publish then
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -105,8 +112,6 @@ jobs:
           install_args: node pnpm
           cache: false
       - run: pnpm install --frozen-lockfile
-      - name: Tests (unit and integration)
-        run: pnpm test
       - name: Package check
         run: pnpm lint:package
       - id: pack

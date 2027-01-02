@@ -8,11 +8,12 @@
 4. Run the `Release` workflow: `gh workflow run release.yml --ref main` (or Actions → Release → Run workflow).
 5. Approve the `npm` deployment in the run. npm shows the version a few minutes later.
 6. After a new major: in a pull request, set `test/package_smoke/package.json` to the new major (`^N.0.0`) and run
-   `npm install` in that folder. Until it merges, the Package smoke test fails on every pull request: it requires the
-   lockfile to hold the latest major on npm.
+   `npm install` in that folder. Until it merges, the smoke tests fail on every pull request: they require the lockfile
+   to hold the latest major on npm.
 
-A merge to `main` requires the CI checks: Checks, Changeset, Package smoke test, Conventional Commits and the tests on each
-Node.js version. GitHub runs no workflow on a pull request that the default `GITHUB_TOKEN` opens, so the release
+A merge to `main` requires the CI checks: Checks, Changeset, Conventional Commits and Tests passed. The last one stands
+for all jobs of `.github/workflows/tests.yml`: the integration tests of each database on Node.js 24, and a smoke test on
+Node.js 22, 24 and 26. The `Release` workflow runs the same jobs before it publishes. GitHub runs no workflow on a pull request that the default `GITHUB_TOKEN` opens, so the release
 workflow opens it with the token of a GitHub App:
 
 - The app has the repository permissions Contents and Pull requests (read and write), and is installed on this
