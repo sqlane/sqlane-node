@@ -21,6 +21,17 @@ export declare function renewLeases(executor: Executor, p: string, jobs: OwnedJo
  */
 export declare function markTimedOut(executor: Executor, p: string, job: OwnedJob): Promise<boolean>;
 /**
+ * Deletes the slots of completed jobs. Those that a turn took are known (mysql_turns.js): by primary key, in the order
+ * in which the claims and the turns insert slots, so that neither waits for the other in a circle. The others by the
+ * index of the job: to delete many of the slots, a scan of the table would wait for the slots that others hold.
+ * MariaDB too.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly import('./store.js').FinishedJob[]} jobs
+ * @returns {Promise<void>}
+ */
+export declare function deleteSlots(executor: Executor, p: string, jobs: readonly import('./store.js').FinishedJob[]): Promise<void>;
+/**
  * The jobs are done: completed until their retention ends, with their payloads; their keys are freed. One
  * transaction for many jobs: one commit. With replies: their addresses locked by their lock tokens, the completion,
  * the `last_error` of the invalid results, then the reply jobs (reply_payload.js `completeWithReplies`).

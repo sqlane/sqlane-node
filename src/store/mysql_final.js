@@ -145,6 +145,53 @@ async function endCompleted(executor, p, ids, changed) {
 }
 
 /**
+ * @param {import('./store.js').FinishedJob} job
+ * @returns {boolean} All its slots are known.
+ */
+const hasKnownSlots = job => Boolean(job.limits?.every(({ slot }) => slot !== undefined));
+
+/**
+ * Deletes the slots of completed jobs. Those that a turn took are known (mysql_turns.js): by primary key, in the order
+ * in which the claims and the turns insert slots, so that neither waits for the other in a circle. The others by the
+ * index of the job: to delete many of the slots, a scan of the table would wait for the slots that others hold.
+ * MariaDB too.
+ * @param {Executor} executor
+ * @param {string} p
+ * @param {readonly import('./store.js').FinishedJob[]} jobs
+ * @returns {Promise<void>}
+ */
+export async function deleteSlots(executor, p, jobs) {
+    const withKeys = jobs.filter(job => job.limits?.length);
+    const known = withKeys.filter(hasKnownSlots);
+    const others = withKeys.filter(job => !hasKnownSlots(job));
+
+    if (known.length) {
+        const slots = known.flatMap(({ lockToken, limits }) => (limits ?? []).map(
+            ({ key, slot }) => ({ key, slot: Number(slot), lockToken })))
+            .toSorted((a, b) => (a.key === b.key ? a.slot - b.slot : Number(a.key > b.key) - Number(a.key < b.key)));
+
+        // The range on the primary key; then each slot with its own token: that of a lost lease may have another
+        // holder, also one of this call
+        await executor.run(`
+            DELETE s FROM ${p}concurrency_slots s FORCE INDEX (PRIMARY)
+             WHERE (s.limit_key, s.slot) IN (${slots.map(() => '(?, ?)').join(', ')})
+               AND (s.limit_key, s.slot, s.lock_token) IN (${slots.map(() => '(?, ?, ?)').join(', ')})
+        `, [
+            ...slots.flatMap(({ key, slot }) => [key, slot]),
+            ...slots.flatMap(({ key, slot, lockToken }) => [key, slot, lockToken]),
+        ]);
+    }
+
+    if (others.length) {
+        await executor.run(`
+            DELETE s FROM ${p}concurrency_slots s FORCE INDEX (${p}concurrency_slots_job_id)
+             WHERE s.job_id IN (${placeholders(others.length)})
+               AND (s.job_id, s.lock_token) IN (${others.map(() => '(?, ?)').join(', ')})
+        `, [...others.map(job => job.id), ...others.flatMap(job => [job.id, job.lockToken])]);
+    }
+}
+
+/**
  * The jobs are done: completed until their retention ends, with their payloads; their keys are freed.
  * @param {Executor} executor
  * @param {string} p
@@ -169,16 +216,7 @@ async function completeOwned(executor, p, jobs, ends) {
     // A job of a scheduled time: its end, to its schedule's row unless another transaction holds it
     ends.deferred += await endCompleted(executor, p, ids, changed);
 
-    const withKeys = jobs.filter(job => job.limits?.length);
-
-    if (withKeys.length) {
-        // The index: to delete many of the slots, MySQL scans the table, and waits for the slots that others hold
-        await executor.run(`
-            DELETE s FROM ${p}concurrency_slots s FORCE INDEX (${p}concurrency_slots_job_id)
-             WHERE s.job_id IN (${placeholders(withKeys.length)})
-               AND (s.job_id, s.lock_token) IN (${withKeys.map(() => '(?, ?)').join(', ')})
-        `, [...withKeys.map(job => job.id), ...withKeys.flatMap(job => [job.id, job.lockToken])]);
-    }
+    await deleteSlots(executor, p, jobs);
 
     return changed;
 }

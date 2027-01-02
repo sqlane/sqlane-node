@@ -8,7 +8,8 @@ export const MAX_LIMIT_KEY_LENGTH = 255;
 
 /**
  * A global limit of a job: `<limit name>`, or `<limit name>:<key>`, and the max of its limit.
- * @typedef {{ key: string, max: number }} GlobalLimit
+ * `slot`: of a started job, the slot that it holds, if its claim tells it (mysql_turns.js).
+ * @typedef {{ key: string, max: number, slot?: number }} GlobalLimit
  */
 
 /**
