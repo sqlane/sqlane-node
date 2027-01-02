@@ -12,6 +12,7 @@ import { createScheduleFiring } from './schedule_firing.js';
 import { createScheduler } from './scheduler.js';
 import { internalsOf, isSqlane } from './sqlane_internals.js';
 import { leaseTimings } from './lease_timings.js';
+import { LIMIT_TURNS } from './schema_error.js';
 import { recordedIds } from './store/schema_reads.js';
 import { isMissingTableError } from './transient_error.js';
 import { checkedLaneName } from './lane_names.js';
@@ -70,8 +71,9 @@ const REQUIRED_MIGRATIONS = ['0010_pause', '0012_replies', '0013_progress', '001
  * Reads the records of the migrations: the required ones must be there.
  * @param {import('./sqlane_internals.js').SqlaneInternals} core
  * @param {string} where The caller, for the errors.
- * @returns {Promise<void>} Rejects with a `SchemaNotReadyError` (`missing_migrations`) that names the missing table or
- *     the first missing required one, or with the error of the read.
+ * @returns {Promise<{ hasLimitTurns: boolean }>} Whether `0015_limit_turns` is applied. Rejects with a
+ *     `SchemaNotReadyError` (`missing_migrations`) that names the missing table or the first missing required one, or
+ *     with the error of the read.
  */
 async function checkMigrations(core, where) {
     const p = core.tablePrefix;
@@ -97,6 +99,8 @@ async function checkMigrations(core, where) {
             reason: 'missing_migrations',
         });
     }
+
+    return { hasLimitTurns: recorded.has(LIMIT_TURNS) };
 }
 
 /**
@@ -124,6 +128,8 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
         maxPayloadBytes: core.maxPayloadBytes,
         maxProgressBytes: core.maxProgressBytes,
         cleanup: core.cleanup,
+        // oxlint-disable-next-line no-use-before-define -- called after start()
+        hasLimitTurns: () => hasLimitTurns,
         logger,
         onEvent: core.onEvent,
         hintChannel,
@@ -173,6 +179,7 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
     let closePromise = null;
     /** @type {Promise<void> | null} The check of the migrations: once per runner, again after a failure */
     let migrationsChecked = null;
+    let hasLimitTurns = false;
     /** drain() checks the migrations: it counts as draining already */
     let drainChecking = false;
     /**
@@ -183,7 +190,7 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
     function checkMigrationsOnce(where) {
         migrationsChecked ??= (async () => {
             try {
-                await checkMigrations(core, where);
+                ({ hasLimitTurns } = await checkMigrations(core, where));
             } catch (error) {
                 migrationsChecked = null;
                 throw error;

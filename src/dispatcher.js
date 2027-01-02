@@ -65,6 +65,7 @@ const CLAIM_LANES_PER_SLOT = 4;
  * @property {(entry: HandlerEntry, now?: number) => number} freeSlots The jobs of the lane that can start now (or at
  *     `now`, in µs, for its local rate limits): under its local limits and the runner's cap.
  * @property {() => boolean} claiming A claim runs: it may have counted the free slots before a job ended.
+ * @property {() => string[]} limitLanes The handled lanes with global limits.
  * @property {(lane: string) => boolean} claimsByGroup The lane is claimed by fair group now: its handler's definition
  *     has `fairGroup` and no job of it brought global limits.
  */
@@ -1271,5 +1272,6 @@ export function createDispatcher({
         freeSlots,
         claiming: () => claimsInFlight > 0,
         claimsByGroup,
+        limitLanes: () => [...lanesWithLimits].filter(lane => registry.getEntry(lane)),
     };
 }

@@ -59,6 +59,10 @@ export type Dispatcher = {
      */
     claiming: () => boolean;
     /**
+     * The handled lanes with global limits.
+     */
+    limitLanes: () => string[];
+    /**
      * The lane is claimed by fair group now: its handler's definition
      * has `fairGroup` and no job of it brought global limits.
      */

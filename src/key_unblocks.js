@@ -1,11 +1,18 @@
 // The unblocks of the jobs blocked on keys: on a concurrency key after a release or a claim that blocked jobs, on a
 // rate key by the timer of the process that blocked them. See docs/design.md › Global limits, Rate limits.
+import { isRateKey } from './rate_keys.js';
 import { createRateWakes } from './rate_wakes.js';
 
 /** A failed unblock of rate keys: again after this */
 const RATE_UNBLOCK_RETRY_MS = 1000;
 /** From one unblock of passed keys to the next (`unblockPassed`) */
 const PASSED_GAP_MS = 100;
+/**
+ * From an unblock to the look for keys with room and blocked jobs: jobs that the app held during it. After each look
+ * that finds none, twice as long
+ */
+const LOOK_MS = 900;
+const LOOK_MAX_MS = 15_000;
 /** drain(): this many of them in a row, without a pause. Then the keys wait for a start of a job, or the next run */
 const DRAIN_PASSES = 50;
 
@@ -36,6 +43,8 @@ const DRAIN_PASSES = 50;
 /**
  * @param {object} params
  * @param {import('./store/store.js').Store} params.store
+ * @param {() => string[]} [params.limitLanes] The lanes here with limits: a look finds those of their blocked
+ *     jobs that an unblock skipped.
  * @param {() => import('./runner.js').RunnerState} params.state
  * @param {(func: () => void, delayMs: number) => NodeJS.Timeout} params.setTimer An unref'd timer.
  * @param {(timer: NodeJS.Timeout) => void} params.clearTimer
@@ -44,7 +53,9 @@ const DRAIN_PASSES = 50;
  * @param {(operation: import('./types.js').ErrorOperation, error: unknown) => void} params.reportError
  * @returns {KeyUnblocks}
  */
-export function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hintChannel, reportError }) {
+export function createKeyUnblocks({
+    store, limitLanes = () => [], state, setTimer, clearTimer, wake, hintChannel, reportError,
+}) {
     /** The unblocks of rate keys that run: their keys left the timer, their jobs are not pending yet */
     let rateUnblocks = 0;
     /** @type {Set<Promise<void>>} The same: close() waits for them */
@@ -124,6 +135,52 @@ export function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hi
         }
     }
 
+    let looking = false;
+    let lookAfter = '';
+    let lookMs = LOOK_MS;
+
+    /** An unblock skips the jobs that another transaction holds: a look later, while there are blocked jobs. */
+    function lookLater() {
+        if (looking || state() !== 'started' || !limitLanes().length) {
+            return;
+        }
+
+        looking = true;
+        setTimer(async () => {
+            looking = false;
+
+            if (state() !== 'started') {
+                return;
+            }
+
+            try {
+                const { room, last, any } = await store.lookAtLines(lookAfter, limitLanes());
+
+                lookAfter = last ?? '';
+
+                const rateKeys = room.filter(isRateKey);
+                const slotKeys = room.filter(key => !isRateKey(key));
+
+                // A walk over the keys in parts ends with the last one
+                lookMs = room.length || last !== null ? LOOK_MS : Math.min(lookMs * 2, LOOK_MAX_MS);
+
+                if (rateKeys.length) {
+                    // Their timer is lost, such as with the process that had it. This sets one again
+                    await runRateUnblock(rateKeys);
+                }
+
+                if (slotKeys.length) {
+                    await unblockKeys(slotKeys);
+                } else if (any) {
+                    lookLater();
+                }
+            } catch (error) {
+                reportError('unblock', error);
+                lookLater();
+            }
+        }, lookMs);
+    }
+
     /** @type {KeyUnblocks['unblockKeys']} */
     async function unblockKeys(keys) {
         for (const key of keys) {
@@ -136,6 +193,9 @@ export function createKeyUnblocks({ store, state, setTimer, clearTimer, wake, hi
         } catch (error) {
             reportError('unblock', error);
         }
+
+        lookMs = LOOK_MS;
+        lookLater();
     }
 
     /** @type {KeyUnblocks['unblockPassed']} */
