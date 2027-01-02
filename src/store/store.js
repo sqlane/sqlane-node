@@ -8,20 +8,26 @@ import { keyStats } from './key_stats.js';
 import * as mariadbFinal from './mariadb_final.js';
 import * as mariadbProgress from './mariadb_progress.js';
 import * as mariadbSchedules from './mariadb_schedules.js';
+import { MARIADB } from './mariadb_turns.js';
 import * as mariadbWorker from './mariadb_worker.js';
 import * as mysqlFinal from './mysql_final.js';
 import * as mysqlProgress from './mysql_progress.js';
 import * as mysqlScheduleWrites from './mysql_schedule_writes.js';
+import * as mysqlTurns from './mysql_turns.js';
 import * as mysqlSchedules from './mysql_schedules.js';
 import * as mysqlWorker from './mysql_worker.js';
 import * as postgresFinal from './postgres_final.js';
 import * as postgresProgress from './postgres_progress.js';
 import * as postgresScheduleWrites from './postgres_schedule_writes.js';
 import * as postgresSchedules from './postgres_schedules.js';
+import * as postgresTurns from './postgres_turns.js';
 import * as postgresWorker from './postgres_worker.js';
 import { createPauseStore } from './pauses.js';
+import { keptJobs } from '../limit_turns.js';
 import { isRateKey } from '../rate_keys.js';
-import { isQuickRetryError, isUnknownSystemVariableError } from '../transient_error.js';
+import { SchemaNotReadyError } from '../errors.js';
+import { NEEDS_LIMIT_TURNS } from '../schema_error.js';
+import { isMissingIndexError, isMissingTableError, isQuickRetryError, isUnknownSystemVariableError } from '../transient_error.js';
 
 /**
  * A sweep of the slots that fails with a deadlock-like error runs again at once this many times, after 5 to 30 ms, as a
@@ -237,6 +243,19 @@ function sizeBandedPlans(p, checkMs) {
  *     ones (in the order of run_at), by share. PostgreSQL makes the same choice in SQL.
  */
 
+/** The keys with several maxes that a process remembers */
+const MAX_MAXES_SEEN = 100;
+/** MySQL and MariaDB: the lanes of a turn stand for so long. An idle process looks at least that often, or polls */
+const TURN_LANES_SEEN_MS = 60_000;
+
+/** Ends the transaction of a turn that writes nothing */
+class NothingToWriteError extends Error {
+    constructor() {
+        super('sqlane: a turn with nothing to write');
+        this.name = 'NothingToWriteError';
+    }
+}
+
 /**
  * @typedef {{ view: import('../limit_turns.js').TurnView, jobs: StartableJob[], lost?: string[],
  *     partial?: string[] }} TurnTaken `lost`: the chosen jobs whose slot another claim took. The others that did not
@@ -383,11 +402,22 @@ function sizeBandedPlans(p, checkMs) {
  *     Of lanes with global limits: their oldest due jobs, at most 500 per lane. `ratedLanes`: the lanes that may have
  *     jobs with rate keys (`findCandidates` below); none: each search has the rate keys.
  * @property {(params: ClaimParams) => Promise<ClaimResult>} claim In a queue transaction of its own.
+ * @property {(params: TakeTurnParams) => Promise<TurnTaken>} takeTurn A turn of the lanes with fair groups and global
+ *     limits. With `keys`, in a transaction that holds their rows.
+ * @property {(moves: import('../limit_turns.js').TurnChoice['moves']) => Promise<{ moved: number, open: string[] }>
+ *     } moveJobs After a turn and the start of its jobs: moves the jobs that wait. `open`: of the lines that got jobs,
+ *     those whose key has room now.
+ * @property {(ids: readonly string[], lockToken: string) => Promise<void>} freePartial PostgreSQL: after a turn, frees
+ *     the slots of chosen jobs that did not start.
+ * @property {(after: string, lanes: readonly string[]) =>
+ *     Promise<{ room: string[], last: string | null, any: boolean }>} lookAtLines The next keys with blocked jobs of
+ *     these lanes, after a key: those with room.
  * @property {(params: ClaimDueParams) => Promise<ClaimDueResult>} claimDue Finds, chooses by share, claims and reads
  *     the due jobs of lanes without global limits, at once: one statement on PostgreSQL. It leaves the rows with
  *     limits. A lane requested more than once counts once, by its first request.
- * @property {(keys: string[]) => Promise<string[]>} unblock Makes the jobs blocked on the concurrency keys pending
- *     again, the oldest first, as many as each key has room for: their lanes. It leaves the rate keys.
+ * @property {(keys: string[], turnLanes?: string[]) => Promise<string[]>} unblock Makes the jobs blocked on the
+ *     concurrency keys pending again, the oldest first, as many as each key has room for: their lanes. It leaves the
+ *     rate keys, and the jobs of `turnLanes`.
  * @property {(keys: string[], floors?: Map<string, number>)
  *     => Promise<{ lanes: string[], waits: RateUnblockWait[] }>} unblockRates Makes the jobs blocked on the rate keys
  *     pending again, the oldest first, as many as the quota of each key allows now (at most 500), after the debt of
@@ -422,6 +452,8 @@ function sizeBandedPlans(p, checkMs) {
  *     the orphan slots, then unblocks the jobs blocked on keys with room, and on rate keys whose next start is due:
  *     the `parts` only (default: all). No part: no transaction. A deadlock, a serialization failure or a 1020 runs it
  *     again at once, up to 3 times.
+ * @property {(limit: number) => Promise<number>} deleteIdleTurns Deletes a batch of rows of keys and lanes that no turn
+ *     used for a day. Needs `0015_limit_turns`.
  * @property {(limit: number) => Promise<number>} deleteIdleRateKeys Deletes a batch of rows of rate keys whose tat
  *     passed: the same as no row. SKIP LOCKED.
  * @property {(limit: number) => Promise<number>} deleteExpiredJobs
@@ -532,6 +564,22 @@ function laneScopes(lanes, since) {
  */
 
 /**
+ * A lane mounted after the start, whose check it missed.
+ * @template T
+ * @param {() => Promise<T>} func
+ * @returns {Promise<T>} Without `0015_limit_turns`: a `SchemaNotReadyError` that names it.
+ */
+async function withTurnTables(func) {
+    try {
+        return await func();
+    } catch (error) {
+        throw isMissingTableError(error) || isMissingIndexError(error)
+            ? new SchemaNotReadyError(NEEDS_LIMIT_TURNS, { reason: 'missing_migrations', cause: error })
+            : error;
+    }
+}
+
+/**
  * @param {import('../types.js').Adapter<any>} adapter
  * @param {string} tablePrefix Checked.
  * @param {import('../types.js').Logger} [logger]
@@ -581,6 +629,41 @@ export function createStore(adapter, tablePrefix, logger, {
      */
     let pausedSeen = null;
     let pausedSeenAt = 0;
+    /**
+     * Of keys whose jobs have several maxes, the greatest one that a turn saw. The room of a key is read by
+     * its first job, which may be from before a deploy that raised the max. Too great: a read that gives nothing.
+     * @type {Map<string, number>}
+     */
+    const maxesSeen = new Map();
+    const noteMaxes = (
+        /** @type {import('../limit_turns.js').TurnView} */ view,
+        /** @type {import('../limit_turns.js').TurnChoice} */ choice,
+    ) => {
+        for (const { key, jobs } of view.places) {
+            const maxes = jobs.flatMap(job => job.limits.filter(limit => limit.key === key).map(({ max }) => max));
+
+            if (choice.idle.has(key)) {
+                // Perhaps the max was lowered
+                maxesSeen.delete(key);
+            } else if (new Set(maxes).size > 1) {
+                maxesSeen.delete(key);
+                maxesSeen.set(key, Math.max(...maxes));
+            }
+        }
+
+        for (const key of [...maxesSeen.keys()].slice(0, Math.max(0, maxesSeen.size - MAX_MAXES_SEEN))) {
+            maxesSeen.delete(key);
+        }
+    };
+    /** MySQL and MariaDB: what the turns saw of the keys (mysql_turns.js) */
+    const turnMemory = mysqlTurns.createTurnMemory(maxesSeen);
+    /**
+     * MySQL and MariaDB: the lanes of the last turn. The unblocks leave the keys that only they wait for
+     * @type {readonly string[]}
+     */
+    let turnLanesSeen = [];
+    let turnLanesSeenAt = -Infinity;
+    const turnLanesRecently = () => (Date.now() - turnLanesSeenAt < TURN_LANES_SEEN_MS ? turnLanesSeen : []);
     /** @returns {string[] | null} The paused lanes of a recent probe; null: none recent. */
     const pausedRecently = () => (Date.now() - pausedSeenAt <= pausedSeenMs ? pausedSeen : null);
 
@@ -646,14 +729,54 @@ export function createStore(adapter, tablePrefix, logger, {
     }
 
     /**
+     * MySQL and MariaDB, in a process with turns: the unblocks of the lanes without them.
+     * @param {import('../types.js').Executor} executor
+     * @param {(func: any) => Promise<any>} inTransaction
+     * @param {Map<string, number>} [floors] Of the rate keys (`unblockRates`).
+     * @returns {import('./mysql_final.js').UnblockBeside}
+     */
+    const unblockBesideIn = (executor, inTransaction, floors) => async (keys) => {
+        const turnLanes = turnLanesRecently();
+        const slotKeys = keys.filter(key => !isRateKey(key));
+        const rateKeys = keys.filter(isRateKey);
+        const options = { turnLanes, memory: turnMemory, inTransaction };
+        const lanes = slotKeys.length ? await mysqlTurns.unblockBeside(executor, p, slotKeys, options) : [];
+        const lines = rateKeys.length
+            ? (await mysqlTurns.readLanes(executor, p, rateKeys, turnMemory))
+                    .filter(({ lane }) => !turnLanes.includes(lane))
+            : [];
+
+        if (!lines.length) {
+            return { lanes, waits: [] };
+        }
+
+        const unblockLines = adapter.dialect === 'mariadb' ? mariadbFinal.unblockRates : mysqlFinal.unblockRates;
+        const rates = await unblockLines(executor, p, [], { lines, floors, inTransaction, paused: pausedRecently() });
+        /** @type {Map<string, import('./postgres_final.js').RateUnblock>} One per key: the soonest of its lanes */
+        const waits = new Map();
+
+        for (const wait of rates.waits.toSorted((a, b) => b.delayMs - a.delayMs)) {
+            waits.set(wait.key, wait);
+        }
+
+        return { lanes: lanes.concat(rates.lanes), waits: [...waits.values()] };
+    };
+
+    /**
      * The sweep in a transaction. Its locks meet those of the claims, releases and other sweeps of the same slots, in
      * other orders: a deadlock (or a serialization failure, a 1020) says nothing about the next try, so it runs again
      * at once, as a turn of the dispatcher. Not a lock wait timeout: the lock is likely still held.
      * @param {number} limit
-     * @param {SweepParts} parts
+     * @param {SweepParts} found The parts with work.
      * @returns {Promise<SweepResult>}
      */
-    async function sweepSlots(limit, parts) {
+    async function sweepSlots(limit, found) {
+        const turnLanes = turnLanesRecently();
+        // Turns read their lines themselves
+        const parts = adapter.dialect !== 'postgres' && found.blocked && turnLanes.length
+            ? { ...found, blocked: await mysqlTurns.hasBlockedBeside(adapter.queue, p, turnLanes) }
+            : found;
+
         if (!parts.lingers && !parts.orphans && !parts.blocked) {
             return { lingers: 0, orphans: 0, unblocked: 0, rateWaits: [] };
         }
@@ -665,8 +788,14 @@ export function createStore(adapter, tablePrefix, logger, {
                     ? lockingMariadb((executor, options) => mariadbFinal.sweepSlots(executor, p, limit, {
                             ...parts,
                             ...options,
+                            ...turnLanes.length && {
+                                unblockBeside: unblockBesideIn(executor, func => func(executor, options)),
+                            },
                         }))
-                    : inJobsQueue(executor => final.sweepSlots(executor, p, limit, parts)));
+                    : inJobsQueue(executor => final.sweepSlots(executor, p, limit, {
+                            ...parts,
+                            ...turnLanes.length && { unblockBeside: unblockBesideIn(executor, func => func(executor)) },
+                        })));
             } catch (error) {
                 if (!isQuickRetryError(error) || retry > MAX_SWEEP_RETRIES) {
                     throw error;
@@ -730,6 +859,134 @@ export function createStore(adapter, tablePrefix, logger, {
                 ? postgresWorker.claimDue(jobsQueue, p, unique)
                 : claimDueInQueue(unique);
         },
+        takeTurn: params => withTurnTables(async () => {
+            const { lanes, keys, create, want, wide, passed, homesAfter, placesOf, choose, ...owner } = params;
+
+            if (adapter.dialect !== 'postgres') {
+                turnLanesSeen = lanes;
+                turnLanesSeenAt = Date.now();
+
+                return mysqlTurns.takeTurn(adapter, p, {
+                    ...params,
+                    choose: (view) => {
+                        const chose = choose(view);
+
+                        noteMaxes(view, chose.choice);
+
+                        return chose;
+                    },
+                }, {
+                    memory: turnMemory,
+                    ...adapter.dialect === 'mariadb' && { sql: MARIADB },
+                    // As after a claim whose payloads could not be read
+                    release: async (ids, lockToken) => {
+                        await Promise.all(ids.map(id => inQueue(executor => final.releaseJob(executor, p, {
+                            id, lockToken,
+                        }, { delayMs: 0, lingerMs: 0 })).catch(() => {})));
+                    },
+                });
+            }
+
+            const turn = async (/** @type {import('../types.js').Executor} */ executor, rows = new Map()) => {
+                const places = placesOf(rows);
+                const view = await postgresTurns.readTurn(executor, p, {
+                    lanes, places, held: keys, want, wide, passed, homesAfter, maxes: Object.fromEntries(maxesSeen),
+                    owners: keptJobs(rows.values()),
+                });
+                const { choice, waits } = choose(view);
+
+                noteMaxes(view, choice);
+
+                if (waits.length) {
+                    await postgresTurns.writeWaits(executor, p, waits);
+                }
+
+                const keepers = choice.keeps.size + choice.seenKeeps.size;
+                const wrote = waits.length + choice.chosen.length + keepers > 0;
+                const { jobs, lost } = choice.chosen.length
+                    ? await postgresTurns.startTurn(executor, p, { choice, ...owner })
+                    : { jobs: [], lost: [] };
+
+                if (keepers) {
+                    await postgresTurns.keepSlots(executor, p, choice);
+                }
+
+                if (keys.length && lost.length) {
+                    await postgresTurns.freePartial(executor, p, lost, owner.lockToken);
+                }
+
+                return { view, wrote, jobs, lost };
+            };
+            /** @type {Awaited<ReturnType<typeof turn>> | undefined} */
+            let result;
+
+            // Twice in general: the rows that the first try missed exist then
+            for (let tries = 0; keys.length && tries < 3; tries++) {
+                try {
+                    // oxlint-disable-next-line no-await-in-loop, no-loop-func -- one try after the other
+                    await inJobsQueue(async (executor) => {
+                        const rows = await postgresTurns.lockTurns(executor, p, keys, create);
+
+                        if (rows) {
+                            result = await turn(executor, rows);
+                        }
+
+                        if (!result?.wrote) {
+                            // Rolled back: a commit would wait for the disk with the rows held
+                            throw new NothingToWriteError();
+                        }
+                    });
+                } catch (error) {
+                    if (!(error instanceof NothingToWriteError)) {
+                        throw error;
+                    }
+                }
+
+                if (result) {
+                    break;
+                }
+
+                // oxlint-disable-next-line no-await-in-loop -- one try after the other
+                await postgresTurns.createTurns(jobsQueue, p, create);
+            }
+
+            if (!keys.length) {
+                result = await turn(jobsQueue);
+            }
+
+            const { view, jobs, lost } = /** @type {Awaited<ReturnType<typeof turn>>} */ (result);
+
+            // Without rows, the start of the jobs is a statement of its own: they run before the other slots go
+            return { view, jobs, lost, partial: keys.length ? [] : lost };
+        }),
+        moveJobs: async (moves) => {
+            const { moveJobs, openLines } = adapter.dialect === 'postgres'
+                ? {
+                        moveJobs: () => postgresTurns.moveJobs(jobsQueue, p, moves),
+                        openLines: postgresTurns.openLines,
+                    }
+                : { moveJobs: () => mysqlTurns.moveJobs(adapter, p, moves), openLines: mysqlTurns.openLines };
+            const moved = await moveJobs();
+            const lines = moved ? moves.filter(move => !move.home) : [];
+
+            return { moved, open: lines.length ? await openLines(jobsQueue, p, lines) : [] };
+        },
+        freePartial: (ids, lockToken) => postgresTurns.freePartial(jobsQueue, p, ids, lockToken),
+        lookAtLines: async (after, lanes) => {
+            if (adapter.dialect === 'postgres') {
+                return postgresTurns.lookAtLines(jobsQueue, p, after, lanes);
+            }
+
+            // Each turn looks at the homes. Not for lanes that take none
+            const homes = lanes.every(lane => turnLanesRecently().includes(lane)) ? turnMemory.homes : [];
+
+            for (const home of homes) {
+                // A turn does not read a home that is full by the max it remembers: read again, it may have a new one
+                turnMemory.limits.delete(home);
+            }
+
+            return mysqlTurns.lookAtLines(adapter.queue, p, after, { lanes, homes });
+        },
         readPayloads: ids => sql.readPayloads(jobsQueue, tablePrefix, ids),
         renewLeases: (jobs, leaseMs) => inJobsQueue(executor => final.renewLeases(executor, p, jobs, leaseMs)),
         markTimedOut: job => final.markTimedOut(jobsQueue, p, job),
@@ -790,23 +1047,37 @@ export function createStore(adapter, tablePrefix, logger, {
             };
         },
         recoverStaleJob: (id, params) => inJobsQueue(executor => final.recoverStaleJob(executor, p, id, params)),
-        unblock: (keys) => {
+        unblock: async (keys, turnLanes = []) => {
             // A rate key has no slots: its room is its quota (unblockRates)
             const slotKeys = keys.filter(key => !isRateKey(key));
 
             if (!slotKeys.length) {
-                return Promise.resolve([]);
+                return [];
+            }
+
+            if (adapter.dialect !== 'postgres' && turnLanes.length) {
+                // The places of these lanes are read by their turns
+                return mysqlTurns.unblockBeside(adapter.queue, p, slotKeys, {
+                    turnLanes, memory: turnMemory, inTransaction: inLockingQueue,
+                });
             }
 
             // One statement on PostgreSQL; on MySQL and MariaDB, a read, then a transaction only when a key has room
             return adapter.dialect === 'postgres'
-                ? postgresFinal.unblock(jobsQueue, p, slotKeys)
-                : final.unblock(adapter.queue, p, slotKeys, {
+                ? postgresFinal.unblock(jobsQueue, p, turnLanes.length
+                        // The lines of these lanes are read by their turns
+                        ? await postgresTurns.keysOfOthers(jobsQueue, p, slotKeys, turnLanes)
+                        : slotKeys, turnLanes)
+                : (family === 'mysql' && adapter.dialect === 'mysql' ? mysqlFinal : mariadbFinal).unblock(adapter.queue, p, slotKeys, {
                         inTransaction: inLockingQueue,
                         paused: pausedRecently(),
                     });
         },
         unblockRates: async (keys, floors) => {
+            if (adapter.dialect !== 'postgres' && turnLanesRecently().length) {
+                return unblockBesideIn(adapter.queue, inLockingQueue, floors)(keys);
+            }
+
             if (!keys.length) {
                 return { lanes: [], waits: [] };
             }
@@ -823,6 +1094,8 @@ export function createStore(adapter, tablePrefix, logger, {
             return { lanes, waits: waits.map(({ key, delayMs, debtUs, left }) => ({ key, delayMs, debtUs, left })) };
         },
         sweepSlots: (limit, parts = ALL_SWEEP_PARTS) => sweepSlots(limit, parts),
+        deleteIdleTurns: limit => inQueue(executor => (
+            adapter.dialect === 'postgres' ? postgresTurns : mysqlTurns).deleteIdleTurns(executor, p, limit)),
         deleteIdleRateKeys: limit => inQueue(executor => final.deleteIdleRateKeys(executor, p, limit)),
         deleteExpiredJobs: limit => inJobsQueue(executor => final.deleteExpiredJobs(executor, p, limit)),
         foldEnds: (limit, after) => inQueue(executor => foldEnds({ executor, family, p }, { limit, after })),

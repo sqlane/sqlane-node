@@ -1,3 +1,7 @@
+/** The migration of the lanes with fair groups and global limits */
+export declare const LIMIT_TURNS = "0015_limit_turns";
+/** The end of the message of an error of such a lane without it */
+export declare const NEEDS_LIMIT_TURNS: string;
 /**
  * @param {string} where
  * @param {unknown} error

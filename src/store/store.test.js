@@ -35,7 +35,7 @@ function storeWith(dialect, claimError) {
             }
 
             return sql.includes('debt_us')
-                ? [{ limit_key: '@r', max_starts: 5, per_us: 1e6, burst: 5, cost: 1, debt_us: 0 }]
+                ? [{ n: 0, limit_key: '@r', max_starts: 5, per_us: 1e6, burst: 5, cost: 1, debt_us: 0 }]
                 : [];
         },
         run: async () => 0,

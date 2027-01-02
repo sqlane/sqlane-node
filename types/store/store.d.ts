@@ -399,16 +399,44 @@ export type StoreMethods = {
      */
     claim: (params: ClaimParams) => Promise<ClaimResult>;
     /**
+     * A turn of the lanes with fair groups and global
+     * limits. With `keys`, in a transaction that holds their rows.
+     */
+    takeTurn: (params: TakeTurnParams) => Promise<TurnTaken>;
+    /**
+     * After a turn and the start of its jobs: moves the jobs that wait. `open`: of the lines that got jobs,
+     * those whose key has room now.
+     */
+    moveJobs: (moves: import('../limit_turns.js').TurnChoice['moves']) => Promise<{
+        moved: number;
+        open: string[];
+    }>;
+    /**
+     * PostgreSQL: after a turn, frees
+     * the slots of chosen jobs that did not start.
+     */
+    freePartial: (ids: readonly string[], lockToken: string) => Promise<void>;
+    /**
+     * The next keys with blocked jobs of
+     * these lanes, after a key: those with room.
+     */
+    lookAtLines: (after: string, lanes: readonly string[]) => Promise<{
+        room: string[];
+        last: string | null;
+        any: boolean;
+    }>;
+    /**
      * Finds, chooses by share, claims and reads
      * the due jobs of lanes without global limits, at once: one statement on PostgreSQL. It leaves the rows with
      * limits. A lane requested more than once counts once, by its first request.
      */
     claimDue: (params: ClaimDueParams) => Promise<ClaimDueResult>;
     /**
-     * Makes the jobs blocked on the concurrency keys pending
-     * again, the oldest first, as many as each key has room for: their lanes. It leaves the rate keys.
+     * Makes the jobs blocked on the
+     * concurrency keys pending again, the oldest first, as many as each key has room for: their lanes. It leaves the
+     * rate keys, and the jobs of `turnLanes`.
      */
-    unblock: (keys: string[]) => Promise<string[]>;
+    unblock: (keys: string[], turnLanes?: string[]) => Promise<string[]>;
     /**
      * Makes the jobs blocked on the rate keys
      * pending again, the oldest first, as many as the quota of each key allows now (at most 500), after the debt of
@@ -476,6 +504,11 @@ export type StoreMethods = {
      * again at once, up to 3 times.
      */
     sweepSlots: (limit: number, parts?: SweepParts) => Promise<SweepResult>;
+    /**
+     * Deletes a batch of rows of keys and lanes that no turn
+     * used for a day. Needs `0015_limit_turns`.
+     */
+    deleteIdleTurns: (limit: number) => Promise<number>;
     /**
      * Deletes a batch of rows of rate keys whose tat
      * passed: the same as no row. SKIP LOCKED.
@@ -683,20 +716,6 @@ export type SweepResult = {
      */
     rateWaits: RateWait[];
 };
-/**
- * The work of a stall recovery, as one read found it.
- * @typedef {SweepParts & { stale: { id: string, lane: string, fairGroup: string | null }[], idleRateKeys: boolean,
- *     jobEnds: boolean }} RecoveryWork stale: the running jobs whose lease ended, the oldest first. idleRateKeys: rows
- *     of rate keys whose tat passed. jobEnds: ends of jobs of scheduled times stored for the sweep.
- */
-/**
- * @typedef {object} SweepResult
- * @property {number} lingers
- * @property {number} orphans
- * @property {number} unblocked The lanes of the jobs that it unblocked.
- * @property {RateWait[]} rateWaits The rate keys whose due jobs it unblocked, and that have blocked jobs left: their
- *     timer was lost (a process stopped), so the sweeping process takes it over.
- */
 /**
  * @param {import('../types.js').Adapter<any>} adapter
  * @param {string} tablePrefix Checked.

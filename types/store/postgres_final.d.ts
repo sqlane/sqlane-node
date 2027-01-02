@@ -150,9 +150,10 @@ export declare function recoverStaleJob(executor: Executor, p: string, id: strin
  * @param {Executor} executor
  * @param {string} p
  * @param {string[]} keys
+ * @param {readonly string[]} [turnLanes] Their jobs stay: their turns take them.
  * @returns {Promise<string[]>} The lanes of the jobs that it made pending.
  */
-export declare function unblock(executor: Executor, p: string, keys: string[]): Promise<string[]>;
+export declare function unblock(executor: Executor, p: string, keys: string[], turnLanes?: readonly string[]): Promise<string[]>;
 export type RateUnblock = import('../gcra.js').RateWait & {
     unblocked: number;
     debtUs: number | null;
