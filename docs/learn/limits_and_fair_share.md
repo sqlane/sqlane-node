@@ -1,6 +1,6 @@
 # Limits and fair share
 
-One busy lane, one large tenant or one strict API can hold up the rest of your jobs. sqlane has three tools against
+One busy lane, one large customer or one strict API can hold up the rest of your jobs. sqlane has three tools against
 it: concurrency and rate limits, the share of a runner between lanes, and fair groups inside a lane. The last section
 helps you choose between fair groups and keyed limits.
 
@@ -165,7 +165,7 @@ With both lanes busy, 10 payments and 2 reports run.
 
 ## Fair groups
 
-A fair group splits one lane between its users, such as tenants, so one large backlog does not delay the others.
+A fair group splits one lane between its users, such as customers, so one large backlog does not delay the others.
 
 **Rules**
 
@@ -188,29 +188,29 @@ A fair group splits one lane between its users, such as tenants, so one large ba
 [`runner.getLaneStatus({ lane })`](../api.md#runnergetlanestatus-and-getschedulestatus) shows
 `claimsByFairGroup: true`; [`lanes.fairGroupStats`](../api.md#sqlanelanesfairgroupstats) shows each group's backlog.
 
-**Example.** A tenant with 100,000 due emails does not hold back a tenant with 2:
+**Example.** A customer with 100,000 due emails does not hold back a customer with 2:
 
 ```ts
-export const sendEmail = defineLane<{ tenantId: string, to: string }>({
+export const sendEmail = defineLane<{ customerId: string, to: string }>({
     name: 'send_email',
-    fairGroup: ({ payload }) => payload.tenantId,
+    fairGroup: ({ payload }) => payload.customerId,
 });
 ```
 
 ## Fair groups or keyed limits?
 
-Both keep one tenant from holding back the others. A fair group takes turns; a keyed global limit sets a cap.
+Both keep one customer from holding back the others. A fair group takes turns; a keyed global limit sets a cap.
 
-| Aspect           | Fair group                                      | Keyed global limit                                                           |
-| ---------------- | ----------------------------------------------- | ---------------------------------------------------------------------------- |
-| Declared with    | `fairGroup` on the lane                         | `perTenant.key(tenantId)` in `globalConcurrencyLimits` or `globalRateLimits` |
-| What it does     | Takes turns between the due groups of the lane. | Caps the running jobs, or the starts per period, of each limit key.          |
-| Counted by       | each runner, in memory                          | all processes, in the database                                               |
-| One tenant alone | Uses the lane's whole share.                    | Stays at its cap, even with free runners.                                    |
-| A job that waits | stays `pending`                                 | becomes `blocked`                                                            |
-| Needs            | nothing more                                    | a `timeout` on the lane, for a concurrency limit                             |
+| Aspect             | Fair group                                      | Keyed global limit                                                               |
+| ------------------ | ----------------------------------------------- | -------------------------------------------------------------------------------- |
+| Declared with      | `fairGroup` on the lane                         | `perCustomer.key(customerId)` in `globalConcurrencyLimits` or `globalRateLimits` |
+| What it does       | Takes turns between the due groups of the lane. | Caps the running jobs, or the starts per period, of each limit key.              |
+| Counted by         | each runner, in memory                          | all processes, in the database                                                   |
+| One customer alone | Uses the lane's whole share.                    | Stays at its cap, even with free runners.                                        |
+| A job that waits   | stays `pending`                                 | becomes `blocked`                                                                |
+| Needs              | nothing more                                    | a `timeout` on the lane, for a concurrency limit                                 |
 
-- **Choose a fair group** when tenants must not wait behind each other's backlogs, and a tenant alone may use all the
+- **Choose a fair group** when customers must not wait behind each other's backlogs, and a customer alone may use all the
   capacity.
-- **Choose a keyed limit** when a tenant, a customer or an API token must stay under a number, across all processes.
+- **Choose a keyed limit** when a customer, a customer or an API token must stay under a number, across all processes.
 - **Not both on one lane.** A lane with `fairGroup` cannot have global limits: `defineLane` throws `ConfigError`.

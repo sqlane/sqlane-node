@@ -142,7 +142,7 @@ too: `defineLane(): takes one object: defineLane({ name, … })`.
   result. An invalid fair group name rejects the enqueue with `InvalidParamsError`. See
   [Concurrency and rate limits](learn/limits_and_fair_share.md) and
   [Fair groups](learn/limits_and_fair_share.md#fair-groups).
-- **Per tenant.** A fair group takes turns between tenants; a keyed global limit caps each one. To choose, see
+- **Per customer.** A fair group takes turns between customers; a keyed global limit caps each one. To choose, see
   [Fair groups or keyed limits?](learn/limits_and_fair_share.md#fair-groups-or-keyed-limits).
 - **`failureLane`** gets a job with a [`FailedJobPayload`](#failedjobpayload).
 
@@ -754,7 +754,7 @@ one limit key for all its jobs.
   [Concurrency and rate limits](learn/limits_and_fair_share.md).
 - **A global limit key** is `name`, or `<name>:<value>` with `key()`: at most 255 printable ASCII characters, no space
   at either end.
-- **Per tenant.** A keyed limit caps each tenant; a fair group takes turns between them. To choose, see
+- **Per customer.** A keyed limit caps each customer; a fair group takes turns between them. To choose, see
   [Fair groups or keyed limits?](learn/limits_and_fair_share.md#fair-groups-or-keyed-limits).
 
 **Example.** At most 2 syncs at once per customer, and 100 in all:
@@ -811,7 +811,7 @@ integer, such as an API token) gets its own quota, and `key` is `String(value)`.
   [Concurrency and rate limits](learn/limits_and_fair_share.md).
 - **A global limit key** has the same rules as a concurrency limit key. A rate limit and a concurrency limit never
   share a limit key, even with the same name.
-- **Per tenant.** A keyed limit caps each tenant; a fair group takes turns between them. To choose, see
+- **Per customer.** A keyed limit caps each customer; a fair group takes turns between them. To choose, see
   [Fair groups or keyed limits?](learn/limits_and_fair_share.md#fair-groups-or-keyed-limits).
 
 **Example.** 5000 GitHub calls per hour per token:
