@@ -12,7 +12,7 @@ import { createMonotonicUlid } from '../ulid.js';
 import { insertJobsMysql } from './mysql_enqueue.js';
 import { insertReplyJobs, lockAddresses, moveAddress } from './mysql_replies.js';
 import { addReplies, completeWithReplies, forwardWithAddress, jobEndsOf } from '../reply_payload.js';
-import { rateLimitsTable } from './mysql_worker.js';
+import { deleteIdleRows, rateLimitsTable } from './mysql_worker.js';
 import { deleteEndedUnfinished } from './schedule_unfinished.js';
 import { endFailed, scheduledJobsOf, writeEnds } from './schedule_ends.js';
 
@@ -841,24 +841,16 @@ export async function sweepSlots(executor, p, limit, parts) {
 }
 
 /**
- * Deletes a batch of rows of rate keys whose tat passed: such a key has its full quota, as without a row. SKIP LOCKED:
- * a claim holds the rows of its keys.
+ * Deletes a batch of rows of rate keys whose tat passed: such a key has its full quota, as without a row. Not those
+ * that a claim or a turn holds.
  * @param {Executor} executor In a transaction.
  * @param {string} p
  * @param {number} limit
  * @returns {Promise<number>} The deleted rows.
  */
-export async function deleteIdleRateKeys(executor, p, limit) {
-    const keys = (await executor.query(`
-        SELECT limit_key FROM ${p}rate_limits WHERE tat < ${NOW_US} LIMIT ? FOR UPDATE SKIP LOCKED
-    `, [limit])).map(row => String(row.limit_key));
-
-    if (!keys.length) {
-        return 0;
-    }
-
-    return executor.run(`DELETE FROM ${p}rate_limits WHERE limit_key IN (${placeholders(keys.length)})`, keys);
-}
+export const deleteIdleRateKeys = (executor, p, limit) => deleteIdleRows(executor, {
+    table: `${p}rate_limits`, columns: ['limit_key'], idle: `tat < ${NOW_US}`, limit,
+});
 
 /**
  * Deletes a batch of completed and failed jobs whose retention ended, with their payloads, reply addresses and

@@ -867,3 +867,37 @@ export async function readPayloads(executor, p, ids) {
 
     return new Map(rows.map(row => [String(row.id), JSON.parse(String(row.payload))]));
 }
+
+/**
+ * Deletes a batch of idle rows, on MySQL and MariaDB. The read takes no lock: one through another index than the
+ * primary key waits for an update that holds the row, and that one for it. Then each row is locked and deleted by its
+ * own lookup, past those that others hold: for a list of keys, both databases may read all rows of a small table, and
+ * wait for those of keys in use.
+ * @param {import('../types.js').Executor} executor In a transaction.
+ * @param {{ table: string, columns: readonly string[], idle: string, limit: number }} params `columns`: the primary
+ *     key, of ASCII texts. `idle`: a condition.
+ * @returns {Promise<number>} The deleted rows.
+ */
+export async function deleteIdleRows(executor, { table, columns, idle, limit }) {
+    const keysOf = (/** @type {readonly Record<string, unknown>[]} */ rows) => JSON.stringify(
+        rows.map(row => columns.map(column => String(row[column]))));
+    const names = columns.map((_, at) => `k${at}`);
+    const paths = names.map((name, at) => (
+        `${name} VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin PATH '$[${at}]'`));
+    const isRow = columns.map((column, at) => `t.${column} = k.k${at}`).join(' AND ');
+    // DISTINCT: a derived table of its own, as MySQL locks no JSON_TABLE
+    const lookups = `(
+            SELECT DISTINCT ${names.join(', ')} FROM JSON_TABLE(?, '$[*]' COLUMNS (${paths.join(', ')})) AS j
+        ) AS k STRAIGHT_JOIN ${table} t FORCE INDEX (PRIMARY) ON ${isRow}`;
+    const found = await executor.query(`SELECT ${columns.join(', ')} FROM ${table} WHERE ${idle} LIMIT ?`, [limit]);
+
+    if (!found.length) {
+        return 0;
+    }
+
+    const locked = await executor.query(`
+        SELECT ${columns.map(column => `t.${column}`).join(', ')} FROM ${lookups} WHERE ${idle} FOR UPDATE SKIP LOCKED
+    `, [keysOf(found)]);
+
+    return locked.length ? executor.run(`DELETE t FROM ${lookups}`, [keysOf(locked)]) : 0;
+}
