@@ -1108,8 +1108,8 @@ every group that waits for a full key. So a lane whose definition has `fairGroup
   free again when the job is gone or paused, and 0.8 s after the last process that could start it stopped. No slot is kept
   while the quota of a rate limit of the job comes later than the end of the kept slot.
 - **A process with other work** keeps one of its own slots free for its lane that waits longest, for a tenth of the lane's
-  wait, at least 100 ms and at most 1 s, then not for ten times as long. Without it, such a lane would hardly ever have a slot just when its key
-  has room.
+  wait, at least 100 ms and at most 1 s, then not for ten times as long. Without it, such a lane would hardly ever have a
+  slot just when its key has room.
 - **Jobs behind others.** A turn reads a few jobs of each group. If all of them wait for another key, they move there.
   Where other groups start all the time, they move only if a look behind them finds a job without that key. A look that
   finds none waits twice as long the next time.
