@@ -1,5 +1,7 @@
 // The schema of sqlane on PostgreSQL 15+. The migrations run in one transaction (transactional DDL).
 
+/** The group of a job, for the order of the turns: the jobs without one are the last group (printable ASCII) */
+export const LINE_GROUP = 'COALESCE(fair_group, chr(127) COLLATE "C")';
 /**
  * @param {string} p The table prefix.
  * @returns {import('../migrations.js').Migration[]}
@@ -435,6 +437,49 @@ export function postgresMigrations(p) {
                     DROP COLUMN IF EXISTS last_job_scheduled_at,
                     DROP COLUMN IF EXISTS last_job_late,
                     DROP COLUMN IF EXISTS definition_hash`,
+            ],
+        },
+        {
+            // The turns of lanes with fair groups and global limits (store/postgres_turns.js): a row per key that
+            // several groups share, held by a turn while it decides, and the lanes that take turns on it. Then the
+            // indexes of the waiting jobs of every lane. On a big table, build both CONCURRENTLY beforehand, by the
+            // same text: the migration's transaction holds the table's lock while it builds. Its down drops all: the
+            // turns start anew.
+            id: '0015_limit_turns',
+            version: '12.5.0',
+            statements: [
+                // kept_*: a slot of the key stays free for the job kept_for, while a process that could start it says
+                // so (kept_seen_at). In the past, kept_until begins a pause
+                `CREATE TABLE IF NOT EXISTS ${p}limit_turns (
+                    limit_key varchar(255) COLLATE "C" NOT NULL PRIMARY KEY,
+                    last_group varchar(255) COLLATE "C",
+                    kept_for varchar(255) COLLATE "C",
+                    kept_from timestamptz(6),
+                    kept_until timestamptz(6),
+                    kept_seen_at timestamptz(6),
+                    used_at timestamptz(3) NOT NULL
+                )`,
+                // The lanes that take turns on the key. waits_since: the lane has due jobs that wait for it
+                `CREATE TABLE IF NOT EXISTS ${p}limit_lanes (
+                    limit_key varchar(255) COLLATE "C" NOT NULL,
+                    lane varchar(128) COLLATE "C" NOT NULL,
+                    waits_since timestamptz(6),
+                    seen_at timestamptz(3) NOT NULL,
+                    PRIMARY KEY (limit_key, lane)
+                )`,
+                // The places of the jobs of such lanes, by the key that they wait for (blocked_on), then by group.
+                // Pending: the ready jobs ('') and those at the home of a key. Blocked: the line of a key. The odd
+                // status: no other index fits their reads
+                `CREATE INDEX IF NOT EXISTS ${p}jobs_places ON ${p}jobs
+                    (lane, (COALESCE(blocked_on, '')), (${LINE_GROUP}), run_at, id) WHERE (status || '') = 'pending'`,
+                `CREATE INDEX IF NOT EXISTS ${p}jobs_lines ON ${p}jobs
+                    (blocked_on, lane, (${LINE_GROUP}), run_at, id) WHERE (status || '') = 'blocked'`,
+            ],
+            down: [
+                `DROP INDEX IF EXISTS ${p}jobs_lines`,
+                `DROP INDEX IF EXISTS ${p}jobs_places`,
+                `DROP TABLE IF EXISTS ${p}limit_lanes`,
+                `DROP TABLE IF EXISTS ${p}limit_turns`,
             ],
         },
     ];
