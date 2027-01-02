@@ -93,6 +93,7 @@ One customer enqueues 100,000 emails, another enqueues 2. With a fair group, the
 not after the backlog.
 
 - **One line:** `fairGroup` names the group of each job.
+- **With global limits too:** customers take turns, and the limit of your email provider holds.
 - **Between lanes too:** each lane gets a share of a runner's capacity, set by `fairShareWeight`.
 
 [How fair groups work →](learn/limits_and_fair_share.md#fair-groups)

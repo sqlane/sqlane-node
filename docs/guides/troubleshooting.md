@@ -147,15 +147,17 @@ const { keys } = await sqlane.jobs.keyStats({ top: 10 });
 console.table(keys);
 ```
 
-| [`jobs.keyStats`](../api.md#sqlanejobskeystats) shows   | Cause                                                                    | Fix                                                                                                                                                                                 |
-| ------------------------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `held` equal to `max`, and a large `oldestHeldAgeMs`    | Long or hung jobs hold every slot of the key.                            | Set a `timeout` on the lane, so a hung handler frees its slot; or raise the limit's `max`.                                                                                          |
-| `lingering` above 0                                     | A stall or a release on close left slots that the old run may still use. | After a stall, wait one [`leaseDuration`](../api.md#createsqlane) after its recovery; after a release on close, until `exitsBy` plus 2 s. If it repeats, fix the stalls: see below. |
-| A rate entry with a large `nextStartInMs`               | The key's quota is used up.                                              | Wait. Raise the limit's `max` or lower `cost`, if the other side allows it.                                                                                                         |
-| A rate entry after the handler threw `RateLimitedError` | The other side asked to wait `retryAfter`.                               | Wait.                                                                                                                                                                               |
-| The lane has `pausedGlobally: true` in `lanes.stats`    | A paused lane's blocked jobs stay blocked.                               | Resume the lane: sqlane unblocks them as far as their keys have room.                                                                                                               |
+| [`jobs.keyStats`](../api.md#sqlanejobskeystats) shows                                      | Cause                                                                    | Fix                                                                                                                                                                                 |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `held` equal to `max`, and a large `oldestHeldAgeMs`                                       | Long or hung jobs hold every slot of the key.                            | Set a `timeout` on the lane, so a hung handler frees its slot; or raise the limit's `max`.                                                                                          |
+| `lingering` above 0                                                                        | A stall or a release on close left slots that the old run may still use. | After a stall, wait one [`leaseDuration`](../api.md#createsqlane) after its recovery; after a release on close, until `exitsBy` plus 2 s. If it repeats, fix the stalls: see below. |
+| A rate entry with a large `nextStartInMs`                                                  | The key's quota is used up.                                              | Wait. Raise the limit's `max` or lower `cost`, if the other side allows it.                                                                                                         |
+| A rate entry after the handler threw `RateLimitedError`                                    | The other side asked to wait `retryAfter`.                               | Wait.                                                                                                                                                                               |
+| The lane has `pausedGlobally: true` in `lanes.stats`                                       | A paused lane's blocked jobs stay blocked.                               | Resume the lane: sqlane unblocks them as far as their keys have room.                                                                                                               |
+| The lane has a `fairGroup`, and a job needs two limits that are both full most of the time | The job needs room in both at the same moment, so it waits longer.       | Split the job in two, so that each part needs one limit. See [Fair groups with global limits](../learn/limits_and_fair_share.md#fair-groups-with-global-limits).                    |
 
-The blocked jobs of each limit key. A key that starts with `@` is a rate limit key:
+For lanes without a `fairGroup`, this query lists the blocked jobs of each limit key. A key that starts with `@` is a
+rate limit key:
 
 <!-- sql: postgres, mysql -->
 
@@ -167,8 +169,12 @@ GROUP BY blocked_on
 ORDER BY oldest_run_at;
 ```
 
-A job becomes blocked only when a runner tries to claim it. So a lane that no worker runs has no blocked jobs: see
-[Jobs stay pending and never run](#jobs-stay-pending-and-never-run).
+> [!NOTE]
+> For a lane with a `fairGroup` and global limits, do not read `status` and `blocked_on` with SQL. There, the columns say
+> where a job waits, not whether its limit is full. Use `jobs.keyStats`, `jobs.list` or `lanes.stats`: they work it out.
+
+In a lane without a `fairGroup`, a job becomes blocked only when a runner tries to claim it. So a lane that no worker
+runs has no blocked jobs: see [Jobs stay pending and never run](#jobs-stay-pending-and-never-run).
 
 ## Jobs are stuck past their timeout
 

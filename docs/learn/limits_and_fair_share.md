@@ -64,8 +64,9 @@ that limit key: its `limit` and `key`, `{ type: 'concurrency', limit: 'order', k
 
 - Waiting uses no attempt. The job becomes `pending` when its limit key has room again.
 - It keeps its `runAt`: blocked jobs of one limit key leave in `runAt` order, and on a rate limit key a new job waits
-  behind an older blocked one. [`sqlane.jobs.keyStats`](../api.md#sqlanejobskeystats) shows the limit keys with
-  blocked jobs.
+  behind an older blocked one. In a lane with a `fairGroup`, the groups take turns instead: see
+  [Fair groups with global limits](#fair-groups-with-global-limits).
+- [`sqlane.jobs.keyStats`](../api.md#sqlanejobskeystats) shows the limit keys with blocked jobs.
 
 **After a stall or a close.** A stalled run keeps its concurrency slot for one more
 [`leaseDuration`](../api.md#createsqlane) after its recovery; after
@@ -180,11 +181,11 @@ A fair group splits one lane between its users, such as customers, so one large 
 - **Per runner; no preemption.** Each runner counts its own running jobs. A group alone can use the lane's whole
   share; counts even out as jobs end.
 - **Fixed at enqueue.** A job keeps its group through retries and stalls. Groups belong to one lane.
-- **No global limits.** A lane with `fairGroup` cannot have `globalConcurrencyLimits` or `globalRateLimits`:
-  `defineLane` throws `ConfigError`.
+- **With global limits,** the groups take turns across all processes. See
+  [Fair groups with global limits](#fair-groups-with-global-limits).
 - **Dedupe keys** are unique per lane, not per group: include the group when two groups may share a value.
 
-`JobRecord.fairGroup` and the [events](../api.md#events) carry the group.
+`job.fairGroup` in a [handler](../api.md#the-handler-context) and the [events](../api.md#events) carry the group.
 [`runner.getLaneStatus({ lane })`](../api.md#runnergetlanestatus-and-getschedulestatus) shows
 `claimsByFairGroup: true`; [`lanes.fairGroupStats`](../api.md#sqlanelanesfairgroupstats) shows each group's backlog.
 
@@ -196,6 +197,34 @@ export const sendEmail = defineLane<{ customerId: string, to: string }>({
     fairGroup: ({ payload }) => payload.customerId,
 });
 ```
+
+## Fair groups with global limits
+
+A lane can use both. The global limits decide how many jobs run at once, or start per period. The fair groups decide
+whose job starts next.
+
+**Example.** An email provider accepts 10 sends at once. Each customer may use at most 3 of them:
+
+```ts
+const provider = defineConcurrencyLimit({ name: 'email_provider', max: 10 });
+const perCustomer = defineConcurrencyLimit({ name: 'emails_per_customer', max: 3 });
+
+export const sendCampaignEmail = defineLane<{ customerId: string, to: string }>({
+    name: 'send_campaign_email',
+    timeout: '1m',
+    fairGroup: ({ payload }) => payload.customerId,
+    globalConcurrencyLimits: ({ payload }) => [provider, perCustomer.key(payload.customerId)],
+});
+```
+
+A customer with 100,000 emails does not hold back a customer with 2.
+
+- **Turns.** Groups that wait for the same limit key, such as `provider`, take turns across all processes.
+- **Order.** Within a group, jobs start in order of their run time. A later job may start first when the earlier one
+  waits for a limit key that the later one does not need.
+- **Several lanes.** Lanes that share a limit key take turns too, if each has a `fairGroup`.
+- **Several busy limits.** A job starts only when all its limits have room at the same time. If they are almost always
+  full, it can wait for minutes. Split the work into two jobs with one limit each.
 
 ## Fair groups or keyed limits?
 
@@ -210,7 +239,8 @@ Both keep one customer from holding back the others. A fair group takes turns; a
 | A job that waits   | stays `pending`                                 | becomes `blocked`                                                                |
 | Needs              | nothing more                                    | a `timeout` on the lane, for a concurrency limit                                 |
 
-- **Choose a fair group** when customers must not wait behind each other's backlogs, and a customer alone may use all the
-  capacity.
-- **Choose a keyed limit** when a customer, a customer or an API token must stay under a number, across all processes.
-- **Not both on one lane.** A lane with `fairGroup` cannot have global limits: `defineLane` throws `ConfigError`.
+- **Choose a fair group** when customers must not wait behind each other's backlogs, and a customer alone may use all
+  the capacity.
+- **Choose a keyed limit** when a customer or an API token must stay under a number, across all processes.
+- **Choose both** when customers must take turns and a limit must hold, such as the limit of a provider that all
+  customers share. See [Fair groups with global limits](#fair-groups-with-global-limits).
