@@ -283,17 +283,17 @@ of one of its 10 places. Only lanes with a `fairGroup` and global limits leave t
 In this test, each limit allowed 1 job at a time, and another lane in its own process kept it full with jobs of 1 s. The
 table shows how often a job that needed all of the limits started in 2 minutes, and the longest time without a start:
 
-| Limits that the job needs | PostgreSQL     | MySQL           |
-| ------------------------- | -------------- | --------------- |
-| 1                         | 57 starts, 2 s | 57 starts, 2 s  |
-| 2                         | 8 starts, 25 s | 18 starts, 19 s |
-| 3                         | 8 starts, 25 s | 12 starts, 21 s |
+| Limits that the job needs | PostgreSQL      | MySQL           |
+| ------------------------- | --------------- | --------------- |
+| 1                         | 57 starts, 2 s  | 57 starts, 2 s  |
+| 2                         | 11 starts, 16 s | 19 starts, 16 s |
+| 3                         | 9 starts, 25 s  | 11 starts, 21 s |
 
 With two or three limits, these numbers change from run to run. The wait is longer in two cases:
 
-- **Longer jobs.** With jobs of 5 s and three limits, it was up to a minute and a half. If the other jobs take longer than
+- **Longer jobs.** With jobs of 5 s and three limits, it was 1 to 2 minutes. If the other jobs take longer than
   10 s, a start is luck.
-- **Several lanes that need two busy limits.** They share the tries: with five such lanes, each waited up to 1.8 minutes.
+- **Several lanes that need two busy limits.** They share the tries: with five such lanes, each waited up to 2 minutes.
 
 **Split the job in two, so that each part needs one limit.** The first job does its part, then adds the second one:
 
