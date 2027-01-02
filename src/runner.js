@@ -68,6 +68,7 @@ const RELEASE_EXTRA_DELAY_MS = 2000;
  * @property {number} [maxProgressBytes] Of the instance: the largest progress value. Default: 4 KiB, or
  *     `maxPayloadBytes` when smaller.
  * @property {boolean} cleanup
+ * @property {() => boolean} [hasLimitTurns] The migration `0015_limit_turns` is applied. Default: no.
  * @property {import('./types.js').Logger | undefined} logger
  * @property {((event: import('./types.js').SqlaneEvent) => void) | undefined} onEvent
  * @property {import('./hint_channel.js').HintChannel} hintChannel
@@ -124,6 +125,7 @@ export function createRunner({
     maxPayloadBytes = DEFAULT_MAX_PAYLOAD_BYTES,
     maxProgressBytes = Math.min(DEFAULT_MAX_PROGRESS_BYTES, maxPayloadBytes),
     cleanup,
+    hasLimitTurns = () => false,
     logger,
     onEvent,
     hintChannel,
@@ -192,6 +194,8 @@ export function createRunner({
 
     const unblocks = createKeyUnblocks({
         store,
+        // oxlint-disable-next-line no-use-before-define -- called after start()
+        limitLanes: () => (hasLimitTurns() ? dispatcher.limitLanes() : []),
         state: () => state,
         setTimer,
         clearTimer,
