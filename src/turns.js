@@ -339,10 +339,12 @@ export function createTurns({ store, tellLanes, reportError, random }) {
                 // The next turn holds what its job needs
                 put(key, { ...again, create: isCreated(key) });
             } else if (movedFrom.has(key) && moved > 0) {
-                // Its next groups. Of a line only if there are more: its room is given to the jobs that left it
+                // Its next groups. Of a line only if there is more: its room is given to the jobs that left it. These
+                // are as many as it has room for, so those behind them leave it in the next turns
                 if (isHome(key)) {
                     put(key, again);
-                } else if (view.places.some(place => place.key === key && place.cut)) {
+                } else if (view.places.some(
+                    place => place.key === key && (place.cut || place.jobs.length > place.room))) {
                     put(key, { ...again, tries: 1, at: now + FRUITLESS_MS });
                 }
             } else if (chose.left.has(key)) {

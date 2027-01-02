@@ -17,6 +17,8 @@ const LIMITS = {
 const lane = (/** @type {string} */ name, /** @type {string[]} */ keys, /** @type {number} */ jobMs, more = {}) => (
     { name, keys, jobMs, jobs: 30, refill: true, ...more });
 const ofX = { groupOf: () => 'x' };
+// The first `count` jobs need quota too
+const withQuota = (/** @type {number} */ count) => (/** @type {number} */ n) => (n < count ? ['own:', '@hourly:'] : ['own:']);
 // Ten older jobs of the group wait for a key that is never free
 const behindTen = (/** @type {string} */ key, /** @type {string} */ name) => ({
     groupOf: (/** @type {number} */ n) => (n < 16 ? 'x' : `${name}${n % 3}`),
@@ -161,6 +163,22 @@ test('six lanes need a key and a busy one each: the lane that needs only the fir
 
     // Alone: 575
     expect(starts.x).toBeGreaterThan(400);
+});
+
+test('100 jobs leave a line for a key without quota: the later jobs of the customer wait a few seconds', async () => {
+    const rounds = await playAll([1, 2, 3], seed => ({
+        limits: LIMITS, mostMs: 100_000, random: randomOf(seed * 7919),
+        // The first one holds the limit of the customer: all others join its line
+        lanes: [lane('h', ['own:'], 1000, { ...ofX, jobs: 1, refill: false }), lane('a', ['own:'], 5, {
+            ...ofX, jobs: 106, refill: false, keysOf: withQuota(100),
+        })],
+        processes: [{ slots: 10, lanes: ['h', 'a'] }],
+    }));
+
+    // One of the 100 has quota
+    expect(rounds.map(({ starts }) => starts.a)).toStrictEqual([7, 7, 7]);
+    // It was 71 to 73 s
+    expect(Math.max(...rounds.map(({ ms }) => ms))).toBeLessThan(10_000);
 });
 
 test('a job of five minutes holds the key of a waiting lane: the other work of its process goes on', async () => {

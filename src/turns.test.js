@@ -375,6 +375,40 @@ test('a job that others stand behind moves, also while another group moves from 
     expect(moveJobs.mock.calls.flatMap(([moves]) => moves.map(({ group }) => group))).toContain('b');
 });
 
+test.each([
+    ['leave it: it is read again soon, until all have left', 1, 30],
+    ['cannot leave it, as the app holds them: it is read ever less often', 0, 15],
+])('a line with more jobs than room, which all wait for another key and %s', async (_name, moved, reads) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+
+    const line = { key: 'customer:a', max: 1 };
+    let left = 25;
+    const view = (/** @type {{ keys: readonly string[] }} */ { keys }) => ({
+        places: keys.filter(key => key === line.key).map(key => place(key, [0, 1].slice(0, left).map(n => (
+            job(`a${n}`, [line, { key: 'token:dead', max: 1 }]))), { room: 1, depth: 2 })),
+        held: new Map([['token:dead', new Set([0])]]),
+    });
+    const moveJobs = vi.fn(async () => {
+        left -= moved;
+
+        return { moved, open: [] };
+    });
+    const { turns, take, keysOfTurns } = setup(view, { moveJobs });
+
+    vi.setSystemTime(1_000_000);
+    turns.ended(['customer:a'], null);
+
+    for (let ms = 0; ms < 2000; ms += 25) {
+        vi.setSystemTime(1_000_000 + ms);
+        // oxlint-disable-next-line no-await-in-loop -- a turn after the other
+        await take();
+    }
+
+    vi.useRealTimers();
+    expect(left).toBe(25 - (25 * moved));
+    expect(keysOfTurns.filter((/** @type {string[]} */ keys) => keys.includes('customer:a')).length).toBeLessThan(reads);
+});
+
 test('looks behind the jobs of a group at two places: each has its own times', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
 
