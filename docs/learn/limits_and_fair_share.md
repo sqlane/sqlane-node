@@ -276,9 +276,9 @@ Some jobs need two limits that other lanes keep full, such as the API of your wa
 job starts only when both have room at the same moment.
 
 sqlane helps such a job: when one limit gets room, it keeps that room for the job for a short time, until the other limit
-has room too. Nobody else can use the room meanwhile, so the time is short: 0.1 s at first, longer on later tries, 10 s at
-most. A pause ten times as long follows. So a limit of 10 loses at most a tenth of one of its 10 places. Lanes without a
-`fairGroup` do not wait: they take the room.
+has room too. Nobody else can use the room meanwhile, so the time is short: 0.1 s at first. If that is not enough, the next
+try is twice as long, up to 10 s. After each try comes a pause, ten times as long. So a limit of 10 loses at most a tenth
+of one of its 10 places. Only lanes with a `fairGroup` and global limits leave the room free; other lanes take it.
 
 In this test, each limit allowed 1 job at a time, and another lane in its own process kept it full with jobs of 1 s. The
 table shows how often a job that needed all of the limits started in 2 minutes, and the longest time without a start:
@@ -289,8 +289,11 @@ table shows how often a job that needed all of the limits started in 2 minutes, 
 | 2                         | 8 starts, 25 s | 18 starts, 19 s |
 | 3                         | 8 starts, 25 s | 12 starts, 21 s |
 
-With two or three limits, these numbers change from run to run. Longer jobs mean a longer wait: with jobs of 5 s and
-three limits, it was 46 s to 96 s. If the other jobs take longer than 10 s, a start is luck.
+With two or three limits, these numbers change from run to run. The wait is longer in two cases:
+
+- **Longer jobs.** With jobs of 5 s and three limits, it was up to a minute and a half. If the other jobs take longer than
+  10 s, a start is luck.
+- **Several lanes that need two busy limits.** They share the tries: with five such lanes, each waited up to 1.8 minutes.
 
 **Split the job in two, so that each part needs one limit.** The first job does its part, then adds the second one:
 
