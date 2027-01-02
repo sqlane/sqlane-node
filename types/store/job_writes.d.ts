@@ -20,6 +20,9 @@ export type Db = {
 };
 export type ReadJob = {
     id: string;
+    /**
+     * As it is shown.
+     */
     status: JobStatus;
     /**
      * Its payload exists.
@@ -28,6 +31,9 @@ export type ReadJob = {
 };
 export type LockedJob = {
     id: string;
+    /**
+     * As it is stored.
+     */
     status: JobStatus;
     attempts: number;
     /**
@@ -120,7 +126,8 @@ export declare function readBatch(db: Db, { after, limit, ...filter }: Filter & 
 }[]>;
 /**
  * Locks the jobs of the ids that are in the statuses, by primary key, in id order (the ids are sorted). In READ
- * COMMITTED, a row changed meanwhile is checked again; a row in another status is not locked.
+ * COMMITTED, a row changed meanwhile is checked again; a row in another status is not locked. A job whose shown status
+ * is computed: if it waits, as the read before chose it by that one.
  * @param {Db} db
  * @param {{ ids: readonly string[], statuses: readonly JobStatus[] }} target `ids` sorted.
  * @returns {Promise<LockedJob[]>}

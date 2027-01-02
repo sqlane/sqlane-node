@@ -1795,11 +1795,11 @@ export type LaneStats = {
      */
     lane: string;
     /**
-     * The jobs that wait to run, due or not yet, and not blocked on a key.
+     * The jobs that wait for their run time or for a worker.
      */
     pending: number;
     /**
-     * The jobs blocked on a key of a global concurrency or rate limit.
+     * The due jobs that wait because one of their global limits is full.
      */
     blocked: number;
     /**
@@ -1915,7 +1915,9 @@ export type JobRecord<P = any> = {
      */
     lane: string;
     /**
-     * The state when read. `pending` does not include `blocked`.
+     * The state when read. `blocked`: one of its global limits is full. `pending`: it waits
+     * for its run time or for a worker. In a lane without a `fairGroup`, a job becomes `blocked` once a runner tries to
+     * start it.
      */
     status: JobStatus;
     /**
@@ -2232,7 +2234,7 @@ export type FairGroupStats = {
      */
     due: number;
     /**
-     * Its jobs blocked on a key of a global limit (rows that brought global limits).
+     * Its due jobs that wait because one of their global limits is full.
      */
     blocked: number;
     /**
@@ -3034,8 +3036,8 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * The counts of one lane, from `sqlane.lanes.stats()`.
  * @typedef {object} LaneStats
  * @property {string} lane The name of the lane.
- * @property {number} pending The jobs that wait to run, due or not yet, and not blocked on a key.
- * @property {number} blocked The jobs blocked on a key of a global concurrency or rate limit.
+ * @property {number} pending The jobs that wait for their run time or for a worker.
+ * @property {number} blocked The due jobs that wait because one of their global limits is full.
  * @property {number} due The pending jobs that are due now.
  * @property {number} running The jobs that run now.
  * @property {number} stuck Timed out, the handler has not settled.
@@ -3055,7 +3057,8 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * @property {JsonValue} [details] The `details` of a `FatalJobError`: JSON, at most 16 KiB.
  */
 /**
- * The state of a job. New members come only in a major. A cancelled job is `failed`.
+ * The state of a job. `blocked`: due, but one of its global limits is full now. `pending`: it waits for its run time or
+ * for a worker. New members come only in a major. A cancelled job is `failed`.
  * @typedef {'pending' | 'blocked' | 'running' | 'completed' | 'failed'} JobStatus
  */
 /**
@@ -3089,7 +3092,9 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * @typedef {object} JobRecord
  * @property {string} id The full job id.
  * @property {string} lane The lane.
- * @property {JobStatus} status The state when read. `pending` does not include `blocked`.
+ * @property {JobStatus} status The state when read. `blocked`: one of its global limits is full. `pending`: it waits
+ *     for its run time or for a worker. In a lane without a `fairGroup`, a job becomes `blocked` once a runner tries to
+ *     start it.
  * @property {number} attemptsMade The finished attempts: a completion, a retry or a failure each add one. A `reset`
  *     retry and `jobs.rerun` set it to 0.
  * @property {number} maxAttempts Set at enqueue; a `one_more` retry changes it.
@@ -3314,7 +3319,7 @@ export type Sqlane<C> = import('./sqlane.js').Sqlane<C>;
  * @property {string | null} fairGroup The group; null: the jobs without one.
  * @property {number} pending Its pending jobs, due or not, not blocked.
  * @property {number} due Its pending jobs that are due now.
- * @property {number} blocked Its jobs blocked on a key of a global limit (rows that brought global limits).
+ * @property {number} blocked Its due jobs that wait because one of their global limits is full.
  * @property {number} running Its jobs that run now, in the whole cluster.
  * @property {number | null} oldestDueAgeMs How long its oldest due pending job has waited, in ms. Null: none due.
  */

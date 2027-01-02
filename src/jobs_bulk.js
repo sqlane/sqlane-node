@@ -352,7 +352,8 @@ export function createBulk({
      *     replies?: Map<string, import('./reply_payload.js').ReplyWriteResult> }>}
      */
     function write(executor, operation, call, jobs) {
-        const statuses = statusesOfCall(operation, call);
+        // Those that the lock found: a filter is on the shown status (shown_status.js)
+        const statuses = [...new Set(jobs.map(job => job.status))];
         const ids = jobs.map(job => job.id);
 
         if (operation === 'retry') {

@@ -2,10 +2,12 @@
 // queue's pool, with one database time; the max of a key and the next start of a rate key are computed in JS, from the
 // stored settings of the head job, as the unblock computes them. No index of its own: the loose scans read one entry
 // per blocked key, and the slots are a small table. The filter by type and limit name applies to the keys before they
-// are ordered and cut to `top`.
+// are ordered and cut to `top`. The jobs of a lane with fair groups and global limits wait at a shared key from their
+// enqueue (limit_turns.js): they count as blocked while the key is full, on each database, whatever status is stored.
 import { splitConcurrencyKey } from '../concurrency_keys.js';
 import { waitMsOf, waitUs } from '../gcra.js';
 import { parseRateKey } from '../rate_limit_shape.js';
+import { waitsWithRoom } from './shown_status.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('../types.js').KeyStats} KeyStats */
@@ -30,6 +32,8 @@ export const BLOCKED_CAP = 1000;
  * @property {(column: string) => string} jsonText A JSON or array column, as JSON text.
  * @property {boolean} recursive `heads` is a recursive CTE.
  * @property {string} heads The CTE `heads`: one row per blocked key, `k` and `head_run_at`.
+ * @property {string} homeCount The jobs at the key `r.k` that are not stored as blocked.
+ * @property {(column: string) => string} ofHome Of the oldest of them, `b`.
  * @property {string} headOrder The ORDER BY of the blocked jobs `b` of a key, by its index.
  * @property {string} blockedIndex The index hint of the blocked jobs, or nothing.
  * @property {string} keys The CTE `ks`: `k`, `head_run_at`, `held`, `lingering`, `oldest_slot`.
@@ -41,10 +45,32 @@ export const BLOCKED_CAP = 1000;
 
 /**
  * @param {string} p
+ * @param {boolean} withHomes `0015_limit_turns` is applied: a job of a turn may wait at a shared key as pending.
  * @returns {Dialect}
  */
-function postgresDialect(p) {
+function postgresDialect(p, withHomes) {
     const now = 'statement_timestamp()';
+    const at = (/** @type {string} */ lane, /** @type {string} */ key) => (
+        `b.status = 'pending' AND b.lane = ${lane} AND b.blocked_on = ${key} AND b.run_at <= ${now}`);
+    // The shared keys of each lane with pending jobs, a step each by the index of the places. Those that are full
+    const homes = `home_walk AS (
+            (
+                SELECT j.lane::text COLLATE "C" AS lane, COALESCE(j.blocked_on, '')::text COLLATE "C" AS k FROM ${p}jobs j
+                 WHERE (j.status || '') = 'pending' ORDER BY j.lane, COALESCE(j.blocked_on, '') LIMIT 1
+            )
+            UNION ALL
+            SELECT next.lane, next.k FROM home_walk w CROSS JOIN LATERAL (
+                SELECT j.lane::text COLLATE "C" AS lane, COALESCE(j.blocked_on, '')::text COLLATE "C" AS k FROM ${p}jobs j
+                 WHERE (j.status || '') = 'pending' AND (j.lane, COALESCE(j.blocked_on, '')) > (w.lane, w.k)
+                 ORDER BY j.lane, COALESCE(j.blocked_on, '') LIMIT 1
+            ) AS next
+        ),
+        homes AS MATERIALIZED (
+            SELECT w.k, w.lane, j.id, j.run_at FROM home_walk w CROSS JOIN LATERAL (
+                SELECT b.* FROM ${p}jobs b WHERE ${at('w.lane', 'w.k')} ORDER BY b.run_at, b.id LIMIT 1
+            ) AS j
+             WHERE w.k <> '' AND NOT ${waitsWithRoom('postgres', p, 'w.k')}
+        ),`;
 
     return {
         now,
@@ -62,13 +88,25 @@ function postgresDialect(p) {
                  WHERE j.status = 'blocked' AND j.blocked_on > b.blocked_on ORDER BY j.blocked_on LIMIT 1
             ) FROM blocked_keys b WHERE b.blocked_on IS NOT NULL
         ),
+        ${withHomes ? homes : ''}
         heads AS (
-            SELECT b.blocked_on AS k, (
-                SELECT j.run_at FROM ${p}jobs j
-                 WHERE j.status = 'blocked' AND j.blocked_on = b.blocked_on ORDER BY j.run_at, j.id LIMIT 1
-            ) AS head_run_at
-              FROM blocked_keys b WHERE b.blocked_on IS NOT NULL
+            SELECT k, min(run_at) AS head_run_at FROM (
+                SELECT b.blocked_on AS k, (
+                    SELECT j.run_at FROM ${p}jobs j
+                     WHERE j.status = 'blocked' AND j.blocked_on = b.blocked_on ORDER BY j.run_at, j.id LIMIT 1
+                ) AS run_at
+                  FROM blocked_keys b WHERE b.blocked_on IS NOT NULL
+                ${withHomes ? 'UNION ALL SELECT k, run_at FROM homes' : ''}
+            ) AS h GROUP BY k
         )`,
+        homeCount: withHomes
+            ? `(SELECT count(*) FROM homes h CROSS JOIN LATERAL (
+                    SELECT 1 FROM ${p}jobs b WHERE ${at('h.lane', 'r.k')} LIMIT ${BLOCKED_CAP + 1}
+                ) AS b WHERE h.k = r.k)`
+            : '0',
+        ofHome: column => (withHomes
+            ? `(SELECT ${column} FROM homes h JOIN ${p}jobs b ON b.id = h.id WHERE h.k = r.k ORDER BY h.run_at LIMIT 1)`
+            : 'NULL'),
         headOrder: 'b.blocked_on, b.run_at, b.id',
         blockedIndex: '',
         keys: `ks AS (
@@ -98,10 +136,21 @@ function mysqlDialect(p) {
         jsonText: column => `CAST(${column} AS CHAR)`,
         recursive: false,
         // A loose index scan of (status, blocked_on, run_at, id): the whole prefix in GROUP BY, MIN of the next column
+        // Then the head of each key without a value, which a lane with turns may share: it may have room
         heads: `heads AS (
-            SELECT blocked_on AS k, MIN(run_at) AS head_run_at FROM ${p}jobs FORCE INDEX (${p}jobs_blocked)
-             WHERE status = 'blocked' GROUP BY status, blocked_on
+            SELECT h.k, h.head_run_at FROM (
+                SELECT blocked_on AS k, MIN(run_at) AS head_run_at FROM ${p}jobs FORCE INDEX (${p}jobs_blocked)
+                 WHERE status = 'blocked' GROUP BY status, blocked_on
+            ) AS h
+             WHERE LOCATE(':', h.k) > 0 OR (
+                 SELECT CASE WHEN ${waitsWithRoom('mysql', p, 'h.k')} THEN 0 ELSE 1 END
+                   FROM ${p}jobs j FORCE INDEX (${p}jobs_blocked)
+                  WHERE j.status = 'blocked' AND j.blocked_on = h.k
+                  ORDER BY j.status, j.blocked_on, j.run_at, j.id LIMIT 1
+             ) = 1
         )`,
+        homeCount: '0',
+        ofHome: () => 'NULL',
         // The full index prefix: MySQL 8.4 sorts the rows of a correlated subquery without it
         headOrder: 'b.status, b.blocked_on, b.run_at, b.id',
         blockedIndex: ` FORCE INDEX (${p}jobs_blocked)`,
@@ -174,10 +223,10 @@ function keyStatsSql(d, p, { top, type, limitName, orderBy }) {
      * @param {string} column
      * @returns {string} Of the oldest job blocked on the key `r.k`.
      */
-    const ofHead = column => `(
+    const ofHead = column => `COALESCE((
         SELECT ${column} FROM ${p}jobs b${d.blockedIndex}
          WHERE b.status = 'blocked' AND b.blocked_on = r.k ORDER BY ${d.headOrder} LIMIT 1
-    )`;
+    ), ${d.ofHome(column)})`;
     const holder = `(
         SELECT s.job_id FROM ${p}concurrency_slots s WHERE s.limit_key = r.k AND ${held}
          ORDER BY s.created_at DESC, s.job_id DESC LIMIT 1
@@ -219,6 +268,7 @@ function keyStatsSql(d, p, { top, type, limitName, orderBy }) {
                          ORDER BY ${d.headOrder} LIMIT 1 OFFSET ${BLOCKED_CAP}
                     ) IS NOT NULL THEN ${BLOCKED_CAP + 1}
                     ELSE (SELECT COUNT(*) FROM ${p}jobs b${d.blockedIndex} WHERE b.status = 'blocked' AND b.blocked_on = r.k)
+                         + ${d.homeCount}
                END AS blocked,
                ${ofHead(d.jsonText('b.limit_keys'))} AS headkeys,
                ${ofHead(d.jsonText('b.limit_maxes'))} AS headmaxes,
@@ -325,7 +375,9 @@ export function toKeyStats(row) {
  * @returns {Promise<import('../types.js').JobKeyStatsResult>}
  */
 export async function keyStats(executor, family, p, params) {
-    const { sql, values } = keyStatsSqlOf(family, p, params);
+    const withHomes = family === 'postgres'
+        && Boolean((await executor.query('SELECT to_regclass($1) IS NOT NULL AS found', [`${p}jobs_places`]))[0]?.found);
+    const { sql, values } = keyStatsSqlOf(family, p, params, withHomes);
     const rows = await executor.query(sql, values);
 
     return {
@@ -339,8 +391,9 @@ export async function keyStats(executor, family, p, params) {
  * @param {'mysql' | 'postgres'} family
  * @param {string} p
  * @param {KeyStatsParams} params
+ * @param {boolean} [withHomes] PostgreSQL: `0015_limit_turns` is applied.
  * @returns {{ sql: string, values: unknown[] }}
  */
-export function keyStatsSqlOf(family, p, params) {
-    return keyStatsSql(family === 'postgres' ? postgresDialect(p) : mysqlDialect(p), p, params);
+export function keyStatsSqlOf(family, p, params, withHomes = true) {
+    return keyStatsSql(family === 'postgres' ? postgresDialect(p, withHomes) : mysqlDialect(p), p, params);
 }

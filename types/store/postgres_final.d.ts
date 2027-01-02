@@ -249,6 +249,8 @@ export declare function makeDue(executor: Executor, p: string, lanes: string[]):
  * The counts per lane, for alerts such as "queue stuck". It reads every row kept, of every status.
  * @param {Executor} executor
  * @param {string} p
+ * @param {string} [source] A FROM item with the columns of the jobs (`shownJobs`).
+ * @param {unknown[]} [params] Of the source.
  * @returns {Promise<import('./store.js').LaneCounts[]>}
  */
-export declare function getStats(executor: Executor, p: string): Promise<import('./store.js').LaneCounts[]>;
+export declare function getStats(executor: Executor, p: string, source?: string, params?: unknown[]): Promise<import('./store.js').LaneCounts[]>;

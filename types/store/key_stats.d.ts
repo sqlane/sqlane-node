@@ -42,6 +42,14 @@ export type Dialect = {
      */
     heads: string;
     /**
+     * The jobs at the key `r.k` that are not stored as blocked.
+     */
+    homeCount: string;
+    /**
+     * Of the oldest of them, `b`.
+     */
+    ofHome: (column: string) => string;
+    /**
      * The ORDER BY of the blocked jobs `b` of a key, by its index.
      */
     headOrder: string;
@@ -90,9 +98,10 @@ export declare function keyStats(executor: Executor, family: 'mysql' | 'postgres
  * @param {'mysql' | 'postgres'} family
  * @param {string} p
  * @param {KeyStatsParams} params
+ * @param {boolean} [withHomes] PostgreSQL: `0015_limit_turns` is applied.
  * @returns {{ sql: string, values: unknown[] }}
  */
-export declare function keyStatsSqlOf(family: 'mysql' | 'postgres', p: string, params: KeyStatsParams): {
+export declare function keyStatsSqlOf(family: 'mysql' | 'postgres', p: string, params: KeyStatsParams, withHomes?: boolean): {
     sql: string;
     values: unknown[];
 };

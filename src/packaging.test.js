@@ -83,7 +83,8 @@ test('the core, src/create_sqlane.js, reaches only the modules of the allowlist:
         'store/postgres_schedules.js', 'store/postgres_turns.js', 'store/postgres_worker.js', 'store/savepoint.js', 'store/schedule_bulk.js',
         'store/schedule_ends.js',
         'store/schedule_labels.js', 'store/schedule_reads.js', 'store/schedule_rows.js', 'store/schedule_sql.js',
-        'store/schedule_unfinished.js', 'store/schedule_writes.js', 'store/schema_reads.js', 'store/store.js',
+        'store/schedule_unfinished.js', 'store/schedule_writes.js', 'store/schema_reads.js', 'store/shown_status.js',
+        'store/store.js',
         'time_zone.js', 'transient_error.js', 'ulid.js', 'validate.js', 'version.js',
     ]);
 });
