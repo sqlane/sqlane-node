@@ -12,6 +12,7 @@ import { ANY_LANE } from './hint_channel.js';
 import { createJobRuns, waitAtMost } from './job_runs.js';
 import { createKeyUnblocks } from './key_unblocks.js';
 import { createLeases } from './leases.js';
+import { takesTurns } from './limit_turns.js';
 import { createLocalRateWakes, limitRoom, ratesAdmitBefore } from './local_limits.js';
 import { nowUs, takeRate } from './local_rates.js';
 import { createMaintenance } from './maintenance.js';
@@ -54,6 +55,11 @@ export const DEFAULT_TIMINGS = {
 };
 
 const RELEASE_EXTRA_DELAY_MS = 2000;
+/**
+ * If jobs of turns wait, drain() ends so long after the last start or end of a job: by then, the looks of the turns
+ * have seen each one that can start
+ */
+const DRAIN_LOOKS_MS = 1000;
 
 /** @typedef {'idle' | 'started' | 'draining' | 'closing' | 'closed'} RunnerState */
 
@@ -195,6 +201,8 @@ export function createRunner({
     const unblocks = createKeyUnblocks({
         store,
         // oxlint-disable-next-line no-use-before-define -- called after start()
+        turnLanes: () => dispatcher.turnLanes(),
+        // oxlint-disable-next-line no-use-before-define -- called after start()
         limitLanes: () => (hasLimitTurns() ? dispatcher.limitLanes() : []),
         state: () => state,
         setTimer,
@@ -234,6 +242,7 @@ export function createRunner({
         running,
         timings: t,
         cleanup,
+        hasLimitTurns,
         state: () => state,
         setTimer,
         emit,
@@ -293,6 +302,8 @@ export function createRunner({
         startJob,
         unblockKeys,
         unblockPassed,
+        publishHint: lane => hintChannel.publish(lane),
+        notified: hintsAfterCommit,
         armRateWake,
         wakeAfterRates,
         // Once per lane and claim: the running jobs of the lane, by group
@@ -389,10 +400,19 @@ export function createRunner({
             } catch (error) {
                 reportError('run_job', error);
             } finally {
-                if (claimed.limits.length) {
+                const keys = claimed.limits.map(limit => limit.key);
+                // By the definition of its start: the lane may be unmounted by now
+                const isOfTurns = takesTurns(entry.definition);
+                // Also without keys that free a slot: a turn has its slot of the process
+                const inTurns = isOfTurns || (keys.length > 0 && dispatcher.turnLanes().length > 0);
+
+                if (inTurns && !unblocks.seesBlocked()) {
+                    // No job was blocked lately: the next turn need not wait for the unblock
+                    unblockPassed(keys);
+                } else if (keys.length) {
                     // Its slots of the global limits are free: the jobs blocked on its keys are due before its slot of
                     // the instance is, so that the next turn shares that slot with them too
-                    await unblockKeys(claimed.limits.map(limit => limit.key));
+                    await unblockKeys(keys);
                 }
 
                 // A successful keyless completion with spare capacity adds no ready work. The post-claim probe
@@ -411,7 +431,17 @@ export function createRunner({
                 running.delete(job.key);
                 finishedCount++;
 
-                if (mustWake) {
+                if (inTurns) {
+                    // A turn reads the places of its keys, with its slot free
+                    dispatcher.ended(keys, claimed.fairGroup);
+
+                    if (!anyAdded([claimed.lane])) {
+                        // Unmounted or paused here
+                        hintChannel.publish(claimed.lane);
+                    }
+                }
+
+                if (mustWake || (inTurns && !isOfTurns)) {
                     // Its own lane (with the lanes of its limits that were full), and the backlog
                     wakeUp([...new Set([claimed.lane, ...fullLimits.flatMap(limit => limit.lanes)])], {
                         speculative: true,
@@ -542,6 +572,9 @@ export function createRunner({
         const deadline = Date.now() + timeoutMs;
 
         let quietRounds = 0;
+        const looksMs = Math.min(DRAIN_LOOKS_MS, timeoutMs / 2);
+        // The last start or end of a job
+        let activeAt = Date.now();
 
         try {
             while (Date.now() < deadline) {
@@ -551,6 +584,8 @@ export function createRunner({
                 let claimed = 0;
                 let blocked = false;
                 let lostRace = false;
+                let turnsWait = false;
+                let rateMs = Infinity;
                 /** @type {string[]} */
                 let due = [];
                 // Each round: a pause during drain() holds from the next round
@@ -568,10 +603,14 @@ export function createRunner({
                         ? (await store.probe(lanes)).filter(row => row.delayMs <= 0).map(row => row.name)
                         : [];
 
-                    ({ claimed, blocked } = due.length
+                    if (due.length || dispatcher.turnLanes().length) {
                         // oxlint-disable-next-line no-await-in-loop -- one round after the other
-                        ? await dispatcher.claimAndStart(due)
-                        : { claimed: 0, blocked: false });
+                        const result = await dispatcher.claimAndStart(due);
+
+                        ({ claimed, blocked } = result);
+                        turnsWait = result.turned.waits;
+                        rateMs = result.turned.rateMs ?? Infinity;
+                    }
                 } catch (error) {
                     if (!isTransientDbError(error)) {
                         throw error;
@@ -589,7 +628,14 @@ export function createRunner({
                 // A rate key that this process unblocks, now or before the deadline, or a local rate limit that admits
                 // a due job before it: its jobs are still to run. After blocked jobs, the due ones behind them are
                 const quiet = !claimed && !blocked && !lostRace && !running.size && finishedCount === finishedBefore
-                    && !unblocks.busy() && !unblocks.dueBefore(deadline) && !ratesAdmitBefore(registry, due, deadline);
+                    && !unblocks.busy() && !unblocks.dueBefore(deadline)
+                    && !ratesAdmitBefore(registry, turnsWait ? [...due, ...dispatcher.turnLanes()] : due, deadline)
+                    // A turn does not read every key: jobs that wait may still start after the next looks
+                    && !(turnsWait && (Date.now() + rateMs < deadline || Date.now() < activeAt + looksMs));
+
+                if (claimed || running.size || finishedCount !== finishedBefore) {
+                    activeAt = Date.now();
+                }
 
                 quietRounds = quiet ? quietRounds + 1 : 0;
 
