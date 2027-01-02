@@ -5,6 +5,9 @@ database, what may break, and how to roll back. The database column names the sc
 requires: `schema.migrate()` applies them. To cross several majors, follow each guide on the way, the oldest
 first. The [changelog](../CHANGELOG.md) lists every change of every version.
 
+A minor version needs no guide, with one exception: to use a lane with a `fairGroup` and global limits, new in 12.5,
+follow [these steps](migrations/12.md#upgrade-to-use-fair-groups-with-global-limits).
+
 | Upgrade                                   | What changes                                                                       | Database                   |
 | ----------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------- |
 | [11.x&nbsp;→&nbsp;12.0](migrations/12.md) | Every call takes one object of named parameters; types renamed by one rule         | No&nbsp;migration          |
