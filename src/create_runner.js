@@ -12,7 +12,8 @@ import { createScheduleFiring } from './schedule_firing.js';
 import { createScheduler } from './scheduler.js';
 import { internalsOf, isSqlane } from './sqlane_internals.js';
 import { leaseTimings } from './lease_timings.js';
-import { LIMIT_TURNS } from './schema_error.js';
+import { takesTurns } from './limit_turns.js';
+import { LIMIT_TURNS, NEEDS_LIMIT_TURNS } from './schema_error.js';
 import { recordedIds } from './store/schema_reads.js';
 import { isMissingTableError } from './transient_error.js';
 import { checkedLaneName } from './lane_names.js';
@@ -71,11 +72,12 @@ const REQUIRED_MIGRATIONS = ['0010_pause', '0012_replies', '0013_progress', '001
  * Reads the records of the migrations: the required ones must be there.
  * @param {import('./sqlane_internals.js').SqlaneInternals} core
  * @param {string} where The caller, for the errors.
- * @returns {Promise<{ hasLimitTurns: boolean }>} Whether `0015_limit_turns` is applied. Rejects with a
- *     `SchemaNotReadyError` (`missing_migrations`) that names the missing table or the first missing required one, or
- *     with the error of the read.
+ * @param {readonly import('./types.js').LaneDefinition[]} lanes The handled ones.
+ * @returns {Promise<{ hasLimitTurns: boolean }>} Whether `0015_limit_turns` is applied: only a lane with fair groups
+ *     and global limits needs it. Rejects with a `SchemaNotReadyError` (`missing_migrations`) that names the missing
+ *     table or the first missing migration, or with the error of the read.
  */
-async function checkMigrations(core, where) {
+async function checkMigrations(core, where, lanes) {
     const p = core.tablePrefix;
     let recorded;
 
@@ -96,6 +98,15 @@ async function checkMigrations(core, where) {
 
     if (missing) {
         throw new SchemaNotReadyError(`${where}: the migration ${missing} is not applied: run schema.migrate()`, {
+            reason: 'missing_migrations',
+        });
+    }
+
+    // A failed job adds one of its failure lane, which this process need not handle
+    const inTurns = lanes.flatMap(lane => [lane, ...lane.failureLane ? [lane.failureLane] : []]).find(takesTurns);
+
+    if (inTurns && !recorded.has(LIMIT_TURNS)) {
+        throw new SchemaNotReadyError(`${where}: the lane "${inTurns.name}": ${NEEDS_LIMIT_TURNS}`, {
             reason: 'missing_migrations',
         });
     }
@@ -190,7 +201,11 @@ function buildRunner(core, { localMaxConcurrency, logger }) {
     function checkMigrationsOnce(where) {
         migrationsChecked ??= (async () => {
             try {
-                ({ hasLimitTurns } = await checkMigrations(core, where));
+                // Those that get jobs from here: of their own, or of schedules
+                const lanes = [...registry.entries(), ...scheduler.entries().values()].map(
+                    ({ definition }) => definition);
+
+                ({ hasLimitTurns } = await checkMigrations(core, where, lanes));
             } catch (error) {
                 migrationsChecked = null;
                 throw error;
@@ -467,7 +482,8 @@ export function createRunner(options) {
                 mounted: NAME_REGEXP.test(name) && registry.getEntry(name) !== undefined,
                 pausedLocally: worker.isPausedLocally(name),
                 running: registry.runningOf(name),
-                claimsByFairGroup: worker.claimsByGroup(name),
+                // By claims, or in turns, if it has global limits too
+                claimsByFairGroup: worker.claimsByGroup(name) || takesTurns(registry.getEntry(name)?.definition),
                 firesDatabaseSchedules: scheduleFiring.firesLane(name),
             };
         },

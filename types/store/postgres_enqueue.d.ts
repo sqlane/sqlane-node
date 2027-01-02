@@ -13,6 +13,18 @@ export declare function toJobInput(job: import('../new_job.js').NewJob): Record<
  */
 export declare function fairGroupColumn(jobs: import('../new_job.js').NewJob[]): string;
 /**
+ * What an insert adds for jobs of lanes with fair groups and global limits: the key of their home. The join gives no
+ * row and names a table of `0015_limit_turns`: without it nothing would start these jobs, so the insert fails.
+ * @param {string} p
+ * @param {readonly import('../new_job.js').NewJob[]} jobs
+ * @returns {{ home: string, turns: string }} `home`: a column. `turns`: a join for the input. Empty without
+ *     such a job.
+ */
+export declare const turnsSql: (p: string, jobs: readonly import('../new_job.js').NewJob[]) => {
+    home: string;
+    turns: string;
+};
+/**
  * Inserts the jobs, their payloads and their reply addresses. With a notify channel, a NOTIFY of each lane that got a
  * job, in the same statement.
  * @param {import('../types.js').Executor} executor

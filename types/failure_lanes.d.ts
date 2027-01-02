@@ -7,12 +7,14 @@ export type FailureLanes = {
     /**
      * An added failure job wakes its lane
      * here and in the other processes; one that the database refused is an error and a `failure_job_not_added` event.
+     * `definition`: of the lane of the failed job.
      */
     report: (job: {
         id: string;
         lane: string;
         attempt: number;
         fairGroup: string | null;
+        definition: import('./types.js').LaneDefinition;
     }, result: import('./store/store.js').FailureJobResult | null) => void;
 };
 /**
@@ -20,9 +22,11 @@ export type FailureLanes = {
  * @property {(definition: import('./types.js').LaneDefinition) => import('./store/store.js').FailureJobBuilder}
  *     builderOf The failure job of a job of a lane with this definition in this process. None without a
  *     `failureLane`.
- * @property {(job: { id: string, lane: string, attempt: number, fairGroup: string | null },
+ * @property {(job: { id: string, lane: string, attempt: number, fairGroup: string | null,
+ *     definition: import('./types.js').LaneDefinition },
  *     result: import('./store/store.js').FailureJobResult | null) => void} report An added failure job wakes its lane
  *     here and in the other processes; one that the database refused is an error and a `failure_job_not_added` event.
+ *     `definition`: of the lane of the failed job.
  */
 /**
  * @param {object} params

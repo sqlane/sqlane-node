@@ -3,6 +3,7 @@ import { parseDuration } from './duration.js';
 import { InvalidParamsError } from './errors.js';
 import { MAX_LIMIT_KEY_LENGTH, normalizeGlobalLimits } from './concurrency_keys.js';
 import { normalizeGlobalRateLimits } from './rate_keys.js';
+import { takesTurns } from './limit_turns.js';
 import { serializePayload } from './payload.js';
 import { checkReplyTo } from './reply_to.js';
 import { runNowDedupeKeyOf, SCHEDULE_DEDUPE_PREFIX, scheduledDedupeKeyOf } from './schedule_ids.js';
@@ -31,6 +32,7 @@ const ulid = createMonotonicUlid();
  * @property {string} payloadJson
  * @property {readonly import('./concurrency_keys.js').GlobalLimit[]} limits Its global limits: sorted by key, without
  *     duplicates.
+ * @property {boolean} [takesTurns] Its lane has fair groups and global limits (limit_turns.js).
  * @property {readonly import('./rate_keys.js').GlobalRateLimit[]} rateLimits Its global rate limits: sorted by key,
  *     without duplicates. At most 10 keys with `limits`.
  * @property {number} maxAttempts
@@ -113,7 +115,9 @@ function fairGroupOf(definition, contextOf, options, where) {
         return null;
     }
 
-    for (const name of /** @type {const} */ (['globalConcurrencyLimits', 'globalRateLimits'])) {
+    // With the limits of the definition, those of the options may replace them: the lane takes turns within its limits
+    for (const name of /** @type {('globalConcurrencyLimits' | 'globalRateLimits')[]} */ (
+        definition.globalConcurrencyLimits || definition.globalRateLimits ? [] : ['globalConcurrencyLimits', 'globalRateLimits'])) {
         const limits = options[name];
 
         if (limits !== undefined && !(Array.isArray(limits) && limits.length === 0)) {
@@ -233,6 +237,7 @@ export function buildNewJob({
         ...resolveJobSettings(definition, defaults, options),
         ...getSchedule(options, where),
         fairGroup,
+        ...takesTurns(definition) && { takesTurns: true },
         reply: replyTo && {
             lane: replyTo.lane.name,
             correlationJson: replyTo.correlationJson,

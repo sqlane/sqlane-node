@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from 'vitest';
 import { createRunner } from './create_runner.js';
 import { createSqlane } from './create_sqlane.js';
+import { defineConcurrencyLimit } from './define_concurrency_limit.js';
 import { defineHandler } from './define_handler.js';
 import { defineLane } from './define_lane.js';
 import { defineSchedule } from './define_schedule.js';
@@ -531,6 +532,16 @@ describe('getLaneStatus and getScheduleStatus', () => {
         mount.unmount();
         runner.resumeLocally({ lane: report });
         expect(runner.getLaneStatus({ lane: report })).toStrictEqual(IDLE_STATUS);
+    });
+
+    test('claimsByFairGroup: a mounted lane with a fairGroup and global limits too', () => {
+        const runner = createRunner({ sqlane: createSqlane({ adapter: fakeAdapter() }) });
+        const limit = defineConcurrencyLimit({ name: 'shared', max: 1 });
+        const both = defineLane({ name: 'both', fairGroup: () => 'a', globalConcurrencyLimits: () => [limit], timeout: '1m' });
+
+        expect(runner.getLaneStatus({ lane: both }).claimsByFairGroup).toBe(false);
+        runner.mount([defineHandler({ lane: both, handler: () => {} })]);
+        expect(runner.getLaneStatus({ lane: both }).claimsByFairGroup).toBe(true);
     });
 
     test('claimsByFairGroup: a mounted lane with a fairGroup', () => {
