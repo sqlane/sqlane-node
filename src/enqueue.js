@@ -4,8 +4,8 @@ import { buildNewJob } from './new_job.js';
 import { insertJobsMariadb } from './store/mariadb_enqueue.js';
 import { insertJobsMysql } from './store/mysql_enqueue.js';
 import { insertJobsPostgres } from './store/postgres_enqueue.js';
-import { schemaErrorOf } from './schema_error.js';
-import { isMissingColumnError } from './transient_error.js';
+import { NEEDS_LIMIT_TURNS, schemaErrorOf } from './schema_error.js';
+import { isMissingColumnError, isMissingTableError } from './transient_error.js';
 import { isPlainObject } from './validate.js';
 
 const enqueueToken = createMonotonicUlid();
@@ -84,7 +84,8 @@ export function createEnqueuer({
      * @returns {Promise<Set<string>>} The ids that it created. A missing table, column or index: a
      *     `SchemaNotReadyError` (`missing_migrations`). A job with a fair group on a schema without its column
      *     (`0011_fair_groups`) names that migration. With a reply address the missing column may be `reply_lane`
-     *     (`0012_replies`): the error names no migration.
+     *     (`0012_replies`): the error names no migration. A job of a lane with fair groups and global limits, without
+     *     `0015_limit_turns`, names that one.
      */
     function insertJobsOf(connection, jobs, where) {
         // On the returned promise: no await frame of its own on the hot path
@@ -94,6 +95,15 @@ export function createEnqueuer({
             if (grouped && !jobs.some(job => job.reply) && isMissingColumnError(error)) {
                 throw new SchemaNotReadyError(`enqueue(${JSON.stringify(grouped.lane)}): a job with a fair group needs `
                     + 'the migration 0011_fair_groups: run schema.migrate()', {
+                    reason: 'missing_migrations',
+                    cause: error,
+                });
+            }
+
+            const inTurns = jobs.find(job => job.takesTurns);
+
+            if (inTurns && isMissingTableError(error)) {
+                throw new SchemaNotReadyError(`enqueue(${JSON.stringify(inTurns.lane)}): ${NEEDS_LIMIT_TURNS}`, {
                     reason: 'missing_migrations',
                     cause: error,
                 });

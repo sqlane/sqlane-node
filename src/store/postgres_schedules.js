@@ -1,7 +1,7 @@
 // The schedules on PostgreSQL: their rows, their coverage, and the fire of their scheduled times. See docs/design.md ›
 // Schedules.
 import { runDatabaseFire, runFire } from './fire_slots.js';
-import { fairGroupColumn, toJobInput } from './postgres_enqueue.js';
+import { fairGroupColumn, toJobInput, turnsSql } from './postgres_enqueue.js';
 import { hasLabels, rebuildLabels } from './schedule_labels.js';
 import { copyColumns, definitionOf, runRegister } from './schedule_rows.js';
 import { epochMs as sqlEpochMs, msOrNull, skipReadCap } from './schedule_sql.js';
@@ -89,23 +89,24 @@ const isoOrNull = ms => (ms === null ? null : new Date(ms).toISOString());
  */
 export async function insertScheduledJobsPostgres(executor, p, jobs, { enqueueToken, notifyChannel }) {
     const group = fairGroupColumn(jobs);
+    const { home, turns } = turnsSql(p, jobs);
     const rows = await executor.query(`
         WITH input AS (
             SELECT * FROM jsonb_to_recordset($1::text::jsonb) AS r(
                   id text, lane text, payload text, limit_keys text[], limit_maxes integer[], rate_limits jsonb,
                   max_attempts integer, max_stalls integer, completed_retention_ms bigint, failed_retention_ms bigint,
-                  delay_ms bigint, run_at timestamptz${group && ', fair_group text'}
+                  delay_ms bigint, run_at timestamptz${group && ', fair_group text'}${home && ', blocked_on text'}
             )
         ),
         inserted AS (
             INSERT INTO ${p}jobs (id, lane, status, run_at, max_attempts, max_stalls, limit_keys, limit_maxes,
-                rate_limits, enqueue_token, completed_retention_ms, failed_retention_ms, created_at, updated_at${group})
+                rate_limits, enqueue_token, completed_retention_ms, failed_retention_ms, created_at, updated_at${group}${home})
             SELECT id, lane, 'pending',
                    -- Truncated: timestamptz(3) rounds, and a rounded-up time is not due for the claim
                    COALESCE(run_at, date_trunc('milliseconds', clock_timestamp() + delay_ms * interval '1 millisecond')),
                    max_attempts, max_stalls, limit_keys, limit_maxes, rate_limits, $2, completed_retention_ms,
-                   failed_retention_ms, clock_timestamp(), clock_timestamp()${group}
-              FROM input ORDER BY id
+                   failed_retention_ms, clock_timestamp(), clock_timestamp()${group}${home}
+              FROM input${turns} ORDER BY id
             ON CONFLICT (id) DO NOTHING
             RETURNING id, lane
         ),

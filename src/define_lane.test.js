@@ -103,8 +103,6 @@ test.each([
     }],
     ['globalRateLimits as an array', { name: 'a', globalRateLimits: [] }],
     ['fairGroup as a string', { name: 'a', fairGroup: 'tenant' }],
-    ['fairGroup with globalConcurrencyLimits', { name: 'a', fairGroup: groupG, globalConcurrencyLimits: noLimits }],
-    ['fairGroup with globalRateLimits', { name: 'a', fairGroup: groupG, globalRateLimits: noLimits }],
 ])('rejects %s', (_, options) => {
     expect(() => defineLane(/** @type {any} */ (options))).toThrow(ConfigError);
 });
@@ -122,10 +120,9 @@ test('fairGroup: a function; with a limit option set to undefined, accepted', ()
         .fairGroup).toBe(groupG);
 });
 
-test('fairGroup with a global limit: the message names both', () => {
-    expect(() => defineLane({ name: 'a', fairGroup: () => 'g', globalConcurrencyLimits: () => [] }))
-        .toThrow(new ConfigError('defineLane("a"): "fairGroup" does not combine with "globalConcurrencyLimits" or '
-            + '"globalRateLimits"'));
+test('fairGroup combines with global limits, of concurrency and of rate', () => {
+    expect(defineLane({ name: 'a', fairGroup: groupG, globalConcurrencyLimits: noLimits, globalRateLimits: noLimits }))
+        .toMatchObject({ fairGroup: groupG, globalConcurrencyLimits: noLimits, globalRateLimits: noLimits });
 });
 
 test('more arguments than the options: a ConfigError that names the one-object form', () => {

@@ -1,6 +1,10 @@
 // The failure job of a job that fails for good: its lane and its options from the definition of the job's lane in this
 // process, inserted by the store in the transaction of the fail, then reported. See docs/design.md › Failure jobs.
+import { SchemaNotReadyError } from './errors.js';
+import { takesTurns } from './limit_turns.js';
 import { buildNewJob } from './new_job.js';
+import { NEEDS_LIMIT_TURNS } from './schema_error.js';
+import { isMissingTableError } from './transient_error.js';
 
 /** @type {import('./store/store.js').FailureJobBuilder} A lane without a failure lane: the store adds no failure job */
 const NO_FAILURE_JOB = {
@@ -15,9 +19,11 @@ const NO_FAILURE_JOB = {
  * @property {(definition: import('./types.js').LaneDefinition) => import('./store/store.js').FailureJobBuilder}
  *     builderOf The failure job of a job of a lane with this definition in this process. None without a
  *     `failureLane`.
- * @property {(job: { id: string, lane: string, attempt: number, fairGroup: string | null },
+ * @property {(job: { id: string, lane: string, attempt: number, fairGroup: string | null,
+ *     definition: import('./types.js').LaneDefinition },
  *     result: import('./store/store.js').FailureJobResult | null) => void} report An added failure job wakes its lane
  *     here and in the other processes; one that the database refused is an error and a `failure_job_not_added` event.
+ *     `definition`: of the lane of the failed job.
  */
 
 /**
@@ -58,7 +64,15 @@ export function createFailureLanes({ defaults, emit, reportError, onAdded }) {
         },
         report: (job, result) => {
             if (result && 'notAdded' in result) {
-                reportError('failure_job', result.notAdded);
+                // A lane mounted after the start: the check of start() did not see its failure lane
+                const error = takesTurns(job.definition.failureLane) && isMissingTableError(result.notAdded)
+                    ? new SchemaNotReadyError(`the failure lane "${result.failureLane}": ${NEEDS_LIMIT_TURNS}`, {
+                            reason: 'missing_migrations',
+                            cause: result.notAdded,
+                        })
+                    : result.notAdded;
+
+                reportError('failure_job', error);
                 emit({
                     type: 'failure_job_not_added',
                     jobId: job.id,
@@ -66,7 +80,7 @@ export function createFailureLanes({ defaults, emit, reportError, onAdded }) {
                     attempt: job.attempt,
                     fairGroup: job.fairGroup,
                     failureLane: result.failureLane,
-                    error: result.notAdded,
+                    error,
                 });
             } else if (result && 'added' in result) {
                 onAdded(result.added.lane);

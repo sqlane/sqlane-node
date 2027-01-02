@@ -65,6 +65,7 @@ export function hookAdapter(inner) {
             ...inner,
             queue: hooked(inner.queue),
             queueTransaction: func => inner.queueTransaction(executor => func(hooked(executor))),
+            withConnection: func => inner.withConnection(executor => func(hooked(executor))),
             inTransaction: (connection, func) => inner.inTransaction(connection, executor => func(hooked(executor))),
             poolTransaction: (connection, func) => inner.poolTransaction?.(
                 connection,
