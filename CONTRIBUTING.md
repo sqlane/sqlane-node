@@ -6,7 +6,7 @@
 src/        the package @sqlane/core: the queue, the SQL of each dialect, migrations, adapters; unit tests next to the code
 types/      its declarations: generated from the JSDoc of src/ and from src/sqlane.ts (`pnpm build:types`), committed
 test/       integration tests (MySQL, MariaDB and PostgreSQL in Docker, testcontainers), type tests, test databases;
-            test/package_smoke: the packed package, installed and run as an app would (CI job package_smoke)
+            test/package_smoke: the packed package, installed and run as an app would (CI job smoke)
 examples/   usage examples;
             examples/quick_start: the app of the quick start, installed and run as a reader would (CI job quick_start)
 bench/      the benchmarks: regression/ (sqlane alone), compare/ (with other queues)

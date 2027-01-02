@@ -1,4 +1,4 @@
-// Smoke test of the packed package on MySQL, installed as an app installs it (CI job package_smoke):
+// Smoke test of the packed package on MySQL, installed as an app installs it (CI job smoke):
 // `docker compose up -d --wait mysql`, then `npm run mysql`. CI checks the output of steps 2 to 4.
 // 1. A job commits with the business data, and runs right after the commit.
 // 2. A rollback removes the business data and the job.

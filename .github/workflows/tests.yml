@@ -1,0 +1,97 @@
+# The tests of a commit, called for each pull request and for main (ci.yml), and before a publish (release.yml)
+name: Tests
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    name: ${{ matrix.database }} (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each database of test/support/databases.js, as scripts/ci_databases.test.js checks. MySQL is the slowest: two jobs
+        include:
+          - { database: mysql-8.4, shard: 1/2 }
+          - { database: mysql-8.4, shard: 2/2 }
+          - { database: mariadb-10.11, shard: 1/1 }
+          - { database: mariadb-11.8, shard: 1/1 }
+          - { database: postgres-15, shard: 1/1 }
+          - { database: postgres-18, shard: 1/1 }
+    env:
+      MISE_NODE_VERSION: '24' # overrides the node version of mise.toml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@f5be966e4a917d54244728e6a5fdcd1d93a35e6c # v5.2.6
+        with:
+          install_args: node pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm prisma:generate
+      - name: Integration tests (the database runs in testcontainers)
+        env:
+          PROJECT: integration:${{ matrix.database }}
+          SHARD: ${{ matrix.shard }}
+        run: pnpm exec vitest run --project "$PROJECT" --shard "$SHARD"
+
+  smoke:
+    name: Smoke (Node.js ${{ matrix.node }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24', '26']
+    env:
+      MISE_NODE_VERSION: ${{ matrix.node }} # overrides the node version of mise.toml
+    defaults:
+      run:
+        shell: bash # -o pipefail: a failing demo fails the step, also through tee
+        working-directory: test/package_smoke
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@f5be966e4a917d54244728e6a5fdcd1d93a35e6c # v5.2.6
+        with:
+          install_args: node pnpm
+      - run: pnpm --dir ../.. install --frozen-lockfile
+      - name: Unit tests
+        run: pnpm --dir ../.. test:unit
+      # The step below swaps in the packed package, so a stale lockfile would pass here and fail for users
+      - name: The lockfile has the latest major of @sqlane/core
+        run: |
+          latest=$(npm view @sqlane/core version)
+          locked=$(node -p "require('./package-lock.json').packages['node_modules/@sqlane/core'].version")
+          if [ "${locked%%.*}" != "${latest%%.*}" ]; then
+            echo "::error file=test/package_smoke/package.json::@sqlane/core $locked in the lockfile, $latest on npm: update the range and run npm install"
+            exit 1
+          fi
+      - name: Pack @sqlane/core, as npm would publish it
+        run: pnpm --dir ../.. pack --pack-destination "$RUNNER_TEMP"
+      - name: Start the databases
+        run: docker compose up --detach --wait
+      - name: Install the smoke test, then put the packed @sqlane/core in place of the published one
+        run: |
+          npm ci --no-audit --no-fund
+          rm -rf node_modules/@sqlane/core
+          mkdir node_modules/@sqlane/core
+          tar --extract --gzip --strip-components=1 --directory=node_modules/@sqlane/core \
+            --file="$(echo "$RUNNER_TEMP"/sqlane-core-*.tgz)"
+      - name: Run it on MySQL and PostgreSQL
+        run: |
+          for db in mysql postgres; do
+            node "$db.js" | tee "$RUNNER_TEMP/$db.txt"
+            grep --quiet --fixed-strings 'schema ok: true' "$RUNNER_TEMP/$db.txt"
+            grep --quiet --fixed-strings 'rolled back: payment declined' "$RUNNER_TEMP/$db.txt"
+            grep --quiet --fixed-strings 'order 2: 0 rows in orders, 0 jobs' "$RUNNER_TEMP/$db.txt"
+            grep --quiet --fixed-strings 'order 1: at most 1 sync at a time; order 3 ran alongside: yes' "$RUNNER_TEMP/$db.txt"
+            grep --quiet --fixed-strings 'database-defined; its times 1 s apart' "$RUNNER_TEMP/$db.txt"
+            grep --quiet --fixed-strings 'removed 1; removed again: not found' "$RUNNER_TEMP/$db.txt"
+          done

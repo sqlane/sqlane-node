@@ -49,26 +49,24 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: node scripts/check_changeset.js "origin/$BASE_REF"
 
-  test:
-    name: Tests (Node.js ${{ matrix.node }})
+  tests:
+    name: Tests
+    uses: ./.github/workflows/tests.yml # zizmor: ignore[self-repository] actionlint 1.7 rejects the $/ form
+
+  tests_passed:
+    name: Tests passed
+    # The one check of tests.yml that `main` requires, so its jobs can change. Without always(), a failed test skips
+    # this job, and GitHub takes a skipped check for a passed one
+    needs: tests
+    if: always()
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        node: ['22', '24', '26']
-    env:
-      MISE_NODE_VERSION: ${{ matrix.node }} # overrides the node version of mise.toml
+    timeout-minutes: 5
+    permissions: {}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@f5be966e4a917d54244728e6a5fdcd1d93a35e6c # v5.2.6
-        with:
-          install_args: node pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Unit and integration tests (MySQL and PostgreSQL in testcontainers)
-        run: pnpm test
+      - name: All jobs of the tests passed
+        env:
+          RESULT: ${{ needs.tests.result }}
+        run: test "$RESULT" = success
 
   snapshot:
     name: Statement counts
@@ -85,53 +83,6 @@ jobs:
       # The statements of the hot paths on each supported database, against bench/regression/snapshot.json
       - name: Statements per operation, against the snapshot
         run: pnpm bench:statements
-
-  package_smoke:
-    name: Package smoke test
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    defaults:
-      run:
-        shell: bash # -o pipefail: a failing demo fails the step, also through tee
-        working-directory: test/package_smoke
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@f5be966e4a917d54244728e6a5fdcd1d93a35e6c # v5.2.6
-        with:
-          install_args: node pnpm
-      # The step below swaps in the packed package, so a stale lockfile would pass here and fail for users
-      - name: The lockfile has the latest major of @sqlane/core
-        run: |
-          latest=$(npm view @sqlane/core version)
-          locked=$(node -p "require('./package-lock.json').packages['node_modules/@sqlane/core'].version")
-          if [ "${locked%%.*}" != "${latest%%.*}" ]; then
-            echo "::error file=test/package_smoke/package.json::@sqlane/core $locked in the lockfile, $latest on npm: update the range and run npm install"
-            exit 1
-          fi
-      - name: Pack @sqlane/core, as npm would publish it
-        run: pnpm --dir ../.. pack --pack-destination "$RUNNER_TEMP"
-      - name: Start the databases
-        run: docker compose up --detach --wait
-      - name: Install the smoke test, then put the packed @sqlane/core in place of the published one
-        run: |
-          npm ci --no-audit --no-fund
-          rm -rf node_modules/@sqlane/core
-          mkdir node_modules/@sqlane/core
-          tar --extract --gzip --strip-components=1 --directory=node_modules/@sqlane/core \
-            --file="$(echo "$RUNNER_TEMP"/sqlane-core-*.tgz)"
-      - name: Run it on MySQL and PostgreSQL
-        run: |
-          for db in mysql postgres; do
-            node "$db.js" | tee "$RUNNER_TEMP/$db.txt"
-            grep --quiet --fixed-strings 'schema ok: true' "$RUNNER_TEMP/$db.txt"
-            grep --quiet --fixed-strings 'rolled back: payment declined' "$RUNNER_TEMP/$db.txt"
-            grep --quiet --fixed-strings 'order 2: 0 rows in orders, 0 jobs' "$RUNNER_TEMP/$db.txt"
-            grep --quiet --fixed-strings 'order 1: at most 1 sync at a time; order 3 ran alongside: yes' "$RUNNER_TEMP/$db.txt"
-            grep --quiet --fixed-strings 'database-defined; its times 1 s apart' "$RUNNER_TEMP/$db.txt"
-            grep --quiet --fixed-strings 'removed 1; removed again: not found' "$RUNNER_TEMP/$db.txt"
-          done
 
   quick_start:
     name: Quick start app
