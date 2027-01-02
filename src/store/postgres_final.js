@@ -638,9 +638,15 @@ export async function recoverStaleJob(executor, p, id, { leaseMs, stallDelayMs }
  * @param {Executor} executor
  * @param {string} p
  * @param {string[]} keys
+ * @param {readonly string[]} [turnLanes] Their jobs stay: their turns take them.
  * @returns {Promise<string[]>} The lanes of the jobs that it made pending.
  */
-export async function unblock(executor, p, keys) {
+export async function unblock(executor, p, keys, turnLanes = []) {
+    if (!keys.length) {
+        return [];
+    }
+
+    const others = turnLanes.length ? ` AND j.lane <> ALL(${arrayParam(2, 'text')})` : '';
     const rows = await executor.query(`
         WITH k AS (
             SELECT DISTINCT unnest(${arrayParam(1, 'text')}) AS limit_key
@@ -652,7 +658,7 @@ export async function unblock(executor, p, keys) {
               FROM k
              CROSS JOIN LATERAL (
                  SELECT j.limit_maxes[array_position(j.limit_keys, k.limit_key)] AS max FROM ${p}jobs j
-                  WHERE j.status = 'blocked' AND j.blocked_on = k.limit_key AND ${rowNotPaused(p, 'j.lane')}
+                  WHERE j.status = 'blocked' AND j.blocked_on = k.limit_key AND ${rowNotPaused(p, 'j.lane')}${others}
                   ORDER BY j.run_at, j.id LIMIT 1
              ) AS head
         ),
@@ -660,7 +666,7 @@ export async function unblock(executor, p, keys) {
             SELECT b.id FROM room
              CROSS JOIN LATERAL ${oldestFirst(`
                  SELECT j.id FROM ${p}jobs j
-                  WHERE j.status = 'blocked' AND j.blocked_on = room.limit_key AND ${rowNotPaused(p, 'j.lane')}
+                  WHERE j.status = 'blocked' AND j.blocked_on = room.limit_key AND ${rowNotPaused(p, 'j.lane')}${others}
                   ORDER BY j.run_at, j.id LIMIT ${MAX_LIMIT}
                     FOR UPDATE SKIP LOCKED
              `, 'GREATEST(room.room, 0)')} AS b
@@ -671,7 +677,7 @@ export async function unblock(executor, p, keys) {
             RETURNING j.lane
         )
         SELECT DISTINCT lane FROM unblocked
-    `, [keys]);
+    `, turnLanes.length ? [keys, turnLanes] : [keys]);
 
     return rows.map(row => String(row.lane));
 }
