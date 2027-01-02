@@ -1,7 +1,7 @@
 // sqlane.jobs.keyStats(): the keys with blocked jobs, or with held or lingering slots, on each database. Through the
 // public API where it is cheap; raw SQL for the states that take time or volume (the convention of the store tests).
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, inject, test } from 'vitest';
 import {
     createSqlane,
     defineConcurrencyLimit,
@@ -129,6 +129,11 @@ async function dbNow() {
     return Number(row.ms);
 }
 
+/** After the enqueue, as a claim that blocks a job writes it */
+const LATER = inject('databaseDialect') === 'postgres'
+    ? 'created_at + interval \'1 second\''
+    : 'created_at + INTERVAL 1 SECOND';
+
 /**
  * Blocks jobs on a key, due `ago` ms ago.
  * @param {string} p
@@ -138,7 +143,7 @@ async function dbNow() {
  * @returns {Promise<void>}
  */
 async function block(p, ids, key, ago) {
-    await raw(`UPDATE ${p}jobs SET status = 'blocked', blocked_on = ?, run_at = ${msAgo()} WHERE id IN (${
+    await raw(`UPDATE ${p}jobs SET status = 'blocked', blocked_on = ?, run_at = ${msAgo()}, updated_at = ${LATER} WHERE id IN (${
         ids.map(() => '?').join(', ')})`, [key, ago, ...ids]);
 }
 
@@ -515,7 +520,7 @@ describe('keyStats', () => {
         await block(p, [ids[5]], 'a:1', 500);
         await block(p, [ids[2]], '@r:1', 2000);
         // Two keys due at one time: in byte order, `@` first
-        await raw(`UPDATE ${p}jobs SET status = 'blocked', blocked_on = CASE id WHEN ? THEN 'c:1' ELSE '@q' END,
+        await raw(`UPDATE ${p}jobs SET status = 'blocked', updated_at = ${LATER}, blocked_on = CASE id WHEN ? THEN 'c:1' ELSE '@q' END,
             run_at = (SELECT run_at FROM (SELECT run_at FROM ${p}jobs WHERE id = ?) AS t) WHERE id IN (?, ?)`,
         [ids[3], ids[0], ids[3], ids[4]]);
         // Rows of the held keys only: they come after the blocked ones

@@ -7,6 +7,7 @@ import { splitConcurrencyKey } from '../concurrency_keys.js';
 import { parseRateKey } from '../rate_limit_shape.js';
 import { isRateKey } from '../rate_keys.js';
 import { jobScheduleOf } from '../schedule_ids.js';
+import { shownFilter, shownStatusOf, statusColumns } from './shown_status.js';
 
 /** @typedef {import('../types.js').Executor} Executor */
 /** @typedef {import('../types.js').JobRecord} JobRecord */
@@ -44,10 +45,11 @@ const SQL = {
 /**
  * The columns of a job, its reply address (`r`), its progress (`g`), and its payload.
  * @param {Family} family
+ * @param {string} p
  * @param {boolean} withPayload
  * @returns {string}
  */
-function columnsOf(family, withPayload) {
+function columnsOf(family, p, withPayload) {
     const { epochMs, json, array } = SQL[family];
     const payload = withPayload ? `, ${json('pl.payload')} AS payload, pl.id IS NOT NULL AS payload_found` : '';
     const reply = `r.reply_lane AS reply_to_lane, ${json('r.correlation')} AS correlation,
@@ -55,7 +57,7 @@ function columnsOf(family, withPayload) {
             r.forwarded_to_job_id AS forwarded_to_job_id, r.last_reply_job_id AS last_reply_job_id`;
     const progress = `${json('g.value')} AS progress_value, ${epochMs('g.updated_at')} AS progress_at_ms`;
 
-    return `j.id, j.lane, j.status, j.attempts, j.max_attempts, j.stalls, j.max_stalls,
+    return `j.id, j.lane, ${statusColumns(family, p)}, j.attempts, j.max_attempts, j.stalls, j.max_stalls,
             ${array('j.limit_keys')} AS limit_keys, ${array('j.limit_maxes')} AS limit_maxes,
             ${json('j.rate_limits')} AS rate_limits, j.blocked_on, ${json('j.last_error')} AS last_error,
             j.timed_out_at IS NOT NULL AS timed_out,
@@ -146,9 +148,10 @@ function blockedOnOf(stored) {
  */
 function recordOf(row) {
     const id = String(row.id);
-    const status = /** @type {import('../types.js').JobStatus} */ (String(row.status));
     /** @type {string[]} */
     const keys = parsed(row.limit_keys) ?? [];
+    const { status, blockedOn } = shownStatusOf(row, keys);
+    const waitsFor = blockedOn ?? row.blocked_on ?? null;
     /** @type {number[]} */
     const maxes = parsed(row.limit_maxes) ?? [];
     /** @type {import('../rate_keys.js').GlobalRateLimit[]} */
@@ -181,7 +184,7 @@ function recordOf(row) {
 
             return { limit, key, max: rate.max, per: rate.per_us / 1000, burst: rate.burst, cost: rate.cost };
         }),
-        blockedOn: status === 'blocked' && row.blocked_on !== null ? blockedOnOf(String(row.blocked_on)) : null,
+        blockedOn: status === 'blocked' && waitsFor !== null ? blockedOnOf(String(waitsFor)) : null,
         replyTo: replyToOf(row),
         progress: row.progress_value === null || row.progress_value === undefined
             ? null
@@ -200,7 +203,7 @@ function recordOf(row) {
  */
 export async function getJob(executor, family, p, id) {
     const [row] = await executor.query(`
-        SELECT ${columnsOf(family, true)}
+        SELECT ${columnsOf(family, p, true)}
           FROM ${p}jobs j ${replyJoin(family, p)} ${progressJoin(family, p)}
           LEFT JOIN ${p}payloads pl ON pl.id = j.id
          WHERE j.id = ${SQL[family].placeholder(1)}
@@ -282,7 +285,9 @@ export async function listJobs(executor, family, p, {
     const conditions = [lane === null ? `r.reply_lane = ${param(replyLane)}` : `j.lane = ${param(lane)}`];
 
     if (statuses) {
-        conditions.push(`j.status IN (${statuses.map(status => param(status)).join(', ')})`);
+        conditions.push(await shownFilter(executor, family, p, {
+            lane, statuses, isStored: some => `j.status IN (${some.map(status => param(status)).join(', ')})`,
+        }));
     }
 
     if (scheduleKey !== null) {
@@ -305,7 +310,7 @@ export async function listJobs(executor, family, p, {
 
     const join = ` ${progressJoin(family, p)}${includePayload ? ` LEFT JOIN ${p}payloads pl ON pl.id = j.id` : ''}`;
     const rows = await executor.query(`
-        SELECT ${columnsOf(family, includePayload)}
+        SELECT ${columnsOf(family, p, includePayload)}
           FROM ${from}${join}
          WHERE ${conditions.join(' AND ')}
          ORDER BY ${walk}.created_at DESC, ${walk}.id DESC

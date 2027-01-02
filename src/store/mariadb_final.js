@@ -914,9 +914,11 @@ export async function makeDue(executor, p, lanes) {
  * The counts per lane, for alerts such as "queue stuck". It reads every row kept, of every status.
  * @param {Executor} executor
  * @param {string} p
+ * @param {string} [source] A FROM item with the columns of the jobs (`shownJobs`).
+ * @param {unknown[]} [params] Of the source.
  * @returns {Promise<import('./store.js').LaneCounts[]>}
  */
-export async function getStats(executor, p) {
+export async function getStats(executor, p, source = `${p}jobs`, params = []) {
     const rows = await executor.query(`
         SELECT lane,
                SUM(status = 'pending') AS pending,
@@ -928,10 +930,10 @@ export async function getStats(executor, p) {
                SUM(status = 'completed') AS completed,
                TIMESTAMPDIFF(MICROSECOND, MIN(IF(status = 'pending' AND run_at <= ${NOW}, run_at, NULL)), ${NOW})
                    DIV 1000 AS oldest_due_age_ms
-          FROM ${p}jobs
+          FROM ${source}
          GROUP BY lane
          ORDER BY lane
-    `, []);
+    `, params);
 
     return rows.map(row => ({
         lane: String(row.lane),

@@ -4,7 +4,6 @@ export type FairGroupStatsParams = {
     top: number;
     orderBy: 'oldestDue' | 'pending';
 };
-/** @typedef {import('../types.js').Executor} Executor */
 /**
  * @typedef {object} FairGroupStatsParams
  * @property {string} lane

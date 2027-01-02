@@ -1,5 +1,6 @@
 // The store: the SQL of one dialect, bound to an adapter and a table prefix.
 import { readFairGroupStats } from './group_stats.js';
+import { shownLaneCounts } from './shown_status.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { getJob, listJobs } from './job_reads.js';
 import { getSchedule, listSchedules } from './schedule_reads.js';
@@ -1102,7 +1103,8 @@ export function createStore(adapter, tablePrefix, logger, {
         deleteOrphanEnds: limit => inQueue(executor => deleteOrphanEnds({ executor, family, p }, { limit })),
         makeDue: lanes => inJobsQueue(executor => final.makeDue(executor, p, lanes)),
         fairGroupStats: params => readFairGroupStats(adapter.queue, family, p, params),
-        getStats: () => final.getStats(adapter.queue, p),
+        getStats: () => shownLaneCounts(adapter.queue, family, p,
+            (source, params) => final.getStats(adapter.queue, p, source, params)),
         getJob: id => getJob(adapter.queue, family, p, id),
         listJobs: params => listJobs(adapter.queue, family, p, params),
         keyStats: params => keyStats(adapter.queue, family, p, params),

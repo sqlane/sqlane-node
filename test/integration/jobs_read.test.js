@@ -1023,9 +1023,11 @@ describe('replyTo and the replyLane filter', () => {
         for (const [{ sql, params }, keys] of /** @type {const} */ ([[sent[0], expected], [sent[1], batchExpected]])) {
             // oxlint-disable-next-line no-await-in-loop -- one after the other
             const plan = await database.query(`EXPLAIN ${sql}`, [...params]);
+            // Without the subqueries of the shown status: they run for the waiting jobs with limits only
+            const walk = plan.filter(row => !String(row.select_type).includes('SUBQUERY'));
 
             // The index names without the prefix of the tables
-            expect(plan.map(row => [row.table, String(row.key).replace(p, '')])).toStrictEqual(keys);
+            expect(walk.map(row => [row.table, String(row.key).replace(p, '')])).toStrictEqual(keys);
             // The walk stops at its limit: no read of every row of the lane before LIMIT
             expect(plan.map(row => String(row.Extra))).not.toContainEqual(expect.stringContaining('filesort'));
         }
