@@ -31,22 +31,22 @@ const ANY_PENDING = `j.status IN (${Array.from({ length: 10 }, () => '\'pending\
  * @param {string} column
  * @returns {string} The epoch milliseconds of a time column.
  */
-const epochMs = column => `(EXTRACT(EPOCH FROM ${column}) * 1000)::bigint`;
-const HELD = '(s.held_until IS NULL OR s.held_until >= clock_timestamp())';
+export const epochMs = column => `(EXTRACT(EPOCH FROM ${column}) * 1000)::bigint`;
+export const HELD = '(s.held_until IS NULL OR s.held_until >= clock_timestamp())';
 /**
  * A column of the limits of a job, null for a job past its maxStalls: its claim fails it, so it takes no slot and no
  * quota, and is never blocked (docs/design.md › Leases and stalls).
  * @param {string} column
  * @returns {string}
  */
-const unlessStalledOut = column => `CASE WHEN stalls > max_stalls THEN NULL ELSE ${column} END`;
+export const unlessStalledOut = column => `CASE WHEN stalls > max_stalls THEN NULL ELSE ${column} END`;
 /** The job has global limits, of concurrency or of rate: the claim of lanes with limits takes it */
 const LIMITED = '(limit_keys IS NOT NULL OR rate_limits IS NOT NULL) AND stalls <= max_stalls';
 /**
  * @param {string} tat
  * @returns {string} The debt of a rate key in µs (gcra.js): how far its tat is ahead of now.
  */
-const debtUs = tat => `GREATEST((EXTRACT(EPOCH FROM ${tat} - clock_timestamp()) * 1000000)::bigint, 0)`;
+export const debtUs = tat => `GREATEST((EXTRACT(EPOCH FROM ${tat} - clock_timestamp()) * 1000000)::bigint, 0)`;
 /**
  * An array parameter, behind a subquery (an InitPlan): the planner does not see its elements, in a custom plan either.
  * PostgreSQL plans the first 5 executions of a prepared statement with the parameters' values, then keeps its generic
@@ -323,7 +323,7 @@ async function takeSlots(executor, p, jobs, { heldSlots, lockToken }) {
  * @param {string} keys A FROM item `k` with the keys as `limit_key`, sorted, and its ORDER BY.
  * @returns {string}
  */
-const lockRateKeysSql = (p, keys) => `
+export const lockRateKeysSql = (p, keys) => `
     INSERT INTO ${p}rate_limits AS r (limit_key, tat)
     SELECT k.limit_key, clock_timestamp() FROM ${keys}
     ON CONFLICT (limit_key) DO UPDATE SET tat = r.tat`;
@@ -560,7 +560,7 @@ export async function claim(executor, p, {
  * @param {string} p
  * @returns {string} The jobs of the CTE `claimed`, with their payloads, as a JSON text: oldest first.
  */
-function claimedJobsJson(p) {
+export function claimedJobsJson(p) {
     return `(
         SELECT json_agg(json_build_object(
                    'fairGroup', c.fair_group, 'id', c.id, 'lane', c.lane, 'attempts', c.attempts,
@@ -578,7 +578,7 @@ function claimedJobsJson(p) {
  * @param {string} lockToken
  * @returns {import('./store.js').StartableJob[]}
  */
-function parseClaimedJobs(json, lockToken) {
+export function parseClaimedJobs(json, lockToken) {
     /** @type {{ id: string, lane: string, attempts: number, maxAttempts: number, stalls: number, maxStalls: number,
      *     createdAtMs: number, waitedMs: number, runAtMs: number, startedAtMs: number, found: boolean,
      *     payload: unknown, fairGroup: string | null, replyLane: string | null }[]} */
